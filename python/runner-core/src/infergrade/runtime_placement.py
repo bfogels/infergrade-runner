@@ -21,7 +21,7 @@ _BUFFER = re.compile(
 )
 _LAYERS = re.compile(r"(?:load_tensors|llama_model_load[^ :]*):\s*offloaded\s+([0-9]{1,10})/([0-9]{1,10})\s+layers\b")
 _CONTEXT = re.compile(r"(?:llama_context|llama_new_context_with_model|generate):[^\n]*?\bn_ctx\s*=\s*([0-9]{1,10})\b")
-_SEQUENCE_CONTEXT = re.compile(r"(?:llama_context|llama_new_context_with_model):[^\n]*?\bn_ctx_per_seq\s*=\s*([0-9]{1,10})\b")
+_SEQUENCE_CONTEXT = re.compile(r"(?:llama_context|llama_new_context_with_model):[^\n]*?\bn_ctx_(?:per_)?seq\s*=\s*([0-9]{1,10})\b")
 
 
 def _unique_number(pattern, logs):

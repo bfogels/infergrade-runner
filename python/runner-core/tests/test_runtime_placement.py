@@ -24,6 +24,32 @@ class RuntimePlacementTests(unittest.TestCase):
         self.assertEqual(receipt["observed_context_per_sequence_tokens"], 4096)
         self.assertEqual(receipt["allocations"][1]["bytes"], 128 * 1024**2)
 
+    def test_sequence_context_alias_from_native_metal_server(self):
+        logs = (
+            "0.01.517.005 I llama_context: n_ctx         = 4096\n"
+            "0.01.517.005 I llama_context: n_ctx_seq     = 4096\n"
+            "0.01.517.008 I llama_context: n_ctx_seq (4096) < n_ctx_train (131072)\n"
+        )
+        for extra in ("", "llama_context: n_ctx_per_seq = 4096\n"):
+            receipt = parse_runtime_placement(logs + extra, ["-c", "8192"])
+            self.assertEqual(receipt["observed_context_per_sequence_tokens"], 4096)
+            self.assertNotIn("contradictory_context_evidence", receipt["reason_codes"])
+
+        conflict = parse_runtime_placement(logs + "llama_context: n_ctx_per_seq = 2048\n", [])
+        self.assertIsNone(conflict["observed_context_per_sequence_tokens"])
+        self.assertIn("contradictory_context_evidence", conflict["reason_codes"])
+
+    def test_sequence_context_is_not_inferred_from_requested_or_unrelated_values(self):
+        logs = (
+            "llama_context: n_ctx = 4096\n"
+            "llama_context: n_ctx_seq (4096) < n_ctx_train (131072)\n"
+            "llama_context: n_ctx_seq_train = 131072\n"
+            "slot load_model: n_ctx_slot = 4096\n"
+            "n_ctx_seq = 4096\n"
+        )
+        receipt = parse_runtime_placement(logs, ["-c", "4096", "-np", "1"])
+        self.assertIsNone(receipt["observed_context_per_sequence_tokens"])
+
     def test_dual_gpu_requires_positive_model_allocations(self):
         logs = ("ggml_cuda_init: found CUDA0 and CUDA1\n"
                 "load_tensors: offloaded 33/33 layers to GPU\n"
