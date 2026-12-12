@@ -287,6 +287,68 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(completed_event["result_id"], "qb_result_example")
         self.assertEqual(completed_event["published_result_ids"], ["qb_result_example"])
 
+    def test_completion_outcome_survives_final_reporting_errors(self):
+        claim = {"run_id": "run_example", "run_config_id": "cfg"}
+        config = {"run_config_id": "cfg", "request": {"run": {"model": "fixture", "backend": "llama.cpp", "tier": "canary"}}}
+        completed = {"run_id": "run_example", "bundle_id": "bundle", "status": "completed"}
+        for failing in ("desktop", "heartbeat", "completion", "interrupt"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as root:
+                phases = []
+
+                def emit(line):
+                    if line.startswith(DESKTOP_EVENT_PREFIX):
+                        phase = json.loads(line[len(DESKTOP_EVENT_PREFIX):])["phase"]
+                        phases.append(phase)
+                        if phase == "Complete" and failing == "desktop":
+                            raise BrokenPipeError("Desktop closed")
+                        if phase == "Complete" and failing == "interrupt":
+                            raise KeyboardInterrupt()
+
+                def heartbeat(*args, **kwargs):
+                    if kwargs["status"] == "listening" and failing == "heartbeat":
+                        raise RunnerConnectionError("Listener offline")
+
+                env = {"INFERGRADE_DESKTOP_EVENTS": "1", "INFERGRADE_RUNNER_OUTPUT_ROOT": root}
+                upload = mock.Mock(return_value={"stored": True})
+                complete = mock.Mock(return_value={"run": completed})
+                if failing == "completion":
+                    complete.side_effect = RunnerConnectionError("Completion rejected")
+                fail = mock.Mock()
+                presence = mock.Mock(side_effect=heartbeat)
+                with mock.patch.dict(os.environ, env), mock.patch.multiple(
+                    "infergrade.worker",
+                    claim_run_job=mock.Mock(return_value={"run": claim}),
+                    fetch_run_config=mock.Mock(return_value=config),
+                    run_doctor=mock.Mock(return_value={"ok": True}),
+                    run_infergrade=mock.Mock(return_value={"bundle_id": "bundle", "output_dir": root}),
+                    heartbeat_runner=presence,
+                    heartbeat_run_job=mock.Mock(),
+                    upload_run_bundle=upload,
+                    complete_run_job=complete,
+                    fail_run_job=fail,
+                ):
+                    options = dict(worker_id="worker", api_token="fixture", simulate=True, emit_progress=emit)
+                    if failing == "interrupt":
+                        with self.assertRaises(KeyboardInterrupt):
+                            run_worker_once("http://localhost:8000", "local_native", **options)
+                    else:
+                        result = run_worker_once("http://localhost:8000", "local_native", **options)
+                upload.assert_called_once()
+                complete.assert_called_once()
+                if failing == "completion":
+                    self.assertFalse(result["completed"])
+                    fail.assert_called_once()
+                    self.assertIn("Completion rejected", fail.call_args.kwargs["message"])
+                    self.assertEqual(phases[-1], "Needs attention")
+                    self.assertNotIn("Complete", phases)
+                    continue
+                fail.assert_not_called()
+                self.assertEqual(phases[-1], "Complete")
+                if failing != "interrupt":
+                    self.assertTrue(result["completed"])
+                    self.assertEqual(result["run"], completed)
+                    self.assertEqual([call.kwargs["status"] for call in presence.call_args_list], ["busy", "listening"])
+
     def test_desktop_progress_projection_keeps_claim_bound_preflight_stages_explicit(self):
         artifact_checking = _desktop_progress_projection("artifact_resolution", "Resolving model artifact...")
         self.assertEqual(artifact_checking["preflight"], {"stage": "artifact", "status": "checking"})
@@ -699,42 +761,58 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNotNone(failure_timing["phases"]["preflight"]["elapsed_seconds"])
         self.assertNotIn("output_dir", json.dumps(failure_timing))
 
-    def test_worker_once_marks_interrupted_job_failed_before_exiting(self):
-        claimed_run = {
-            "run_id": "run_interrupted",
-            "run_config_id": "rcfg_interrupted",
-            "execution_mode": "local_native",
-            "output_dir": "runs/run_interrupted",
-            "cloud": None,
-        }
-        fake_request = mock.Mock()
-        fake_request.execution_mode = "local_native"
-        fake_request.resume = False
-        fake_request.output_dir = None
-        fake_request.cloud_provider = None
-        fake_request.cloud_instance_type = None
-        messages = []
+    def test_interruption_reports_only_what_runner_knows(self):
+        claim = {"run_id": "run_interrupted", "run_config_id": "cfg"}
+        config = {"run_config_id": "cfg", "request": {"run": {"model": "fixture", "backend": "llama.cpp", "tier": "canary"}}}
+        for after_upload, fail_response in (
+            (False, (200, {})),
+            (True, (409, {"error": "run_not_failable"})),
+            (True, RunnerConnectionError("Hub unavailable")),
+        ):
+            with self.subTest(after_upload=after_upload, fail_response=fail_response), tempfile.TemporaryDirectory() as root:
+                messages = []
+                env = {"INFERGRADE_DESKTOP_EVENTS": "1", "INFERGRADE_RUNNER_OUTPUT_ROOT": root}
+                execute = mock.Mock(return_value={"bundle_id": "bundle", "output_dir": root})
+                upload = mock.Mock(return_value={"stored": True})
+                if not after_upload:
+                    execute.side_effect = KeyboardInterrupt
+                responses = [KeyboardInterrupt, fail_response] if after_upload else [fail_response]
+                with mock.patch.dict(os.environ, env), mock.patch.multiple(
+                    "infergrade.worker",
+                    claim_run_job=mock.Mock(return_value={"run": claim}),
+                    fetch_run_config=mock.Mock(return_value=config),
+                    run_doctor=mock.Mock(return_value={"ok": True}),
+                    run_infergrade=execute,
+                    heartbeat_run_job=mock.Mock(),
+                    upload_run_bundle=upload,
+                ), mock.patch("infergrade.transport._json_request", side_effect=responses) as http:
+                    with self.assertRaises(KeyboardInterrupt):
+                        run_worker_once(
+                            "http://localhost:8000", "local_native", worker_id="worker-1",
+                            simulate=True, emit_progress=messages.append,
+                        )
 
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-            with mock.patch("infergrade.worker.fetch_run_config", return_value={"request": {"run": {}}}):
-                with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                    with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                        with mock.patch("infergrade.worker.run_infergrade", side_effect=KeyboardInterrupt):
-                            with mock.patch("infergrade.worker.fail_run_job", return_value={}) as fail_mock:
-                                with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                    with self.assertRaises(KeyboardInterrupt):
-                                        run_worker_once(
-                                            api_url="http://localhost:8000",
-                                            execution_mode="local_native",
-                                            worker_id="worker-1",
-                                            emit_progress=messages.append,
-                                        )
-
-        fail_mock.assert_called_once()
-        self.assertEqual(fail_mock.call_args.args[:3], ("http://localhost:8000", "run_interrupted", "worker-1"))
-        self.assertEqual(fail_mock.call_args.kwargs["error_code"], "runner_interrupted")
-        self.assertIn("partial output is preserved", fail_mock.call_args.kwargs["recovery"][0]["detail"])
-        self.assertIn("marked failed and can be retried", messages[-1])
+                execute.assert_called_once()
+                self.assertEqual(upload.call_count, int(after_upload))
+                paths = [call.args[1] for call in http.call_args_list]
+                expected = ["/v1/runs/run_interrupted/complete"] if after_upload else []
+                self.assertEqual(paths, expected + ["/v1/runs/run_interrupted/fail"])
+                report = http.call_args.kwargs["payload"]
+                self.assertEqual(report["worker_id"], "worker-1")
+                self.assertEqual(report["error_code"], "runner_interrupted")
+                self.assertEqual(report["message"], "Runner was interrupted before it could confirm completion.")
+                self.assertEqual(report["recovery"], [{
+                    "label": "Check the run in Hub",
+                    "detail": "If Hub offers a retry, Runner may reuse completed stages.",
+                }])
+                events = [
+                    json.loads(line[len(DESKTOP_EVENT_PREFIX):])
+                    for line in messages if line.startswith(DESKTOP_EVENT_PREFIX)
+                ]
+                self.assertEqual(events[-1]["phase"], "Interrupted")
+                self.assertEqual(events[-1]["description"], report["message"])
+                self.assertNotIn("Complete", [event["phase"] for event in events])
+                self.assertEqual(messages[-1], "Run run_interrupted interrupted. Check its status in Hub before retrying.")
 
     def test_cloud_worker_passes_provider_filters_when_claiming(self):
         with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}) as claim_mock:
