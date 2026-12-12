@@ -14,6 +14,11 @@ SCHEMA = 'infergrade.cuda_job_choices.v1'
 TTL_SECONDS = 60.0
 REFRESH_SECONDS = 30.0
 ERROR = 'GPU choices changed or are unavailable. Review this machine and queue the benchmark again; no fallback is allowed.'
+MISSING_DEVICE_WARNING = 'The latest GPU inventory differs from your saved selection. Refresh or review GPU preferences in Runner.'
+
+
+class _SavedDeviceMismatch(RuntimeError):
+    """A successful inventory contradicts the saved selection."""
 
 
 def _snapshot(devices):
@@ -29,7 +34,7 @@ def _offers(saved, devices):
         raise RuntimeError(ERROR)
     by_uuid = {device.uuid: device for device in devices}
     if saved and any(by_uuid.get(d['uuid']) is None or _snapshot([by_uuid[d['uuid']]])[0] != d for d in saved['devices']):
-        raise RuntimeError(ERROR)
+        raise _SavedDeviceMismatch(ERROR)
     primary = [by_uuid[d['uuid']] for d in saved['devices']] if saved else []
     primary += [device for device in devices if device not in primary]
     policies = [_policy([device]) for device in devices] + [_policy(primary)]
@@ -109,7 +114,11 @@ def heartbeat_metadata(metadata=None):
             raise RuntimeError(ERROR)
         result['native_device_choices'], _ = _offers(saved, devices)
         result.pop('native_device_choices_warning', None)
-    except (OSError, ValueError, RuntimeError, RecursionError):
+    except (OSError, ValueError, RuntimeError, RecursionError) as exc:
+        # Only a confirmed mismatch should block the saved default. Owner-visible
+        # metadata must contain neither device identifiers nor exception details.
+        if isinstance(exc, _SavedDeviceMismatch):
+            result['native_device_policy_warning'] = MISSING_DEVICE_WARNING
         # A discovery failure cannot erase the saved policy or interrupt active work.
         result['native_device_choices_warning'] = 'GPU choices are not currently available. Refresh the machine before selecting devices.'
     return result
