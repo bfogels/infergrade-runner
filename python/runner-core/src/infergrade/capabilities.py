@@ -9,6 +9,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from infergrade import __version__
+from infergrade.answer_constraints import (
+    RAW_CONSTRAINED_CHECKS, RAW_CONSTRAINT_PROTOCOL, constraint_fields, raw_constraint,
+)
 from infergrade.runtime_placement import merge_runtime_placement_receipts, validated_runtime_placement
 from infergrade.benchmark_catalog import (
     REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
@@ -527,6 +530,18 @@ def _case_benchmark_protocol_identity(
             if str(item.get("benchmark_prompt_transform") or "").strip()
         }
     )
+    # Bind new raw-server requests to their case and actual grammar receipt.
+    # Receipt presence records a request, never proof of backend enforcement.
+    raw_requests = [
+        {
+            "case_id": item["case_id"],
+            "path": item["generation_constraint_path"],
+            "receipt": item.get("generation_constraint_receipt"),
+        }
+        for item in predictions if item.get("generation_constraint_path")
+    ]
+    if raw_requests:
+        generation_identity["raw_constraint_requests"] = raw_requests
     if generation_constraint_id:
         generation_identity["generation_constraint_id"] = generation_constraint_id
     if generation_preset_ids:
@@ -1299,7 +1314,12 @@ def _capability_reason_codes(
         for benchmark_id in benchmark_ids
     ):
         codes.append("output_shape_gate_blocked")
-    if not codes and planned_count:
+    # A complete selection can still fall short of the overall score policy.
+    if not codes and scored_count:
+        reason = (execution.score_details or {}).get("reason")
+        if isinstance(reason, str) and reason and reason != "score_ready":
+            codes.append(reason)
+    if not codes and planned_count and not scored_count:
         codes.append("benchmark_not_yet_run")
     if not codes:
         codes.append("capability_not_comparable")
@@ -4071,12 +4091,21 @@ def _case_checkpoint_fingerprint(
     request: RunRequest,
     spec: CapabilityBenchmarkSpec,
     cases: List[Dict[str, Any]],
+    *,
+    constraints: Optional[List[Tuple[str, str]]] = None,
 ) -> str:
+    grammar_binding = {}
+    if constraints:
+        grammar_binding = {
+            "raw_constraint_protocol": RAW_CONSTRAINT_PROTOCOL,
+            "case_constraints": [constraint_fields(value) for value in constraints],
+        }
     return stable_hash(
         {
             "checkpoint_version": _CASE_CHECKPOINT_VERSION,
             "registry_version": CAPABILITY_REGISTRY_VERSION,
             "request_fingerprint": request_fingerprint(request),
+            **grammar_binding,
             "benchmark": {
                 "benchmark_id": spec.benchmark_id,
                 "benchmark_kind": spec.benchmark_kind,
@@ -4244,6 +4273,13 @@ def _supports_direct_answer_recovery(request: RunRequest) -> bool:
     return architecture.startswith("qwen3") or architecture in {"gemma4", "mistral3"}
 
 
+def _require_constraint_receipt(row, protocol, constraint):
+    if row.get("generation_constraint_path") != protocol or any(
+        row.get(key) != value for key, value in constraint_fields(constraint).items()
+    ):
+        raise ValueError("Missing or inconsistent raw answer grammar request receipt.")
+
+
 def _generate_predictions(
     adapter,
     request: RunRequest,
@@ -4267,7 +4303,20 @@ def _generate_predictions(
                 % (qualification_policy.max_output_tokens, spec.generation_max_tokens)
             )
     checkpoint_path = _case_checkpoint_path(request, spec.benchmark_id)
-    checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases)
+    # Only named tasks opt in. A free-form prompt may resemble a test question.
+    constraint_protocol = None
+    if spec.benchmark_id in RAW_CONSTRAINED_CHECKS:
+        resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
+        if callable(resolve_protocol):
+            protocol = resolve_protocol(request)
+            if isinstance(protocol, str) and protocol:
+                if protocol != RAW_CONSTRAINT_PROTOCOL:
+                    raise ValueError("Unknown raw answer constraint protocol.")
+                constraint_protocol = protocol
+    constraints = [
+        raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
+    ] if constraint_protocol else []
+    checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases, constraints=constraints)
     if request.resume and os.path.exists(checkpoint_path):
         completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
     else:
@@ -4277,7 +4326,13 @@ def _generate_predictions(
     protocol_canary_complete = spec.benchmark_id not in MULTIPLE_CHOICE_REFERENCE_IDS
     for index, case in enumerate(cases, start=1):
         case_id = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
+        constraint = constraints[index - 1] if constraints else None
+        constraint_args = (
+            {"constraint_protocol": constraint_protocol, "answer_constraint": constraint} if constraint else {}
+        )
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
+        if checkpoint_prediction is not None and constraint:
+            _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
         if checkpoint_prediction is not None:
             if qualification_policy is not None:
                 checkpoint_prediction = dict(checkpoint_prediction)
@@ -4356,9 +4411,12 @@ def _generate_predictions(
                     request=request,
                     prompt=generation_prompt,
                     max_tokens=adaptive_max_tokens,
+                    **constraint_args,
                 )
                 or {}
             )
+            if constraint and generated.get("status", "completed") == "completed":
+                _require_constraint_receipt(generated, constraint_protocol, constraint)
             if qualification_policy is not None:
                 generated_policy_id = str(
                     generated.get("generation_policy_id")
@@ -4380,9 +4438,12 @@ def _generate_predictions(
                             request=request,
                             prompt=generation_prompt,
                             max_tokens=_DIRECT_ANSWER_RECOVERY_MAX_TOKENS,
+                            **constraint_args,
                         )
                         or {}
                     )
+                    if constraint and generated.get("status", "completed") == "completed":
+                        _require_constraint_receipt(generated, constraint_protocol, constraint)
                     if _non_negative_integer(generated.get("output_token_budget")) is None:
                         generated["output_token_budget"] = _DIRECT_ANSWER_RECOVERY_MAX_TOKENS
                     recovered = _direct_answer_recovery_reason(spec, generated) is None
@@ -4464,6 +4525,8 @@ def _generate_predictions(
         if generated.get("runtime_placement"):
             # Uploaded item timing references this exact invocation receipt.
             record["runtime_placement"] = generated["runtime_placement"]
+        if generated.get("generation_constraint_path"):
+            record["generation_constraint_path"] = generated["generation_constraint_path"]
         if generated.get("generation_constraint_receipt"):
             record["generation_constraint_id"] = generated.get("generation_constraint_id")
             record["generation_constraint_receipt"] = generated["generation_constraint_receipt"]
