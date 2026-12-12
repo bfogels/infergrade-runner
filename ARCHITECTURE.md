@@ -19,15 +19,48 @@ Two decisions shape everything else:
    Docker is optional for the first local benchmark and required only for
    sandboxed capability lanes.
 
+## Follow a queued job
+
+**Desktop includes Python.** The installer bundles the interpreter, Runner
+core and schemas. Users need no system Python, pip or source checkout. A native
+benchmark still needs model weights and a compatible inference runtime.
+
+1. The [Rust listener](apps/desktop-runner/src-tauri/src/listener.rs) starts
+   the worker and forwards redacted events to the UI. The
+   [sidecar](apps/desktop-runner/sidecar/src/main.rs) verifies the bundled
+   runtime and launches the [Python CLI](python/runner-core/src/infergrade/cli.py)
+   with `start`. A missing or damaged packaged runtime stops startup.
+2. The [Python listener](python/runner-core/src/infergrade/worker/listener.py)
+   registers the machine, polls Hub and claims work. Pausing blocks the next
+   claim. A job already in progress can finish.
+3. [Job execution](python/runner-core/src/infergrade/worker/job.py) loads the
+   run configuration and runs preflight. It calls the same
+   [benchmark engine](python/runner-core/src/infergrade/runner.py) as a local
+   run, then uploads the result bundle.
+4. [Transport](python/runner-core/src/infergrade/transport.py) accepts completion
+   only on HTTP 2xx with status `completed` and the matching run and bundle IDs.
+   Once Hub confirms completion, the worker sends the Desktop event and
+   any authenticated listener heartbeat independently. A notification error
+   cannot reverse the result. Cache leases stay open through terminal
+   reporting and close even on interruption.
+
+If Ctrl-C interrupts a job before Runner receives confirmation, Runner tries to
+report the interruption. The upload may already have succeeded. Check the run
+in Hub before retrying.
+
+The [Python test](python/runner-core/tests/test_worker_desktop_contract.py)
+and Rust listener tests share an [event fixture](python/runner-core/tests/fixtures/desktop_listener_events.txt).
+Check both when changing a Desktop event.
+
 ## Components
 
 ```
 schemas/            contract authority: run config, run request, result record,
                     capability catalog, runtime selector, examples, policies
 python/runner-core/ Python execution core: CLI, orchestration, adapters,
-                    transport, scoring — stdlib-only, no runtime dependencies
+                    transport, scoring — Python standard library only
 crates/runner-engine/  Rust engine library: pairing, token storage, Hub client,
-                    worker protocol, benchmark primitives
+                    worker protocol previews, benchmark primitives
 apps/runner-cli/    Rust CLI (`infergrade-runner`): managed-runtime install,
                     status, and the native first-run lane
 apps/desktop-runner/  Tauri desktop app: pairing, readiness, runtime install,
@@ -47,7 +80,12 @@ The execution core. Key modules under
 - `cli.py` — all CLI entrypoints (`pair`, `start`, `run-job`, `doctor`,
   `install-runtime`, `export-support`, …)
 - `runner.py` — run orchestration from request to finalized bundle
-- `worker.py` — long-lived listener that claims Hub-queued jobs
+- [`worker/`](python/runner-core/src/infergrade/worker/) — Hub-assigned work
+  - `listener.py` handles polling and admission. `status.py` combines machine
+    identity, startup diagnostics and current device settings for heartbeats.
+  - `job.py` executes one claim. `failures.py` classifies errors and recovery.
+  - `progress.py` maps benchmark phases to UI updates. `events.py` writes
+    structured Desktop events alongside ordinary logs.
 - `adapters/llama_cpp.py` — primary backend adapter; `adapters/base.py`
   defines the interface
 - `benchmark_catalog.py` — capability ontology (suites → groups → checks)
@@ -57,17 +95,23 @@ The execution core. Key modules under
 - `doctor.py` — preflight environment checks
 - `artifacts.py` — model artifact resolution (Hugging Face, HTTP, local)
 
-Execution modes: `local_native` (Apple Silicon + Metal), `local_container`
-(Docker), `cloud_worker`.
+Execution modes include `local_native` (for example, Apple Silicon with Metal),
+`local_container` (Docker) and `cloud_container`. A cloud machine registers
+with the runner kind `cloud_worker`.
 
 ### Rust workspace
 
-The desktop product direction is an installer-and-go native app. The Rust
-workspace carries that: `runner-engine` owns pairing, credential storage, and
-the worker protocol; `runner-cli` exposes the managed-runtime and native
-first-run lanes; the Tauri `desktop-runner` wraps both with a UI and packages
-the sidecar. Python runner-core remains the execution bridge for benchmark
-logic that has not moved yet. The migration plan and its guard-rails live in
+Desktop packages the Rust and Python components in one installation.
+The Rust `runner-engine` library owns pairing, credential storage and
+[worker protocol previews](crates/runner-engine/src/worker_protocol.rs).
+The Rust `runner-cli` exposes managed runtime commands and an experimental
+[native first run](crates/runner-engine/src/benchmark.rs). The Tauri
+`desktop-runner` provides the UI and packages the sidecar. Python runner-core
+owns live polling, benchmark orchestration, scoring and bundle generation.
+[Native IFEval](docs/native_ifeval_execution.md) runs in a separate process
+with its own verified runtime and scoring files.
+
+The migration proposals live in
 [docs/desktop_runner_rust_migration.md](docs/desktop_runner_rust_migration.md)
 and
 [docs/desktop_runner_rust_engine_workplan.md](docs/desktop_runner_rust_engine_workplan.md).

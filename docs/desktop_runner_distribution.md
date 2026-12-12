@@ -78,7 +78,7 @@ protected release lane rebuilds them from `main`.
 - Windows: the verified MSI/NSIS files remain seven-day workflow artifacts by default. Public release requires either Authenticode signing or explicit opt-in to filenames containing `UNSIGNED-PREVIEW`. Hosted CI does not prove CUDA, NVIDIA inference, pairing, upload, or SmartScreen reputation.
 - Linux: the verified AppImage/`.deb` files join the next versioned release with stable names and checksums. This is package acceptance on Ubuntu, not proof of every Linux distribution, GPU backend, desktop environment, or full Hub loop.
 
-The package jobs use Python while building, but the installed application does not rely on it. Each package carries the reviewed `python-build-standalone` archive selected in `runtime/desktop_python_runtime.json`. The preparer verifies the exact archive size and SHA-256, rejects unsafe archive paths and links, preserves the included license files, and writes a receipt containing the executable, CA bundle, and license digests. Package smoke blocks system-Python discovery and requires both the installed sidecar and GUI to remain functional with the bundled runtime.
+Desktop ships the Python interpreter it needs. Users can launch the worker without installing Python or modifying PATH. Each package carries the reviewed `python-build-standalone` archive selected in `runtime/desktop_python_runtime.json`. The preparer verifies the exact archive size and SHA-256, rejects unsafe archive paths and links, preserves the included license files, and writes a receipt containing the executable, CA bundle, and license digests. Package smoke blocks system-Python discovery and requires both the installed sidecar and GUI to remain functional with the bundled runtime.
 
 Windows and Linux carry a headless Python runtime: the reviewed manifest removes unused Tcl/Tk, tkinter, IDLE, and GUI demos before packaging. Windows also removes the Tcl extension DLL tree and tkinter import library. This avoids the upstream Windows Tcl DLL that SignTool rejects with `0x800700C1`; signature checks remain mandatory for the delivered app and installers. Python core, SSL/SQLite support, certificates, and the top-level license notice remain. The receipt records every pruned path, and the manifest digest invalidates previously prepared payloads.
 
@@ -86,7 +86,7 @@ The protected Windows build signs and verifies the bundled `python.exe` before p
 
 This proves the packaged Runner core is self-contained on the hosted Windows and Ubuntu images. It does not prove CUDA execution, all Linux distributions, Windows SmartScreen acceptance, or the complete Hub contribution loop.
 
-The sidecar contract should remain the same: call the existing `infergrade` CLI when available, otherwise resolve the bundled or repo-local Runner core.
+The [sidecar](../apps/desktop-runner/sidecar/src/main.rs) looks for Runner core before trying an `infergrade` command on PATH. When it finds the packaged core it requires the bundled interpreter. A missing or invalid runtime must stop startup. The `desktop-self-test` command must report `python_runtime.self_contained` as true in an installed package.
 
 ## Signing Gates
 
