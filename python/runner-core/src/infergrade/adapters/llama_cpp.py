@@ -75,6 +75,7 @@ _MEMORY_BUFFER_RE = re.compile(
 )
 
 _DEFAULT_IMAGE = "ghcr.io/bfogels/infergrade-llama-cpp:%s" % __version__
+_RAW_CONSTRAINT_PROTOCOL = "llama_cpp_raw_completion_grammar_v1"
 _DEFAULT_COMMAND = "llama-cli"
 _DEFAULT_SERVER_COMMAND = "llama-server"
 _DEFAULT_PERPLEXITY_COMMAND = "llama-perplexity"
@@ -635,6 +636,15 @@ class LlamaCppAdapter(BaseAdapter):
     def reasoning_context_planner(self):
         return self._plan_reasoning_context if self._capability_server_reuse_enabled else None
 
+    def native_raw_constraint_protocol(self, request: RunRequest) -> Optional[str]:
+        if (
+            self._capability_server_reuse_enabled
+            and _can_reuse_native_capability_server(request)
+            and not _uses_native_chat_template_server(request)
+        ):
+            return _RAW_CONSTRAINT_PROTOCOL
+        return None
+
     def _plan_reasoning_context(self, request, prompts):
         chat = _uses_native_chat_template_server(request)
         self._reasoning_context_floor = max(
@@ -647,7 +657,11 @@ class LlamaCppAdapter(BaseAdapter):
         request: RunRequest,
         prompt: str,
         max_tokens: int,
+        *,
+        constraint_protocol: Optional[str] = None,
     ) -> Dict[str, object]:
+        if constraint_protocol is not None and constraint_protocol != self.native_raw_constraint_protocol(request):
+            raise RuntimeError("The requested answer constraint protocol is unavailable for this generation path.")
         if request.simulate:
             return super().generate_text(request, prompt, max_tokens)
         if request.execution_mode not in ("local_container", "local_native", "cloud_container"):
@@ -698,6 +712,7 @@ class LlamaCppAdapter(BaseAdapter):
                     prompt=effective_prompt,
                     prompt_transform=prompt_transform,
                     max_tokens=max_tokens,
+                    constraint_protocol=constraint_protocol,
                 )
             command = [self._native_completion_path(request)]
             command.extend(
@@ -960,7 +975,14 @@ class LlamaCppAdapter(BaseAdapter):
         prompt: str,
         prompt_transform: Optional[Dict[str, str]],
         max_tokens: int,
+        *,
+        constraint_protocol: Optional[str] = None,
     ) -> Dict[str, object]:
+        constraint = None
+        if constraint_protocol is not None:
+            constraint = _deterministic_answer_constraint(prompt)
+            if not constraint or not constraint[1]:
+                raise RuntimeError("Constrained raw completion has no matching answer grammar.")
         ctx_size = _capability_context_size(prompt)
         session = self._ensure_capability_server_session(
             request, model_path, ctx_size, exact=bool(_INFERGRADE_CONTEXT_BUCKET_RE.search(prompt))
@@ -970,7 +992,13 @@ class LlamaCppAdapter(BaseAdapter):
                 base_url=str(session["base_url"]),
                 prompt=prompt,
                 max_tokens=max_tokens,
+                answer_constraint=constraint,
             )
+            if constraint and (
+                completion.get("generation_constraint_id") != constraint[0]
+                or not completion.get("generation_constraint_receipt")
+            ):
+                raise RuntimeError("Constrained raw completion has no matching grammar request receipt.")
             final_payload = dict(completion.get("final_payload") or {})
             timings = dict(final_payload.get("timings") or {})
             output_tokens = _whole_token_count(
@@ -1011,6 +1039,14 @@ class LlamaCppAdapter(BaseAdapter):
                 "runtime_placement": session.get("runtime_placement"),
                 "load_time_ms": metrics.get("load_time_ms"),
                 "prompt_transform": prompt_transform,
+                **(
+                    {
+                        "generation_constraint_path": constraint_protocol,
+                        "generation_constraint_id": completion["generation_constraint_id"],
+                        "generation_constraint_receipt": completion["generation_constraint_receipt"],
+                    }
+                    if constraint else {}
+                ),
             }
         except Exception:
             process = session.get("process")
@@ -2309,7 +2345,32 @@ def _find_free_local_port() -> int:
         return int(handle.getsockname()[1])
 
 
-def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Dict[str, Any]:
+def _request_answer_grammar(
+    payload: Dict[str, Any], constraint: Optional[Tuple[str, str]]
+) -> Dict[str, Any]:
+    """Record the grammar sent to llama.cpp without claiming backend enforcement."""
+    if not constraint:
+        return {}
+    constraint_id, grammar = constraint
+    payload["grammar"] = grammar
+    return {
+        "generation_constraint_id": constraint_id,
+        "generation_constraint_receipt": {
+            "constraint_protocol_id": _generation_constraint_protocol_id(constraint_id),
+            "constraint_id": constraint_id,
+            "grammar_sha256": stable_hash(grammar, length=64),
+            "enforcement_state": "requested_unverified",
+        },
+    }
+
+
+def _stream_server_completion(
+    base_url: str,
+    prompt: str,
+    max_tokens: int,
+    *,
+    answer_constraint: Optional[Tuple[str, str]] = None,
+) -> Dict[str, Any]:
     payload = {
         "prompt": prompt,
         "n_predict": max_tokens,
@@ -2319,6 +2380,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
         "stream": True,
         "cache_prompt": False,
     }
+    constraint_fields = _request_answer_grammar(payload, answer_constraint)
     request = urllib_request.Request(
         "%s/completion" % base_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -2362,6 +2424,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
         "first_token_ms": first_token_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
+        **constraint_fields,
     }
 
 
@@ -2406,9 +2469,7 @@ def _stream_server_chat_completion(
             # expose a receipt proving the template enforced them.
             "enforced": None,
         }
-    answer_constraint = _deterministic_answer_constraint_for_messages(messages)
-    if answer_constraint:
-        payload["grammar"] = answer_constraint[1]
+    constraint_fields = _request_answer_grammar(payload, _deterministic_answer_constraint_for_messages(messages))
     request = urllib_request.Request(
         "%s/v1/chat/completions" % base_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -2477,27 +2538,14 @@ def _stream_server_chat_completion(
         # budget, retain the honest requested/unverified state.
         final_payload["generation_policy_enforcement"] = "requested_unverified"
         final_payload["generation_policy_receipt"] = policy_receipt
-    if answer_constraint:
-        constraint_receipt = {
-            "constraint_protocol_id": _generation_constraint_protocol_id(answer_constraint[0]),
-            "constraint_id": answer_constraint[0],
-            "grammar_sha256": stable_hash(answer_constraint[1], length=64),
-            "enforcement_state": "requested_unverified",
-        }
-        final_payload["generation_constraint_receipt"] = constraint_receipt
+    if constraint_fields:
+        final_payload["generation_constraint_receipt"] = constraint_fields["generation_constraint_receipt"]
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
-        **(
-            {
-                "generation_constraint_id": answer_constraint[0],
-                "generation_constraint_receipt": constraint_receipt,
-            }
-            if answer_constraint
-            else {}
-        ),
+        **constraint_fields,
         **(
             {
                 "generation_policy_id": policy.policy_id,
