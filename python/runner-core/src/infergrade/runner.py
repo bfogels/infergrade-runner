@@ -655,8 +655,14 @@ def _check_answer_predictions(output_dir: str, staging: str, checks: List[str]) 
         old, new = (Path(root).resolve() / relative for root in (output_dir, staging))
         if old.resolve() != old or new.resolve() != new:
             raise ValueError("Cannot resume with linked answer predictions.")
-        if not old.is_file() or not new.is_file():
+        if not old.exists() and not new.exists():
+            # Some adapters do not produce this artifact on either attempt.
             continue
+        if not old.is_file() or not new.is_file():
+            raise ValueError(
+                "Cannot resume with missing answer predictions for %s. "
+                "Start a new run in a different output directory." % check
+            )
         with old.open(encoding="utf-8") as previous, new.open(encoding="utf-8") as current:
             for left, right in zip_longest(previous, current):
                 if left is None or right is None or json.loads(left) != json.loads(right):

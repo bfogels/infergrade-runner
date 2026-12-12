@@ -1188,6 +1188,19 @@ class RunnerTests(unittest.TestCase):
                 self.assertFalse(list(root.rglob("case-checkpoint.jsonl")))
         self.assertTrue(self._resume_fixture("matching", after_cleanup=True)["validation"]["valid"])
 
+    def test_resume_cannot_replace_missing_predictions_with_a_different_answer_at_the_same_score(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture(after_cleanup=True)
+        root = Path(self.tempdir)
+        original = {path: path.read_bytes() for path in (root / "results").glob("*.json")}
+        predictions = root / "artifacts" / "capability" / "reasoning_exact_answer_v1" / "predictions.jsonl"
+        predictions.unlink()
+        with self.assertRaisesRegex(ValueError, "missing answer predictions"):
+            self._resume_fixture("answer", after_cleanup=True)
+        self.assertEqual({path: path.read_bytes() for path in original}, original)
+        self.assertFalse(predictions.exists())
+        self.assertFalse(list(root.rglob("case-checkpoint.jsonl")))
+
     def test_partial_resume_accepts_matching_legacy_checks_without_aggregate_identity(self):
         with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
             self._resume_fixture()
