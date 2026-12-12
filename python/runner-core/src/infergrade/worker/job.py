@@ -377,7 +377,13 @@ class _ClaimedJob:
             required_runtime=(failure.get("details") or {}).get("required_runtime"),
         )
         if self.emit_progress:
-            self.emit_progress("Run %s failed: %s" % (self.run_id, exc))
+            if self.upload_status == "completed":
+                # Hub may have persisted completion before we lost the response.
+                self.emit_progress(
+                    "Run %s completion unconfirmed. Check its status in Hub before retrying." % self.run_id
+                )
+            else:
+                self.emit_progress("Run %s failed: %s" % (self.run_id, exc))
         return {
             "claimed": True,
             "completed": False,
