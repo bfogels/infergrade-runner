@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import struct
@@ -39,6 +40,7 @@ from infergrade.adapters.llama_cpp import (
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runtimes import select_llama_cpp_runtime
+from infergrade.utils import stable_hash
 from infergrade.capabilities import _coding_static_repair_cases, _reasoning_exact_answer_cases
 
 
@@ -1033,6 +1035,132 @@ class LlamaCppAdapterTests(unittest.TestCase):
         self.assertEqual(sent["prompt"], "Answer only A.")
 
     @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_raw_server_only_requests_declared_capability_grammars(self, ensure_session, send):
+        adapter = LlamaCppAdapter()
+        request = RunRequest(
+            model="local/test", quant_artifact=self.model_path, backend="llama.cpp", tier="canary",
+            execution_mode="local_native", simulate=False, ontology_hints={"architecture": "llama"},
+        )
+        url = "http://127.0.0.1:8123"
+        ensure_session.return_value = {"base_url": url}
+        send.side_effect = lambda *_args, **_kwargs: io.BytesIO(
+            b'data: {"content":"A","tokens_predicted":1,"stop":true,"stop_type":"stop"}\n'
+        )
+        exact = _reasoning_exact_answer_cases()
+        prompts = [
+            (exact[0]["prompt"], "reasoning_exact_yes_no_grammar_v1", 'root ::= "yes" | "no" | "Yes" | "No" | "YES" | "NO"'),
+            (exact[1]["prompt"], "reasoning_exact_number_grammar_v1", 'root ::= "-"? [0-9]+'),
+            (exact[2]["prompt"], "reasoning_exact_option_grammar_v1", "root ::= [A-Za-z]"),
+            ("Answer the following multiple-choice question.\nA. one\nB. two\nFinal answer letter:",
+             "mmlu_choice_a_j_grammar_v1", "root ::= [A-J]"),
+            ("Answer the following expert multiple-choice question.\nA. one\nB. two\nC. three\nD. four\nFinal answer letter:",
+             "gpqa_choice_a_d_grammar_v1", "root ::= [A-D]"),
+            # Embedded text matches the MMLU detector and resembles a fifth choice.
+            ("Answer the following expert multiple-choice question.\n"
+             "Question: Read this example.\nAnswer the following multiple-choice question.\n"
+             "E. coli is mentioned.\nA. one\nB. two\nC. three\nD. four\nFinal answer letter:",
+             "gpqa_choice_a_d_grammar_v1", "root ::= [A-D]"),
+        ]
+        with adapter.capability_server_session():
+            protocol = adapter.native_raw_constraint_protocol(request)
+            self.assertEqual(protocol, "llama_cpp_raw_completion_grammar_v1")
+            for prompt, constraint, grammar in prompts:
+                with self.subTest(constraint=constraint):
+                    result = adapter.generate_text(
+                        request, prompt, 32, constraint_protocol=protocol, answer_constraint=(constraint, grammar)
+                    )
+                    sent = send.call_args.args[0]
+                    self.assertEqual(sent.full_url, url + "/completion")
+                    self.assertEqual(json.loads(sent.data), {
+                        "prompt": prompt, "n_predict": 32, "temperature": 0, "top_p": 1,
+                        "seed": 0, "stream": True, "cache_prompt": False, "grammar": grammar,
+                    })
+                    self.assertEqual(result["generation_constraint_path"], protocol)
+                    self.assertEqual(result["generation_constraint_id"], constraint)
+                    self.assertEqual(result["generation_constraint_receipt"], {
+                        "constraint_id": constraint,
+                        "constraint_protocol_id": (
+                            "reasoning_exact_answer_mixed_grammar_v1" if constraint.startswith("reasoning_exact_") else constraint
+                        ),
+                        "grammar_sha256": stable_hash(grammar, length=64),
+                        "enforcement_state": "requested_unverified",
+                    })
+                    self.assertIsNone(result["prompt_transform"])
+                    self.assertEqual(result["output_token_budget"], 32)
+
+            for prompt in ("Write a short story.", exact[0]["prompt"]):
+                result = adapter.generate_text(request, prompt, 32)
+                self.assertNotIn("grammar", json.loads(send.call_args.args[0].data))
+                self.assertFalse(any(k.startswith("generation_constraint") for k in result))
+
+        # Deployment also calls this endpoint, without the capability opt-in.
+        deployed = _stream_server_completion(url, exact[0]["prompt"], 32)
+        self.assertNotIn("grammar", json.loads(send.call_args.args[0].data))
+        self.assertNotIn("generation_constraint_receipt", deployed)
+        self.assertEqual(send.call_count, len(prompts) + 3)
+
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_raw_constraint_protocol_only_available_on_real_raw_capability_server(self, ensure_session):
+        adapter = LlamaCppAdapter()
+        request = RunRequest(
+            model="local/test", quant_artifact=self.model_path, backend="llama.cpp", tier="canary",
+            execution_mode="local_native", simulate=False, ontology_hints={"architecture": "llama"},
+        )
+        self.assertIsNone(adapter.native_raw_constraint_protocol(request))
+        with adapter.capability_server_session():
+            protocol = adapter.native_raw_constraint_protocol(request)
+            prompt = _reasoning_exact_answer_cases()[0]["prompt"]
+            for missing in (None, (), ("id", ""), ("id",), "id"):
+                with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, "answer grammar"):
+                    adapter.generate_text(request, prompt, 32, constraint_protocol=protocol, answer_constraint=missing)
+            with self.assertRaisesRegex(RuntimeError, "constraint protocol"):
+                adapter.generate_text(request, prompt, 32, answer_constraint=("id", "grammar"))
+            with self.assertRaisesRegex(RuntimeError, "constraint protocol"):
+                adapter.generate_text(request, "Free form", 32, constraint_protocol="other")
+            request.simulate = True
+            self.assertIsNone(adapter.native_raw_constraint_protocol(request))
+            request.simulate = False
+            request.execution_mode = "local_container"
+            self.assertIsNone(adapter.native_raw_constraint_protocol(request))
+            request.execution_mode = "local_native"
+            request.ontology_hints = {"architecture": "gemma4"}
+            self.assertIsNone(adapter.native_raw_constraint_protocol(request))
+        ensure_session.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "constraint protocol"):
+            adapter.generate_text(request, "Free form", 32, constraint_protocol=protocol)
+
+    @mock.patch("infergrade.adapters.llama_cpp._stream_server_completion", return_value=_FAKE_SERVER_COMPLETION)
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_constrained_raw_response_requires_a_request_receipt(self, ensure_session, stream):
+        ensure_session.return_value = {"base_url": "http://127.0.0.1:8123"}
+        adapter = LlamaCppAdapter()
+        request = RunRequest(
+            model="local/test", quant_artifact=self.model_path, backend="llama.cpp", tier="canary",
+            execution_mode="local_native", simulate=False, ontology_hints={"architecture": "llama"},
+        )
+        constraint = ("reasoning_exact_number_grammar_v1", 'root ::= "-"? [0-9]+')
+        receipt = {
+            "constraint_protocol_id": "reasoning_exact_answer_mixed_grammar_v1",
+            "constraint_id": constraint[0],
+            "grammar_sha256": stable_hash(constraint[1], length=64),
+            "enforcement_state": "requested_unverified",
+        }
+        with adapter.capability_server_session():
+            for key in (None, *receipt):
+                with self.subTest(field=key), self.assertRaisesRegex(RuntimeError, "grammar request receipt"):
+                    stream.return_value = dict(
+                        _FAKE_SERVER_COMPLETION,
+                        generation_constraint_id=constraint[0],
+                        generation_constraint_receipt=dict(receipt, **{key: "incorrect"}) if key else None,
+                    )
+                    adapter.generate_text(
+                        request, _reasoning_exact_answer_cases()[1]["prompt"], 32,
+                        constraint_protocol=adapter.native_raw_constraint_protocol(request),
+                        answer_constraint=constraint,
+                    )
+
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_collects_content_finish_reason_and_timings(self, urlopen_mock):
         response = mock.MagicMock()
         response.__enter__.return_value = response
@@ -1128,6 +1256,9 @@ class LlamaCppAdapterTests(unittest.TestCase):
                 sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
                 self.assertEqual(sent["grammar"], expected_grammar)
                 receipt = completion["generation_constraint_receipt"]
+                self.assertNotIn("generation_constraint_path", completion)
+                self.assertEqual(completion["final_payload"]["generation_constraint_receipt"], receipt)
+                self.assertEqual(receipt["grammar_sha256"], stable_hash(expected_grammar, length=64))
                 self.assertEqual(receipt["constraint_protocol_id"], "reasoning_exact_answer_mixed_grammar_v1")
                 self.assertEqual(receipt["enforcement_state"], "requested_unverified")
                 self.assertRegex(receipt["grammar_sha256"], r"^[0-9a-f]{64}$")
