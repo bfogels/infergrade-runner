@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class DesktopListenerIdentityTests(unittest.TestCase):
     def test_canonical_desktop_profile_overrides_missing_or_stale_home_identity(self):
-        source = (ROOT / 'apps/desktop-runner/src-tauri/src/lib.rs').read_text()
+        source = (ROOT / 'apps/desktop-runner/src-tauri/src/listener.rs').read_text()
         launch = source.split('fn start_runner_listener(', 1)[1].split('fn ', 1)[0]
         self.assertIn('.env("INFERGRADE_CONFIG_DIR", runner_config_dir()?)', launch)
         self.assertIn('.args(listener_start_arguments(&plan, &normalized_api_url)?)', launch)

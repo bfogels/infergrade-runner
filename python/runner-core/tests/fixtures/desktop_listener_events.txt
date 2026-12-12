@@ -1,0 +1,3 @@
+INFERGRADE_DESKTOP_EVENT {"type": "assignment_idle"}
+INFERGRADE_DESKTOP_EVENT {"check_name": "Claim-bound checks pending", "description": "Run config and non-executing readiness checks passed. Exact artifact constraints, immutable runtime binding, and model load remain pending.", "phase": "Preparing", "preflight": {"stage": "non_executing", "status": "passed"}, "progress": 16, "run_id": "run_example", "type": "assignment_update"}
+INFERGRADE_DESKTOP_EVENT {"bundle_id": "bundle_example", "check_name": "bundle_example", "description": "Hub-assigned work completed and uploaded.", "phase": "Complete", "progress": 100, "published_result_ids": [], "result_id": "result_example", "run_id": "run_example", "type": "assignment_update"}
