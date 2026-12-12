@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from datetime import datetime
+from itertools import zip_longest
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +14,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from infergrade import __version__
 from infergrade.adapters import get_adapter
 from infergrade.adapters.llama_cpp import native_cuda_required
+from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
 from infergrade.artifacts import resolve_quant_artifact
 from infergrade.benchmark_catalog import (
     capability_benchmark_ids_for_request,
@@ -628,15 +631,39 @@ def _capability_attempt(request: RunRequest, saved_profiles: Dict[str, Dict[str,
 
 
 def _profile_capability_evidence(summary: Dict[str, Any]) -> tuple:
-    """Compare scored evidence independently of generation timing and artifact locations."""
+    """Retain per-case evidence, including timings, but ignore phase durations and paths."""
     checks = {
-        key: (result.get("status"), result.get("protocol_identity"), result.get("primary_metric"))
+        key: (
+            result.get("status"), result.get("protocol_identity"), result.get("primary_metric"),
+            result.get("case_results") or [],
+            (result.get("task_performance") or {}).get("item_observations") or [],
+        )
         for key, result in (summary.get("benchmark_results") or {}).items()
     }
     return (
         summary.get("capability_status"), summary.get("capability_score"),
         summary.get("capability_component_scores") or {}, checks,
+        (summary.get("task_performance") or {}).get("item_observations") or [],
     )
+
+
+def _check_answer_predictions(output_dir: str, staging: str, checks: List[str]) -> None:
+    """Some scorers omit the actual answer, recovery receipt or budget from case_results."""
+    for check in RAW_CONSTRAINED_CHECKS.intersection(checks):
+        relative = Path("artifacts", "capability", check, "predictions.jsonl")
+        # Use only the fixed Runner paths. Never follow links or saved artifact pointers.
+        old, new = (Path(root).resolve() / relative for root in (output_dir, staging))
+        if old.resolve() != old or new.resolve() != new:
+            raise ValueError("Cannot resume with linked answer predictions.")
+        if not old.is_file() or not new.is_file():
+            continue
+        with old.open(encoding="utf-8") as previous, new.open(encoding="utf-8") as current:
+            for left, right in zip_longest(previous, current):
+                if left is None or right is None or json.loads(left) != json.loads(right):
+                    raise ValueError(
+                        "Cannot resume because answer predictions differ for %s. "
+                        "Start a new run in a different output directory." % check
+                    )
 
 
 def _accept_capability_attempt(
@@ -659,6 +686,7 @@ def _accept_capability_attempt(
                 "Start a new run in a different output directory." % profile_id
             )
 
+    _check_answer_predictions(request.output_dir, attempt.output_dir, current["selected_benchmark_check_ids"])
     # All profiles agree. Publish only generated files, retaining other bundle artifacts.
     staging = Path(attempt.output_dir)
     for source in (staging / "artifacts").rglob("*"):
