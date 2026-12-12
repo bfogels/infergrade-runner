@@ -884,19 +884,16 @@ fn find_program_path(program: &str) -> Option<PathBuf> {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
             .unwrap_or(false)
     }
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 
@@ -2095,7 +2092,7 @@ fn safe_extract_runtime_archive(
     let mut total = 0_u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name();
+        let name = entry.name().map_err(|error| error.to_string())?;
         if name.contains('\\') || name.contains(':') || name.split('/').any(|part| part == "..") {
             return Err("Unsafe managed ZIP path".into());
         }
