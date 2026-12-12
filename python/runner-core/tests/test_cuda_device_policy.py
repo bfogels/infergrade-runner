@@ -236,13 +236,21 @@ class CudaDevicePolicyTests(unittest.TestCase):
         policy.set_policy([B])
         request = self.request()
         with contextlib.ExitStack() as stack:
-            for name in ('heartbeat_runner', 'heartbeat_run_job', 'fetch_run_config'):
-                stack.enter_context(mock.patch('infergrade.worker.' + name, return_value={}))
-            stack.enter_context(mock.patch('infergrade.worker.request_from_run_config_document', return_value=request))
-            stack.enter_context(mock.patch('infergrade.worker.resolve_worker_output_dir', return_value=str(Path(self.tmp.name) / 'bundle')))
-            doctor = stack.enter_context(mock.patch('infergrade.worker.run_doctor'))
-            execute = stack.enter_context(mock.patch('infergrade.worker.run_infergrade'))
-            failure = stack.enter_context(mock.patch('infergrade.worker.fail_run_job'))
+            stack.enter_context(mock.patch('infergrade.transport.heartbeat_runner', return_value={}))
+            stack.enter_context(mock.patch('infergrade.transport.heartbeat_run_job', return_value={}))
+            stack.enter_context(mock.patch('infergrade.transport.fetch_run_config', return_value={}))
+            stack.enter_context(
+                mock.patch('infergrade.worker.job.request_from_run_config_document', return_value=request)
+            )
+            stack.enter_context(
+                mock.patch(
+                    'infergrade.worker.job.resolve_worker_output_dir', return_value=str(Path(self.tmp.name) / 'bundle')
+                )
+            )
+            doctor = stack.enter_context(mock.patch('infergrade.worker.job.run_doctor'))
+            execute = stack.enter_context(mock.patch('infergrade.worker.job.run_infergrade'))
+            failure = stack.enter_context(mock.patch('infergrade.transport.fail_run_job'))
+
             result = execute_run_job('http://127.0.0.1:8000', {'run_id': 'run-policy', 'run_config_id': 'config-policy'},
                                      'owned-worker', api_token=None)
             self.assertFalse(result['completed'])
