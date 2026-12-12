@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import copy
 import json
 import os
@@ -158,7 +159,23 @@ class CudaJobChoicesTests(unittest.TestCase):
         job = {**self.job(), 'run_id': 'run-choice', 'run_config_id': 'config-choice',
                'native_device_inventory_revision': '0' * 64}
         request = self.request()
-        with mock.patch('infergrade.cuda_job_choices.inventory', return_value=DEVICES), mock.patch('infergrade.worker.heartbeat_runner'), mock.patch('infergrade.worker.heartbeat_run_job'), mock.patch('infergrade.worker.fetch_run_config', return_value={}), mock.patch('infergrade.worker.request_from_run_config_document', return_value=request), mock.patch('infergrade.worker.resolve_worker_output_dir', return_value=str(Path(self.tmp.name) / 'bundle')), mock.patch('infergrade.worker.run_doctor') as doctor, mock.patch('infergrade.worker.run_infergrade') as execute, mock.patch('infergrade.worker.fail_run_job') as failure:
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch('infergrade.cuda_job_choices.inventory', return_value=DEVICES))
+            stack.enter_context(mock.patch('infergrade.transport.heartbeat_runner'))
+            stack.enter_context(mock.patch('infergrade.transport.heartbeat_run_job'))
+            stack.enter_context(mock.patch('infergrade.transport.fetch_run_config', return_value={}))
+            stack.enter_context(
+                mock.patch('infergrade.worker.job.request_from_run_config_document', return_value=request)
+            )
+            stack.enter_context(
+                mock.patch(
+                    'infergrade.worker.job.resolve_worker_output_dir', return_value=str(Path(self.tmp.name) / 'bundle')
+                )
+            )
+            doctor = stack.enter_context(mock.patch('infergrade.worker.job.run_doctor'))
+            execute = stack.enter_context(mock.patch('infergrade.worker.job.run_infergrade'))
+            failure = stack.enter_context(mock.patch('infergrade.transport.fail_run_job'))
+
             result = execute_run_job('http://127.0.0.1:8000', job, 'worker-choice')
             self.assertFalse(result['completed'])
             self.assertIn('queue the benchmark again', result['error'])
