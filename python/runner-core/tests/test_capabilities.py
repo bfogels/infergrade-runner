@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import __version__
+from infergrade.answer_constraints import constraint_fields, GPQA, raw_constraint
 from infergrade.capability_scoring import score_for_use_case
 from infergrade.capability_contract import (
     validate_capability_run_artifact,
@@ -940,11 +941,11 @@ class CapabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
             _generate_predictions(adapter, request, spec, cases)
         request.resume = False
-        adapter.generate_text.return_value = {
-            "text": "no", "generation_constraint_path": path,
-            "generation_constraint_id": "fixture",
-            "generation_constraint_receipt": {"enforcement_state": "requested_unverified"},
-        }
+        def answer(**kwargs):
+            return {"text": "no", "generation_constraint_path": path,
+                    **constraint_fields(kwargs["answer_constraint"])}
+
+        adapter.generate_text.side_effect = answer
         fresh = _generate_predictions(adapter, request, spec, cases)
         self.assertEqual(adapter.generate_text.call_args.kwargs["constraint_protocol"], path)
         self.assertEqual([p["generation_constraint_path"] for p in fresh], [path, path])
@@ -952,6 +953,13 @@ class CapabilityTests(unittest.TestCase):
         adapter.generate_text.reset_mock()
         self.assertEqual(_generate_predictions(adapter, request, spec, cases), fresh)
         adapter.generate_text.assert_not_called()
+
+        with mock.patch("infergrade.capabilities.raw_constraint", return_value=GPQA):
+            with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
+                _generate_predictions(adapter, request, spec, cases)
+        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[0]["case_id"]: old[0]}):
+            with self.assertRaisesRegex(ValueError, "grammar request receipt"):
+                _generate_predictions(adapter, request, spec, cases)
 
         def identity(rows):
             return _case_benchmark_protocol_identity(
@@ -967,6 +975,33 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(before["input_identity_sha256"], after["input_identity_sha256"])
         changed = [dict(fresh[0], generation_constraint_receipt={}), fresh[1]]
         self.assertNotEqual(after["generation_identity_sha256"], identity(changed)["generation_identity_sha256"])
+
+    def test_raw_grammar_follows_benchmark_not_embedded_question_text(self):
+        prompt = ("Answer the following expert multiple-choice question.\n"
+                  "Question: Answer the following multiple-choice question.\nE. coli\n"
+                  "A. a\nB. b\nC. c\nD. d\nFinal answer letter:")
+        self.assertEqual(raw_constraint("gpqa_diamond_reference_v1", prompt), GPQA)
+        with self.assertRaises(ValueError):
+            raw_constraint("mmlu_pro_reference_v1", prompt)
+
+    def test_raw_completed_prediction_requires_matching_request_evidence(self):
+        spec = CAPABILITY_BENCHMARKS["reasoning_exact_answer_v1"]
+        cases = _native_benchmark_cases(spec)[:1]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="reasoning", output_dir=self.tempdir, simulate=False)
+        path = "llama_cpp_raw_completion_grammar_v1"
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = path
+        good = constraint_fields(raw_constraint(spec.benchmark_id, cases[0]["prompt"]))
+        for mutation in ({"generation_constraint_path": None}, {"generation_constraint_id": "other"},
+                         {"generation_constraint_receipt": None}, constraint_fields(GPQA)):
+            with self.subTest(mutation=mutation):
+                adapter.generate_text.return_value = {
+                    "text": "no", "generation_constraint_path": path, **good, **mutation,
+                }
+                row, = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(row["generation_status"], "failed")
+                self.assertIn("grammar request receipt", row["generation_error"])
 
     def test_free_form_check_never_opts_into_raw_grammar(self):
         spec = CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"]
