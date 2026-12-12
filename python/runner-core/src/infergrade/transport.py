@@ -27,7 +27,7 @@ class RunnerTokenInvalidError(RuntimeError):
 
 
 class RunnerConnectionError(RuntimeError):
-    """Raised when Hub does not acknowledge runner registration or readiness."""
+    """Raised when Hub does not acknowledge registration, readiness or job completion."""
 
 
 RUNNER_TOKEN_INVALID_MESSAGE = "Runner token revoked or expired. Run 'infergrade pair' to re-pair."
@@ -713,7 +713,7 @@ def complete_run_job(
     }
     if lifecycle_timing is not None:
         request_payload["lifecycle_timing"] = lifecycle_timing
-    _, payload = _json_request(
+    status, payload = _json_request(
         api_url,
         "/v1/runs/%s/complete" % run_id,
         method="POST",
@@ -721,6 +721,12 @@ def complete_run_job(
         api_token=api_token,
         run_token=run_token,
     )
+    if not 200 <= status < 300:
+        raise RunnerConnectionError("Hub did not confirm run completion (status %d)." % status)
+    run = payload.get("run") if isinstance(payload, dict) else None
+    if (not isinstance(run, dict) or run.get("status") != "completed"
+            or run.get("run_id") != run_id or run.get("bundle_id") != bundle_id):
+        raise RunnerConnectionError("Hub did not confirm completion of the requested run and bundle.")
     return payload
 
 

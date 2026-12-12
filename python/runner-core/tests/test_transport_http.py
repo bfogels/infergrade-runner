@@ -460,6 +460,28 @@ class TransportHttpTests(unittest.TestCase):
 
         self.assertEqual(result, payload)
 
+    def test_completion_requires_acknowledgement_of_the_uploaded_bundle(self):
+        endpoint = ("POST", "/v1/runs/run-example/complete")
+        run = {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}
+        cases = [
+            (409, {"error": {"message": "private server detail"}}),
+            (503, {"run": run}),
+            (200, {}),
+            (200, {"run": "invalid"}),
+            (200, {"run": dict(run, status="running")}),
+            (200, {"run": dict(run, run_id="another-run")}),
+            (200, {"run": dict(run, bundle_id="another-bundle")}),
+        ]
+        with _HttpHarness() as server:
+            for status, payload in cases:
+                with self.subTest(status=status, payload=payload):
+                    _CaptureHandler.responses = {endpoint: payload}
+                    _CaptureHandler.response_statuses = {endpoint: status}
+                    with self.assertRaises(RunnerConnectionError) as caught:
+                        complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
+                    self.assertNotIn("private server detail", str(caught.exception))
+        self.assertEqual(len(_CaptureHandler.requests), len(cases))
+
     def test_run_job_updates_include_lifecycle_timing(self):
         timing = {
             "timing_version": "run_lifecycle_timing_v1",
@@ -473,7 +495,9 @@ class TransportHttpTests(unittest.TestCase):
                 "worker-example",
                 lifecycle_timing=timing,
             )
-            complete_run_job(
+            expected = {"run": {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}}
+            _CaptureHandler.responses = {("POST", "/v1/runs/run-example/complete"): expected}
+            completed = complete_run_job(
                 server.base_url,
                 "run-example",
                 "worker-example",
@@ -481,6 +505,7 @@ class TransportHttpTests(unittest.TestCase):
                 lifecycle_timing=timing,
             )
 
+        self.assertEqual(completed, expected)
         self.assertEqual(_CaptureHandler.requests[-2]["payload"]["lifecycle_timing"], timing)
         self.assertEqual(_CaptureHandler.requests[-1]["payload"]["lifecycle_timing"], timing)
 
