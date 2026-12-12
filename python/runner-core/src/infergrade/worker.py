@@ -378,11 +378,11 @@ def execute_run_job(
     except KeyboardInterrupt:
         failure = {
             "error_code": "runner_interrupted",
-            "message": "Runner execution was interrupted before the result bundle was uploaded.",
+            "message": "Runner was interrupted before it could confirm completion.",
             "recovery": [
                 {
-                    "label": "Restart the runner and retry",
-                    "detail": "The partial output is preserved; retrying the tracked run can resume completed benchmark stages.",
+                    "label": "Check the run in Hub",
+                    "detail": "If Hub offers a retry, Runner may reuse completed stages.",
                 },
             ],
             "details": {"interruption": "keyboard_interrupt"},
@@ -414,7 +414,7 @@ def execute_run_job(
             check_name=failure["error_code"],
         )
         if emit_progress:
-            emit_progress("Run %s interrupted; the Hub run was marked failed and can be retried." % run_id)
+            emit_progress("Run %s interrupted. Check its status in Hub before retrying." % run_id)
         raise
     except Exception as exc:
         failure = _classify_worker_failure(exc, doctor_report=doctor_report)
