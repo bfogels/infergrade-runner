@@ -61,21 +61,67 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(report["counts"], {"correct": 10, "invalid": 2})
         self.assertEqual(report["purpose"], "local_qualification_only")
         self.assertEqual(len(report["items"]), 12)
+        self.assertEqual(report["items"][1]["text"], "answer?")
         request = adapter.return_value.generate_text.call_args.args[0]
         self.assertFalse(request.simulate or request.upload)
         self.assertEqual(request.execution_mode, "local_native")
 
 
-    def test_constant_binary_responses_are_visible_even_at_half_credit(self):
-        rows = [
-            dict(family="routes", grade=grade, text=text, truncated=truncated)
-            for grade, text, truncated in (
-                ("incorrect", "YES", False), ("correct", "yes", False), ("invalid", "n", True)
-            )
+    @mock.patch.object(cli, "_uses_native_direct_answer_server", return_value=True)
+    @mock.patch.object(cli, "LlamaCppAdapter")
+    def test_summary_only_omits_items_and_preserves_full_key_denominators(self, adapter, supported):
+        adapter.return_value.generate_text.side_effect = [
+            dict(status="completed", text={"routes": " YES ", "bookings": "private-reply"}.get(
+                case["family"], case["answer"]), stop_type="stop", token_budget_exhausted=False,
+                generation_constraint_receipt=cli._expected_constraint(case))
+            for case in cli.cases("canary")
         ]
-        self.assertEqual(cli._family_summary(rows)["routes"], {
-            "total": 3, "correct": 1, "invalid": 1, "truncated": 1, "distinct_valid_answers": 1,
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            cli.main(self.args + ["--summary-only"])
+        raw = self.output.read_text()
+        report = json.loads(raw)
+        self.assertNotIn("items", report)
+        for marker in ("private-reply", "YES", "task_id", "reasoning_exact_v2/", '"yes"', '"no"'):
+            self.assertNotIn(marker, raw + stdout.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue())["families"], report["families"])
+        self.assertEqual(report["counts"], {"correct": 9, "incorrect": 1, "invalid": 2})
+        self.assertEqual(report["families"]["routes"], {
+            "total": 2, "correct": 1, "invalid": 0, "truncated": 0, "distinct_valid_answers": 1,
+            "valid": 2, "most_frequent_valid_count": 2, "valid_answer_concentration": 1.0,
+            "key_baseline_correct": 1, "key_baseline_accuracy": 0.5, "accuracy_minus_key_baseline": 0,
         })
+        empty = report["families"]["bookings"]
+        self.assertEqual(empty["most_frequent_valid_count"], 0)
+        self.assertIsNone(empty["valid_answer_concentration"])
+        self.assertEqual(empty["accuracy_minus_key_baseline"], -0.5)
+        self.assertEqual(report["families"]["queue"]["accuracy_minus_key_baseline"], 0.5)
+
+    def test_valid_concentration_excludes_invalid_but_baseline_counts_all_keys(self):
+        rows = []
+        answers = iter([" yes ", "YES", "yes", "No", "?", "?", "?", "?"])
+        for case in cli.cases("standard"):
+            text = next(answers) if case["family"] == "routes" else case["answer"]
+            rows.append(dict(family=case["family"], text=text, grade=cli.grade(case, text), truncated=False))
+        routes = cli._family_summary(rows, "standard")["routes"]
+        self.assertEqual(routes["valid_answer_concentration"], 0.75)
+        self.assertEqual(routes["distinct_valid_answers"], 2)
+        self.assertEqual(routes["key_baseline_correct"], 4)
+        self.assertEqual(routes["accuracy_minus_key_baseline"], (routes["correct"] - 4) / 8)
+
+    def test_gold_nonuniform_key_baseline_includes_truncated_replies(self):
+        rows = [
+            dict(family=case["family"], text=case["answer"], grade="correct", truncated=False)
+            for case in cli.cases("gold")
+        ]
+        ledger = [row for row in rows if row["family"] == "ledger"]
+        for row in ledger[:5]:
+            row.update(grade="invalid", truncated=True)
+        result = cli._family_summary(rows, "gold")["ledger"]
+        self.assertEqual(result["valid"], 11)
+        self.assertEqual(result["truncated"], 5)
+        self.assertEqual(result["key_baseline_correct"], 2)
+        self.assertEqual(result["key_baseline_accuracy"], 2 / 16)
+        self.assertEqual(result["accuracy_minus_key_baseline"], 9 / 16)
 
     def test_stop_and_grammar_receipts_are_required(self):
         request = mock.Mock(tier="canary")
