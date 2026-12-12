@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import CancelledError
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib import error as urllib_error
@@ -16,6 +18,7 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade.transport import (
     RunnerConnectionError,
     RunnerTokenInvalidError,
+    _json_request,
     _resolve_api_token,
     bundle_payload,
     complete_run_job,
@@ -460,28 +463,6 @@ class TransportHttpTests(unittest.TestCase):
 
         self.assertEqual(result, payload)
 
-    def test_completion_requires_acknowledgement_of_the_uploaded_bundle(self):
-        endpoint = ("POST", "/v1/runs/run-example/complete")
-        run = {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}
-        cases = [
-            (409, {"error": {"message": "private server detail"}}),
-            (503, {"run": run}),
-            (200, {}),
-            (200, {"run": "invalid"}),
-            (200, {"run": dict(run, status="running")}),
-            (200, {"run": dict(run, run_id="another-run")}),
-            (200, {"run": dict(run, bundle_id="another-bundle")}),
-        ]
-        with _HttpHarness() as server:
-            for status, payload in cases:
-                with self.subTest(status=status, payload=payload):
-                    _CaptureHandler.responses = {endpoint: payload}
-                    _CaptureHandler.response_statuses = {endpoint: status}
-                    with self.assertRaises(RunnerConnectionError) as caught:
-                        complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
-                    self.assertNotIn("private server detail", str(caught.exception))
-        self.assertEqual(len(_CaptureHandler.requests), len(cases))
-
     def test_run_job_updates_include_lifecycle_timing(self):
         timing = {
             "timing_version": "run_lifecycle_timing_v1",
@@ -508,6 +489,215 @@ class TransportHttpTests(unittest.TestCase):
         self.assertEqual(completed, expected)
         self.assertEqual(_CaptureHandler.requests[-2]["payload"]["lifecycle_timing"], timing)
         self.assertEqual(_CaptureHandler.requests[-1]["payload"]["lifecycle_timing"], timing)
+
+
+class CompletionHttpTests(unittest.TestCase):
+    def setUp(self):
+        # Only synthetic credentials may be sent to the loopback fixture.
+        profile = mock.patch("infergrade.transport.load_runner_profile", return_value=None)
+        profile.start()
+        self.addCleanup(profile.stop)
+        environ = mock.patch.dict(os.environ, {"INFERGRADE_HUB_TOKEN": "", "INFERGRADE_API_TOKEN": "",
+                                               "INFERGRADE_RUN_TOKEN": "", "NO_PROXY": "127.0.0.1"})
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    def test_completion_reconciles_lost_response_without_repeating_the_write(self):
+        path = "/v1/runs/run-example"
+        completed = {"run_id": "run-example", "status": "completed", "bundle_id": "bundle-example"}
+
+        def commit_then_disconnect(handler):
+            payload = handler._record_request()
+            _CaptureHandler.responses[("GET", path)] = {"run": dict(completed, bundle_id=payload["bundle_id"])}
+            handler.close_connection = True
+
+        with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_POST", commit_then_disconnect):
+            result = complete_run_job(
+                server.base_url, "run-example", "worker-example", "bundle-example",
+                api_token="other-scope", run_token="fixture-run",
+            )
+
+        self.assertEqual(result, {"run": completed})
+        requests = _CaptureHandler.requests
+        self.assertEqual([(r["method"], r["path"]) for r in requests],
+                         [("POST", path + "/complete"), ("GET", path)])
+        self.assertIsNone(requests[1]["payload"])
+        self.assertEqual([r["headers"].get("Authorization") for r in requests], ["Bearer fixture-run"] * 2)
+
+    def test_silent_completion_response_times_out_before_single_readback(self):
+        path = "/v1/runs/example"
+        run = {"run_id": "example", "bundle_id": "bundle", "status": "completed"}
+        release = threading.Event()
+        stalled = threading.Event()
+
+        def silent_post(handler):
+            handler._record_request()
+            stalled.set()
+            release.wait(5)
+            stalled.clear()
+
+        with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_POST", silent_post), \
+                mock.patch("infergrade.transport.COMPLETION_TIMEOUT_SECONDS", 0.5):
+            _CaptureHandler.responses = {("GET", path): {"run": run}}
+            try:
+                result = complete_run_job(server.base_url, "example", "worker", "bundle", run_token="fixture")
+                self.assertTrue(stalled.is_set(), "readback must not wait for the server to close")
+                self.assertEqual(result, {"run": run})
+                self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests],
+                                 [("POST", path + "/complete"), ("GET", path)])
+            finally:
+                release.set()
+
+    def test_completion_reconciles_ambiguous_statuses_and_bad_acknowledgements(self):
+        path = "/v1/runs/run-example"
+        post, read = ("POST", path + "/complete"), ("GET", path)
+        run = {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}
+        cases = [
+            (409, {"error": {"code": "run_not_completable"}}),
+            (500, {"run": run}),
+            (503, {}),
+            (204, None),
+            (200, []),
+            (200, {"run": "invalid"}),
+            (200, {"run": dict(run, status="running")}),
+            (200, {"run": dict(run, run_id="another-run")}),
+            (200, {"run": dict(run, bundle_id="another-bundle")}),
+        ]
+        with _HttpHarness() as server:
+            for status, payload in cases:
+                with self.subTest(status=status, payload=payload):
+                    _CaptureHandler.requests = []
+                    _CaptureHandler.responses = {post: payload, read: {"run": run, "result_id": "unconfirmed"}}
+                    _CaptureHandler.response_statuses = {post: status}
+                    with mock.patch("infergrade.transport._json_request", wraps=_json_request) as request:
+                        result = complete_run_job(server.base_url, "run-example", "worker-example",
+                                                  "bundle-example", api_token="fixture-api")
+                    self.assertEqual(result, {"run": run})
+                    self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests], [post, read])
+                    self.assertEqual(_CaptureHandler.requests[-1]["headers"]["Authorization"], "Bearer fixture-api")
+                    post_timeout, read_timeout = [call.kwargs["timeout"] for call in request.call_args_list]
+                    self.assertGreater(post_timeout, 0)
+                    self.assertLessEqual(post_timeout, 120)
+                    self.assertGreater(read_timeout, 0)
+                    self.assertLessEqual(read_timeout, 15)
+
+    def test_completion_requires_acknowledgement_of_the_uploaded_bundle(self):
+        path = "/v1/runs/run-example"
+        post, read = ("POST", path + "/complete"), ("GET", path)
+        run = {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}
+        cases = [
+            (401, {"run": run}), (403, {"run": run}), (404, {"run": run}), (503, {"run": run}),
+            (204, None), (200, []), (200, {}), (200, {"run": "invalid"}),
+            (200, {"run": dict(run, status="cancelled")}),
+            (200, {"run": run, "error": "run_cancelled"}),
+            (200, {"run": dict(run, status="running")}),
+            (200, {"run": dict(run, run_id="another-run")}),
+            (200, {"run": dict(run, bundle_id="another-bundle")}),
+        ]
+        with _HttpHarness() as server:
+            for status, payload in cases:
+                with self.subTest(status=status, payload=payload):
+                    _CaptureHandler.requests = []
+                    _CaptureHandler.responses = {post: {"error": "private server detail"}, read: payload}
+                    _CaptureHandler.response_statuses = {post: 409, read: status}
+                    with self.assertRaisesRegex(RunnerConnectionError, "could not be confirmed") as caught:
+                        complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
+                    self.assertNotIn("private server detail", str(caught.exception))
+                    self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests], [post, read])
+
+    def test_completion_does_not_read_on_refusal_cancellation_or_direct_success(self):
+        path = "/v1/runs/run-example"
+        post, read = ("POST", path + "/complete"), ("GET", path)
+        run = {"run_id": "run-example", "bundle_id": "bundle-example", "status": "completed"}
+        success = {"run": run, "result_id": "result-example", "publication": {"published_result_ids": []}}
+        with _HttpHarness() as server:
+            for status, payload, error in [
+                (200, success, None),
+                (400, {}, RunnerConnectionError),
+                (401, {}, RunnerConnectionError),
+                (401, {"error": "runner_token_revoked"}, RunnerTokenInvalidError),
+                (403, success, RunnerConnectionError),
+                (404, {}, RunnerConnectionError),
+                (429, {}, RunnerConnectionError),
+                (200, {"run": dict(run, status="cancelled")}, RunnerConnectionError),
+                (200, {"run": run, "error": "run_cancelled"}, RunnerConnectionError),
+                (409, {"error": {"code": "run_cancelled"}}, RunnerConnectionError),
+                (409, {"error": {"code": "run_not_completable",
+                                 "message": "run cannot be completed from status cancelled"}}, RunnerConnectionError),
+            ]:
+                with self.subTest(status=status, payload=payload):
+                    _CaptureHandler.requests = []
+                    _CaptureHandler.responses = {post: payload, read: success}
+                    _CaptureHandler.response_statuses = {post: status}
+                    if error:
+                        with self.assertRaises(error) as caught:
+                            complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
+                        self.assertNotIn("HTTP ", str(caught.exception))  # Would classify as an artifact failure.
+                    else:
+                        self.assertEqual(complete_run_job(server.base_url, "run-example", "worker-example",
+                                                          "bundle-example"), success)
+                    self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests], [post])
+
+    def test_completion_truncated_refusal_stays_terminal_and_other_calls_still_raise(self):
+        def refuse(handler):
+            handler._record_request()
+            handler.send_response(403)
+            handler.send_header("Content-Length", "100")
+            handler.end_headers()
+            handler.wfile.write(b"truncated")
+
+        with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_POST", refuse):
+            with self.assertRaisesRegex(RunnerConnectionError, "status 403"):
+                complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
+            self.assertEqual(len(_CaptureHandler.requests), 1)
+            with self.assertRaises(IncompleteRead):
+                _json_request(server.base_url, "/generic", method="POST", payload={})
+
+    def test_completion_read_does_not_follow_redirects_or_change_credentials(self):
+        def redirect(handler):
+            handler._record_request()
+            handler.send_response(302)
+            handler.send_header("Location", "/another-run")
+            handler.end_headers()
+
+        with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_GET", redirect):
+            with mock.patch("infergrade.transport.load_runner_profile", side_effect=[
+                {"access_token": "fixture-old"}, {"access_token": "fixture-new"},
+            ]):
+                with self.assertRaises(RunnerConnectionError):
+                    complete_run_job(server.base_url, "run-example", "worker-example", "bundle-example")
+        self.assertEqual([r["path"] for r in _CaptureHandler.requests],
+                         ["/v1/runs/run-example/complete", "/v1/runs/run-example"])
+        self.assertEqual([r["headers"]["Authorization"] for r in _CaptureHandler.requests], ["Bearer fixture-old"] * 2)
+
+    def test_completion_handles_lost_read_without_retrying_or_leaking_details(self):
+        with mock.patch("infergrade.transport._json_request", side_effect=[
+            IncompleteRead(b"private response"), urllib_error.URLError("private network detail"),
+        ]) as request:
+            with self.assertRaises(RunnerConnectionError) as caught:
+                complete_run_job("http://127.0.0.1:8000", "run-example", "worker-example", "bundle-example")
+        self.assertEqual(request.call_count, 2)
+        self.assertNotIn("private", str(caught.exception))
+
+    def test_completion_interruptions_propagate_immediately_on_either_request(self):
+        for error, expected in [
+            (KeyboardInterrupt(), KeyboardInterrupt), (InterruptedError(), InterruptedError),
+            (CancelledError(), CancelledError), (urllib_error.URLError(InterruptedError()), InterruptedError),
+        ]:
+            for steps in ([error], [(503, {}), error]):
+                with self.subTest(error=expected, steps=len(steps)), mock.patch(
+                    "infergrade.transport._json_request", side_effect=steps
+                ) as request:
+                    with self.assertRaises(expected):
+                        complete_run_job("http://127.0.0.1:8000", "run-example", "worker-example", "bundle-example")
+                    self.assertEqual(request.call_count, len(steps))
+
+    def test_completion_rejects_missing_identity_before_sending(self):
+        with mock.patch("infergrade.transport._json_request") as request:
+            for run, bundle in [("", "bundle-example"), ("run-example", None), ("run-example", " ")]:
+                with self.assertRaises(RunnerConnectionError):
+                    complete_run_job("http://127.0.0.1:8000", run, "worker-example", bundle)
+            request.assert_not_called()
 
 
 if __name__ == "__main__":

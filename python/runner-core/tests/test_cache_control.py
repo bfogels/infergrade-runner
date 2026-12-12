@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from infergrade.cache_control import (
     clear_unkept,
     managed_status,
@@ -20,6 +21,23 @@ class CacheControlTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+
+    def test_unlock_failure_cannot_replace_interrupt_but_otherwise_propagates(self):
+        for interrupted in (True, False):
+            with self.subTest(interrupted=interrupted):
+                locks = [mock.MagicMock(), mock.MagicMock()]
+                locks[1].__exit__.side_effect = OSError("unlock failed")
+                stop = KeyboardInterrupt()
+                with mock.patch("infergrade.cache_control._roots", return_value=["a", "b"]), \
+                        mock.patch("infergrade.cache_control.process_lock", side_effect=locks):
+                    with self.assertRaises(KeyboardInterrupt if interrupted else OSError) as caught:
+                        with request_cache_lease(None):
+                            if interrupted:
+                                raise stop
+                if interrupted:
+                    self.assertIs(caught.exception, stop)
+                for lock in locks:
+                    lock.__exit__.assert_called_once()
 
     def install(self, name="owned.gguf"):
         path = self.root / name

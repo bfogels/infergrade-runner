@@ -467,7 +467,7 @@ class CliTests(unittest.TestCase):
         output = io.StringIO()
         with mock.patch(
             "infergrade.cli.run_worker_loop",
-            return_value={"worker_id": "worker-test", "processed_jobs": 0, "completed_jobs": 0, "failed_jobs": 0},
+            return_value={"worker_id": "worker-test", "processed_jobs": 3, "completed_jobs": 2, "failed_jobs": 1},
         ) as run_loop_mock, mock.patch(
             "infergrade.cli.resolve_runner_execution_mode",
             return_value="local_native",
@@ -502,7 +502,7 @@ class CliTests(unittest.TestCase):
             max_jobs=None,
             emit_progress=mock.ANY,
         )
-        self.assertIn("Runner stopped · 0 completed · 0 failed.", output.getvalue())
+        self.assertIn("Runner stopped · 2 completed · 1 failed or unconfirmed.", output.getvalue())
 
     def test_start_command_surfaces_rejected_runner_connection_without_stopped_claim(self):
         output = io.StringIO()
