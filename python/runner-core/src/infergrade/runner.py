@@ -1,6 +1,6 @@
 """Bundle orchestration for InferGrade runner executions."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import copy, deepcopy
 from datetime import datetime
 from itertools import zip_longest
@@ -519,6 +519,12 @@ def _emit_progress(callback: Optional[Callable[[str], None]], message: str) -> N
         callback(message)
 
 
+def _notify_completed(callback: Optional[Callable[[str], None]], message: str) -> None:
+    """A failed observer cannot invalidate a durable bundle. Interrupts still propagate."""
+    with suppress(Exception):
+        _emit_progress(callback, message)
+
+
 def _output_dir_has_existing_state(output_dir: str) -> bool:
     """Return whether an output directory already contains InferGrade state."""
     if not os.path.isdir(output_dir):
@@ -768,7 +774,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
 
     if existing_progress and existing_progress.get("status") == "completed":
         if os.path.exists(os.path.join(output_dir, "summary.json")) and os.path.exists(os.path.join(output_dir, "validation.json")):
-            _emit_progress(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
+            _notify_completed(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
             return _completed_bundle_result(output_dir, bundle_id)
 
     started_at = existing_progress.get("started_at") if existing_progress else utcnow_iso()
@@ -1226,7 +1232,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         mark_stage_completed(output_dir, progress, current_stage, metadata={"result_count": len(result_records)})
         mark_completed(output_dir, progress, len(result_records))
         remove_capability_case_checkpoints(output_dir)
-        _emit_progress(emit_progress, "Completed bundle %s" % bundle_id)
+        _notify_completed(emit_progress, "Completed bundle %s" % bundle_id)
         return {
             "bundle_id": bundle_id,
             "output_dir": output_dir,

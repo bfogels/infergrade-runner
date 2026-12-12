@@ -1137,8 +1137,7 @@ class RunnerTests(unittest.TestCase):
             return execution
 
         def interrupt(message):
-            prefix = "Completed bundle " if after_cleanup else "Running deployment profile long_context_v1"
-            if not request.resume and message.startswith(prefix):
+            if not after_cleanup and not request.resume and message.startswith("Running deployment profile long_context_v1"):
                 raise RuntimeError("fixture interrupted")
 
         with mock.patch("infergrade.runner.get_adapter", return_value=adapter), \
@@ -1171,9 +1170,68 @@ class RunnerTests(unittest.TestCase):
                 self.assertFalse(validate_bundle(self.tempdir).valid)
                 self.assertFalse(list(root.glob(".resume-*")))
 
+    def _legacy_failure_after_cleanup(self):
+        # Older versions could rewrite completed progress when the final callback failed.
+        from infergrade.progress import load_progress, mark_failed
+
+        self._resume_fixture(after_cleanup=True)
+        mark_failed(self.tempdir, load_progress(self.tempdir), "finalization", None, "fixture interrupted")
+
+    def test_completed_bundle_notifications_are_best_effort(self):
+        from infergrade.adapters.base import BaseAdapter
+
+        root = Path(self.tempdir)
+        messages = []
+
+        def notify(message):
+            if message.startswith(("Completed bundle ", "Reused completed bundle ")):
+                messages.append(message)
+                if len(messages) == 1:
+                    raise BrokenPipeError("closed progress stream")
+                raise RuntimeError("observer unavailable")
+
+        def request(resume=False):
+            return RunRequest(model="fixture/terminal", backend="llama.cpp", tier="canary",
+                              deployment_profiles=["interactive_chat_v1"], output_dir=self.tempdir,
+                              simulate=True, resume=resume)
+
+        with mock.patch("infergrade.runner.mark_runtime_lock_failed") as failed, \
+             mock.patch("infergrade.runner.get_adapter", return_value=BaseAdapter()), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}) as capture:
+            first = run_infergrade(request(), notify)
+            originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            resumed = run_infergrade(request(True), notify)
+            self.assertEqual(capture.call_count, 1)
+            failed.assert_not_called()
+
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(first, resumed)
+        self.assertTrue(first["validation"]["valid"])
+        self.assertEqual(json.loads((root / "progress.json").read_text())["status"], "completed")
+        self.assertNotIn("failed before a complete bundle", (root / "report.md").read_text())
+        self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+
+    def test_completed_bundle_notifications_preserve_interrupts(self):
+        from infergrade.adapters.base import BaseAdapter
+
+        def notify(message):
+            if message.startswith(("Completed bundle ", "Reused completed bundle ")):
+                raise KeyboardInterrupt()
+
+        with mock.patch("infergrade.runner.get_adapter", return_value=BaseAdapter()), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}) as capture:
+            for resume in (False, True):
+                request = RunRequest(model="fixture/terminal", backend="llama.cpp", tier="canary",
+                                     deployment_profiles=["interactive_chat_v1"], output_dir=self.tempdir,
+                                     simulate=True, resume=resume)
+                with self.assertRaises(KeyboardInterrupt):
+                    run_infergrade(request, notify)
+                progress = json.loads(Path(self.tempdir, "progress.json").read_text())
+                self.assertEqual(progress["status"], "completed")
+            self.assertEqual(capture.call_count, 1)
+
     def test_resume_after_checkpoint_cleanup_requires_same_cases_even_when_score_matches(self):
-        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
-            self._resume_fixture(after_cleanup=True)
+        self._legacy_failure_after_cleanup()
         root = Path(self.tempdir)
         paths = [root / "results", root / "artifacts" / "capability"]
         original = {path: path.read_bytes() for folder in paths for path in folder.rglob("*") if path.is_file()}
@@ -1189,8 +1247,7 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(self._resume_fixture("matching", after_cleanup=True)["validation"]["valid"])
 
     def test_resume_cannot_replace_missing_predictions_with_a_different_answer_at_the_same_score(self):
-        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
-            self._resume_fixture(after_cleanup=True)
+        self._legacy_failure_after_cleanup()
         root = Path(self.tempdir)
         original = {path: path.read_bytes() for path in (root / "results").glob("*.json")}
         predictions = root / "artifacts" / "capability" / "reasoning_exact_answer_v1" / "predictions.jsonl"
