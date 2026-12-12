@@ -70,11 +70,24 @@ def _roots(request=None):
 
 
 @contextlib.contextmanager
+def cache_lease_stack():
+    """Release every lease without turning Ctrl-C into a retryable error."""
+    with contextlib.ExitStack() as stack:
+        try:
+            yield stack
+        except KeyboardInterrupt:
+            # Drain the callbacks once. Normal exit still surfaces unlock failures.
+            with contextlib.suppress(Exception):
+                stack.close()
+            raise
+
+
+@contextlib.contextmanager
 def request_cache_lease(request):
     if getattr(request, "simulate", False):
         yield
         return
-    with contextlib.ExitStack() as stack:
+    with cache_lease_stack() as stack:
         for root in _roots(request):
             stack.enter_context(process_lock(root))
         yield

@@ -2,11 +2,11 @@
 
 import os
 import time
-from contextlib import ExitStack, suppress
+from contextlib import suppress
 from typing import Any, Callable, Dict, Optional
 
 from infergrade import progress, transport
-from infergrade.cache_control import cache_read_lease, request_cache_lease
+from infergrade.cache_control import cache_lease_stack, cache_read_lease, request_cache_lease
 from infergrade.cuda_job_choices import apply_job_choice
 from infergrade.doctor import run_doctor
 from infergrade.models import RunRequest
@@ -49,32 +49,30 @@ def execute_run_job(
     job = _ClaimedJob(runner, run_job["run_id"], run_token, emit_progress)
     # A request can select additional cache roots. Hold those leases through
     # the terminal report, even when execution is interrupted.
-    leases = ExitStack()
-    try:
-        request = job.fetch_request(run_job, simulate)
-        leases.enter_context(request_cache_lease(request))
-        job.preflight()
-        result = run_infergrade(request, emit_progress=job.report_progress)
-        upload = job.upload_bundle(result)
-        completed = job.confirm_completion(result["bundle_id"], upload)
-    except KeyboardInterrupt:
-        job.interrupt()
-        raise
-    except Exception as exc:
-        return job.fail(exc)
-    else:
-        # Only transport can confirm the exact run and bundle. Once it has,
-        # even an interrupt during notification must never fail this run.
-        job.notify_completion(result, completed)
-        return {
-            "claimed": True,
-            "completed": True,
-            "run": completed.get("run"),
-            "bundle": result,
-            "upload": upload,
-        }
-    finally:
-        leases.close()
+    with cache_lease_stack() as leases:
+        try:
+            request = job.fetch_request(run_job, simulate)
+            leases.enter_context(request_cache_lease(request))
+            job.preflight()
+            result = run_infergrade(request, emit_progress=job.report_progress)
+            upload = job.upload_bundle(result)
+            completed = job.confirm_completion(result["bundle_id"], upload)
+        except KeyboardInterrupt:
+            job.interrupt()
+            raise
+        except Exception as exc:
+            return job.fail(exc)
+        else:
+            # Only transport can confirm the exact run and bundle. Once it has,
+            # even an interrupt during notification must never fail this run.
+            job.notify_completion(result, completed)
+            return {
+                "claimed": True,
+                "completed": True,
+                "run": completed.get("run"),
+                "bundle": result,
+                "upload": upload,
+            }
 
 
 class _ClaimedJob:
