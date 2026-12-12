@@ -20,11 +20,19 @@ export function createPrivateBenchmarkController({
     rows = [],
     pending = false,
     error = null,
+    statusError = null,
     generation = 0,
     reading = false,
     historyPending = false,
     historySequence = 0;
-  const show = () => render({ current, rows, pending, historyPending, error });
+  const show = () =>
+    render({
+      current,
+      rows,
+      pending,
+      historyPending,
+      error: [statusError, error].filter(Boolean).join(" ") || null,
+    });
   const refreshHistory = async () => {
     if (current.status === "running" || historyPending) return;
     const own = generation,
@@ -63,6 +71,7 @@ export function createPrivateBenchmarkController({
       if (!["idle", "running", "completed", "failed"].includes(value?.status))
         throw new Error();
       if (own !== generation) return;
+      statusError = null;
       const was = current.status;
       current = value;
       if (value.status !== "running" && was !== value.status)
@@ -70,7 +79,8 @@ export function createPrivateBenchmarkController({
       show();
     } catch {
       if (own === generation) {
-        error = "Could not confirm private work. Keep Runner open and refresh.";
+        statusError =
+          "Could not confirm private work. Keep Runner open and refresh.";
         show();
       }
     } finally {
@@ -88,6 +98,7 @@ export function createPrivateBenchmarkController({
       let started = false;
       pending = true;
       error = null;
+      statusError = null;
       ++generation;
       show();
       try {
@@ -118,6 +129,9 @@ export function createPrivateBenchmarkController({
             error = null;
           }
         } catch {
+          // A later status read can still confirm this start.
+          statusError = error;
+          error = null;
           current = {
             status: "unconfirmed",
             pid: null,
