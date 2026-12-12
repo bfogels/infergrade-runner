@@ -249,3 +249,94 @@ class CudaJobChoicesTests(unittest.TestCase):
         self.assertEqual(metadata['message'], 'active')
         self.assertIsNone(metadata['native_device_choices'])
         self.assertNotIn('private path', str(metadata))
+
+
+class ConfirmedMissingDeviceHeartbeatTests(unittest.TestCase):
+    """An unavailable inventory alone must not invalidate a saved GPU preference."""
+
+    setUp = CudaJobChoicesTests.setUp
+
+    def beat(self, devices, extra=None):
+        base = policy.policy_heartbeat_metadata(dict(extra or {}))
+        with mock.patch.object(choices, '_CACHE', mock.Mock(read=lambda: devices)):
+            return choices.heartbeat_metadata(base)
+
+    def assert_healthy(self, metadata, offers_expected):
+        self.assertNotIn('native_device_policy_warning', metadata)
+        self.assertEqual(metadata['native_device_choices'] is not None, offers_expected)
+        if not offers_expected:
+            self.assertIn('native_device_choices_warning', metadata)
+
+    def assert_blocked(self, metadata, saved_descriptor):
+        self.assertEqual(metadata['native_device_policy_warning'], choices.MISSING_DEVICE_WARNING)
+        self.assertEqual(metadata['native_device_policy'], saved_descriptor)  # preference kept, not erased
+        self.assertIsNone(metadata['native_device_choices'])
+        self.assertIn('native_device_choices_warning', metadata)
+        self.assertNotIn('GPU-', json.dumps(metadata))
+
+    def test_automatic_mode_never_blocks(self):
+        self.assert_healthy(self.beat(DEVICES), True)
+        self.assert_healthy(self.beat(None), False)  # startup, stale or inaccessible inventory
+        self.assert_healthy(self.beat((DEVICES[0],)), True)  # a device disappearing is irrelevant without a saved choice
+
+    def test_present_saved_device_is_healthy_with_fresh_or_unconfirmable_inventory(self):
+        policy.set_policy([B])
+        self.assert_healthy(self.beat(DEVICES), True)
+        unconfirmable = self.beat(None)
+        self.assert_healthy(unconfirmable, False)
+        self.assertEqual(unconfirmable['native_device_policy'], policy.descriptor(policy.load_policy()))
+
+    def test_unrelated_choices_failure_does_not_block_a_present_saved_device(self):
+        policy.set_policy([B])
+        with mock.patch.object(choices, '_binding_schema', side_effect=RuntimeError('schema unavailable')):
+            metadata = self.beat(DEVICES)
+        self.assert_healthy(metadata, False)
+
+    def test_confirmed_missing_saved_device_sets_constant_policy_warning(self):
+        policy.set_policy([B])
+        saved = policy.descriptor(policy.load_policy())
+        self.assert_blocked(self.beat((DEVICES[0],)), saved)
+
+    def test_changed_saved_device_snapshot_sets_policy_warning(self):
+        policy.set_policy([B])
+        saved = policy.descriptor(policy.load_policy())
+        changed_memory = (DEVICES[0], Device(B, 1, 'pci-b', 'Card B', 20480))
+        self.assert_blocked(self.beat(changed_memory), saved)
+        changed_model = (DEVICES[0], Device(B, 1, 'pci-b', 'Card C', 24576))
+        self.assert_blocked(self.beat(changed_model), saved)
+
+    def test_multi_device_preference_blocks_when_any_member_is_missing(self):
+        policy.set_policy([B, A])
+        saved = policy.descriptor(policy.load_policy())
+        self.assert_healthy(self.beat(DEVICES), True)
+        self.assert_blocked(self.beat((DEVICES[1],)), saved)
+
+    def test_missing_device_with_expired_inventory_is_not_confirmed(self):
+        policy.set_policy([B])
+        cache = choices.InventoryCache(lambda: (DEVICES[0],), lambda: choices.TTL_SECONDS + 1)
+        with cache.lock:
+            cache.devices, cache.captured, cache.busy = (DEVICES[0],), 0.0, True  # expired, no refresh thread
+        with mock.patch.object(choices, '_CACHE', cache):
+            metadata = choices.heartbeat_metadata(policy.policy_heartbeat_metadata({}))
+        self.assert_healthy(metadata, False)
+
+    def test_warning_clears_on_the_next_heartbeat_once_the_device_is_back(self):
+        policy.set_policy([B])
+        saved = policy.descriptor(policy.load_policy())
+        blocked = self.beat((DEVICES[0],))
+        self.assert_blocked(blocked, saved)
+        self.assert_healthy(self.beat(DEVICES, extra=blocked), True)
+
+    def test_invalid_preference_file_keeps_existing_warning(self):
+        policy.set_policy([B])
+        (self.directory / 'cuda-device-policy.json').write_text('invalid JSON', encoding='utf-8')
+        metadata = self.beat(DEVICES)
+        self.assertNotEqual(metadata['native_device_policy_warning'], choices.MISSING_DEVICE_WARNING)
+        self.assertIsNotNone(metadata['native_device_policy_warning'])
+        self.assertIsNone(metadata['native_device_policy'])
+
+    def test_heartbeat_never_starts_new_discovery_for_the_mismatch_check(self):
+        policy.set_policy([B])
+        with mock.patch('infergrade.cuda_job_choices.inventory', side_effect=AssertionError('no discovery')), \
+                mock.patch('infergrade.native_cuda_devices.inventory', side_effect=AssertionError('no discovery')):
+            self.assert_blocked(self.beat((DEVICES[0],)), policy.descriptor(policy.load_policy()))
