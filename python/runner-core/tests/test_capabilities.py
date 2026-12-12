@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import __version__
+from infergrade.capability_scoring import score_for_use_case
 from infergrade.capability_contract import (
     validate_capability_run_artifact,
     validate_current_capability_run_artifact,
@@ -4133,6 +4134,32 @@ class CapabilityTests(unittest.TestCase):
         summary = summarize_capability_execution(request, execution)
         self.assertNotIn("suite_unavailable_for_use_case", summary["capability_reason_codes"])
         self.assertIn("benchmark_suite_scored", summary["capability_reason_codes"])
+
+    def test_completed_checks_without_a_headline_keep_the_score_gate(self):
+        for use_case, check in (("reasoning", "reasoning_exact_answer_v1"), ("agentic_coding", "coding_static_repair_v1")):
+            request = RunRequest(
+                model="local/test", backend="llama.cpp", tier="canary", simulate=False,
+                use_case=use_case, benchmark_check_ids=[check], output_dir=self.tempdir,
+            )
+            execution = CapabilityExecution(
+                use_case=use_case, suite_id=None, suite_ids=[], benchmark_tier="canary",
+                benchmark_group_ids=[], benchmark_check_ids=[check], components=[check],
+                score=None, score_method=None, component_scores={}, confidence=None, status="unavailable",
+            )
+            pending = summarize_capability_execution(request, execution)
+            self.assertEqual(pending["capability_reason_codes"], ["benchmark_not_yet_run"])
+            for score in (0.0, 1.0):
+                with self.subTest(check=check, score=score):
+                    execution.status = "completed"
+                    execution.component_scores = {check: score}
+                    execution.benchmark_results = {check: {"status": "completed", "primary_metric": {"value": score}}}
+                    execution.score_details = score_for_use_case(use_case, execution.component_scores, benchmark_tier="canary")
+                    execution.score = execution.score_details["score"]
+                    summary = summarize_capability_execution(request, execution)
+                    self.assertEqual(summary["benchmark_coverage"]["coverage_state"], "complete")
+                    self.assertEqual(summary["capability_state"], "partial")
+                    self.assertIsNone(summary["capability_score"])
+                    self.assertEqual(summary["capability_reason_codes"], ["insufficient_weighted_coverage"])
 
     def test_reasoning_component_report_preserves_compact_format_miss_diagnostic(self):
         request = RunRequest(

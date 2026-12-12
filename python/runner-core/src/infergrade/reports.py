@@ -156,6 +156,7 @@ def render_bundle_report(
             "- Capability state: %s" % _dash(capability.get("capability_state")),
             "- Capability score: %s" % _dash(capability.get("capability_score")),
             "- Capability status: %s" % _dash(capability.get("capability_status")),
+            *_private_capability_lines(representative),
             "- Capability summary artifact: %s" % _dash((manifest.get("files") or {}).get("capability_summary")),
             "- Capability run artifacts: %s" % _dash(_capability_run_artifact_paths(capability)),
             "- Fidelity state: %s" % _dash(fidelity.get("fidelity_state")),
@@ -179,6 +180,62 @@ def render_bundle_report(
     if qualification_lines:
         lines.extend([""] + qualification_lines)
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _private_capability_lines(result: Dict[str, Any]) -> List[str]:
+    """Explain local-file evidence without including prompts or responses."""
+    configuration = result.get("configuration") or {}
+    digest = configuration.get("quant_artifact_sha256")
+    execution = result.get("execution") or {}
+    if (
+        not digest
+        or configuration.get("model_source_repo") != "local/sha256-" + str(digest)
+        or execution.get("execution_mode") != "local_native"
+        or execution.get("simulated") is not False
+    ):
+        return []
+
+    capability = result.get("capability") or {}
+    lines = []
+    details = capability.get("capability_score_details") or {}
+    if (
+        capability.get("capability_status") == "completed"
+        and capability.get("capability_score") is None
+        and isinstance(details, dict)
+        and details.get("reason") == "insufficient_weighted_coverage"
+    ):
+        lines.append("- The selected checks finished. An overall score requires broader benchmark coverage.")
+
+    results = capability.get("benchmark_results")
+    check = results.get("reasoning_exact_answer_v1") if isinstance(results, dict) else None
+    if not isinstance(check, dict) or check.get("status") not in ("completed", "partial", "degraded"):
+        return lines
+    metrics = check.get("metrics")
+    if not isinstance(metrics, dict):
+        return lines
+    total = _consistent_valid_count(metrics.get("total_count"))
+    correct = _bounded_count(metrics.get("correct_count"), total)
+    if not total or correct is None:
+        return lines
+    lines.append(
+        "- On this sample of exact-answer reasoning tasks, %d of %d scored %s correct."
+        % (correct, total, "answer was" if total == 1 else "answers were")
+    )
+    # Aggregate limit counts can also include unscored generation failures.
+    cases = check.get("case_results")
+    if not isinstance(cases, list):
+        return lines
+    limited = sum(
+        1 for row in cases
+        if isinstance(row, dict) and row.get("state") == "scored"
+        and row.get("score") == 0 and row.get("error_class") == "token_budget_exhausted"
+    )
+    if 0 < limited <= total - correct:
+        lines.append(
+            "- %d %s reached the output token limit and counted as incorrect."
+            % (limited, "response" if limited == 1 else "responses")
+        )
+    return lines
 
 
 def _qualification_diagnostics_lines(

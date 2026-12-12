@@ -306,6 +306,58 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Benchmark: Reasoning constraint stress v2 qualification", report)
         self.assertNotIn("/private/raw", report)
 
+    def test_private_reasoning_report_distinguishes_scored_limits_from_missing_evidence(self):
+        limited = {"state": "scored", "score": 0.0, "error_class": "token_budget_exhausted", "response": "PRIVATE"}
+        check = {
+            "status": "completed",
+            "metrics": {"correct_count": 0, "total_count": 2, "token_budget_exhaustion_count": 2},
+            "case_results": [limited, limited],
+        }
+        capability = {
+            "capability_status": "completed", "capability_state": "partial", "capability_score": None,
+            "capability_score_details": {"reason": "insufficient_weighted_coverage", "score_ready": False},
+            "benchmark_results": {"reasoning_exact_answer_v1": check},
+        }
+        result = {
+            "configuration": {"model_source_repo": "local/sha256-" + "a" * 64, "quant_artifact_sha256": "a" * 64},
+            "execution": {"execution_mode": "local_native", "simulated": False},
+            "capability": capability,
+        }
+
+        def render():
+            return render_bundle_report({}, {"simulated": False}, {"valid": True}, [result])
+
+        report = render()
+        self.assertIn("0 of 2 scored answers were correct", report)
+        self.assertIn("2 responses reached the output token limit and counted as incorrect", report)
+        self.assertIn("broader benchmark coverage", report)
+        self.assertNotIn("PRIVATE", report)
+
+        result["execution"]["simulated"] = True
+        self.assertNotIn("output token limit", render())
+        result["execution"]["simulated"] = False
+        result["configuration"]["model_source_repo"] = "publisher/model"
+        self.assertNotIn("broader benchmark coverage", render())
+        result["configuration"]["model_source_repo"] = "local/sha256-" + "a" * 64
+
+        check["case_results"] = [limited, dict(limited, state="failed", score=None)]
+        check["status"] = capability["capability_status"] = "partial"
+        check["metrics"]["total_count"] = 1
+        partial = render()
+        self.assertIn("0 of 1 scored", partial)
+        self.assertIn("1 response reached the output token limit and counted as incorrect", partial)
+        self.assertNotIn("broader benchmark coverage", partial)
+
+        check.pop("case_results")
+        self.assertNotIn("output token limit", render())
+        check["metrics"]["correct_count"] = True
+        self.assertNotIn("scored answer", render())
+
+        check["metrics"] = {"correct_count": 1, "total_count": 1}
+        check["status"] = capability["capability_status"] = "completed"
+        capability["capability_score"] = 1.0
+        self.assertNotIn("broader benchmark coverage", render())
+
     def test_normal_report_without_qualification_execution_is_unchanged(self):
         manifest = {"bundle_id": "bundle", "created_at": "2026-09-11T00:00:00Z", "files": {}}
         summary = {"bundle_id": "bundle", "result_count": 1, "simulated": True}
