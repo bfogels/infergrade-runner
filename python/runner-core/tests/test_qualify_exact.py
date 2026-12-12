@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from infergrade import qualify_exact as cli
+from infergrade.answer_constraints import constraint_fields
 
 
 class QualificationTests(unittest.TestCase):
@@ -122,6 +123,24 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result["key_baseline_correct"], 2)
         self.assertEqual(result["key_baseline_accuracy"], 2 / 16)
         self.assertEqual(result["accuracy_minus_key_baseline"], 9 / 16)
+
+    def test_frozen_qualification_explicitly_requests_each_exact_answer_grammar(self):
+        adapter = mock.MagicMock()
+        fixtures = cli.cases("gold")
+        adapter.generate_text.side_effect = [
+            dict(status="completed", text=case["answer"], stop_type="stop", token_budget_exhausted=False,
+                 generation_constraint_receipt=cli._expected_constraint(case))
+            for case in fixtures
+        ]
+        rows = cli._evaluate(adapter, mock.Mock(tier="gold"))
+        self.assertEqual(len(rows), 96)
+        self.assertEqual(adapter.generate_text.call_count, len(fixtures))
+        for case, call, row in zip(fixtures, adapter.generate_text.call_args_list, rows):
+            self.assertEqual(call.args[1], case["prompt"])
+            self.assertEqual(call.kwargs["max_tokens"], 16)
+            receipt = constraint_fields(call.kwargs["answer_constraint"])["generation_constraint_receipt"]
+            self.assertEqual(receipt, row["constraint"])
+            self.assertEqual(row["grade"], "correct")
 
     def test_stop_and_grammar_receipts_are_required(self):
         request = mock.Mock(tier="canary")

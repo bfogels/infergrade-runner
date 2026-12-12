@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import __version__
+from infergrade.answer_constraints import constraint_fields, GPQA, raw_constraint
 from infergrade.capability_scoring import score_for_use_case
 from infergrade.capability_contract import (
     validate_capability_run_artifact,
@@ -30,6 +31,7 @@ from infergrade.selection_identity import (
     selection_digest,
 )
 from infergrade.capabilities import (
+    CapabilityCheckpointError,
     CAPABILITY_BENCHMARKS,
     _attach_primary_metric_uncertainty,
     _capability_container_command,
@@ -924,6 +926,97 @@ class CapabilityTests(unittest.TestCase):
             "visible_response_output_shape_gate_v1",
         )
 
+    def test_raw_constraint_request_separates_protocol_and_checkpoint(self):
+        spec = CAPABILITY_BENCHMARKS["reasoning_exact_answer_v1"]
+        cases = _native_benchmark_cases(spec)[:2]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="reasoning", output_dir=self.tempdir, simulate=False)
+        path = "llama_cpp_raw_completion_grammar_v1"
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = None
+        adapter.generate_text.return_value = {"text": "no"}
+        old = _generate_predictions(adapter, request, spec, cases)
+        self.assertNotIn("constraint_protocol", adapter.generate_text.call_args.kwargs)
+        request.resume = True
+        adapter.native_raw_constraint_protocol.return_value = path
+        with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
+            _generate_predictions(adapter, request, spec, cases)
+        request.resume = False
+        def answer(**kwargs):
+            return {"text": "no", "generation_constraint_path": path,
+                    **constraint_fields(kwargs["answer_constraint"])}
+
+        adapter.generate_text.side_effect = answer
+        fresh = _generate_predictions(adapter, request, spec, cases)
+        self.assertEqual(adapter.generate_text.call_args.kwargs["constraint_protocol"], path)
+        self.assertEqual([p["generation_constraint_path"] for p in fresh], [path, path])
+        request.resume = True
+        adapter.generate_text.reset_mock()
+        self.assertEqual(_generate_predictions(adapter, request, spec, cases), fresh)
+        adapter.generate_text.assert_not_called()
+
+        with mock.patch("infergrade.capabilities.raw_constraint", return_value=GPQA):
+            with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
+                _generate_predictions(adapter, request, spec, cases)
+        # A missing earlier item must not start generation before a stale later receipt is refused.
+        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[1]["case_id"]: old[1]}):
+            with self.assertRaisesRegex(CapabilityCheckpointError, "grammar request receipt.*different output directory"):
+                _generate_predictions(adapter, request, spec, cases)
+        adapter.generate_text.assert_not_called()
+
+        def identity(rows):
+            return _case_benchmark_protocol_identity(
+                spec, cases, rows, {"scoring_policy": "deterministic_exact_answer_v1"},
+                {"score_policy_id": "exact", "execution_pattern": "interactive_case_generation"},
+            )
+
+        before = identity(old)
+        after = identity(fresh)
+        self.assertNotEqual(before["generation_identity_sha256"], after["generation_identity_sha256"])
+        self.assertNotEqual(before["fingerprint_sha256"], after["fingerprint_sha256"])
+        self.assertEqual(before["scoring_identity_sha256"], after["scoring_identity_sha256"])
+        self.assertEqual(before["input_identity_sha256"], after["input_identity_sha256"])
+        changed = [dict(fresh[0], generation_constraint_receipt={}), fresh[1]]
+        self.assertNotEqual(after["generation_identity_sha256"], identity(changed)["generation_identity_sha256"])
+
+    def test_raw_grammar_follows_benchmark_not_embedded_question_text(self):
+        prompt = ("Answer the following expert multiple-choice question.\n"
+                  "Question: Answer the following multiple-choice question.\nE. coli\n"
+                  "A. a\nB. b\nC. c\nD. d\nFinal answer letter:")
+        self.assertEqual(raw_constraint("gpqa_diamond_reference_v1", prompt), GPQA)
+        with self.assertRaises(ValueError):
+            raw_constraint("mmlu_pro_reference_v1", prompt)
+
+    def test_raw_completed_prediction_requires_matching_request_evidence(self):
+        spec = CAPABILITY_BENCHMARKS["reasoning_exact_answer_v1"]
+        cases = _native_benchmark_cases(spec)[:1]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="reasoning", output_dir=self.tempdir, simulate=False)
+        path = "llama_cpp_raw_completion_grammar_v1"
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = path
+        good = constraint_fields(raw_constraint(spec.benchmark_id, cases[0]["prompt"]))
+        for mutation in ({"generation_constraint_path": None}, {"generation_constraint_id": "other"},
+                         {"generation_constraint_receipt": None}, constraint_fields(GPQA)):
+            with self.subTest(mutation=mutation):
+                adapter.generate_text.return_value = {
+                    "text": "no", "generation_constraint_path": path, **good, **mutation,
+                }
+                row, = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(row["generation_status"], "failed")
+                self.assertIn("grammar request receipt", row["generation_error"])
+
+    def test_free_form_check_never_opts_into_raw_grammar(self):
+        spec = CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"]
+        cases = _native_benchmark_cases(spec)[:1]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="general_assistant", output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.generate_text.return_value = {"text": "{}"}
+        _generate_predictions(adapter, request, spec, cases)
+        adapter.native_raw_constraint_protocol.assert_not_called()
+        self.assertNotIn("constraint_protocol", adapter.generate_text.call_args.kwargs)
+
     def test_resume_reuses_exact_completed_capability_cases(self):
         first_request = RunRequest(
             model="Qwen/Qwen3-8B",
@@ -977,6 +1070,36 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(remove_capability_case_checkpoints(self.tempdir), 1)
         self.assertFalse(os.path.exists(checkpoint_path))
 
+    def test_repeated_resume_keeps_checkpoint_records_separate_after_torn_append(self):
+        check = "assistant_compositional_instruction_v2"
+        for tail, completed in (("header", 0), ("prediction", 2), ("incomplete", 2), ("intact", 2)):
+            with self.subTest(tail=tail):
+                request = RunRequest(
+                    model="Qwen/Qwen3-8B", backend="llama.cpp", tier="canary", use_case="general_assistant",
+                    benchmark_check_ids=[check], output_dir=os.path.join(self.tempdir, tail), simulate=False,
+                )
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=completed), request)
+                path = os.path.join(request.output_dir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+                with open(path, "rb+") as handle:
+                    original = handle.read()
+                    if tail == "incomplete":
+                        handle.write(b'{"record_type":"pred')
+                    elif tail != "intact":
+                        handle.truncate(len(original.rstrip(b"\r\n")))
+
+                request.resume = True
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+                with open(path, encoding="utf-8") as handle:
+                    rows = [json.loads(line) for line in handle]
+                self.assertEqual(rows[:-1], [json.loads(line) for line in original.splitlines()])
+                self.assertEqual(rows[-1]["record_type"], "prediction")
+                resumed = _InterruptingCompositionalAdapter()
+                execution = execute_capability_suite(resumed, request)
+                self.assertEqual(execution.status, "completed")
+                self.assertEqual(resumed.calls, 4 - completed - 1)
+
     def test_failed_capability_checkpoint_is_retained_for_resume(self):
         benchmark_dir = os.path.join(
             self.tempdir,
@@ -1025,12 +1148,9 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["assistant_compositional_instruction_v2"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
 
     def test_resume_rejects_pre_direct_answer_protocol_checkpoint_version(self):
         request = RunRequest(
@@ -1062,12 +1182,69 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["reasoning_exact_answer_v1"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
+
+    def test_resume_does_not_replace_inputs_on_template_or_scorer_drift(self):
+        from pathlib import Path
+        from infergrade.answer_constraints import RAW_CONSTRAINT_PROTOCOL
+        from infergrade.capabilities import _prepare_benchmark_cases
+
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = RAW_CONSTRAINT_PROTOCOL
+        adapter.generate_text.side_effect = lambda **kwargs: {
+            "text": "no", "generation_constraint_path": RAW_CONSTRAINT_PROTOCOL,
+            **constraint_fields(kwargs["answer_constraint"]),
+        }
+        folder = Path(self.tempdir, "artifacts", "capability", check)
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.reset_mock()
+        request.resume = True
+        (folder / "benchmark_metadata.json").write_text('{"revision":1}', encoding="utf-8")
+        originals = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+        for drift in ("template", "metadata", "preparation"):
+            def prepare(spec, directory, tier):
+                _prepare_benchmark_cases(spec, directory, tier)
+                if drift == "template":
+                    Path(directory, "cases.jsonl").write_text('{"prompt":"changed"}\n', encoding="utf-8")
+                if drift == "metadata":
+                    Path(directory, "benchmark_metadata.json").write_text('{"revision":2}', encoding="utf-8")
+                if drift == "preparation":
+                    raise RuntimeError("unavailable fixture")
+
+            with self.subTest(drift=drift), mock.patch("infergrade.capabilities._prepare_benchmark_cases", prepare):
+                with self.assertRaisesRegex(CapabilityCheckpointError, "Prepared inputs"):
+                    execute_capability_suite(adapter, request)
+                self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+                self.assertFalse(list(folder.parent.glob(".prepare-*")))
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.assert_not_called()
+
+    def test_resume_preserves_damaged_complete_checkpoint_rows(self):
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(
+            model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+            benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False,
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+        path = os.path.join(self.tempdir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+        with open(path, "rb") as handle:
+            header, saved = handle.readlines()
+        request.resume = True
+        adapter = _InterruptingCompositionalAdapter()
+        for damaged in (b"[]\n" + saved, header + b"[]\n" + saved, header + b"broken\n" + saved):
+            with open(path, "wb") as handle:
+                handle.write(damaged)
+            with self.assertRaisesRegex(CapabilityCheckpointError, "different output directory"):
+                execute_capability_suite(adapter, request)
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), damaged)
+        self.assertEqual(adapter.calls, 0)
 
     def test_compositional_standard_fixture_retains_twenty_four_pinned_cases(self):
         cases = _native_benchmark_cases(CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"])
@@ -3494,6 +3671,101 @@ class CapabilityTests(unittest.TestCase):
                 resumed = _generate_predictions(adapter, request, spec, cases)
                 self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
                 self.assertEqual(resumed, continuous)
+
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_replays_only_cases_affected_by_a_changed_retry_budget(self, _architecture_mock):
+        for check, prefix in (
+            ("mmlu_pro_reference_v1", "Answer the following multiple-choice question."),
+            ("gpqa_diamond_reference_v1", "Answer the following expert multiple-choice question."),
+        ):
+            spec = CAPABILITY_BENCHMARKS[check]
+            cases = [
+                {"case_id": str(i), "task_id": str(i), "prompt": "%s\nCase %d\nFinal answer letter:" % (prefix, i)}
+                for i in range(2)
+            ]
+            for protocol in (None, "llama_cpp_raw_completion_grammar_v1"):
+                with self.subTest(check=check, protocol=protocol):
+                    request = RunRequest(
+                        model="local/test", backend="llama.cpp", tier="canary", execution_mode="local_native",
+                        simulate=False, use_case="reasoning", output_dir=self.tempdir,
+                    )
+                    adapter = mock.Mock()
+                    adapter.native_raw_constraint_protocol.return_value = protocol
+
+                    def run(replies, budgets, resume=True):
+                        responses = iter(replies)
+
+                        def generate(**kwargs):
+                            reply = next(responses)
+                            if reply is None:
+                                raise RuntimeError("transient failure")
+                            result = {"text": reply}
+                            if protocol:
+                                result.update(constraint_fields(kwargs["answer_constraint"]),
+                                              generation_constraint_path=kwargs["constraint_protocol"])
+                            return result
+
+                        adapter.generate_text.reset_mock()
+                        adapter.generate_text.side_effect = generate
+                        request.resume = resume
+                        rows = _generate_predictions(adapter, request, spec, cases)
+                        self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
+                        return rows
+
+                    fresh = run(["...", "A", "A"], [64, 512, 512], resume=False)
+                    interrupted = run(["...", None, "B"], [64, 512, 64], resume=False)
+                    self.assertEqual(interrupted[0]["generation_status"], "failed")
+                    self.assertEqual(run(["...", "A", "A"], [64, 512, 512]), fresh)
+                    self.assertEqual(run([], []), fresh)
+
+                    # If the first case succeeds without retry, the 64-token second row is still valid.
+                    run(["...", None, "B"], [64, 512, 64], resume=False)
+                    self.assertEqual([row["completion"] for row in run(["C"], [64])], ["C", "B"])
+
+                    # A failed replacement must not bring the stale answer back on a second resume.
+                    run(["...", None, "B"], [64, 512, 64], resume=False)
+                    retry = run(["...", "A", None], [64, 512, 512])
+                    self.assertEqual(retry[1]["generation_status"], "failed")
+                    self.assertEqual(run(["A"], [512]), fresh)
+
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_does_not_apply_a_second_canary_after_an_earlier_case_recovers(self, _architecture_mock):
+        cases = [{"case_id": str(i), "task_id": str(i), "prompt": "Question %d" % i} for i in range(2)]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             output_dir=self.tempdir, simulate=False)
+        spec = CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"]
+        adapter = mock.Mock()
+        malformed, answer = {"text": "..."}, {"text": "A"}
+        for first_attempts, budget in (([answer], 64), ([malformed, answer], 512)):
+            with self.subTest(budget=budget):
+                request.resume = False
+                adapter.generate_text.side_effect = [RuntimeError("transient failure"), malformed, answer]
+                prior = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(prior[1]["direct_answer_protocol_recovery"]["status"], "recovered")
+                request.resume = True
+                adapter.generate_text.reset_mock()
+                adapter.generate_text.side_effect = first_attempts + [{"text": "C"}]
+                resumed = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(resumed[1]["completion"], "C")
+                self.assertEqual(resumed[1]["output_token_budget"], budget)
+                self.assertNotIn("direct_answer_protocol_recovery", resumed[1])
+
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_rechecks_malformed_ordinary_answer_when_it_becomes_the_canary(self, _architecture_mock):
+        spec = CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"]
+        cases = [{"case_id": str(i), "task_id": str(i), "prompt": "Question %d" % i} for i in range(2)]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.generate_text.side_effect = [{"status": "failed"}, {"text": "..."}]
+        first = _generate_predictions(adapter, request, spec, cases)
+        self.assertNotIn("direct_answer_protocol_recovery", first[1])
+        # An exception leaves the canary pending for the next case, unlike a returned failure.
+        request.resume = True
+        adapter.generate_text.side_effect = [RuntimeError("transient failure"), {"text": "..."}, {"text": "C"}]
+        resumed = _generate_predictions(adapter, request, spec, cases)
+        self.assertEqual(resumed[1]["completion"], "C")
+        self.assertEqual(resumed[1]["output_token_budget"], 512)
 
     @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="gemma4")
     def test_mmlu_protocol_canary_fails_fast_when_recovery_cannot_emit_answer(self, _architecture_mock):
