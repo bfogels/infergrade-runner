@@ -1304,7 +1304,14 @@ def main(argv: Optional[list] = None) -> int:
         if args.json:
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.once:
-            print("New benchmarks are paused; queued jobs keep their place." if result.get("admission_paused") else "Benchmark completed." if result.get("completed") else "No benchmark is queued for this runner.")
+            if result.get("admission_paused"):
+                print("New benchmarks are paused; queued jobs keep their place.")
+            elif result.get("completed"):
+                print("Benchmark completed.")
+            elif result.get("claimed"):
+                print("Runner claimed a benchmark but could not confirm completion. Check its status in InferGrade Hub.")
+            else:
+                print("No benchmark is queued for this runner.")
         elif args.autopilot:
             print("Benchmark plan finished · %s job%s processed." % (
                 result.get("processed_jobs", 0),
