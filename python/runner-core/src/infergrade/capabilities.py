@@ -4280,6 +4280,30 @@ def _require_constraint_receipt(row, protocol, constraint):
         raise ValueError("Missing or inconsistent raw answer grammar request receipt.")
 
 
+def _matches_answer_budget(
+    request: RunRequest, prediction: Dict[str, Any], max_tokens: int, canary_complete: bool
+) -> bool:
+    """A retry can change the budget for every subsequent answer on resume."""
+    budget = prediction.get("output_token_budget")
+    recovery = prediction.get("direct_answer_protocol_recovery")
+    can_retry = not canary_complete and _supports_direct_answer_recovery(request)
+    if recovery is None:
+        # A malformed ordinary answer would trigger a retry if it became the canary.
+        return budget == max_tokens and (
+            not can_retry or _mmlu_completion_has_answer_shape(prediction.get("completion"))
+        )
+    # A later case may have served as the canary after an earlier exception.
+    # Once the earlier case succeeds, even a same-budget retry is out of place.
+    return (
+        can_retry
+        and isinstance(recovery, dict)
+        and recovery.get("policy_id") == "direct_answer_protocol_recovery_v1"
+        and recovery.get("status") in ("recovered", "failed")
+        and recovery.get("initial_max_tokens") == max_tokens
+        and recovery.get("effective_max_tokens") == budget == _DIRECT_ANSWER_RECOVERY_MAX_TOKENS
+    )
+
+
 def _generate_predictions(
     adapter,
     request: RunRequest,
@@ -4333,6 +4357,12 @@ def _generate_predictions(
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
         if checkpoint_prediction is not None and constraint:
             _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
+        if (
+            checkpoint_prediction is not None
+            and spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS
+            and not _matches_answer_budget(request, checkpoint_prediction, adaptive_max_tokens, protocol_canary_complete)
+        ):
+            checkpoint_prediction = None
         if checkpoint_prediction is not None:
             if qualification_policy is not None:
                 checkpoint_prediction = dict(checkpoint_prediction)

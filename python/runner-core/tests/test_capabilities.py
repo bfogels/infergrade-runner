@@ -3585,6 +3585,101 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
                 self.assertEqual(resumed, continuous)
 
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_replays_only_cases_affected_by_a_changed_retry_budget(self, _architecture_mock):
+        for check, prefix in (
+            ("mmlu_pro_reference_v1", "Answer the following multiple-choice question."),
+            ("gpqa_diamond_reference_v1", "Answer the following expert multiple-choice question."),
+        ):
+            spec = CAPABILITY_BENCHMARKS[check]
+            cases = [
+                {"case_id": str(i), "task_id": str(i), "prompt": "%s\nCase %d\nFinal answer letter:" % (prefix, i)}
+                for i in range(2)
+            ]
+            for protocol in (None, "llama_cpp_raw_completion_grammar_v1"):
+                with self.subTest(check=check, protocol=protocol):
+                    request = RunRequest(
+                        model="local/test", backend="llama.cpp", tier="canary", execution_mode="local_native",
+                        simulate=False, use_case="reasoning", output_dir=self.tempdir,
+                    )
+                    adapter = mock.Mock()
+                    adapter.native_raw_constraint_protocol.return_value = protocol
+
+                    def run(replies, budgets, resume=True):
+                        responses = iter(replies)
+
+                        def generate(**kwargs):
+                            reply = next(responses)
+                            if reply is None:
+                                raise RuntimeError("transient failure")
+                            result = {"text": reply}
+                            if protocol:
+                                result.update(constraint_fields(kwargs["answer_constraint"]),
+                                              generation_constraint_path=kwargs["constraint_protocol"])
+                            return result
+
+                        adapter.generate_text.reset_mock()
+                        adapter.generate_text.side_effect = generate
+                        request.resume = resume
+                        rows = _generate_predictions(adapter, request, spec, cases)
+                        self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
+                        return rows
+
+                    fresh = run(["...", "A", "A"], [64, 512, 512], resume=False)
+                    interrupted = run(["...", None, "B"], [64, 512, 64], resume=False)
+                    self.assertEqual(interrupted[0]["generation_status"], "failed")
+                    self.assertEqual(run(["...", "A", "A"], [64, 512, 512]), fresh)
+                    self.assertEqual(run([], []), fresh)
+
+                    # If the first case succeeds without retry, the 64-token second row is still valid.
+                    run(["...", None, "B"], [64, 512, 64], resume=False)
+                    self.assertEqual([row["completion"] for row in run(["C"], [64])], ["C", "B"])
+
+                    # A failed replacement must not bring the stale answer back on a second resume.
+                    run(["...", None, "B"], [64, 512, 64], resume=False)
+                    retry = run(["...", "A", None], [64, 512, 512])
+                    self.assertEqual(retry[1]["generation_status"], "failed")
+                    self.assertEqual(run(["A"], [512]), fresh)
+
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_does_not_apply_a_second_canary_after_an_earlier_case_recovers(self, _architecture_mock):
+        cases = [{"case_id": str(i), "task_id": str(i), "prompt": "Question %d" % i} for i in range(2)]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             output_dir=self.tempdir, simulate=False)
+        spec = CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"]
+        adapter = mock.Mock()
+        malformed, answer = {"text": "..."}, {"text": "A"}
+        for first_attempts, budget in (([answer], 64), ([malformed, answer], 512)):
+            with self.subTest(budget=budget):
+                request.resume = False
+                adapter.generate_text.side_effect = [RuntimeError("transient failure"), malformed, answer]
+                prior = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(prior[1]["direct_answer_protocol_recovery"]["status"], "recovered")
+                request.resume = True
+                adapter.generate_text.reset_mock()
+                adapter.generate_text.side_effect = first_attempts + [{"text": "C"}]
+                resumed = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(resumed[1]["completion"], "C")
+                self.assertEqual(resumed[1]["output_token_budget"], budget)
+                self.assertNotIn("direct_answer_protocol_recovery", resumed[1])
+
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_rechecks_malformed_ordinary_answer_when_it_becomes_the_canary(self, _architecture_mock):
+        spec = CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"]
+        cases = [{"case_id": str(i), "task_id": str(i), "prompt": "Question %d" % i} for i in range(2)]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.generate_text.side_effect = [{"status": "failed"}, {"text": "..."}]
+        first = _generate_predictions(adapter, request, spec, cases)
+        self.assertNotIn("direct_answer_protocol_recovery", first[1])
+        # An exception leaves the canary pending for the next case, unlike a returned failure.
+        request.resume = True
+        adapter.generate_text.side_effect = [RuntimeError("transient failure"), {"text": "..."}, {"text": "C"}]
+        resumed = _generate_predictions(adapter, request, spec, cases)
+        self.assertEqual(resumed[1]["completion"], "C")
+        self.assertEqual(resumed[1]["output_token_budget"], 512)
+
     @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="gemma4")
     def test_mmlu_protocol_canary_fails_fast_when_recovery_cannot_emit_answer(self, _architecture_mock):
         class _BrokenAdapter(object):
