@@ -332,8 +332,10 @@ class WorkerTests(unittest.TestCase):
             with self.subTest(failing=failing), tempfile.TemporaryDirectory() as root:
                 phases = []
                 lease_events = []
+                messages = []
 
                 def emit(line):
+                    messages.append(line)
                     if line.startswith(DESKTOP_EVENT_PREFIX):
                         phase = json.loads(line[len(DESKTOP_EVENT_PREFIX):])["phase"]
                         phases.append(phase)
@@ -389,6 +391,10 @@ class WorkerTests(unittest.TestCase):
                     self.assertIn("Completion rejected", fail.call_args.kwargs["message"])
                     self.assertEqual(phases[-1], "Needs attention")
                     self.assertNotIn("Complete", phases)
+                    self.assertEqual(
+                        messages[-1],
+                        "Run run_example completion unconfirmed. Check its status in Hub before retrying.",
+                    )
                     continue
                 fail.assert_not_called()
                 self.assertEqual(phases[-1], "Complete")
