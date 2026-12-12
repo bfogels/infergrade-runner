@@ -4220,8 +4220,13 @@ def _append_case_checkpoint(path: str, prediction: Dict[str, Any]) -> None:
         "prediction_sha256": stable_hash(prediction, length=64),
         "prediction": prediction,
     }
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n")
+    with open(path, "a+b") as handle:
+        # An interrupted write can leave a complete header or prediction without its final LF.
+        if handle.tell():
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
+        handle.write((json.dumps(envelope, sort_keys=True, separators=(",", ":")) + os.linesep).encode("utf-8"))
         handle.flush()
         os.fsync(handle.fileno())
 

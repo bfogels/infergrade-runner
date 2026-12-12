@@ -1070,6 +1070,36 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(remove_capability_case_checkpoints(self.tempdir), 1)
         self.assertFalse(os.path.exists(checkpoint_path))
 
+    def test_repeated_resume_keeps_checkpoint_records_separate_after_torn_append(self):
+        check = "assistant_compositional_instruction_v2"
+        for tail, completed in (("header", 0), ("prediction", 2), ("incomplete", 2), ("intact", 2)):
+            with self.subTest(tail=tail):
+                request = RunRequest(
+                    model="Qwen/Qwen3-8B", backend="llama.cpp", tier="canary", use_case="general_assistant",
+                    benchmark_check_ids=[check], output_dir=os.path.join(self.tempdir, tail), simulate=False,
+                )
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=completed), request)
+                path = os.path.join(request.output_dir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+                with open(path, "rb+") as handle:
+                    original = handle.read()
+                    if tail == "incomplete":
+                        handle.write(b'{"record_type":"pred')
+                    elif tail != "intact":
+                        handle.truncate(len(original.rstrip(b"\r\n")))
+
+                request.resume = True
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+                with open(path, encoding="utf-8") as handle:
+                    rows = [json.loads(line) for line in handle]
+                self.assertEqual(rows[:-1], [json.loads(line) for line in original.splitlines()])
+                self.assertEqual(rows[-1]["record_type"], "prediction")
+                resumed = _InterruptingCompositionalAdapter()
+                execution = execute_capability_suite(resumed, request)
+                self.assertEqual(execution.status, "completed")
+                self.assertEqual(resumed.calls, 4 - completed - 1)
+
     def test_failed_capability_checkpoint_is_retained_for_resume(self):
         benchmark_dir = os.path.join(
             self.tempdir,
