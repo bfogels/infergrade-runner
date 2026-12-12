@@ -1299,7 +1299,12 @@ def _capability_reason_codes(
         for benchmark_id in benchmark_ids
     ):
         codes.append("output_shape_gate_blocked")
-    if not codes and planned_count:
+    # A complete selection can still fall short of the overall score policy.
+    if not codes and scored_count:
+        reason = (execution.score_details or {}).get("reason")
+        if isinstance(reason, str) and reason and reason != "score_ready":
+            codes.append(reason)
+    if not codes and planned_count and not scored_count:
         codes.append("benchmark_not_yet_run")
     if not codes:
         codes.append("capability_not_comparable")
