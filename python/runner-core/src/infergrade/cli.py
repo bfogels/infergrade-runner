@@ -1318,7 +1318,7 @@ def main(argv: Optional[list] = None) -> int:
                 "" if result.get("processed_jobs") == 1 else "s",
             ))
         else:
-            print("Runner stopped · %s completed · %s failed." % (
+            print("Runner stopped · %s completed · %s failed or unconfirmed." % (
                 result.get("completed_jobs", 0),
                 result.get("failed_jobs", 0),
             ))
