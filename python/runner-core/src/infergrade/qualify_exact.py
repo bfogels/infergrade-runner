@@ -74,6 +74,22 @@ def _evaluate(adapter, request):
     return rows
 
 
+def _family_summary(rows):
+    """Expose response collapse even when a balanced binary check scores 50%."""
+    families = {}
+    for family in sorted({row["family"] for row in rows}):
+        group = [row for row in rows if row["family"] == family]
+        valid = [row for row in group if row["grade"] != "invalid"]
+        families[family] = {
+            "total": len(group),
+            "correct": sum(row["grade"] == "correct" for row in group),
+            "invalid": len(group) - len(valid),
+            "truncated": sum(row["truncated"] for row in group),
+            "distinct_valid_answers": len({row["text"].strip().lower() for row in valid}),
+        }
+    return families
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--real-run", action="store_true", required=True)
@@ -106,13 +122,14 @@ def main(argv=None):
         "generation_preset": request.generation_preset,
         "max_tokens": 16,
         "counts": Counter(row["grade"] for row in rows),
+        "families": _family_summary(rows),
         "items": rows,
     }
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
-    print(json.dumps(report["counts"]))
+    print(json.dumps({key: report[key] for key in ("counts", "families")}))
 
 
 if __name__ == "__main__":

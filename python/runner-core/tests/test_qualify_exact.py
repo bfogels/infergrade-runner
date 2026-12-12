@@ -66,6 +66,17 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(request.execution_mode, "local_native")
 
 
+    def test_constant_binary_responses_are_visible_even_at_half_credit(self):
+        rows = [
+            dict(family="routes", grade=grade, text=text, truncated=truncated)
+            for grade, text, truncated in (
+                ("incorrect", "YES", False), ("correct", "yes", False), ("invalid", "n", True)
+            )
+        ]
+        self.assertEqual(cli._family_summary(rows)["routes"], {
+            "total": 3, "correct": 1, "invalid": 1, "truncated": 1, "distinct_valid_answers": 1,
+        })
+
     def test_stop_and_grammar_receipts_are_required(self):
         request = mock.Mock(tier="canary")
         adapter = mock.MagicMock()

@@ -16,7 +16,7 @@ PYTHONPATH=python/runner-core/src python3 -m infergrade.qualify_exact \
 
 Choose a new output path for each run. Check the canary items before expanding to standard or gold. Allow for model load and 12, 48 or 96 sequential generations at up to 16 output tokens each. Each full evaluation starts with the same 12 items. A majority of invalid canary replies in any one format stops the run with diagnostic counts. A missing grammar receipt, unexpected stop or failed generation also stops the run. Failed runs produce no complete report.
 
-The chat path requests greedy direct answers with thinking disabled. Receipts identify the requested grammar, with enforcement unverified. A truncated numeric prefix always counts as invalid. The grader requires the entire stripped response to match the requested format. Integer signs matter. Option and yes/no answers ignore ASCII case. Keep incorrect and invalid replies in the denominator.
+The chat path requests greedy direct answers with thinking disabled. Receipts identify the requested grammar, with enforcement unverified. A truncated numeric prefix always counts as invalid. The grader requires the entire stripped response to match the requested format. Integer signs matter. Option and yes/no answers ignore ASCII case. Keep incorrect and invalid replies in the denominator. Inspect the number of distinct valid responses per family alongside the correct count. A constant yes response gets half credit on both balanced binary families without discriminating any items.
 
 ## What the fixture measures
 
