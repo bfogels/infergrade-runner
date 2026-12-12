@@ -1,8 +1,10 @@
 import ast
+import filecmp
 import json
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import time
 from dataclasses import dataclass, field, replace
@@ -1326,6 +1328,33 @@ def _capability_reason_codes(
     return codes
 
 
+def _prepare_suite_inputs(spec, benchmark_dir, request):
+    # A checkpoint may be the only durable progress before the first deployment.
+    # Check the current fixtures without overwriting the inputs to its saved answers.
+    if not (request.resume and os.path.isfile(_case_checkpoint_path(request, spec.benchmark_id))
+            and os.path.isfile(os.path.join(benchmark_dir, "cases.jsonl"))):
+        _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+        return
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=os.path.dirname(benchmark_dir)) as candidate:
+            _prepare_benchmark_cases(spec, candidate, request.tier)
+            # Keep the original scorer inputs and receipts together. The container
+            # sees the same /work mount, including for EvalPlus override paths.
+            names = {"cases.jsonl"} | {n for n in os.listdir(candidate) if n.endswith((".json", ".jsonl"))}
+            for name in names:
+                current = os.path.join(candidate, name)
+                saved = os.path.join(benchmark_dir, name)
+                if (os.path.islink(current) or os.path.islink(saved)
+                        or not filecmp.cmp(current, saved, shallow=False)):
+                    raise ValueError("Benchmark inputs changed.")
+    except Exception as exc:
+        raise CapabilityCheckpointError(
+            "Cannot resume %s. Prepared inputs changed or could not be verified. "
+            "Use the original fixtures or start a new run in a different output directory." % spec.benchmark_id
+        ) from exc
+
+
 def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
     if progress_callback:
         preparation = (
@@ -1342,7 +1371,7 @@ def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
             }
         )
     phase_started = time.perf_counter()
-    _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+    _prepare_suite_inputs(spec, benchmark_dir, request)
     elapsed = round(time.perf_counter() - phase_started, 6)
     if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
         _verify_longbench_selection_receipt(benchmark_dir, request.tier)

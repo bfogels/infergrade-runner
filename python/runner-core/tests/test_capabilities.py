@@ -1186,6 +1186,44 @@ class CapabilityTests(unittest.TestCase):
             execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
 
+    def test_resume_does_not_replace_inputs_on_template_or_scorer_drift(self):
+        from pathlib import Path
+        from infergrade.answer_constraints import RAW_CONSTRAINT_PROTOCOL
+        from infergrade.capabilities import _prepare_benchmark_cases
+
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = RAW_CONSTRAINT_PROTOCOL
+        adapter.generate_text.side_effect = lambda **kwargs: {
+            "text": "no", "generation_constraint_path": RAW_CONSTRAINT_PROTOCOL,
+            **constraint_fields(kwargs["answer_constraint"]),
+        }
+        folder = Path(self.tempdir, "artifacts", "capability", check)
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.reset_mock()
+        request.resume = True
+        (folder / "benchmark_metadata.json").write_text('{"revision":1}', encoding="utf-8")
+        originals = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+        for drift in ("template", "metadata", "preparation"):
+            def prepare(spec, directory, tier):
+                _prepare_benchmark_cases(spec, directory, tier)
+                if drift == "template":
+                    Path(directory, "cases.jsonl").write_text('{"prompt":"changed"}\n', encoding="utf-8")
+                if drift == "metadata":
+                    Path(directory, "benchmark_metadata.json").write_text('{"revision":2}', encoding="utf-8")
+                if drift == "preparation":
+                    raise RuntimeError("unavailable fixture")
+
+            with self.subTest(drift=drift), mock.patch("infergrade.capabilities._prepare_benchmark_cases", prepare):
+                with self.assertRaisesRegex(CapabilityCheckpointError, "Prepared inputs"):
+                    execute_capability_suite(adapter, request)
+                self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+                self.assertFalse(list(folder.parent.glob(".prepare-*")))
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.assert_not_called()
+
     def test_resume_preserves_damaged_complete_checkpoint_rows(self):
         check = "reasoning_exact_answer_v1"
         request = RunRequest(
