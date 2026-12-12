@@ -375,27 +375,6 @@ def execute_run_job(
             api_token=api_token,
             run_token=run_token,
         )
-        _emit_desktop_event(
-            emit_progress,
-            "assignment_update",
-            phase="Complete",
-            run_id=run_id,
-            description="Hub-assigned work completed and uploaded.",
-            progress=100,
-            lifecycle_timing=_lifecycle_timing(),
-            check_name=result.get("bundle_id"),
-            bundle_id=result.get("bundle_id"),
-            result_id=completed.get("result_id"),
-            published_result_ids=(completed.get("publication") or {}).get("published_result_ids") or [],
-        )
-        _runner_heartbeat("listening", current_run_id=None, message="Runner is listening for the next run.")
-        return {
-            "claimed": True,
-            "completed": True,
-            "run": completed.get("run"),
-            "bundle": result,
-            "upload": upload,
-        }
     except KeyboardInterrupt:
         failure = {
             "error_code": "runner_interrupted",
@@ -481,6 +460,32 @@ def execute_run_job(
             "failure": failure,
         }
 
+    else:
+        # Hub has acknowledged completion. Keep each notification outside the
+        # failure handlers so even an interrupt cannot fail the completed run.
+        with contextlib.suppress(Exception):
+            _emit_desktop_event(
+                emit_progress,
+                "assignment_update",
+                phase="Complete",
+                run_id=run_id,
+                description="Hub-assigned work completed and uploaded.",
+                progress=100,
+                lifecycle_timing=_lifecycle_timing(),
+                check_name=result.get("bundle_id"),
+                bundle_id=result.get("bundle_id"),
+                result_id=completed.get("result_id"),
+                published_result_ids=(completed.get("publication") or {}).get("published_result_ids") or [],
+            )
+        with contextlib.suppress(Exception):
+            _runner_heartbeat("listening", current_run_id=None, message="Runner is listening for the next run.")
+        return {
+            "claimed": True,
+            "completed": True,
+            "run": completed.get("run"),
+            "bundle": result,
+            "upload": upload,
+        }
     finally:
         request_leases.close()
 

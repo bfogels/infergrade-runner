@@ -287,6 +287,68 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(completed_event["result_id"], "qb_result_example")
         self.assertEqual(completed_event["published_result_ids"], ["qb_result_example"])
 
+    def test_completion_outcome_survives_final_reporting_errors(self):
+        claim = {"run_id": "run_example", "run_config_id": "cfg"}
+        config = {"run_config_id": "cfg", "request": {"run": {"model": "fixture", "backend": "llama.cpp", "tier": "canary"}}}
+        completed = {"run_id": "run_example", "bundle_id": "bundle", "status": "completed"}
+        for failing in ("desktop", "heartbeat", "completion", "interrupt"):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as root:
+                phases = []
+
+                def emit(line):
+                    if line.startswith(DESKTOP_EVENT_PREFIX):
+                        phase = json.loads(line[len(DESKTOP_EVENT_PREFIX):])["phase"]
+                        phases.append(phase)
+                        if phase == "Complete" and failing == "desktop":
+                            raise BrokenPipeError("Desktop closed")
+                        if phase == "Complete" and failing == "interrupt":
+                            raise KeyboardInterrupt()
+
+                def heartbeat(*args, **kwargs):
+                    if kwargs["status"] == "listening" and failing == "heartbeat":
+                        raise RunnerConnectionError("Listener offline")
+
+                env = {"INFERGRADE_DESKTOP_EVENTS": "1", "INFERGRADE_RUNNER_OUTPUT_ROOT": root}
+                upload = mock.Mock(return_value={"stored": True})
+                complete = mock.Mock(return_value={"run": completed})
+                if failing == "completion":
+                    complete.side_effect = RunnerConnectionError("Completion rejected")
+                fail = mock.Mock()
+                presence = mock.Mock(side_effect=heartbeat)
+                with mock.patch.dict(os.environ, env), mock.patch.multiple(
+                    "infergrade.worker",
+                    claim_run_job=mock.Mock(return_value={"run": claim}),
+                    fetch_run_config=mock.Mock(return_value=config),
+                    run_doctor=mock.Mock(return_value={"ok": True}),
+                    run_infergrade=mock.Mock(return_value={"bundle_id": "bundle", "output_dir": root}),
+                    heartbeat_runner=presence,
+                    heartbeat_run_job=mock.Mock(),
+                    upload_run_bundle=upload,
+                    complete_run_job=complete,
+                    fail_run_job=fail,
+                ):
+                    options = dict(worker_id="worker", api_token="fixture", simulate=True, emit_progress=emit)
+                    if failing == "interrupt":
+                        with self.assertRaises(KeyboardInterrupt):
+                            run_worker_once("http://localhost:8000", "local_native", **options)
+                    else:
+                        result = run_worker_once("http://localhost:8000", "local_native", **options)
+                upload.assert_called_once()
+                complete.assert_called_once()
+                if failing == "completion":
+                    self.assertFalse(result["completed"])
+                    fail.assert_called_once()
+                    self.assertIn("Completion rejected", fail.call_args.kwargs["message"])
+                    self.assertEqual(phases[-1], "Needs attention")
+                    self.assertNotIn("Complete", phases)
+                    continue
+                fail.assert_not_called()
+                self.assertEqual(phases[-1], "Complete")
+                if failing != "interrupt":
+                    self.assertTrue(result["completed"])
+                    self.assertEqual(result["run"], completed)
+                    self.assertEqual([call.kwargs["status"] for call in presence.call_args_list], ["busy", "listening"])
+
     def test_desktop_progress_projection_keeps_claim_bound_preflight_stages_explicit(self):
         artifact_checking = _desktop_progress_projection("artifact_resolution", "Resolving model artifact...")
         self.assertEqual(artifact_checking["preflight"], {"stage": "artifact", "status": "checking"})
