@@ -3453,6 +3453,47 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], [64, 512])
         self.assertEqual(predictions[0]["direct_answer_protocol_recovery"]["status"], "recovered")
 
+    @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="qwen3")
+    def test_resume_preserves_mmlu_protocol_canary_and_token_budget(self, _architecture_mock):
+        spec = CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"]
+        cases = [
+            {"case_id": "mmlu/1", "task_id": "mmlu/1", "prompt": "Question one"},
+            {"case_id": "mmlu/2", "task_id": "mmlu/2", "prompt": "Question two"},
+        ]
+        request = RunRequest(
+            model="Qwen/Qwen3-4B",
+            backend="llama.cpp",
+            tier="canary",
+            use_case="reasoning",
+            benchmark_check_ids=[spec.benchmark_id],
+            output_dir=self.tempdir,
+            simulate=False,
+        )
+        answer = {"text": "C", "status": "completed", "output_tokens": 1}
+        malformed = {"text": "analysis only", "status": "completed", "token_budget_exhausted": True}
+
+        def interrupt_after_first_case(event):
+            if event["completed_cases"] == 1:
+                raise KeyboardInterrupt()
+
+        for first_case, budgets in (([answer], [64, 64]), ([malformed, answer], [64, 512, 512])):
+            with self.subTest(budgets=budgets):
+                request.resume = False
+                adapter = mock.Mock()
+                responses = first_case + [malformed, answer]
+                adapter.generate_text.side_effect = responses
+                continuous = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
+
+                adapter.generate_text.reset_mock()
+                adapter.generate_text.side_effect = responses
+                with self.assertRaises(KeyboardInterrupt):
+                    _generate_predictions(adapter, request, spec, cases, progress_callback=interrupt_after_first_case)
+                request.resume = True
+                resumed = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual([call.kwargs["max_tokens"] for call in adapter.generate_text.call_args_list], budgets)
+                self.assertEqual(resumed, continuous)
+
     @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="gemma4")
     def test_mmlu_protocol_canary_fails_fast_when_recovery_cannot_emit_answer(self, _architecture_mock):
         class _BrokenAdapter(object):
@@ -3493,6 +3534,11 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(adapter.calls, 2)
         self.assertEqual(len(predictions), 1)
         self.assertEqual(predictions[0]["direct_answer_protocol_recovery"]["status"], "failed")
+
+        request.resume = True
+        resumed = _generate_predictions(adapter, request, CAPABILITY_BENCHMARKS["mmlu_pro_reference_v1"], cases)
+        self.assertEqual(adapter.calls, 2)
+        self.assertEqual(resumed, predictions)
 
     @mock.patch("infergrade.gguf.infer_llama_cpp_architecture", return_value="gemma4")
     def test_gpqa_protocol_canary_fails_fast_when_recovery_cannot_emit_answer(self, _architecture_mock):
