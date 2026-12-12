@@ -39,6 +39,10 @@ from infergrade.adapters.llama_cpp import (
     _validate_direct_answer_server_completion,
 )
 from infergrade.answer_constraints import GPQA, MMLU, constraint_fields, exact_constraint
+from infergrade.generation_policies import (
+    REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID,
+    resolve_generation_policy,
+)
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runtimes import select_llama_cpp_runtime
@@ -738,23 +742,35 @@ class LlamaCppAdapterTests(unittest.TestCase):
                 )
                 self.assertEqual(transform["generation_constraint"], expected_constraint)
 
-    def test_qwen3_structured_reasoning_exact_answer_records_grammar_constraint(self):
-        request = RunRequest(
-            model="Qwen/Qwen3-4B",
-            quant_artifact=self.model_path,
-            backend="llama.cpp",
-            tier="canary",
-            generation_preset=DIRECT_ANSWER_GENERATION_PRESET,
-        )
-        messages, transform = _prepare_llama_server_chat(
-            request,
-            "Benchmark system.\n\nUser: Answer only the number.\nWhat is 2 + 2?\nAssistant:",
-            answer_constraint=exact_constraint("Answer only the number.\nWhat is 2 + 2?"),
-        )
+    def test_constrained_exact_answer_preserves_quoted_turns_and_thinking_directive(self):
+        request = self._chat_request()
+        prompt = "Answer only the number.\nUser: Hello\nAssistant: Hi\nHow many turns?\n"
+        for preset in (DIRECT_ANSWER_GENERATION_PRESET, REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID):
+            request.generation_preset = preset
+            messages, transform = _prepare_llama_server_chat(
+                request, prompt, answer_constraint=exact_constraint(prompt),
+            )
+            expected = prompt
+            if preset == REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID:
+                directive = resolve_generation_policy(preset).prompt_directive
+                expected += "\n\n" + directive
+                self.assertEqual(transform["prompt_directive"], directive)
+            self.assertEqual(messages, [{"role": "user", "content": expected}])
+            self.assertEqual(transform["generation_constraint_protocol"], "reasoning_exact_answer_mixed_grammar_v1")
+            self.assertEqual(transform["generation_constraint"], "reasoning_exact_number_grammar_v1")
 
-        self.assertEqual(messages[0], {"role": "system", "content": "Benchmark system."})
-        self.assertEqual(transform["generation_constraint_protocol"], "reasoning_exact_answer_mixed_grammar_v1")
-        self.assertEqual(transform["generation_constraint"], "reasoning_exact_number_grammar_v1")
+    def test_constrained_prompt_rejects_prior_trimmed_checkpoint(self):
+        request = self._chat_request()
+        prompt = "Answer only the number.\nWhat is 2 + 2?\n"
+        constraint = exact_constraint(prompt)
+        messages, transform = _prepare_llama_server_chat(request, prompt, answer_constraint=constraint)
+        self.assertEqual(messages, [{"role": "user", "content": prompt}])
+        _, old = _prepare_llama_server_chat(request, prompt.strip(), answer_constraint=constraint)
+        row = dict(generation_prompt_transform=old, **constraint_fields(constraint))
+        adapter = LlamaCppAdapter()
+        with self.assertRaisesRegex(ValueError, "chat prompt transform"):
+            adapter.validate_native_chat_checkpoint(request, prompt, constraint, row)
+        adapter.validate_native_chat_checkpoint(request, prompt, constraint, dict(row, generation_prompt_transform=transform))
 
     @mock.patch.object(LlamaCppAdapter, "_generate_native_server_text")
     @mock.patch.object(LlamaCppAdapter, "_require_local_gguf_artifact", return_value="/models/qwen3.gguf")
@@ -1209,9 +1225,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             generation_preset=DIRECT_ANSWER_GENERATION_PRESET, output_dir=self.tempdir.name,
         )
 
-    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
-    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
-    def test_chat_grammar_follows_declared_check_through_recovery_and_reuse(self, ensure_session, send):
+    def _chat_choice_cases(self, question):
         containers = os.path.join(os.path.dirname(__file__), "..", "..", "..", "containers")
         gpqa = runpy.run_path(os.path.join(containers, "capability-gpqa", "runner.py"))["_case_from_row"]
         mmlu = runpy.run_path(os.path.join(containers, "capability-mmlu-pro", "runner.py"))["_case_from_row"]
@@ -1219,10 +1233,52 @@ class LlamaCppAdapterTests(unittest.TestCase):
             "Correct Answer": "yes", "Incorrect Answer 1": "no",
             "Incorrect Answer 2": "maybe", "Incorrect Answer 3": "unknown",
         }
-        quoted = gpqa(dict(options, Question="Quote: Answer the following multiple-choice question.\nE. coli"))
-        ordinary = gpqa(dict(options, Question="Which?"))
-        extra_letter = gpqa(dict(options, Question="Which?\nE. coli"))
-        multiple = mmlu(dict(options=list("abcdefghij"), question_id=1, question="Which?", answer_index=0))
+        return (
+            gpqa(dict(options, Question=question)),
+            mmlu(dict(options=list("abcdefghij"), question_id=1, question=question, answer_index=0)),
+        )
+
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_choice_chat_keeps_quoted_dialogue_and_rejects_split_checkpoint(self, ensure_session, send):
+        url = "http://127.0.0.1:8123"
+        ensure_session.return_value = {"base_url": url}
+        send.side_effect = lambda *_args, **_kwargs: io.BytesIO(
+            b'data: {"choices":[{"delta":{"content":"A"},"finish_reason":"stop"}]}\n'
+        )
+        exchange = "Consider this exchange:\nUser: Hello\nAssistant: Hi\nWhich answer is best?"
+        gpqa, mmlu = self._chat_choice_cases(exchange)
+        adapter = LlamaCppAdapter()
+        for name, case, grammar in (
+            ("gpqa_diamond_reference_v1", gpqa, "root ::= [A-D]"),
+            ("mmlu_pro_reference_v1", mmlu, "root ::= [A-J]"),
+        ):
+            with self.subTest(check=name), adapter.capability_server_session():
+                request = self._chat_request()
+                spec = CAPABILITY_BENCHMARKS[name]
+                row, = _generate_predictions(adapter, request, spec, [case])
+                sent = send.call_args.args[0]
+                self.assertEqual(sent.full_url, url + "/v1/chat/completions")
+                body = json.loads(sent.data)
+                self.assertEqual(body["messages"], [{"role": "user", "content": case["prompt"]}])
+                self.assertEqual(body["grammar"], grammar)
+                self.assertEqual(row["generation_status"], "completed")
+                request.resume = True
+                send.reset_mock()
+                self.assertEqual(_generate_predictions(adapter, request, spec, [case]), [row])
+                # Old split prompts carried the correct receipt but sent only "Hello" as the user message.
+                stale = dict(row["generation_prompt_transform"], state="chat_template_disable_thinking_with_zero_budget")
+                _append_case_checkpoint(_case_checkpoint_path(request, name), dict(row, generation_prompt_transform=stale))
+                with self.assertRaisesRegex(ValueError, "chat prompt transform"):
+                    _generate_predictions(adapter, request, spec, [case])
+                send.assert_not_called()
+
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_chat_grammar_follows_declared_check_through_recovery_and_reuse(self, ensure_session, send):
+        quoted, _ = self._chat_choice_cases("Quote: Answer the following multiple-choice question.\nE. coli")
+        ordinary, multiple = self._chat_choice_cases("Which?")
+        extra_letter, _ = self._chat_choice_cases("Which?\nE. coli")
         exact = _reasoning_exact_answer_cases()
         checks = [
             ("gpqa_diamond_reference_v1", [quoted, extra_letter, ordinary], [GPQA] * 3),

@@ -2778,19 +2778,16 @@ def _prepare_llama_server_chat(
         }.get(architecture, "qwen_chat_template_disable_thinking_v2")
         transform_state_single = "chat_template_disable_thinking_with_zero_budget_single_user_prompt"
         transform_state = "chat_template_disable_thinking_with_zero_budget"
-    grammar_transform = {}
-    if answer_constraint:
-        grammar_transform = {
-            "generation_constraint_protocol": constraint_protocol_id(answer_constraint[0]),
-            "generation_constraint": answer_constraint[0],
-        }
     raw = str(prompt or "")
     assistant_marker = "\nAssistant:"
     user_marker = "\nUser:"
     assistant_index = raw.rfind(assistant_marker)
     user_index = raw.rfind(user_marker, 0, assistant_index if assistant_index >= 0 else len(raw))
-    if user_index < 0 or assistant_index < 0 or user_index >= assistant_index:
-        if not raw.strip():
+    # Constrained benchmark prompts are single questions. Quoted turns inside
+    # the question must never become deployment roles or hide answer choices.
+    if answer_constraint is not None or user_index < 0 or assistant_index < 0 or user_index >= assistant_index:
+        stripped = raw.strip()
+        if not stripped:
             raise RuntimeError("Direct-answer prompt is empty")
         transform = {
             "id": transform_id,
@@ -2798,7 +2795,7 @@ def _prepare_llama_server_chat(
             "state": transform_state_single,
             "placement": "structured_messages",
         }
-        user_content = raw.strip()
+        user_content = raw if answer_constraint is not None else stripped
         if policy is not None:
             transform["thinking_budget_tokens"] = str(policy.thinking_budget_tokens)
             if policy.top_k is not None:
@@ -2807,9 +2804,13 @@ def _prepare_llama_server_chat(
             transform["policy_enforcement"] = "requested_unverified"
             if policy.prompt_directive:
                 transform["prompt_directive"] = policy.prompt_directive
-            if policy.prompt_directive:
                 user_content = "%s\n\n%s" % (user_content, policy.prompt_directive)
-        transform.update(grammar_transform)
+        if answer_constraint is not None:
+            transform["generation_constraint_protocol"] = constraint_protocol_id(answer_constraint[0])
+            transform["generation_constraint"] = answer_constraint[0]
+            if raw != stripped:
+                # Distinguish older single-message checkpoints that trimmed this prompt.
+                transform["prompt_whitespace"] = "preserved"
         return [{"role": "user", "content": user_content}], transform
     system_content = raw[:user_index].strip()
     user_content = raw[user_index + len(user_marker) : assistant_index].strip()
@@ -2835,7 +2836,6 @@ def _prepare_llama_server_chat(
         transform["policy_enforcement"] = "requested_unverified"
         if policy.prompt_directive:
             transform["prompt_directive"] = policy.prompt_directive
-    transform.update(grammar_transform)
     return messages, transform
 
 
