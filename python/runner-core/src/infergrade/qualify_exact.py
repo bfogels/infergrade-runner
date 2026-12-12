@@ -74,18 +74,33 @@ def _evaluate(adapter, request):
     return rows
 
 
-def _family_summary(rows):
+def _family_summary(rows, tier):
     """Expose response collapse even when a balanced binary check scores 50%."""
+    fixture = cases(tier)
     families = {}
-    for family in sorted({row["family"] for row in rows}):
+    for family in sorted({case["family"] for case in fixture}):
         group = [row for row in rows if row["family"] == family]
-        valid = [row for row in group if row["grade"] != "invalid"]
+        keys = Counter(case["answer"].lower() for case in fixture if case["family"] == family)
+        total = sum(keys.values())
+        if len(group) != total:
+            raise ValueError("Incomplete qualification family: " + family)
+        baseline = max(keys.values())
+        correct = sum(row["grade"] == "correct" for row in group)
+        responses = Counter(row["text"].strip().lower() for row in group if row["grade"] != "invalid")
+        valid = sum(responses.values())
+        peak = max(responses.values(), default=0)
         families[family] = {
-            "total": len(group),
-            "correct": sum(row["grade"] == "correct" for row in group),
-            "invalid": len(group) - len(valid),
+            "total": total,
+            "correct": correct,
+            "invalid": total - valid,
             "truncated": sum(row["truncated"] for row in group),
-            "distinct_valid_answers": len({row["text"].strip().lower() for row in valid}),
+            "distinct_valid_answers": len(responses),
+            "valid": valid,
+            "most_frequent_valid_count": peak,
+            "valid_answer_concentration": peak / valid if valid else None,
+            "key_baseline_correct": baseline,
+            "key_baseline_accuracy": baseline / total,
+            "accuracy_minus_key_baseline": (correct - baseline) / total,
         }
     return families
 
@@ -99,6 +114,8 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--summary-only", action="store_true",
+                        help="Write provenance and aggregates only, omitting item records and generated text")
     args = parser.parse_args(argv)
     if args.output.exists():
         parser.error("Choose a new private output file")
@@ -122,9 +139,10 @@ def main(argv=None):
         "generation_preset": request.generation_preset,
         "max_tokens": 16,
         "counts": Counter(row["grade"] for row in rows),
-        "families": _family_summary(rows),
-        "items": rows,
+        "families": _family_summary(rows, args.tier),
     }
+    if not args.summary_only:
+        report["items"] = rows
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
