@@ -4261,10 +4261,14 @@ def _generate_predictions(
                     },
                 )
             predictions.append(checkpoint_prediction)
+            # A completed first answer consumes the canary even when it needed no retry.
+            protocol_canary_complete = True
             recovery = checkpoint_prediction.get("direct_answer_protocol_recovery") or {}
             if recovery.get("status") == "recovered":
                 adaptive_max_tokens = int(recovery.get("effective_max_tokens") or adaptive_max_tokens)
-                protocol_canary_complete = True
+            elif spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS and recovery.get("status") == "failed":
+                # Preserve the same terminal protocol failure as uninterrupted generation.
+                break
             if progress_callback:
                 progress_callback(
                     {
