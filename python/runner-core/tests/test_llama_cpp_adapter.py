@@ -1014,7 +1014,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             max_tokens=128,
         )
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_completion_disables_cross_case_prompt_cache(self, urlopen_mock):
         response = mock.MagicMock()
         response.__enter__.return_value = response
@@ -1032,7 +1032,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
         self.assertFalse(sent["cache_prompt"])
         self.assertEqual(sent["prompt"], "Answer only A.")
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_collects_content_finish_reason_and_timings(self, urlopen_mock):
         response = mock.MagicMock()
         response.__enter__.return_value = response
@@ -1056,7 +1056,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
         self.assertEqual(sent["thinking_budget_tokens"], 0)
         self.assertNotIn("grammar", sent)
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_constrains_mmlu_to_one_answer_letter(self, urlopen_mock):
         response = mock.MagicMock()
         response.__enter__.return_value = response
@@ -1078,7 +1078,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
         sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
         self.assertEqual(sent["grammar"], "root ::= [A-J]")
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_constrains_gpqa_to_one_answer_letter(self, urlopen_mock):
         response = mock.MagicMock()
         response.__enter__.return_value = response
@@ -1102,7 +1102,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
         sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
         self.assertEqual(sent["grammar"], "root ::= [A-D]")
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_constrains_reasoning_exact_answer_shapes(self, urlopen_mock):
         expected_grammars = [
             'root ::= "yes" | "no" | "Yes" | "No" | "YES" | "NO"',

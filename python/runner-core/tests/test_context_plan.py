@@ -70,3 +70,35 @@ class ContextPlanTests(unittest.TestCase):
                 session = ensure(self.request, model, size, exact=True)
                 self.assertEqual(session["ctx_size"], size)
                 self.assertEqual(session["runtime_placement"]["requested_context_tokens"], size)
+
+    def test_local_server_ignores_system_proxies_and_refuses_redirects(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from urllib.error import HTTPError
+        from infergrade.adapters.llama_cpp import _open_server_request
+
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302 if self.path == "/health" else 200)
+                self.send_header("Location", "/unexpected")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+            thread.start()
+            try:
+                with mock.patch("urllib.request.getproxies", side_effect=AssertionError("proxy discovery")):
+                    with self.assertRaises(HTTPError) as failure:
+                        _open_server_request("http://127.0.0.1:%d/health" % server.server_port, timeout=2)
+                self.assertEqual(failure.exception.code, 302)
+                failure.exception.close()
+                self.assertEqual(paths, ["/health"])
+            finally:
+                server.shutdown()
+                thread.join()

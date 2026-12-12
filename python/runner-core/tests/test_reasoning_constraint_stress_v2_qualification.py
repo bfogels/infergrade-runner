@@ -370,7 +370,7 @@ class ReasoningConstraintStressV2QualificationTests(unittest.TestCase):
             ).fingerprint_sha256,
         )
 
-    @mock.patch("infergrade.adapters.llama_cpp.urllib_request.urlopen")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_llama_server_payload_binds_policy_budget_and_receipt_state(self, urlopen_mock):
         from infergrade.adapters.llama_cpp import _stream_server_chat_completion
 

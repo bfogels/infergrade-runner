@@ -285,6 +285,7 @@ class LlamaCppAdapter(BaseAdapter):
         self._capability_server_reuse_enabled = False
         self._reasoning_context_floor = 0
         self._capability_server_session = None
+        self._capability_child_environment = None
 
     def default_backend_flags(self):
         return ["--n-gpu-layers", "99"] if shutil.which("nvidia-smi") is not None else []
@@ -619,12 +620,14 @@ class LlamaCppAdapter(BaseAdapter):
             return super().run_capability(request, progress_callback=progress_callback)
 
     @contextmanager
-    def capability_server_session(self):
+    def capability_server_session(self, *, child_environment=None):
+        self._capability_child_environment = child_environment
         self._capability_server_reuse_enabled = True
         try:
             yield
         finally:
             self._capability_server_reuse_enabled = False
+            self._capability_child_environment = None
             self._reasoning_context_floor = 0
             self._stop_capability_server_session()
 
@@ -918,7 +921,10 @@ class LlamaCppAdapter(BaseAdapter):
         started = time.perf_counter()
         try:
             with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
+                kwargs = native_cuda_devices.environment_kwargs(request)
+                if self._capability_child_environment is not None:
+                    kwargs = {"env": self._capability_child_environment}
+                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
             base_url, load_time_ms = _wait_for_native_server_ready(
                 process,
                 published_port,
@@ -2023,7 +2029,7 @@ def _wait_for_server_ready(container_name: str, published_port: int, started_at:
             raise RuntimeError("llama.cpp server exited before becoming ready. %s" % (logs or ""))
         for base_url in _server_base_url_candidates(published_port):
             try:
-                with urllib_request.urlopen("%s/health" % base_url, timeout=1.0) as response:
+                with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
                     if response.status == 200:
                         return base_url, round((time.perf_counter() - started_at) * 1000.0, 2)
             except Exception as exc:
@@ -2044,7 +2050,7 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
             logs = _read_log_file(log_path)
             raise RuntimeError("Native llama.cpp server exited before becoming ready. %s" % (logs or ""))
         try:
-            with urllib_request.urlopen("%s/health" % base_url, timeout=1.0) as response:
+            with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
                 if response.status == 200:
                     return base_url, round((time.perf_counter() - started_at) * 1000.0, 2)
         except Exception as exc:
@@ -2054,6 +2060,18 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
         "Timed out waiting for native llama.cpp server readiness on port %s. %s"
         % (port, last_error or "")
     )
+
+
+class _RejectServerRedirects(urllib_request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_server_request(request, timeout):
+    # A locally launched model must not forward prompts through system proxies
+    # or redirect the caller to another endpoint.
+    opener = urllib_request.build_opener(urllib_request.ProxyHandler({}), _RejectServerRedirects())
+    return opener.open(request, timeout=timeout)
 
 
 def _server_base_url_candidates(published_port: int) -> List[str]:
@@ -2312,7 +2330,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
     final_payload: Optional[Dict[str, Any]] = None
     content_chunks: List[str] = []
     try:
-        with urllib_request.urlopen(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
+        with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
                 line = response.readline()
                 if not line:
@@ -2403,7 +2421,7 @@ def _stream_server_chat_completion(
     content_chunks: List[str] = []
     finish_reason: Optional[str] = None
     try:
-        with urllib_request.urlopen(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
+        with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
                 line = response.readline()
                 if not line:
