@@ -15,6 +15,7 @@ from infergrade.environment import (
     _detect_cpu_model,
     _detect_machine_model,
     _hardware_label,
+    _run_command,
     _windows_model,
     _windows_model_probe,
     _windows_registry_model,
@@ -103,6 +104,39 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(gpu["accelerator_model"], "AMD Radeon RX 7900 XTX")
         self.assertEqual(gpu["accelerator_vram_gb"], 24.0)
 
+    def test_darwin_restricted_path_uses_system_tools_for_profiler_and_fallback(self):
+        values = {
+            "hw.optional.arm64": "1",
+            "machdep.cpu.brand_string": "Apple M1 Pro",
+            "hw.memsize": str(16 * 1024 ** 3),
+            "hw.model": "MacBookPro18,3",
+        }
+
+        def run(command, **kwargs):
+            if command[:2] == ["/usr/sbin/sysctl", "-n"]:
+                return mock.Mock(stdout=values[command[-1]])
+            raise FileNotFoundError
+
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}), mock.patch(
+            "infergrade.environment.platform.system", return_value="Darwin"
+        ), mock.patch("infergrade.environment.subprocess.run", side_effect=run) as probe:
+            gpu = _detect_apple_silicon_gpu()
+        self.assertEqual(probe.call_args_list[0].args[0], [
+            "/usr/sbin/system_profiler", "SPDisplaysDataType", "SPHardwareDataType", "-json"
+        ])
+        self.assertEqual(gpu["hardware_class"], "apple_silicon")
+        self.assertEqual(gpu["accelerator_model"], "Apple M1 Pro")
+        self.assertEqual(gpu["accelerator_vram_gb"], 16.0)
+        self.assertEqual(gpu["machine_model"], "MacBookPro18,3")
+
+    def test_darwin_probe_paths_do_not_change_other_command_lookup(self):
+        for system, command in (("Linux", ["sysctl", "-n", "hw.memsize"]), ("Darwin", ["docker", "--version"])):
+            with self.subTest(system=system), mock.patch(
+                "infergrade.environment.platform.system", return_value=system
+            ), mock.patch("infergrade.environment.subprocess.run", return_value=mock.Mock(stdout="ok")) as probe:
+                _run_command(command.copy())
+                self.assertEqual(probe.call_args.args[0], command)
+
     def test_detect_apple_silicon_gpu_uses_system_profiler(self):
         payload = """
         {
@@ -124,9 +158,10 @@ class EnvironmentTests(unittest.TestCase):
           ]
         }
         """.strip()
-        with mock.patch("infergrade.environment.platform.system", return_value="Darwin"):
-            with mock.patch("infergrade.environment._run_command", return_value=payload):
-                gpu = _detect_apple_silicon_gpu()
+        with mock.patch("infergrade.environment.platform.system", return_value="Darwin"), mock.patch(
+            "infergrade.environment.platform.machine", return_value="x86_64"
+        ), mock.patch("infergrade.environment._run_command", side_effect=[payload]):
+            gpu = _detect_apple_silicon_gpu()
         self.assertEqual(gpu["accelerator_vendor"], "apple")
         self.assertEqual(gpu["accelerator_model"], "Apple M1 Pro")
         self.assertEqual(gpu["accelerator_vram_gb"], 16.0)
@@ -134,6 +169,25 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(gpu["hardware_class"], "apple_silicon")
         self.assertEqual(gpu["memory_architecture"], "unified_memory")
         self.assertEqual(gpu["accelerator_api"], "metal")
+
+    def test_display_without_chip_requires_arm_host_even_under_rosetta(self):
+        for model, arm64 in (("Intel UHD Graphics 630", "0"), ("AMD Radeon Pro", None), ("Apple M1", "1")):
+            payload = json.dumps({
+                "SPDisplaysDataType": [{"sppci_model": model}],
+                "SPHardwareDataType": [{"physical_memory": "16 GB"}],
+            })
+            with self.subTest(model=model), mock.patch(
+                "infergrade.environment.platform.system", return_value="Darwin"
+            ), mock.patch("infergrade.environment.platform.machine", return_value="x86_64"), mock.patch(
+                "infergrade.environment._run_command", side_effect=[payload, arm64]
+            ) as probe:
+                gpu = _detect_apple_silicon_gpu()
+                if arm64 == "1":
+                    self.assertEqual(gpu["hardware_class"], "apple_silicon")
+                    self.assertEqual(gpu["accelerator_model"], model)
+                else:
+                    self.assertIsNone(gpu)
+                probe.assert_called_with(["sysctl", "-n", "hw.optional.arm64"])
 
     def test_apple_silicon_fallback_uses_native_host_signal_under_rosetta(self):
         def command(command):
