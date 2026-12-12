@@ -27,6 +27,11 @@ Security-sensitive release credentials, Apple signing materials, Hub tokens, loc
 
 ## First Path
 
+Desktop includes its own Python runtime. Users can install the app and pair
+without a terminal, pip, a source checkout or a system Python installation.
+See [how a queued job runs](ARCHITECTURE.md#follow-a-queued-job) to trace the
+handoff from Desktop to the worker.
+
 The clearest first path is:
 
 1. pick a use case in the Hub
@@ -111,7 +116,7 @@ Development-only `:local` images exist as a clearly separate workflow.
 ## Repo Layout
 
 - `python/runner-core`: Python execution core — CLI, bundle orchestration, adapters, transport, and tests
-- `crates/runner-engine`: Rust engine library — pairing, credential storage, Hub client, worker protocol
+- `crates/runner-engine`: Rust engine library — pairing, credential storage, Hub client, runtime management and worker protocol previews
 - `apps/runner-cli`: Rust CLI exposing the managed-runtime and native first-run lanes
 - `apps/desktop-runner`: Tauri desktop app and its Rust sidecar
 - `containers`: runtime and capability benchmark images

@@ -614,6 +614,33 @@ class CliTests(unittest.TestCase):
             emit_progress=mock.ANY,
         )
 
+    def test_start_once_reports_claim_outcomes_and_preserves_json(self):
+        args = [
+            "start", "--once", "--api-url", "http://localhost:8000",
+            "--execution-mode", "local_native", "--worker-id", "runner-test",
+        ]
+        cases = [
+            ({"claimed": False}, "No benchmark is queued for this runner."),
+            ({"claimed": False, "admission_paused": True}, "New benchmarks are paused; queued jobs keep their place."),
+            ({"claimed": True, "completed": True}, "Benchmark completed."),
+            (
+                {"claimed": True, "completed": False, "run_id": "run-test", "error": "internal details"},
+                "Runner claimed a benchmark but could not confirm completion. Check its status in InferGrade Hub.",
+            ),
+        ]
+        with mock.patch("infergrade.cli.resolve_runner_api_token", return_value=None), mock.patch(
+            "infergrade.cli.run_worker_once"
+        ) as run_once:
+            for result, message in cases:
+                with self.subTest(result=result):
+                    run_once.return_value = result
+                    with redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(main(args), 0)
+                    self.assertEqual(output.getvalue(), message + "\n")
+                    with redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(main(args + ["--json"]), 0)
+                    self.assertEqual(json.loads(output.getvalue()), result)
+
     def test_start_autopilot_runs_only_bounded_agent_work(self):
         output = io.StringIO()
         with mock.patch(

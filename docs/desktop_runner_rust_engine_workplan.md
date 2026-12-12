@@ -1,5 +1,7 @@
 # Desktop Runner Rust Engine Workplan
 
+> This is a migration proposal. See [the current execution path](../ARCHITECTURE.md#follow-a-queued-job) for implemented ownership and packaging.
+
 This is a temporary working plan for the Rust migration while the desktop app still bridges to Python runner-core for benchmark execution.
 
 ## Branch Policy
