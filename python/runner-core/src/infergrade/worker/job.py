@@ -329,9 +329,11 @@ class _ClaimedJob:
             self.runner.report_job("Runner is listening for the next run.")
 
     def _report_failure(self, failure: Dict[str, Any]) -> None:
-        timing = self._timing()
-        if timing:
-            failure.setdefault("details", {})["lifecycle_timing"] = timing
+        # Optional diagnostics must not prevent the failure report.
+        with suppress(Exception):
+            timing = self._timing()
+            if timing:
+                failure.setdefault("details", {})["lifecycle_timing"] = timing
         # Preserve the original failure even when Hub is unreachable.
         with suppress(Exception):
             transport.fail_run_job(
@@ -350,14 +352,17 @@ class _ClaimedJob:
         """Attempt a failure report, then direct the user to Hub for the run status."""
         failure = interrupted_failure()
         self._report_failure(failure)
-        self._update(
-            "Interrupted",
-            description=failure["message"],
-            progress=100,
-            check_name=failure["error_code"],
-        )
+        # A broken output pipe must not turn Ctrl-C into a polling retry.
+        with suppress(Exception):
+            self._update(
+                "Interrupted",
+                description=failure["message"],
+                progress=100,
+                check_name=failure["error_code"],
+            )
         if self.emit_progress:
-            self.emit_progress("Run %s interrupted. Check its status in Hub before retrying." % self.run_id)
+            with suppress(Exception):
+                self.emit_progress("Run %s interrupted. Check its status in Hub before retrying." % self.run_id)
 
     def fail(self, exc: Exception) -> Dict[str, Any]:
         """Report a failed attempt and return control to the polling loop."""

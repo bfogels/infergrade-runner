@@ -10,7 +10,7 @@ from urllib import error as urllib_error
 sys.path.insert(0, "python/runner-core/src")
 
 from infergrade.transport import RunnerConnectionError, RunnerTokenInvalidError
-from infergrade.worker import run_worker_loop, run_worker_once
+from infergrade.worker import execute_run_job, run_worker_loop, run_worker_once
 from infergrade.worker.events import emit_desktop_event
 from infergrade.worker.failures import classify_worker_failure
 from infergrade.worker.listener import _claim_error_message, _listener_error_summary
@@ -842,6 +842,31 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(failure_timing["phases"]["preflight"]["status"], "failed")
         self.assertIsNotNone(failure_timing["phases"]["preflight"]["elapsed_seconds"])
         self.assertNotIn("output_dir", json.dumps(failure_timing))
+
+    def test_interrupt_survives_each_failure_reporting_error(self):
+        for broken in ("timing", "desktop", "stderr"):
+            with self.subTest(broken=broken), ExitStack() as stack:
+                stop = KeyboardInterrupt()
+                stack.enter_context(mock.patch.dict(os.environ, {"INFERGRADE_DESKTOP_EVENTS": "1"}))
+                _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request", side_effect=stop)
+                if broken == "timing":
+                    _patch(stack, "infergrade.worker.job._ClaimedJob._timing", side_effect=ValueError("bad timing"))
+                fail = _patch(stack, "infergrade.transport.fail_run_job")
+                messages = []
+
+                def emit(message):
+                    messages.append(message)
+                    if broken == ("desktop" if message.startswith(DESKTOP_EVENT_PREFIX) else "stderr"):
+                        raise BrokenPipeError()
+
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    execute_run_job("http://localhost", {"run_id": "example"}, "worker", emit_progress=emit)
+                self.assertIs(caught.exception, stop)
+                fail.assert_called_once()
+                self.assertEqual(fail.call_args.kwargs["error_code"], "runner_interrupted")
+                self.assertEqual(len(messages), 2)
+                self.assertTrue(messages[0].startswith(DESKTOP_EVENT_PREFIX))
+                self.assertIn("Check its status in Hub", messages[1])
 
     def test_interruption_reports_only_what_runner_knows(self):
         claim = {"run_id": "run_interrupted", "run_config_id": "cfg"}
