@@ -49,6 +49,7 @@ from infergrade.runtimes import select_llama_cpp_runtime
 from infergrade.utils import stable_hash
 from infergrade.capabilities import (
     CAPABILITY_BENCHMARKS,
+    CapabilityCheckpointError,
     _append_case_checkpoint,
     _case_checkpoint_fingerprint,
     _case_checkpoint_path,
@@ -1269,7 +1270,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
                 # Old split prompts carried the correct receipt but sent only "Hello" as the user message.
                 stale = dict(row["generation_prompt_transform"], state="chat_template_disable_thinking_with_zero_budget")
                 _append_case_checkpoint(_case_checkpoint_path(request, name), dict(row, generation_prompt_transform=stale))
-                with self.assertRaisesRegex(ValueError, "chat prompt transform"):
+                with self.assertRaisesRegex(CapabilityCheckpointError, "chat prompt transform.*different output"):
                     _generate_predictions(adapter, request, spec, [case])
                 send.assert_not_called()
 

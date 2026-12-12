@@ -1,8 +1,10 @@
 import ast
+import filecmp
 import json
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import time
 from dataclasses import dataclass, field, replace
@@ -1326,6 +1328,33 @@ def _capability_reason_codes(
     return codes
 
 
+def _prepare_suite_inputs(spec, benchmark_dir, request):
+    # A checkpoint may be the only durable progress before the first deployment.
+    # Check the current fixtures without overwriting the inputs to its saved answers.
+    if not (request.resume and os.path.isfile(_case_checkpoint_path(request, spec.benchmark_id))
+            and os.path.isfile(os.path.join(benchmark_dir, "cases.jsonl"))):
+        _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+        return
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=os.path.dirname(benchmark_dir)) as candidate:
+            _prepare_benchmark_cases(spec, candidate, request.tier)
+            # Keep the original scorer inputs and receipts together. The container
+            # sees the same /work mount, including for EvalPlus override paths.
+            names = {"cases.jsonl"} | {n for n in os.listdir(candidate) if n.endswith((".json", ".jsonl"))}
+            for name in names:
+                current = os.path.join(candidate, name)
+                saved = os.path.join(benchmark_dir, name)
+                if (os.path.islink(current) or os.path.islink(saved)
+                        or not filecmp.cmp(current, saved, shallow=False)):
+                    raise ValueError("Benchmark inputs changed.")
+    except Exception as exc:
+        raise CapabilityCheckpointError(
+            "Cannot resume %s. Prepared inputs changed or could not be verified. "
+            "Use the original fixtures or start a new run in a different output directory." % spec.benchmark_id
+        ) from exc
+
+
 def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
     if progress_callback:
         preparation = (
@@ -1342,7 +1371,7 @@ def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
             }
         )
     phase_started = time.perf_counter()
-    _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+    _prepare_suite_inputs(spec, benchmark_dir, request)
     elapsed = round(time.perf_counter() - phase_started, 6)
     if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
         _verify_longbench_selection_receipt(benchmark_dir, request.tier)
@@ -1644,6 +1673,9 @@ def execute_capability_suite(
                 degraded += 1
             elif unscored_failure_severity == "all_failed":
                 hard_failed += 1
+        except CapabilityCheckpointError:
+            # A refused resume must not replace a previously successful benchmark summary.
+            raise
         except Exception as exc:
             phase_timings["total_wall_seconds"] = round(time.perf_counter() - benchmark_started, 6)
             failure_summary = {
@@ -4082,6 +4114,10 @@ def _host_mount_path(path: str) -> str:
 _CASE_CHECKPOINT_VERSION = "capability_case_checkpoint_v2"
 
 
+class CapabilityCheckpointError(ValueError):
+    """The saved cases cannot safely be reused by this request."""
+
+
 def _case_checkpoint_path(request: RunRequest, benchmark_id: str) -> str:
     root = request.output_dir or os.path.join("runs", "infergrade_capability")
     return os.path.join(root, "artifacts", "capability", benchmark_id, "case-checkpoint.jsonl")
@@ -4164,7 +4200,8 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
         except (TypeError, ValueError):
             raise ValueError("Capability checkpoint header is unreadable for %s." % spec.benchmark_id)
         if (
-            header.get("record_type") != "header"
+            not isinstance(header, dict)
+            or header.get("record_type") != "header"
             or header.get("checkpoint_version") != _CASE_CHECKPOINT_VERSION
             or header.get("benchmark_id") != spec.benchmark_id
             or header.get("fingerprint_sha256") != fingerprint
@@ -4184,14 +4221,18 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
             except (TypeError, ValueError):
                 # A process can stop between bytes of the final append. Ignore
                 # and remove that incomplete tail before appending new cases.
+                if line.endswith("\n"):
+                    raise ValueError("Capability checkpoint record is unreadable for %s." % spec.benchmark_id)
                 handle.seek(line_offset)
                 handle.truncate()
                 handle.flush()
                 os.fsync(handle.fileno())
                 break
-            prediction = envelope.get("prediction") if envelope.get("record_type") == "prediction" else None
-            if not isinstance(prediction, dict):
-                continue
+            if not isinstance(envelope, dict) or envelope.get("record_type") != "prediction" or not isinstance(
+                envelope.get("prediction"), dict
+            ):
+                raise ValueError("Invalid capability checkpoint record for %s." % spec.benchmark_id)
+            prediction = envelope["prediction"]
             if envelope.get("prediction_sha256") != stable_hash(prediction, length=64):
                 raise ValueError("Capability checkpoint record integrity failed for %s." % spec.benchmark_id)
             if prediction.get("benchmark_id") != spec.benchmark_id:
@@ -4208,8 +4249,13 @@ def _append_case_checkpoint(path: str, prediction: Dict[str, Any]) -> None:
         "prediction_sha256": stable_hash(prediction, length=64),
         "prediction": prediction,
     }
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n")
+    with open(path, "a+b") as handle:
+        # An interrupted write can leave a complete header or prediction without its final LF.
+        if handle.tell():
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
+        handle.write((json.dumps(envelope, sort_keys=True, separators=(",", ":")) + os.linesep).encode("utf-8"))
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -4327,31 +4373,54 @@ def _generate_predictions(
                 % (qualification_policy.max_output_tokens, spec.generation_max_tokens)
             )
     checkpoint_path = _case_checkpoint_path(request, spec.benchmark_id)
-    # Only named tasks opt in. A free-form prompt may resemble a test question.
-    uses_chat = getattr(adapter, "uses_native_chat_template", None)
-    native_chat = callable(uses_chat) and uses_chat(request) is True
-    constraint_protocol = None
-    constraints = []
-    if spec.benchmark_id in RAW_CONSTRAINED_CHECKS:
-        resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
-        if callable(resolve_protocol):
-            protocol = resolve_protocol(request)
-            if isinstance(protocol, str) and protocol:
-                if protocol != RAW_CONSTRAINT_PROTOCOL:
-                    raise ValueError("Unknown raw answer constraint protocol.")
-                constraint_protocol = protocol
-        if constraint_protocol or native_chat:
-            constraints = [
-                raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
-            ]
-    # Chat already records the requested grammar in each prompt transform.
-    # Only raw completions bind a new grammar path into the checkpoint header.
-    checkpoint_fingerprint = _case_checkpoint_fingerprint(
-        request, spec, cases, constraints=constraints if constraint_protocol else None
-    )
-    if request.resume and os.path.exists(checkpoint_path):
-        completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
-    else:
+    resuming = request.resume and os.path.exists(checkpoint_path)
+    try:
+        # Only named tasks opt in. A free-form prompt may resemble a test question.
+        uses_chat = getattr(adapter, "uses_native_chat_template", None)
+        native_chat = callable(uses_chat) and uses_chat(request) is True
+        constraint_protocol = None
+        constraints = []
+        if spec.benchmark_id in RAW_CONSTRAINED_CHECKS:
+            resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
+            if callable(resolve_protocol):
+                protocol = resolve_protocol(request)
+                if isinstance(protocol, str) and protocol:
+                    if protocol != RAW_CONSTRAINT_PROTOCOL:
+                        raise ValueError("Unknown raw answer constraint protocol.")
+                    constraint_protocol = protocol
+            if constraint_protocol or native_chat:
+                constraints = [
+                    raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
+                ]
+        # Chat already records the requested grammar in each prompt transform.
+        # Only raw completions bind a new grammar path into the checkpoint header.
+        checkpoint_fingerprint = _case_checkpoint_fingerprint(
+            request, spec, cases, constraints=constraints if constraint_protocol else None
+        )
+        if resuming:
+            completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
+            # Validate saved rows before generating or appending any missing earlier case.
+            for index, case in enumerate(cases):
+                key = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
+                saved = completed_checkpoint.get(str(key))
+                if saved is None:
+                    continue
+                if constraint_protocol:
+                    _require_constraint_receipt(saved, constraint_protocol, constraints[index])
+                elif native_chat and spec.benchmark_id != "stateful_tool_loop_diagnostic_v1":
+                    # Stateful trajectories have no single prompt transform.
+                    adapter.validate_native_chat_checkpoint(
+                        request, _generation_prompt_for_case(spec, case),
+                        constraints[index] if constraints else None, saved,
+                    )
+    except (OSError, ValueError) as exc:
+        if not resuming:
+            raise
+        reason = "Unreadable capability checkpoint." if isinstance(exc, (OSError, UnicodeError)) else str(exc)
+        raise CapabilityCheckpointError(
+            "Cannot resume %s. %s Start a new run in a different output directory." % (spec.benchmark_id, reason)
+        ) from exc
+    if not resuming:
         _initialize_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec, total_cases)
         completed_checkpoint = {}
     adaptive_max_tokens = spec.generation_max_tokens
@@ -4363,14 +4432,6 @@ def _generate_predictions(
         if constraint_protocol:
             constraint_args["constraint_protocol"] = constraint_protocol
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
-        if checkpoint_prediction is not None:
-            if constraint_protocol:
-                _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
-            elif native_chat and spec.benchmark_id != "stateful_tool_loop_diagnostic_v1":
-                # Stateful trajectories have multiple turns and no single prompt transform.
-                adapter.validate_native_chat_checkpoint(
-                    request, _generation_prompt_for_case(spec, case), constraint, checkpoint_prediction
-                )
         if (
             checkpoint_prediction is not None
             and spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS

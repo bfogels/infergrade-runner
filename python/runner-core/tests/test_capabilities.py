@@ -31,6 +31,7 @@ from infergrade.selection_identity import (
     selection_digest,
 )
 from infergrade.capabilities import (
+    CapabilityCheckpointError,
     CAPABILITY_BENCHMARKS,
     _attach_primary_metric_uncertainty,
     _capability_container_command,
@@ -957,9 +958,11 @@ class CapabilityTests(unittest.TestCase):
         with mock.patch("infergrade.capabilities.raw_constraint", return_value=GPQA):
             with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
                 _generate_predictions(adapter, request, spec, cases)
-        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[0]["case_id"]: old[0]}):
-            with self.assertRaisesRegex(ValueError, "grammar request receipt"):
+        # A missing earlier item must not start generation before a stale later receipt is refused.
+        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[1]["case_id"]: old[1]}):
+            with self.assertRaisesRegex(CapabilityCheckpointError, "grammar request receipt.*different output directory"):
                 _generate_predictions(adapter, request, spec, cases)
+        adapter.generate_text.assert_not_called()
 
         def identity(rows):
             return _case_benchmark_protocol_identity(
@@ -1067,6 +1070,36 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(remove_capability_case_checkpoints(self.tempdir), 1)
         self.assertFalse(os.path.exists(checkpoint_path))
 
+    def test_repeated_resume_keeps_checkpoint_records_separate_after_torn_append(self):
+        check = "assistant_compositional_instruction_v2"
+        for tail, completed in (("header", 0), ("prediction", 2), ("incomplete", 2), ("intact", 2)):
+            with self.subTest(tail=tail):
+                request = RunRequest(
+                    model="Qwen/Qwen3-8B", backend="llama.cpp", tier="canary", use_case="general_assistant",
+                    benchmark_check_ids=[check], output_dir=os.path.join(self.tempdir, tail), simulate=False,
+                )
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=completed), request)
+                path = os.path.join(request.output_dir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+                with open(path, "rb+") as handle:
+                    original = handle.read()
+                    if tail == "incomplete":
+                        handle.write(b'{"record_type":"pred')
+                    elif tail != "intact":
+                        handle.truncate(len(original.rstrip(b"\r\n")))
+
+                request.resume = True
+                with self.assertRaises(KeyboardInterrupt):
+                    execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+                with open(path, encoding="utf-8") as handle:
+                    rows = [json.loads(line) for line in handle]
+                self.assertEqual(rows[:-1], [json.loads(line) for line in original.splitlines()])
+                self.assertEqual(rows[-1]["record_type"], "prediction")
+                resumed = _InterruptingCompositionalAdapter()
+                execution = execute_capability_suite(resumed, request)
+                self.assertEqual(execution.status, "completed")
+                self.assertEqual(resumed.calls, 4 - completed - 1)
+
     def test_failed_capability_checkpoint_is_retained_for_resume(self):
         benchmark_dir = os.path.join(
             self.tempdir,
@@ -1115,12 +1148,9 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["assistant_compositional_instruction_v2"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
 
     def test_resume_rejects_pre_direct_answer_protocol_checkpoint_version(self):
         request = RunRequest(
@@ -1152,12 +1182,69 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["reasoning_exact_answer_v1"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
+
+    def test_resume_does_not_replace_inputs_on_template_or_scorer_drift(self):
+        from pathlib import Path
+        from infergrade.answer_constraints import RAW_CONSTRAINT_PROTOCOL
+        from infergrade.capabilities import _prepare_benchmark_cases
+
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+                             benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = RAW_CONSTRAINT_PROTOCOL
+        adapter.generate_text.side_effect = lambda **kwargs: {
+            "text": "no", "generation_constraint_path": RAW_CONSTRAINT_PROTOCOL,
+            **constraint_fields(kwargs["answer_constraint"]),
+        }
+        folder = Path(self.tempdir, "artifacts", "capability", check)
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.reset_mock()
+        request.resume = True
+        (folder / "benchmark_metadata.json").write_text('{"revision":1}', encoding="utf-8")
+        originals = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+        for drift in ("template", "metadata", "preparation"):
+            def prepare(spec, directory, tier):
+                _prepare_benchmark_cases(spec, directory, tier)
+                if drift == "template":
+                    Path(directory, "cases.jsonl").write_text('{"prompt":"changed"}\n', encoding="utf-8")
+                if drift == "metadata":
+                    Path(directory, "benchmark_metadata.json").write_text('{"revision":2}', encoding="utf-8")
+                if drift == "preparation":
+                    raise RuntimeError("unavailable fixture")
+
+            with self.subTest(drift=drift), mock.patch("infergrade.capabilities._prepare_benchmark_cases", prepare):
+                with self.assertRaisesRegex(CapabilityCheckpointError, "Prepared inputs"):
+                    execute_capability_suite(adapter, request)
+                self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+                self.assertFalse(list(folder.parent.glob(".prepare-*")))
+        self.assertEqual(execute_capability_suite(adapter, request).status, "completed")
+        adapter.generate_text.assert_not_called()
+
+    def test_resume_preserves_damaged_complete_checkpoint_rows(self):
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(
+            model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+            benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False,
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+        path = os.path.join(self.tempdir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+        with open(path, "rb") as handle:
+            header, saved = handle.readlines()
+        request.resume = True
+        adapter = _InterruptingCompositionalAdapter()
+        for damaged in (b"[]\n" + saved, header + b"[]\n" + saved, header + b"broken\n" + saved):
+            with open(path, "wb") as handle:
+                handle.write(damaged)
+            with self.assertRaisesRegex(CapabilityCheckpointError, "different output directory"):
+                execute_capability_suite(adapter, request)
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), damaged)
+        self.assertEqual(adapter.calls, 0)
 
     def test_compositional_standard_fixture_retains_twenty_four_pinned_cases(self):
         cases = _native_benchmark_cases(CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"])
