@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import shutil
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade.models import DeploymentExecution
 from infergrade.models import RunRequest
 from infergrade.runner import _memory_fit_payload, _recorded_elapsed_seconds, _verification_level, run_infergrade
+from infergrade.validators import validate_bundle
 
 
 class RunnerTests(unittest.TestCase):
@@ -1071,6 +1073,103 @@ class RunnerTests(unittest.TestCase):
         with open(os.path.join(output_dir, "summary.json"), "r", encoding="utf-8") as handle:
             summary = json.load(handle)
         self.assertEqual(summary["result_count"], 2)
+
+    def _resume_fixture(self, change=None, *, capability="auto"):
+        from infergrade.adapters.base import BaseAdapter
+
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(
+            model="fixture/resume", backend="llama.cpp", tier="canary", simulate=True,
+            deployment_profiles=["interactive_chat_v1", "long_context_v1"],
+            capability=capability, benchmark_check_ids=[check] if capability != "none" else [],
+            output_dir=self.tempdir, resume=change is not None,
+        )
+        adapter = BaseAdapter()
+
+        def run_capability(attempt, progress_callback=None):
+            execution = BaseAdapter.run_capability(adapter, attempt)
+            if capability == "none":
+                self.assertEqual(attempt.output_dir, self.tempdir)
+                return execution
+            directory = Path(attempt.output_dir, "artifacts", "capability", check)
+            directory.mkdir(parents=True, exist_ok=True)
+            checkpoint = directory / "case-checkpoint.jsonl"
+            summary = directory / "summary.json"
+            if attempt.resume:
+                self.assertEqual(checkpoint.read_text(), "original")
+            checkpoint.write_text("attempt" if attempt.resume else "original")
+            summary.write_text(json.dumps({"status": "completed", "attempt": attempt.resume}))
+            if change == "interrupt":
+                raise KeyboardInterrupt()
+            execution.artifacts[check] = {"summary_path": str(summary)}
+            execution.status = "failed" if change == "status" else "completed"
+            execution.score = 0.5 if change == "score" else 1.0
+            execution.component_scores = {check: 0.5 if change == "component" else 1.0}
+            execution.benchmark_results[check] = {
+                "status": "failed" if change == "check_status" else "completed",
+                "primary_metric": {"name": "exact_answer_accuracy", "value": 1.0},
+                "protocol_identity": {"fingerprint_sha256": ("b" if change == "protocol" else "a") * 64},
+            }
+            return execution
+
+        def interrupt_second_profile(message):
+            if not request.resume and message.startswith("Running deployment profile long_context_v1"):
+                raise RuntimeError("fixture interrupted")
+
+        with mock.patch("infergrade.runner.get_adapter", return_value=adapter), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}), \
+             mock.patch.object(adapter, "run_capability", side_effect=run_capability):
+            return run_infergrade(request, emit_progress=interrupt_second_profile)
+
+    def test_partial_resume_rejects_changed_capability_before_replacing_evidence(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture()
+        root = Path(self.tempdir)
+        profile = root / "results" / "interactive_chat_v1.json"
+        evidence = root / "artifacts" / "capability" / "reasoning_exact_answer_v1"
+        originals = {path: path.read_bytes() for path in [profile, *evidence.iterdir()]}
+        for change in ("protocol", "status", "score", "component", "check_status", "interrupt"):
+            with self.subTest(change=change):
+                if change == "interrupt":
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._resume_fixture(change)
+                else:
+                    with self.assertRaisesRegex(ValueError, "capability evidence differs.*interactive_chat_v1"):
+                        self._resume_fixture(change)
+                    progress = json.loads((root / "progress.json").read_text())
+                    self.assertEqual(progress["status"], "failed")
+                    self.assertEqual(progress["current_stage"], "capability")
+                    self.assertEqual(progress["deployment_profiles"]["interactive_chat_v1"]["status"], "completed")
+                self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+                self.assertFalse((root / "results" / "long_context_v1.json").exists())
+                self.assertFalse((root / "validation.json").exists())
+                self.assertFalse(validate_bundle(self.tempdir).valid)
+                self.assertFalse(list(root.glob(".resume-*")))
+
+    def test_partial_resume_accepts_matching_legacy_checks_without_aggregate_identity(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture()
+        root = Path(self.tempdir)
+        profile = root / "results" / "interactive_chat_v1.json"
+        legacy = json.loads(profile.read_text())
+        del legacy["capability"]["benchmark_protocol_identity"]
+        profile.write_text(json.dumps(legacy))
+        result = self._resume_fixture("matching")
+        self.assertTrue(result["validation"]["valid"])
+        self.assertEqual(json.loads(profile.read_text()), legacy)
+        resumed = json.loads((root / "results" / "long_context_v1.json").read_text())
+        paths = resumed["capability"]["capability_artifacts"]["reasoning_exact_answer_v1"]
+        self.assertTrue(json.loads(Path(paths["summary_path"]).read_text())["attempt"])
+        self.assertFalse(list(root.glob(".resume-*")))
+        for path in root.rglob("*.json"):
+            self.assertNotIn(".resume-", path.read_text(), path)
+
+    def test_partial_resume_skips_capability_guard_when_disabled(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture(capability="none")
+        result = self._resume_fixture("matching", capability="none")
+        self.assertEqual(result["result_count"], 2)
+        self.assertTrue(result["validation"]["valid"])
 
     def test_resume_completed_bundle_reuses_existing_summary(self):
         output_dir = os.path.join(self.tempdir, "completed-bundle")

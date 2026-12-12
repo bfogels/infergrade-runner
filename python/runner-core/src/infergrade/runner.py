@@ -1,9 +1,13 @@
 """Bundle orchestration for InferGrade runner executions."""
 
-from copy import deepcopy
+from contextlib import contextmanager
+from copy import copy, deepcopy
 from datetime import datetime
 import os
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from infergrade import __version__
 from infergrade.adapters import get_adapter
@@ -601,6 +605,74 @@ def _load_resumable_result(output_dir: str, progress: Dict[str, Any], profile_id
     return read_json(absolute_path)
 
 
+@contextmanager
+def _capability_attempt(request: RunRequest, saved_profiles: Dict[str, Dict[str, Any]]) -> Iterator[RunRequest]:
+    """Keep the evidence referenced by completed profiles intact until reuse is safe."""
+    checks = capability_benchmark_ids_for_request(request) if saved_profiles and request.capability != "none" else []
+    if not checks:
+        yield request
+        return
+    with tempfile.TemporaryDirectory(prefix=".resume-", dir=request.output_dir) as staging:
+        attempt = copy(request)
+        attempt.output_dir = staging
+        root = Path("artifacts", "capability")
+        (Path(staging) / root).mkdir(parents=True)
+        for benchmark_id in checks:
+            checkpoint = root / benchmark_id / "case-checkpoint.jsonl"
+            source = Path(request.output_dir) / checkpoint
+            if source.is_file():
+                destination = Path(staging) / checkpoint
+                destination.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, destination)
+        yield attempt
+
+
+def _profile_capability_evidence(summary: Dict[str, Any]) -> tuple:
+    """Compare scored evidence independently of generation timing and artifact locations."""
+    checks = {
+        key: (result.get("status"), result.get("protocol_identity"), result.get("primary_metric"))
+        for key, result in (summary.get("benchmark_results") or {}).items()
+    }
+    return (
+        summary.get("capability_status"), summary.get("capability_score"),
+        summary.get("capability_component_scores") or {}, checks,
+    )
+
+
+def _accept_capability_attempt(
+    request: RunRequest,
+    attempt: RunRequest,
+    execution: CapabilityExecution,
+    saved_profiles: Dict[str, Dict[str, Any]],
+) -> None:
+    current = summarize_capability_execution(request, execution)
+    expected = _profile_capability_evidence(current)
+    for profile_id, record in saved_profiles.items():
+        previous = record.get("capability") or {}
+        # Older results can carry per-check identities without the aggregate.
+        identity = previous.get("benchmark_protocol_identity")
+        if _profile_capability_evidence(previous) != expected or (
+            identity is not None and identity != current.get("benchmark_protocol_identity")
+        ):
+            raise ValueError(
+                "Cannot resume because capability evidence differs from completed profile %s. "
+                "Start a new run in a different output directory." % profile_id
+            )
+
+    # All profiles agree. Publish only generated files, retaining other bundle artifacts.
+    staging = Path(attempt.output_dir)
+    for source in (staging / "artifacts").rglob("*"):
+        if source.is_file():
+            target = Path(request.output_dir) / source.relative_to(staging)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+    for paths in (execution.artifacts or {}).values():
+        if isinstance(paths, dict):
+            for key, path in paths.items():
+                if isinstance(path, str) and path.startswith(attempt.output_dir + os.sep):
+                    paths[key] = os.path.join(request.output_dir, os.path.relpath(path, attempt.output_dir))
+
+
 @cache_read_lease
 def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     """Execute an InferGrade request and write a reproducible bundle to disk.
@@ -826,24 +898,35 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             if payload.get("message"):
                 _emit_progress(emit_progress, str(payload["message"]))
 
-        capability_execution = adapter.run_capability(request, progress_callback=_on_capability_progress)
-        mark_stage_completed(output_dir, progress, current_stage, metadata={"status": capability_execution.status})
+        saved_profiles = {}
+        if request.resume:
+            for profile_id in request.deployment_profiles:
+                saved = _load_resumable_result(output_dir, progress, profile_id)
+                if saved is not None:
+                    saved_profiles[profile_id] = saved
 
-        current_stage = "fidelity"
-        mark_stage_started(output_dir, progress, current_stage)
-        _emit_progress(emit_progress, "Measuring quantization fidelity...")
-        fidelity_execution = _run_fidelity(adapter, request)
-        attach_quant_fidelity_capability_artifact(
-            request=request,
-            execution=capability_execution,
-            fidelity=fidelity_execution,
-            output_dir=output_dir,
-            ontology=ontology,
-            environment=environment,
-            runtime_metadata=runtime_metadata,
-            backend_version=adapter_version,
-        )
-        mark_stage_completed(output_dir, progress, current_stage, metadata={"state": fidelity_execution.state})
+        with _capability_attempt(request, saved_profiles) as attempt:
+            capability_execution = adapter.run_capability(attempt, progress_callback=_on_capability_progress)
+            mark_stage_completed(output_dir, progress, current_stage, metadata={"status": capability_execution.status})
+
+            current_stage = "fidelity"
+            mark_stage_started(output_dir, progress, current_stage)
+            _emit_progress(emit_progress, "Measuring quantization fidelity...")
+            fidelity_execution = _run_fidelity(adapter, attempt)
+            attach_quant_fidelity_capability_artifact(
+                request=attempt,
+                execution=capability_execution,
+                fidelity=fidelity_execution,
+                output_dir=attempt.output_dir,
+                ontology=ontology,
+                environment=environment,
+                runtime_metadata=runtime_metadata,
+                backend_version=adapter_version,
+            )
+            mark_stage_completed(output_dir, progress, current_stage, metadata={"state": fidelity_execution.state})
+            if attempt is not request:
+                current_stage = "capability"
+                _accept_capability_attempt(request, attempt, capability_execution, saved_profiles)
 
         deployment_artifacts: Dict[str, Any] = {}
         existing_metrics_path = os.path.join(output_dir, "artifacts", "deployment_metrics.json")
@@ -853,7 +936,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         result_records: List[Dict[str, Any]] = []
 
         for profile_id in request.deployment_profiles:
-            existing_record = _load_resumable_result(output_dir, progress, profile_id) if request.resume else None
+            existing_record = saved_profiles.get(profile_id)
             if existing_record is not None:
                 _emit_progress(emit_progress, "Skipping completed deployment profile %s" % profile_id)
                 result_records.append(existing_record)
