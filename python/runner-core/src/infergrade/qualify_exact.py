@@ -8,9 +8,10 @@ from collections import Counter
 from pathlib import Path
 
 from infergrade.adapters.llama_cpp import (
-    LlamaCppAdapter, _uses_native_direct_answer_server, _deterministic_answer_constraint,
+    LlamaCppAdapter, _uses_native_direct_answer_server,
     REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
 )
+from infergrade.answer_constraints import exact_constraint
 from infergrade.utils import stable_hash
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
@@ -28,7 +29,7 @@ def _verified(path, expected):
 
 
 def _expected_constraint(case):
-    name, grammar = _deterministic_answer_constraint(case["prompt"])
+    name, grammar = exact_constraint(case["prompt"])
     return {
         "constraint_protocol_id": REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
         "constraint_id": name,
@@ -44,7 +45,9 @@ def _evaluate(adapter, request):
     with adapter.capability_server_session(child_environment=environment):
         canary_size = len(cases("canary"))
         for case in cases(request.tier):
-            reply = adapter.generate_text(request, case["prompt"], max_tokens=16)
+            reply = adapter.generate_text(
+                request, case["prompt"], max_tokens=16, answer_constraint=exact_constraint(case["prompt"])
+            )
             constraint = reply.get("generation_constraint_receipt")
             stop = reply.get("stop_type")
             truncated = stop in ("limit", "length", "max_tokens")

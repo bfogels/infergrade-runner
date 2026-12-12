@@ -4328,7 +4328,10 @@ def _generate_predictions(
             )
     checkpoint_path = _case_checkpoint_path(request, spec.benchmark_id)
     # Only named tasks opt in. A free-form prompt may resemble a test question.
+    uses_chat = getattr(adapter, "uses_native_chat_template", None)
+    native_chat = callable(uses_chat) and uses_chat(request) is True
     constraint_protocol = None
+    constraints = []
     if spec.benchmark_id in RAW_CONSTRAINED_CHECKS:
         resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
         if callable(resolve_protocol):
@@ -4337,10 +4340,15 @@ def _generate_predictions(
                 if protocol != RAW_CONSTRAINT_PROTOCOL:
                     raise ValueError("Unknown raw answer constraint protocol.")
                 constraint_protocol = protocol
-    constraints = [
-        raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
-    ] if constraint_protocol else []
-    checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases, constraints=constraints)
+        if constraint_protocol or native_chat:
+            constraints = [
+                raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
+            ]
+    # Chat already records the requested grammar in each prompt transform.
+    # Only raw completions bind a new grammar path into the checkpoint header.
+    checkpoint_fingerprint = _case_checkpoint_fingerprint(
+        request, spec, cases, constraints=constraints if constraint_protocol else None
+    )
     if request.resume and os.path.exists(checkpoint_path):
         completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
     else:
@@ -4351,12 +4359,18 @@ def _generate_predictions(
     for index, case in enumerate(cases, start=1):
         case_id = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
         constraint = constraints[index - 1] if constraints else None
-        constraint_args = (
-            {"constraint_protocol": constraint_protocol, "answer_constraint": constraint} if constraint else {}
-        )
+        constraint_args = {"answer_constraint": constraint} if constraint else {}
+        if constraint_protocol:
+            constraint_args["constraint_protocol"] = constraint_protocol
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
-        if checkpoint_prediction is not None and constraint:
-            _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
+        if checkpoint_prediction is not None:
+            if constraint_protocol:
+                _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
+            elif native_chat and spec.benchmark_id != "stateful_tool_loop_diagnostic_v1":
+                # Stateful trajectories have multiple turns and no single prompt transform.
+                adapter.validate_native_chat_checkpoint(
+                    request, _generation_prompt_for_case(spec, case), constraint, checkpoint_prediction
+                )
         if (
             checkpoint_prediction is not None
             and spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS
@@ -4445,7 +4459,7 @@ def _generate_predictions(
                 )
                 or {}
             )
-            if constraint and generated.get("status", "completed") == "completed":
+            if constraint_protocol and generated.get("status", "completed") == "completed":
                 _require_constraint_receipt(generated, constraint_protocol, constraint)
             if qualification_policy is not None:
                 generated_policy_id = str(
@@ -4472,7 +4486,7 @@ def _generate_predictions(
                         )
                         or {}
                     )
-                    if constraint and generated.get("status", "completed") == "completed":
+                    if constraint_protocol and generated.get("status", "completed") == "completed":
                         _require_constraint_receipt(generated, constraint_protocol, constraint)
                     if _non_negative_integer(generated.get("output_token_budget")) is None:
                         generated["output_token_budget"] = _DIRECT_ANSWER_RECOVERY_MAX_TOKENS

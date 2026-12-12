@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import runpy
 import struct
 import sys
 import tempfile
@@ -37,11 +38,24 @@ from infergrade.adapters.llama_cpp import (
     _uses_native_direct_answer_server,
     _validate_direct_answer_server_completion,
 )
+from infergrade.answer_constraints import GPQA, MMLU, constraint_fields, exact_constraint
+from infergrade.generation_policies import (
+    REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID,
+    resolve_generation_policy,
+)
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runtimes import select_llama_cpp_runtime
 from infergrade.utils import stable_hash
-from infergrade.capabilities import _coding_static_repair_cases, _reasoning_exact_answer_cases
+from infergrade.capabilities import (
+    CAPABILITY_BENCHMARKS,
+    _append_case_checkpoint,
+    _case_checkpoint_fingerprint,
+    _case_checkpoint_path,
+    _coding_static_repair_cases,
+    _generate_predictions,
+    _reasoning_exact_answer_cases,
+)
 
 
 _FAKE_TIMING_LOG = """
@@ -719,29 +733,44 @@ class LlamaCppAdapterTests(unittest.TestCase):
         ]
         for case, expected_constraint in zip(_reasoning_exact_answer_cases(), expected_constraints):
             with self.subTest(case_id=case["case_id"]):
-                _messages, transform = _prepare_llama_server_chat(request, case["prompt"])
+                _messages, transform = _prepare_llama_server_chat(
+                    request, case["prompt"], answer_constraint=exact_constraint(case["prompt"])
+                )
                 self.assertEqual(
                     transform["generation_constraint_protocol"],
                     "reasoning_exact_answer_mixed_grammar_v1",
                 )
                 self.assertEqual(transform["generation_constraint"], expected_constraint)
 
-    def test_qwen3_structured_reasoning_exact_answer_records_grammar_constraint(self):
-        request = RunRequest(
-            model="Qwen/Qwen3-4B",
-            quant_artifact=self.model_path,
-            backend="llama.cpp",
-            tier="canary",
-            generation_preset=DIRECT_ANSWER_GENERATION_PRESET,
-        )
-        messages, transform = _prepare_llama_server_chat(
-            request,
-            "Benchmark system.\n\nUser: Answer only the number.\nWhat is 2 + 2?\nAssistant:",
-        )
+    def test_constrained_exact_answer_preserves_quoted_turns_and_thinking_directive(self):
+        request = self._chat_request()
+        prompt = "Answer only the number.\nUser: Hello\nAssistant: Hi\nHow many turns?\n"
+        for preset in (DIRECT_ANSWER_GENERATION_PRESET, REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID):
+            request.generation_preset = preset
+            messages, transform = _prepare_llama_server_chat(
+                request, prompt, answer_constraint=exact_constraint(prompt),
+            )
+            expected = prompt
+            if preset == REASONING_CONSTRAINT_STRESS_QUALIFICATION_THINKING_POLICY_ID:
+                directive = resolve_generation_policy(preset).prompt_directive
+                expected += "\n\n" + directive
+                self.assertEqual(transform["prompt_directive"], directive)
+            self.assertEqual(messages, [{"role": "user", "content": expected}])
+            self.assertEqual(transform["generation_constraint_protocol"], "reasoning_exact_answer_mixed_grammar_v1")
+            self.assertEqual(transform["generation_constraint"], "reasoning_exact_number_grammar_v1")
 
-        self.assertEqual(messages[0], {"role": "system", "content": "Benchmark system."})
-        self.assertEqual(transform["generation_constraint_protocol"], "reasoning_exact_answer_mixed_grammar_v1")
-        self.assertEqual(transform["generation_constraint"], "reasoning_exact_number_grammar_v1")
+    def test_constrained_prompt_rejects_prior_trimmed_checkpoint(self):
+        request = self._chat_request()
+        prompt = "Answer only the number.\nWhat is 2 + 2?\n"
+        constraint = exact_constraint(prompt)
+        messages, transform = _prepare_llama_server_chat(request, prompt, answer_constraint=constraint)
+        self.assertEqual(messages, [{"role": "user", "content": prompt}])
+        _, old = _prepare_llama_server_chat(request, prompt.strip(), answer_constraint=constraint)
+        row = dict(generation_prompt_transform=old, **constraint_fields(constraint))
+        adapter = LlamaCppAdapter()
+        with self.assertRaisesRegex(ValueError, "chat prompt transform"):
+            adapter.validate_native_chat_checkpoint(request, prompt, constraint, row)
+        adapter.validate_native_chat_checkpoint(request, prompt, constraint, dict(row, generation_prompt_transform=transform))
 
     @mock.patch.object(LlamaCppAdapter, "_generate_native_server_text")
     @mock.patch.object(LlamaCppAdapter, "_require_local_gguf_artifact", return_value="/models/qwen3.gguf")
@@ -773,6 +802,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             model_path="/models/qwen3.gguf",
             prompt="Reply READY.",
             max_tokens=32,
+            answer_constraint=None,
         )
 
     def test_qwen3_mmlu_chat_records_choice_grammar_constraint(self):
@@ -786,6 +816,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
         messages, transform = _prepare_llama_server_chat(
             request,
             "Answer the following multiple-choice question.\n\nQuestion: 2 + 2?\n\nA. 3\nB. 4\n\nFinal answer letter:",
+            answer_constraint=MMLU,
         )
 
         self.assertEqual(transform["generation_constraint"], "mmlu_choice_a_j_grammar_v1")
@@ -804,6 +835,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             "Answer the following expert multiple-choice question. Think carefully, but final output must be only "
             "the option letter.\n\nDomain: Physics\nQuestion: Which?\n\n"
             "A. one\nB. two\nC. three\nD. four\n\nFinal answer letter:",
+            answer_constraint=GPQA,
         )
 
         self.assertEqual(transform["generation_constraint"], "gpqa_choice_a_d_grammar_v1")
@@ -825,6 +857,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             "Answer the following expert multiple-choice question. Think carefully, but final output must be only "
             "the option letter.\n\nDomain: Physics\nQuestion: Which?\n\n"
             "A. one\nB. two\nC. three\nD. four\n\nFinal answer letter:",
+            answer_constraint=GPQA,
         )
 
         self.assertEqual(messages[0]["role"], "user")
@@ -1014,6 +1047,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             model_path="/models/qwen35.gguf",
             prompt="Write three sections.",
             max_tokens=128,
+            answer_constraint=None,
         )
 
     @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
@@ -1184,51 +1218,202 @@ class LlamaCppAdapterTests(unittest.TestCase):
         self.assertEqual(sent["thinking_budget_tokens"], 0)
         self.assertNotIn("grammar", sent)
 
-    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
-    def test_stream_chat_completion_constrains_mmlu_to_one_answer_letter(self, urlopen_mock):
-        response = mock.MagicMock()
-        response.__enter__.return_value = response
-        response.readline.side_effect = [
-            b'data: {"choices":[{"delta":{"content":"B"},"finish_reason":"stop"}]}\n',
-            b'data: [DONE]\n',
-        ]
-        urlopen_mock.return_value = response
-
-        _stream_server_chat_completion(
-            "http://127.0.0.1:8080",
-            [{
-                "role": "user",
-                "content": "Answer the following multiple-choice question.\n\nQuestion: 2 + 2?\n\nA. 3\nB. 4\n\nFinal answer letter:",
-            }],
-            64,
+    def _chat_request(self):
+        return RunRequest(
+            model="local/test", quant_artifact=self.model_path, backend="llama.cpp", tier="canary",
+            execution_mode="local_native", simulate=False, ontology_hints={"architecture": "qwen35"},
+            generation_preset=DIRECT_ANSWER_GENERATION_PRESET, output_dir=self.tempdir.name,
         )
 
-        sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
-        self.assertEqual(sent["grammar"], "root ::= [A-J]")
-
-    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
-    def test_stream_chat_completion_constrains_gpqa_to_one_answer_letter(self, urlopen_mock):
-        response = mock.MagicMock()
-        response.__enter__.return_value = response
-        response.readline.side_effect = [
-            b'data: {"choices":[{"delta":{"content":"D"},"finish_reason":"stop"}]}\n',
-            b'data: [DONE]\n',
-        ]
-        urlopen_mock.return_value = response
-
-        _stream_server_chat_completion(
-            "http://127.0.0.1:8080",
-            [{
-                "role": "user",
-                "content": "Answer the following expert multiple-choice question. Think carefully, but final output must be only "
-                "the option letter.\n\nDomain: Physics\nQuestion: Which?\n\n"
-                "A. one\nB. two\nC. three\nD. four\n\nFinal answer letter:",
-            }],
-            64,
+    def _chat_choice_cases(self, question):
+        containers = os.path.join(os.path.dirname(__file__), "..", "..", "..", "containers")
+        gpqa = runpy.run_path(os.path.join(containers, "capability-gpqa", "runner.py"))["_case_from_row"]
+        mmlu = runpy.run_path(os.path.join(containers, "capability-mmlu-pro", "runner.py"))["_case_from_row"]
+        options = {
+            "Correct Answer": "yes", "Incorrect Answer 1": "no",
+            "Incorrect Answer 2": "maybe", "Incorrect Answer 3": "unknown",
+        }
+        return (
+            gpqa(dict(options, Question=question)),
+            mmlu(dict(options=list("abcdefghij"), question_id=1, question=question, answer_index=0)),
         )
 
-        sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
-        self.assertEqual(sent["grammar"], "root ::= [A-D]")
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_choice_chat_keeps_quoted_dialogue_and_rejects_split_checkpoint(self, ensure_session, send):
+        url = "http://127.0.0.1:8123"
+        ensure_session.return_value = {"base_url": url}
+        send.side_effect = lambda *_args, **_kwargs: io.BytesIO(
+            b'data: {"choices":[{"delta":{"content":"A"},"finish_reason":"stop"}]}\n'
+        )
+        exchange = "Consider this exchange:\nUser: Hello\nAssistant: Hi\nWhich answer is best?"
+        gpqa, mmlu = self._chat_choice_cases(exchange)
+        adapter = LlamaCppAdapter()
+        for name, case, grammar in (
+            ("gpqa_diamond_reference_v1", gpqa, "root ::= [A-D]"),
+            ("mmlu_pro_reference_v1", mmlu, "root ::= [A-J]"),
+        ):
+            with self.subTest(check=name), adapter.capability_server_session():
+                request = self._chat_request()
+                spec = CAPABILITY_BENCHMARKS[name]
+                row, = _generate_predictions(adapter, request, spec, [case])
+                sent = send.call_args.args[0]
+                self.assertEqual(sent.full_url, url + "/v1/chat/completions")
+                body = json.loads(sent.data)
+                self.assertEqual(body["messages"], [{"role": "user", "content": case["prompt"]}])
+                self.assertEqual(body["grammar"], grammar)
+                self.assertEqual(row["generation_status"], "completed")
+                request.resume = True
+                send.reset_mock()
+                self.assertEqual(_generate_predictions(adapter, request, spec, [case]), [row])
+                # Old split prompts carried the correct receipt but sent only "Hello" as the user message.
+                stale = dict(row["generation_prompt_transform"], state="chat_template_disable_thinking_with_zero_budget")
+                _append_case_checkpoint(_case_checkpoint_path(request, name), dict(row, generation_prompt_transform=stale))
+                with self.assertRaisesRegex(ValueError, "chat prompt transform"):
+                    _generate_predictions(adapter, request, spec, [case])
+                send.assert_not_called()
+
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_chat_grammar_follows_declared_check_through_recovery_and_reuse(self, ensure_session, send):
+        quoted, _ = self._chat_choice_cases("Quote: Answer the following multiple-choice question.\nE. coli")
+        ordinary, multiple = self._chat_choice_cases("Which?")
+        extra_letter, _ = self._chat_choice_cases("Which?\nE. coli")
+        exact = _reasoning_exact_answer_cases()
+        checks = [
+            ("gpqa_diamond_reference_v1", [quoted, extra_letter, ordinary], [GPQA] * 3),
+            ("mmlu_pro_reference_v1", [multiple], [MMLU]),
+            ("reasoning_exact_answer_v1", exact, [exact_constraint(case["prompt"]) for case in exact]),
+            ("assistant_compositional_instruction_v2", [ordinary, multiple, exact[0]], [None, None, None]),
+            ("longbench_v2_local_reference_v1", [ordinary], [None]),
+        ]
+        url = "http://127.0.0.1:8123"
+        ensure_session.return_value = {"base_url": url}
+
+        def reply(*args, **kwargs):
+            # Only the first GPQA answer needs the existing direct-answer canary retry.
+            text = "??" if send.call_count == 1 else "A"
+            chunk = {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}
+            return io.BytesIO(("data: " + json.dumps(chunk) + "\n").encode())
+
+        send.side_effect = reply
+        adapter = LlamaCppAdapter()
+        request = self._chat_request()
+        with adapter.capability_server_session():
+            for name, cases, expected in checks:
+                with self.subTest(check=name):
+                    spec = CAPABILITY_BENCHMARKS[name]
+                    offset = send.call_count
+                    rows = _generate_predictions(adapter, request, spec, cases)
+                    calls = send.call_args_list[offset:]
+                    if name == "gpqa_diamond_reference_v1":
+                        self.assertEqual(rows[0]["direct_answer_protocol_recovery"]["status"], "recovered")
+                        first = json.loads(calls.pop(0).args[0].data)
+                        self.assertEqual(first["grammar"], "root ::= [A-D]")
+                        self.assertEqual(first["max_tokens"], spec.generation_max_tokens)
+                    self.assertEqual(len(calls), len(cases))
+                    self.assertEqual(len(rows), len(cases))
+                    for case, row, call, constraint in zip(cases, rows, calls, expected):
+                        sent = call.args[0]
+                        self.assertEqual(sent.full_url, url + "/v1/chat/completions")
+                        body = json.loads(sent.data)
+                        self.assertEqual(body["messages"], [{"role": "user", "content": case["prompt"]}])
+                        self.assertFalse(body["cache_prompt"])
+                        self.assertEqual(row["generation_status"], "completed")
+                        self.assertNotIn("generation_constraint_path", row)
+                        transform = row["generation_prompt_transform"]
+                        if constraint is None:
+                            self.assertNotIn("grammar", body)
+                            self.assertFalse(any(k.startswith("generation_constraint") for k in row))
+                            self.assertFalse(any(k.startswith("generation_constraint") for k in transform))
+                            continue
+                        self.assertEqual(body["grammar"], constraint[1])
+                        if name == "mmlu_pro_reference_v1":
+                            self.assertEqual(body["grammar"], "root ::= [A-J]")
+                        self.assertEqual(row["generation_constraint_id"], constraint[0])
+                        receipt = row["generation_constraint_receipt"]
+                        self.assertEqual(receipt, constraint_fields(constraint)["generation_constraint_receipt"])
+                        self.assertEqual(transform, {
+                            "id": "qwen_chat_template_disable_thinking_v2",
+                            "policy_id": DIRECT_ANSWER_GENERATION_PRESET,
+                            "placement": "structured_messages",
+                            "state": "chat_template_disable_thinking_with_zero_budget_single_user_prompt",
+                            "generation_constraint_protocol": receipt["constraint_protocol_id"],
+                            "generation_constraint": constraint[0],
+                        })
+
+        # Deployment supplies structured messages with no declared benchmark.
+        messages, transform = _prepare_llama_server_chat(
+            request, "System.\nUser: " + ordinary["prompt"] + "\nAssistant:"
+        )
+        deployment = _stream_server_chat_completion(url, messages, 32)
+        self.assertNotIn("grammar", json.loads(send.call_args.args[0].data))
+        self.assertNotIn("generation_constraint_receipt", deployment)
+        self.assertNotIn("generation_constraint", transform)
+
+    @mock.patch("infergrade.adapters.llama_cpp._stream_server_chat_completion")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_chat_rejects_missing_mismatched_and_unrequested_receipts(self, ensure_session, stream):
+        ensure_session.return_value = {"base_url": "http://127.0.0.1:8123"}
+        request = self._chat_request()
+        adapter = LlamaCppAdapter()
+        prompt = _reasoning_exact_answer_cases()[0]["prompt"]
+        with adapter.capability_server_session():
+            for invalid in ((), ("id", ""), "grammar"):
+                with self.assertRaisesRegex(RuntimeError, "answer grammar"):
+                    adapter.generate_text(request, prompt, 32, answer_constraint=invalid)
+            ensure_session.assert_not_called()
+            for constraint, fields in (
+                (exact_constraint(prompt), {}),
+                (exact_constraint(prompt), constraint_fields(GPQA)),
+                (None, constraint_fields(GPQA)),
+            ):
+                stream.return_value = {**_FAKE_SERVER_COMPLETION, **fields}
+                with self.assertRaisesRegex(ValueError, "chat answer grammar"):
+                    adapter.generate_text(request, prompt, 32, answer_constraint=constraint)
+
+    @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
+    @mock.patch.object(LlamaCppAdapter, "_ensure_capability_server_session")
+    def test_chat_resume_checks_each_receipt_and_transform_without_changing_fingerprint(self, ensure_session, send):
+        ensure_session.return_value = {"base_url": "http://127.0.0.1:8123"}
+        send.side_effect = lambda *_args, **_kwargs: io.BytesIO(
+            b'data: {"choices":[{"delta":{"content":"A"},"finish_reason":"stop"}]}\n'
+        )
+        adapter = LlamaCppAdapter()
+        cases = _reasoning_exact_answer_cases()[:1]
+        for name in ("reasoning_exact_answer_v1", "assistant_compositional_instruction_v2"):
+            request = self._chat_request()
+            spec = CAPABILITY_BENCHMARKS[name]
+            path = _case_checkpoint_path(request, name)
+            with adapter.capability_server_session():
+                row, = _generate_predictions(adapter, request, spec, cases)
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(
+                        json.loads(handle.readline())["fingerprint_sha256"],
+                        _case_checkpoint_fingerprint(request, spec, cases),
+                    )
+                request.resume = True
+                send.reset_mock()
+                self.assertEqual(_generate_predictions(adapter, request, spec, cases), [row])
+                transform = row["generation_prompt_transform"]
+                wrong = dict(transform, generation_constraint=MMLU[0], generation_constraint_protocol=MMLU[0])
+                mutations = [
+                    dict(row, **constraint_fields(MMLU)),
+                    dict(row, generation_prompt_transform=wrong),
+                    dict(row, generation_prompt_transform=wrong, **constraint_fields(MMLU)),
+                    dict(row, generation_constraint_path="llama_cpp_raw_completion_grammar_v1"),
+                    {key: val for key, val in row.items() if key != "generation_prompt_transform"},
+                ]
+                if name == "reasoning_exact_answer_v1":
+                    for missing in ("generation_constraint_id", "generation_constraint_receipt"):
+                        mutations.append({key: val for key, val in row.items() if key != missing})
+                    receipt = dict(row["generation_constraint_receipt"], grammar_sha256="0" * 64)
+                    mutations.append(dict(row, generation_constraint_receipt=receipt))
+                for stale in mutations:
+                    _append_case_checkpoint(path, stale)  # Valid row hashes, stale protocol evidence.
+                    with self.assertRaisesRegex(ValueError, "chat (prompt transform|answer grammar)"):
+                        _generate_predictions(adapter, request, spec, cases)
+                send.assert_not_called()
 
     @mock.patch("infergrade.adapters.llama_cpp._open_server_request")
     def test_stream_chat_completion_constrains_reasoning_exact_answer_shapes(self, urlopen_mock):
@@ -1251,6 +1436,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
                     "http://127.0.0.1:8080",
                     [{"role": "user", "content": case["prompt"]}],
                     32,
+                    answer_constraint=exact_constraint(case["prompt"]),
                 )
 
                 sent = json.loads(urlopen_mock.call_args.args[0].data.decode("utf-8"))
@@ -1357,6 +1543,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             model_path=self.model_path,
             prompt="User: What saved setup did I pick?\nAssistant:",
             max_tokens=96,
+            answer_constraint=None,
         )
 
     @mock.patch.object(LlamaCppAdapter, "_generate_native_server_text")
@@ -1382,6 +1569,7 @@ class LlamaCppAdapterTests(unittest.TestCase):
             model_path=self.model_path,
             prompt="Answer only A.",
             max_tokens=32,
+            answer_constraint=None,
         )
 
     @mock.patch.object(LlamaCppAdapter, "_generate_native_server_text")
