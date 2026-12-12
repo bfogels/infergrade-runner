@@ -924,6 +924,61 @@ class CapabilityTests(unittest.TestCase):
             "visible_response_output_shape_gate_v1",
         )
 
+    def test_raw_constraint_request_separates_protocol_and_checkpoint(self):
+        spec = CAPABILITY_BENCHMARKS["reasoning_exact_answer_v1"]
+        cases = _native_benchmark_cases(spec)[:2]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="reasoning", output_dir=self.tempdir, simulate=False)
+        path = "llama_cpp_raw_completion_grammar_v1"
+        adapter = mock.Mock()
+        adapter.native_raw_constraint_protocol.return_value = None
+        adapter.generate_text.return_value = {"text": "no"}
+        old = _generate_predictions(adapter, request, spec, cases)
+        self.assertNotIn("constraint_protocol", adapter.generate_text.call_args.kwargs)
+        request.resume = True
+        adapter.native_raw_constraint_protocol.return_value = path
+        with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
+            _generate_predictions(adapter, request, spec, cases)
+        request.resume = False
+        adapter.generate_text.return_value = {
+            "text": "no", "generation_constraint_path": path,
+            "generation_constraint_id": "fixture",
+            "generation_constraint_receipt": {"enforcement_state": "requested_unverified"},
+        }
+        fresh = _generate_predictions(adapter, request, spec, cases)
+        self.assertEqual(adapter.generate_text.call_args.kwargs["constraint_protocol"], path)
+        self.assertEqual([p["generation_constraint_path"] for p in fresh], [path, path])
+        request.resume = True
+        adapter.generate_text.reset_mock()
+        self.assertEqual(_generate_predictions(adapter, request, spec, cases), fresh)
+        adapter.generate_text.assert_not_called()
+
+        def identity(rows):
+            return _case_benchmark_protocol_identity(
+                spec, cases, rows, {"scoring_policy": "deterministic_exact_answer_v1"},
+                {"score_policy_id": "exact", "execution_pattern": "interactive_case_generation"},
+            )
+
+        before = identity(old)
+        after = identity(fresh)
+        self.assertNotEqual(before["generation_identity_sha256"], after["generation_identity_sha256"])
+        self.assertNotEqual(before["fingerprint_sha256"], after["fingerprint_sha256"])
+        self.assertEqual(before["scoring_identity_sha256"], after["scoring_identity_sha256"])
+        self.assertEqual(before["input_identity_sha256"], after["input_identity_sha256"])
+        changed = [dict(fresh[0], generation_constraint_receipt={}), fresh[1]]
+        self.assertNotEqual(after["generation_identity_sha256"], identity(changed)["generation_identity_sha256"])
+
+    def test_free_form_check_never_opts_into_raw_grammar(self):
+        spec = CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"]
+        cases = _native_benchmark_cases(spec)[:1]
+        request = RunRequest(model="local/test", backend="llama.cpp", tier="canary",
+                             use_case="general_assistant", output_dir=self.tempdir, simulate=False)
+        adapter = mock.Mock()
+        adapter.generate_text.return_value = {"text": "{}"}
+        _generate_predictions(adapter, request, spec, cases)
+        adapter.native_raw_constraint_protocol.assert_not_called()
+        self.assertNotIn("constraint_protocol", adapter.generate_text.call_args.kwargs)
+
     def test_resume_reuses_exact_completed_capability_cases(self):
         first_request = RunRequest(
             model="Qwen/Qwen3-8B",

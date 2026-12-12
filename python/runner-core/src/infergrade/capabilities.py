@@ -527,6 +527,18 @@ def _case_benchmark_protocol_identity(
             if str(item.get("benchmark_prompt_transform") or "").strip()
         }
     )
+    # Bind new raw-server requests to their case and actual grammar receipt.
+    # Receipt presence records a request, never proof of backend enforcement.
+    raw_requests = [
+        {
+            "case_id": item["case_id"],
+            "path": item["generation_constraint_path"],
+            "receipt": item.get("generation_constraint_receipt"),
+        }
+        for item in predictions if item.get("generation_constraint_path")
+    ]
+    if raw_requests:
+        generation_identity["raw_constraint_requests"] = raw_requests
     if generation_constraint_id:
         generation_identity["generation_constraint_id"] = generation_constraint_id
     if generation_preset_ids:
@@ -4076,12 +4088,15 @@ def _case_checkpoint_fingerprint(
     request: RunRequest,
     spec: CapabilityBenchmarkSpec,
     cases: List[Dict[str, Any]],
+    *,
+    constraint_protocol: Optional[str] = None,
 ) -> str:
     return stable_hash(
         {
             "checkpoint_version": _CASE_CHECKPOINT_VERSION,
             "registry_version": CAPABILITY_REGISTRY_VERSION,
             "request_fingerprint": request_fingerprint(request),
+            **({"raw_constraint_protocol": constraint_protocol} if constraint_protocol else {}),
             "benchmark": {
                 "benchmark_id": spec.benchmark_id,
                 "benchmark_kind": spec.benchmark_kind,
@@ -4272,7 +4287,18 @@ def _generate_predictions(
                 % (qualification_policy.max_output_tokens, spec.generation_max_tokens)
             )
     checkpoint_path = _case_checkpoint_path(request, spec.benchmark_id)
-    checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases)
+    # Only named tasks opt in. A free-form prompt may resemble a test question.
+    constraint_protocol = None
+    if spec.benchmark_id in {"reasoning_exact_answer_v1", "mmlu_pro_reference_v1", "gpqa_diamond_reference_v1"}:
+        resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
+        if callable(resolve_protocol):
+            protocol = resolve_protocol(request)
+            if isinstance(protocol, str) and protocol:
+                constraint_protocol = protocol
+    constraint_args = {"constraint_protocol": constraint_protocol} if constraint_protocol else {}
+    checkpoint_fingerprint = _case_checkpoint_fingerprint(
+        request, spec, cases, constraint_protocol=constraint_protocol
+    )
     if request.resume and os.path.exists(checkpoint_path):
         completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
     else:
@@ -4361,6 +4387,7 @@ def _generate_predictions(
                     request=request,
                     prompt=generation_prompt,
                     max_tokens=adaptive_max_tokens,
+                    **constraint_args,
                 )
                 or {}
             )
@@ -4385,6 +4412,7 @@ def _generate_predictions(
                             request=request,
                             prompt=generation_prompt,
                             max_tokens=_DIRECT_ANSWER_RECOVERY_MAX_TOKENS,
+                            **constraint_args,
                         )
                         or {}
                     )
@@ -4469,6 +4497,8 @@ def _generate_predictions(
         if generated.get("runtime_placement"):
             # Uploaded item timing references this exact invocation receipt.
             record["runtime_placement"] = generated["runtime_placement"]
+        if generated.get("generation_constraint_path"):
+            record["generation_constraint_path"] = generated["generation_constraint_path"]
         if generated.get("generation_constraint_receipt"):
             record["generation_constraint_id"] = generated.get("generation_constraint_id")
             record["generation_constraint_receipt"] = generated["generation_constraint_receipt"]
