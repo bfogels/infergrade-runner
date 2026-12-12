@@ -1644,6 +1644,9 @@ def execute_capability_suite(
                 degraded += 1
             elif unscored_failure_severity == "all_failed":
                 hard_failed += 1
+        except CapabilityCheckpointError:
+            # A refused resume must not replace a previously successful benchmark summary.
+            raise
         except Exception as exc:
             phase_timings["total_wall_seconds"] = round(time.perf_counter() - benchmark_started, 6)
             failure_summary = {
@@ -4082,6 +4085,10 @@ def _host_mount_path(path: str) -> str:
 _CASE_CHECKPOINT_VERSION = "capability_case_checkpoint_v2"
 
 
+class CapabilityCheckpointError(ValueError):
+    """The saved cases cannot safely be reused by this request."""
+
+
 def _case_checkpoint_path(request: RunRequest, benchmark_id: str) -> str:
     root = request.output_dir or os.path.join("runs", "infergrade_capability")
     return os.path.join(root, "artifacts", "capability", benchmark_id, "case-checkpoint.jsonl")
@@ -4164,7 +4171,8 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
         except (TypeError, ValueError):
             raise ValueError("Capability checkpoint header is unreadable for %s." % spec.benchmark_id)
         if (
-            header.get("record_type") != "header"
+            not isinstance(header, dict)
+            or header.get("record_type") != "header"
             or header.get("checkpoint_version") != _CASE_CHECKPOINT_VERSION
             or header.get("benchmark_id") != spec.benchmark_id
             or header.get("fingerprint_sha256") != fingerprint
@@ -4184,14 +4192,18 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
             except (TypeError, ValueError):
                 # A process can stop between bytes of the final append. Ignore
                 # and remove that incomplete tail before appending new cases.
+                if line.endswith("\n"):
+                    raise ValueError("Capability checkpoint record is unreadable for %s." % spec.benchmark_id)
                 handle.seek(line_offset)
                 handle.truncate()
                 handle.flush()
                 os.fsync(handle.fileno())
                 break
-            prediction = envelope.get("prediction") if envelope.get("record_type") == "prediction" else None
-            if not isinstance(prediction, dict):
-                continue
+            if not isinstance(envelope, dict) or envelope.get("record_type") != "prediction" or not isinstance(
+                envelope.get("prediction"), dict
+            ):
+                raise ValueError("Invalid capability checkpoint record for %s." % spec.benchmark_id)
+            prediction = envelope["prediction"]
             if envelope.get("prediction_sha256") != stable_hash(prediction, length=64):
                 raise ValueError("Capability checkpoint record integrity failed for %s." % spec.benchmark_id)
             if prediction.get("benchmark_id") != spec.benchmark_id:
@@ -4342,7 +4354,19 @@ def _generate_predictions(
     ] if constraint_protocol else []
     checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases, constraints=constraints)
     if request.resume and os.path.exists(checkpoint_path):
-        completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
+        try:
+            completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
+            # Validate all saved receipts before generating or appending a missing earlier case.
+            for case, constraint in zip(cases, constraints):
+                key = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
+                saved = completed_checkpoint.get(str(key))
+                if saved is not None:
+                    _require_constraint_receipt(saved, constraint_protocol, constraint)
+        except (OSError, ValueError) as exc:
+            reason = "Unreadable capability checkpoint." if isinstance(exc, (OSError, UnicodeError)) else str(exc)
+            raise CapabilityCheckpointError(
+                "Cannot resume %s. %s Start a new run in a different output directory." % (spec.benchmark_id, reason)
+            ) from exc
     else:
         _initialize_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec, total_cases)
         completed_checkpoint = {}
@@ -4355,8 +4379,6 @@ def _generate_predictions(
             {"constraint_protocol": constraint_protocol, "answer_constraint": constraint} if constraint else {}
         )
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
-        if checkpoint_prediction is not None and constraint:
-            _require_constraint_receipt(checkpoint_prediction, constraint_protocol, constraint)
         if (
             checkpoint_prediction is not None
             and spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS

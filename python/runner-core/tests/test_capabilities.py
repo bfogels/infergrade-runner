@@ -31,6 +31,7 @@ from infergrade.selection_identity import (
     selection_digest,
 )
 from infergrade.capabilities import (
+    CapabilityCheckpointError,
     CAPABILITY_BENCHMARKS,
     _attach_primary_metric_uncertainty,
     _capability_container_command,
@@ -957,9 +958,11 @@ class CapabilityTests(unittest.TestCase):
         with mock.patch("infergrade.capabilities.raw_constraint", return_value=GPQA):
             with self.assertRaisesRegex(ValueError, "refusing unsafe reuse"):
                 _generate_predictions(adapter, request, spec, cases)
-        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[0]["case_id"]: old[0]}):
-            with self.assertRaisesRegex(ValueError, "grammar request receipt"):
+        # A missing earlier item must not start generation before a stale later receipt is refused.
+        with mock.patch("infergrade.capabilities._load_case_checkpoint", return_value={cases[1]["case_id"]: old[1]}):
+            with self.assertRaisesRegex(CapabilityCheckpointError, "grammar request receipt.*different output directory"):
                 _generate_predictions(adapter, request, spec, cases)
+        adapter.generate_text.assert_not_called()
 
         def identity(rows):
             return _case_benchmark_protocol_identity(
@@ -1115,12 +1118,9 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["assistant_compositional_instruction_v2"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
 
     def test_resume_rejects_pre_direct_answer_protocol_checkpoint_version(self):
         request = RunRequest(
@@ -1152,12 +1152,31 @@ class CapabilityTests(unittest.TestCase):
 
         request.resume = True
         adapter = _InterruptingCompositionalAdapter()
-        execution = execute_capability_suite(adapter, request)
-
-        result = execution.benchmark_results["reasoning_exact_answer_v1"]
+        with self.assertRaisesRegex(CapabilityCheckpointError, "refusing unsafe reuse.*different output directory"):
+            execute_capability_suite(adapter, request)
         self.assertEqual(adapter.calls, 0)
-        self.assertEqual(result["status"], "failed")
-        self.assertIn("refusing unsafe reuse", result["error"])
+
+    def test_resume_preserves_damaged_complete_checkpoint_rows(self):
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(
+            model="local/test", backend="llama.cpp", tier="canary", use_case="reasoning",
+            benchmark_check_ids=[check], output_dir=self.tempdir, simulate=False,
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            execute_capability_suite(_InterruptingCompositionalAdapter(interrupt_after=1), request)
+        path = os.path.join(self.tempdir, "artifacts", "capability", check, "case-checkpoint.jsonl")
+        with open(path, "rb") as handle:
+            header, saved = handle.readlines()
+        request.resume = True
+        adapter = _InterruptingCompositionalAdapter()
+        for damaged in (b"[]\n" + saved, header + b"[]\n" + saved, header + b"broken\n" + saved):
+            with open(path, "wb") as handle:
+                handle.write(damaged)
+            with self.assertRaisesRegex(CapabilityCheckpointError, "different output directory"):
+                execute_capability_suite(adapter, request)
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), damaged)
+        self.assertEqual(adapter.calls, 0)
 
     def test_compositional_standard_fixture_retains_twenty_four_pinned_cases(self):
         cases = _native_benchmark_cases(CAPABILITY_BENCHMARKS["assistant_compositional_instruction_v2"])

@@ -1074,6 +1074,55 @@ class RunnerTests(unittest.TestCase):
             summary = json.load(handle)
         self.assertEqual(summary["result_count"], 2)
 
+    def test_resume_stops_on_checkpoint_mismatch_even_before_first_deployment(self):
+        from dataclasses import replace
+        from infergrade.adapters.base import BaseAdapter
+        from infergrade.answer_constraints import RAW_CONSTRAINT_PROTOCOL
+
+        # Exercise the real suite and adapter exception handling with synthetic answers.
+        class Adapter(BaseAdapter):
+            def run_capability(self, request, progress_callback=None):
+                return super().run_capability(replace(request, simulate=False), progress_callback)
+
+        check = "reasoning_exact_answer_v1"
+        profiles = ["interactive_chat_v1", "long_context_v1"]
+        for stopped_profile in profiles:
+            with self.subTest(profile=stopped_profile):
+                root = Path(self.tempdir) / stopped_profile
+                request = RunRequest(
+                    model="fixture/checkpoint", backend="llama.cpp", simulate=True, tier="canary",
+                    use_case="reasoning", benchmark_check_ids=[check, *profiles], output_dir=str(root),
+                )
+                adapter = Adapter()
+                adapter.generate_text = mock.Mock(return_value={"text": "no"})
+                adapter.native_raw_constraint_protocol = mock.Mock(return_value=None)
+                adapter.run_deployment_profile = mock.Mock(wraps=adapter.run_deployment_profile)
+
+                def interrupt(message):
+                    if message.startswith("Running deployment profile " + stopped_profile):
+                        raise RuntimeError("fixture interrupted")
+
+                with mock.patch("infergrade.runner.get_adapter", return_value=adapter), \
+                     mock.patch("infergrade.runner.capture_environment", return_value={}):
+                    with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+                        run_infergrade(request, emit_progress=interrupt)
+                    evidence = root / "artifacts" / "capability"
+                    originals = {p: p.read_bytes() for p in evidence.rglob("*") if p.is_file()}
+                    self.assertIn(evidence / check / "summary.json", originals)
+                    adapter.generate_text.reset_mock()
+                    adapter.run_deployment_profile.reset_mock()
+                    adapter.native_raw_constraint_protocol.return_value = RAW_CONSTRAINT_PROTOCOL
+                    with self.assertRaisesRegex(ValueError, "refusing unsafe reuse.*different output directory"):
+                        run_infergrade(replace(request, resume=True))
+                    adapter.generate_text.assert_not_called()
+                    adapter.run_deployment_profile.assert_not_called()
+                    self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+                    self.assertEqual(json.loads((root / "progress.json").read_text())["status"], "failed")
+                    adapter.native_raw_constraint_protocol.return_value = None
+                    self.assertTrue(run_infergrade(replace(request, resume=True))["validation"]["valid"])
+                    adapter.generate_text.assert_not_called()
+                    self.assertEqual(adapter.run_deployment_profile.call_count, 2 - profiles.index(stopped_profile))
+
     def _resume_fixture(self, change=None, *, capability="auto", after_cleanup=False):
         from infergrade.adapters.base import BaseAdapter
 
