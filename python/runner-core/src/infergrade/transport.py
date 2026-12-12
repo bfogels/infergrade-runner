@@ -526,6 +526,9 @@ def publish_run_config(
 
 
 CLAIM_REQUEST_TIMEOUT_SECONDS = 30.0
+# Socket inactivity limits. Completion can perform more work than a status read.
+COMPLETION_TIMEOUT_SECONDS = 120.0
+COMPLETION_READBACK_TIMEOUT_SECONDS = 15.0
 
 
 def claim_run_job(
@@ -775,7 +778,9 @@ def complete_run_job(
             # A transport error gives no confirmation of what Hub persisted.
             return None, {}
 
-    status, payload = request("/complete", method="POST", payload=request_payload)
+    status, payload = request(
+        "/complete", method="POST", payload=request_payload, timeout=COMPLETION_TIMEOUT_SECONDS
+    )
     if status is not None:
         if _completion_cancelled(payload) or not (200 <= status < 300 or status == 409 or 500 <= status < 600):
             raise RunnerConnectionError("Completion could not be confirmed (status %d)." % status)
@@ -783,7 +788,7 @@ def complete_run_job(
             return payload
 
     # Never repeat the write. The persisted run alone cannot attest to publication.
-    status, payload = request("", timeout=5)
+    status, payload = request("", timeout=COMPLETION_READBACK_TIMEOUT_SECONDS)
     if status is not None and _completed_run(status, payload, run_id, bundle_id) and not _completion_cancelled(payload):
         return {"run": payload["run"]}
     raise RunnerConnectionError("Completion could not be confirmed for the requested run and bundle.")

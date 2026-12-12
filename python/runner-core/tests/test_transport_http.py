@@ -524,6 +524,30 @@ class CompletionHttpTests(unittest.TestCase):
         self.assertIsNone(requests[1]["payload"])
         self.assertEqual([r["headers"].get("Authorization") for r in requests], ["Bearer fixture-run"] * 2)
 
+    def test_silent_completion_response_times_out_before_single_readback(self):
+        path = "/v1/runs/example"
+        run = {"run_id": "example", "bundle_id": "bundle", "status": "completed"}
+        release = threading.Event()
+        stalled = threading.Event()
+
+        def silent_post(handler):
+            handler._record_request()
+            stalled.set()
+            release.wait(5)
+            stalled.clear()
+
+        with _HttpHarness() as server, mock.patch.object(_CaptureHandler, "do_POST", silent_post), \
+                mock.patch("infergrade.transport.COMPLETION_TIMEOUT_SECONDS", 0.5):
+            _CaptureHandler.responses = {("GET", path): {"run": run}}
+            try:
+                result = complete_run_job(server.base_url, "example", "worker", "bundle", run_token="fixture")
+                self.assertTrue(stalled.is_set(), "readback must not wait for the server to close")
+                self.assertEqual(result, {"run": run})
+                self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests],
+                                 [("POST", path + "/complete"), ("GET", path)])
+            finally:
+                release.set()
+
     def test_completion_reconciles_ambiguous_statuses_and_bad_acknowledgements(self):
         path = "/v1/runs/run-example"
         post, read = ("POST", path + "/complete"), ("GET", path)
@@ -551,8 +575,11 @@ class CompletionHttpTests(unittest.TestCase):
                     self.assertEqual(result, {"run": run})
                     self.assertEqual([(r["method"], r["path"]) for r in _CaptureHandler.requests], [post, read])
                     self.assertEqual(_CaptureHandler.requests[-1]["headers"]["Authorization"], "Bearer fixture-api")
-                    self.assertGreater(request.call_args.kwargs["timeout"], 0)
-                    self.assertLessEqual(request.call_args.kwargs["timeout"], 5)
+                    post_timeout, read_timeout = [call.kwargs["timeout"] for call in request.call_args_list]
+                    self.assertGreater(post_timeout, 0)
+                    self.assertLessEqual(post_timeout, 120)
+                    self.assertGreater(read_timeout, 0)
+                    self.assertLessEqual(read_timeout, 15)
 
     def test_completion_requires_acknowledgement_of_the_uploaded_bundle(self):
         path = "/v1/runs/run-example"
