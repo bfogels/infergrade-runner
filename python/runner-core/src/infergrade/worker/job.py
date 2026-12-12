@@ -59,6 +59,10 @@ def execute_run_job(
         completed = job.confirm_completion(result["bundle_id"], upload)
     except KeyboardInterrupt:
         job.interrupt()
+        # Drain ExitStack before finally. A failed unlock must not turn
+        # Ctrl-C into a recoverable error and allow another claim.
+        with suppress(Exception):
+            leases.close()
         raise
     except Exception as exc:
         return job.fail(exc)

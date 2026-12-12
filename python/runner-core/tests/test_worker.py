@@ -844,11 +844,18 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("output_dir", json.dumps(failure_timing))
 
     def test_interrupt_survives_each_failure_reporting_error(self):
-        for broken in ("timing", "desktop", "stderr"):
+        for broken in ("timing", "desktop", "stderr", "lease"):
             with self.subTest(broken=broken), ExitStack() as stack:
                 stop = KeyboardInterrupt()
                 stack.enter_context(mock.patch.dict(os.environ, {"INFERGRADE_DESKTOP_EVENTS": "1"}))
-                _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request", side_effect=stop)
+                if broken == "lease":
+                    lease = mock.MagicMock()
+                    lease.__exit__.side_effect = OSError("lease release failed")
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request")
+                    _patch(stack, "infergrade.worker.job.request_cache_lease", return_value=lease)
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.preflight", side_effect=stop)
+                else:
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request", side_effect=stop)
                 if broken == "timing":
                     _patch(stack, "infergrade.worker.job._ClaimedJob._timing", side_effect=ValueError("bad timing"))
                 fail = _patch(stack, "infergrade.transport.fail_run_job")
