@@ -14,7 +14,7 @@ SCHEMA = 'infergrade.cuda_job_choices.v1'
 TTL_SECONDS = 60.0
 REFRESH_SECONDS = 30.0
 ERROR = 'GPU choices changed or are unavailable. Review this machine and queue the benchmark again; no fallback is allowed.'
-MISSING_DEVICE_WARNING = 'A saved GPU is missing or has changed. Review GPU preferences in Runner.'
+MISSING_DEVICE_WARNING = 'The latest GPU inventory differs from your saved selection. Refresh or review GPU preferences in Runner.'
 
 
 class _SavedDeviceMismatch(RuntimeError):
