@@ -15,6 +15,9 @@ _PHYSICAL_MEMORY_RE = re.compile(r"([0-9.]+)\s*GB", re.IGNORECASE)
 
 def _run_command(command) -> Optional[str]:
     """Run a shell command and return stripped stdout when it succeeds."""
+    # Minimal macOS launch environments can omit /usr/sbin from both probes' PATH.
+    if command[0] in ("sysctl", "system_profiler") and platform.system().lower() == "darwin":
+        command = ["/usr/sbin/" + command[0], *command[1:]]
     try:
         completed = subprocess.run(
             command,
@@ -300,6 +303,11 @@ def _detect_apple_silicon_gpu() -> Optional[Dict[str, Any]]:
     hardware = (payload.get("SPHardwareDataType") or [{}])[0]
     if not displays:
         return _detect_apple_silicon_fallback(hardware)
+    # Intel Macs also report displays. Require a host signal before treating
+    # system RAM as unified GPU memory, including under Rosetta.
+    chip = str(hardware.get("chip_type") or "").strip()
+    if not re.match(r"Apple [AM]\d+\b", chip, re.IGNORECASE) and _detect_cpu_architecture() not in ("arm64", "aarch64"):
+        return None
     gpu = displays[0]
     model = gpu.get("sppci_model") or gpu.get("_name") or hardware.get("chip_type")
     vendor = gpu.get("spdisplays_vendor") or "apple"
