@@ -86,7 +86,7 @@ The protected Windows build signs and verifies the bundled `python.exe` before p
 
 This proves the packaged Runner core is self-contained on the hosted Windows and Ubuntu images. It does not prove CUDA execution, all Linux distributions, Windows SmartScreen acceptance, or the complete Hub contribution loop.
 
-The [sidecar](../apps/desktop-runner/sidecar/src/main.rs) looks for Runner core before trying an `infergrade` command on PATH. When it finds the packaged core it requires the bundled interpreter. A missing or invalid runtime must stop startup. The `desktop-self-test` command must report `python_runtime.self_contained` as true in an installed package.
+The [sidecar](../apps/desktop-runner/sidecar/src/main.rs) looks for Runner core before trying an `infergrade` command on PATH. When it finds the packaged core it requires the bundled interpreter. A missing receipt or a failed interpreter, CA bundle or license digest check stops startup. The `desktop-self-test` command must report `python_runtime.self_contained` as true in an installed package.
 
 ## Signing Gates
 
