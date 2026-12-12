@@ -1306,6 +1306,59 @@ def _capability_reason_codes(
     return codes
 
 
+def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
+    if progress_callback:
+        preparation = (
+            "Preparing %s benchmark image and cases..."
+            if spec.execution_mode == "container"
+            else "Preparing %s benchmark cases..."
+        ) % spec.display_name
+        progress_callback(
+            {
+                "event": "benchmark_preparing",
+                "benchmark_id": spec.benchmark_id,
+                "display_name": spec.display_name,
+                "message": preparation,
+            }
+        )
+    phase_started = time.perf_counter()
+    _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+    elapsed = round(time.perf_counter() - phase_started, 6)
+    if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
+        _verify_longbench_selection_receipt(benchmark_dir, request.tier)
+    cases = _read_jsonl(os.path.join(benchmark_dir, "cases.jsonl"))
+    return cases, elapsed
+
+
+def _plan_reasoning_cases(adapter, request, benchmark_ids, root, progress_callback):
+    """Size one reusable native session before scoring the first reasoning item."""
+    plan = getattr(adapter, "reasoning_context_planner", None)
+    if (
+        request.simulate or request.execution_mode != "local_native"
+        or not callable(plan)
+        or "mmlu_pro_reference_v1" not in benchmark_ids
+        or set(benchmark_ids) - {"reasoning_exact_answer_v1", "mmlu_pro_reference_v1"}
+    ):
+        return {}
+    prepared = {}
+    prompts = []
+    for key in benchmark_ids:
+        spec = _benchmark_spec_for_request(request, key)
+        directory = os.path.join(root, key)
+        ensure_dir(directory)
+        started = time.perf_counter()
+        try:
+            cases, elapsed = _load_suite_cases(spec, directory, request, progress_callback)
+            prompts.extend([_generation_prompt_for_case(spec, case) for case in cases])
+            prepared[key] = (cases, elapsed, None)
+        except Exception as exc:
+            # Report once through the normal per-benchmark failure path.
+            prepared[key] = ([], time.perf_counter() - started, exc)
+    if prompts:
+        plan(request, prompts)
+    return prepared
+
+
 def execute_capability_suite(
     adapter,
     request: RunRequest,
@@ -1353,6 +1406,7 @@ def execute_capability_suite(
     noncomparable = 0
     hard_failed = 0
 
+    prepared = _plan_reasoning_cases(adapter, request, benchmark_ids, benchmark_root, progress_callback)
     for benchmark_id in benchmark_ids:
         spec = _benchmark_spec_for_request(request, benchmark_id)
         benchmark_dir = os.path.join(benchmark_root, benchmark_id)
@@ -1366,26 +1420,14 @@ def execute_capability_suite(
             "total_wall_seconds": None,
         }
         try:
-            if progress_callback:
-                preparation = (
-                    "Preparing %s benchmark image and cases..."
-                    if spec.execution_mode == "container"
-                    else "Preparing %s benchmark cases..."
-                ) % spec.display_name
-                progress_callback(
-                    {
-                        "event": "benchmark_preparing",
-                        "benchmark_id": benchmark_id,
-                        "display_name": spec.display_name,
-                        "message": preparation,
-                    }
-                )
-            phase_started = time.perf_counter()
-            _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
-            phase_timings["fixture_preparation_seconds"] = round(time.perf_counter() - phase_started, 6)
-            if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
-                _verify_longbench_selection_receipt(benchmark_dir, request.tier)
-            cases = _read_jsonl(os.path.join(benchmark_dir, "cases.jsonl"))
+            if benchmark_id in prepared:
+                cases, elapsed, error = prepared[benchmark_id]
+                benchmark_started -= elapsed
+                if error is not None:
+                    raise error
+            else:
+                cases, elapsed = _load_suite_cases(spec, benchmark_dir, request, progress_callback)
+            phase_timings["fixture_preparation_seconds"] = elapsed
             if progress_callback:
                 progress_callback(
                     {

@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from functools import lru_cache
 import math
 import os
@@ -282,6 +283,7 @@ class LlamaCppAdapter(BaseAdapter):
         # native chat server alive only while one suite is executing; individual
         # generate_text calls outside that boundary retain the one-shot path.
         self._capability_server_reuse_enabled = False
+        self._reasoning_context_floor = 0
         self._capability_server_session = None
 
     def default_backend_flags(self):
@@ -613,12 +615,29 @@ class LlamaCppAdapter(BaseAdapter):
                 reuse_native_server = True
         if not reuse_native_server:
             return super().run_capability(request, progress_callback=progress_callback)
+        with self.capability_server_session():
+            return super().run_capability(request, progress_callback=progress_callback)
+
+    @contextmanager
+    def capability_server_session(self):
         self._capability_server_reuse_enabled = True
         try:
-            return super().run_capability(request, progress_callback=progress_callback)
+            yield
         finally:
-            self._stop_capability_server_session()
             self._capability_server_reuse_enabled = False
+            self._reasoning_context_floor = 0
+            self._stop_capability_server_session()
+
+    @property
+    def reasoning_context_planner(self):
+        return self._plan_reasoning_context if self._capability_server_reuse_enabled else None
+
+    def _plan_reasoning_context(self, request, prompts):
+        chat = _uses_native_chat_template_server(request)
+        self._reasoning_context_floor = max(
+            _capability_context_size(prompt if chat else _prepare_llama_prompt(request, prompt)[0])
+            for prompt in prompts
+        )
 
     def generate_text(
         self,
@@ -778,7 +797,9 @@ class LlamaCppAdapter(BaseAdapter):
             raise RuntimeError("Direct-answer generation requires structured chat messages")
         ctx_size = _capability_context_size(prompt)
         if self._capability_server_reuse_enabled:
-            session = self._ensure_capability_server_session(request, model_path, ctx_size)
+            session = self._ensure_capability_server_session(
+                request, model_path, ctx_size, exact=bool(_INFERGRADE_CONTEXT_BUCKET_RE.search(prompt))
+            )
             try:
                 return self._complete_native_server_text(
                     session=session,
@@ -850,10 +871,14 @@ class LlamaCppAdapter(BaseAdapter):
         request: RunRequest,
         model_path: str,
         ctx_size: int,
+        *,
+        exact: bool = False,
     ) -> Dict[str, object]:
-        # Bucket growth so a suite can restart at most twice after its initial
-        # 4K server rather than once for every new prompt-length high water mark.
-        ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
+        # Ordinary prompts can share a larger bucket. Pinned context fixtures
+        # must retain their declared size, including buckets above 16K.
+        if not exact:
+            ctx_size = max(ctx_size, self._reasoning_context_floor)
+            ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
         session = self._capability_server_session
         request_key = (
             os.path.abspath(model_path),
@@ -864,6 +889,7 @@ class LlamaCppAdapter(BaseAdapter):
             session
             and session.get("request_key") == request_key
             and int(session.get("ctx_size") or 0) >= ctx_size
+            and (not exact or session["ctx_size"] == ctx_size)
             and session.get("process") is not None
             and session["process"].poll() is None
         ):
@@ -930,7 +956,9 @@ class LlamaCppAdapter(BaseAdapter):
         max_tokens: int,
     ) -> Dict[str, object]:
         ctx_size = _capability_context_size(prompt)
-        session = self._ensure_capability_server_session(request, model_path, ctx_size)
+        session = self._ensure_capability_server_session(
+            request, model_path, ctx_size, exact=bool(_INFERGRADE_CONTEXT_BUCKET_RE.search(prompt))
+        )
         try:
             completion = _stream_server_completion(
                 base_url=str(session["base_url"]),
