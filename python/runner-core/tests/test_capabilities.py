@@ -2914,6 +2914,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": spec.benchmark_id,
                 "display_name": spec.display_name,
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": spec.primary_metric_name, "value": score},
                 "metrics": {spec.primary_metric_name: score},
             }
@@ -3104,6 +3105,25 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(pointer["partial_count"], 1)
         self.assertEqual(pointer["repeatability"]["failure_rate"], 0.25)
 
+    def test_evalplus_case_scoring_policy_separates_protocols_for_the_same_image(self):
+        def identity(benchmark_id, policy):
+            return _case_benchmark_protocol_identity(
+                CAPABILITY_BENCHMARKS[benchmark_id],
+                [{"case_id": "fixture", "task_id": "fixture", "prompt": "Write add.", "entry_point": "add"}],
+                [],
+                {"scoring_policy": policy, "container_runtime": {"container_image_id": "sha256:" + "a" * 64}},
+                {"score_policy_id": "coding_primary_pass_at_1_normalized_v2", "execution_pattern": "case_based"},
+            )
+
+        for benchmark_id in ("evalplus_humaneval", "evalplus_mbpp"):
+            with self.subTest(benchmark_id=benchmark_id):
+                old = identity(benchmark_id, "evalplus_pass_at_1_normalized_v2")
+                new = identity(benchmark_id, "evalplus_pass_at_1_plus_conjunction_v3")
+                for key in ("input_identity_sha256", "generation_identity_sha256"):
+                    self.assertEqual(old[key], new[key])
+                for key in ("scoring_identity_sha256", "fingerprint_sha256"):
+                    self.assertNotEqual(old[key], new[key])
+
     def test_execute_evalplus_humaneval_emits_valid_reference_capability_run_artifact(self):
         def fake_prepare(spec, benchmark_dir, tier):
             cases = [
@@ -3234,6 +3254,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": "evalplus_humaneval",
                 "display_name": "EvalPlus HumanEval+",
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": "pass_at_1_plus", "value": 0.5},
                 "metrics": {"pass_at_1_plus": 0.5, "passed_count": 1, "failed_count": 1},
                 "case_results": [
@@ -4285,6 +4306,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": spec.benchmark_id,
                 "display_name": spec.display_name,
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": spec.primary_metric_name, "value": 0.5},
                 "metrics": {spec.primary_metric_name: 0.5},
             }

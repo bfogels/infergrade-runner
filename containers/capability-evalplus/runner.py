@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import json
 import os
+import tempfile
 from collections import Counter
 
 from evalplus.data import get_human_eval_plus, get_mbpp_plus, write_jsonl
@@ -10,6 +11,8 @@ from evalplus.data.mbpp import mbpp_serialize_inputs
 from evalplus.evaluate import evaluate as evalplus_evaluate
 
 EVALPLUS_REVISION = "26d6d00bb1fd0fa37f39c99d5290da67891d1c5e"
+EVALPLUS_STATUSES = ("pass", "fail", "timeout")
+SCORING_POLICY = "evalplus_pass_at_1_plus_conjunction_v3"
 
 
 def _write_json(path: str, payload) -> None:
@@ -115,85 +118,67 @@ def _sample_policy(dataset: str, case_count: int) -> str:
     )
 
 
-def _status_value(value):
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"pass", "passed", "true", "success"}:
-            return True
-        if normalized in {"fail", "failed", "false", "error"}:
-            return False
-        if normalized == "timeout":
-            return False
-    if isinstance(value, bool):
-        return value
-    return None
-
-
-def _status_failure_class(value):
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip().lower()
-    if normalized == "timeout" or "timeout" in normalized:
-        return "timeout"
-    if normalized in {"fail", "failed", "false", "error"}:
-        return "test_failed"
-    return None
-
-
-def _metric_value(results: dict, suite: str, metric: str):
-    value = ((results.get("pass_at_k") or {}).get(suite) or {}).get(metric)
-    if value is None:
-        return None
+def _pass_at_1(results: dict, suite: str) -> float:
+    suites = results.get("pass_at_k")
+    if not isinstance(suites, dict) or not isinstance(suites.get(suite), dict):
+        raise ValueError("EvalPlus pass_at_k.%s is missing or malformed" % suite)
+    value = suites[suite].get("pass@1")
+    # Range comparison also rejects NaN, infinities and integers too large for a float.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError("EvalPlus pass_at_k.%s.pass@1 is missing or invalid" % suite)
     return float(value)
 
 
-def _rounded_metric_or_zero(results: dict, suite: str, metric: str) -> float:
-    value = _metric_value(results, suite, metric)
-    return round(value if value is not None else 0.0, 6)
-
-
-def _primary_plus_metric_value(results: dict) -> float:
-    plus_value = _metric_value(results, "plus", "pass@1")
-    if plus_value is not None:
-        return round(plus_value, 6)
-    return _rounded_metric_or_zero(results, "base", "pass@1")
-
-
-def _evalplus_rows(payload):
-    if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
-    if isinstance(payload, dict):
-        if isinstance(payload.get("results"), list):
-            return [item for item in payload.get("results") if isinstance(item, dict)]
-        return [payload]
-    return []
-
-
 def _case_result_for_task(task_id: str, payload) -> dict:
-    rows = _evalplus_rows(payload)
-    base_passed = None
-    plus_passed = None
-    failure_classes = []
-    for row in rows:
-        if base_passed is None:
-            base_passed = _status_value(row.get("base_status"))
-        if plus_passed is None:
-            plus_passed = _status_value(row.get("plus_status"))
-        for key in ("base_status", "plus_status"):
-            failure_class = _status_failure_class(row.get(key))
-            if failure_class:
-                failure_classes.append(failure_class)
-    if plus_passed is None:
-        plus_passed = base_passed
-    passed = bool(plus_passed if plus_passed is not None else base_passed)
-    failure_class = None if passed else ("timeout" if "timeout" in failure_classes else "test_failed")
+    """Score one sample: a task passes only when both base and extra (plus) tests pass, as upstream does."""
+    if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+        raise ValueError("EvalPlus result for %s must be exactly one result row" % task_id)
+    row = payload[0]
+    if row.get("task_id") != task_id:
+        raise ValueError("EvalPlus result row for %s has an absent or mismatched task_id" % task_id)
+    base_status = row.get("base_status")
+    plus_status = row.get("plus_status")
+    if base_status not in EVALPLUS_STATUSES or plus_status not in EVALPLUS_STATUSES:
+        raise ValueError("EvalPlus result row for %s has a missing or invalid base/plus status" % task_id)
+    passed = base_status == "pass" and plus_status == "pass"
+    if passed:
+        failure_class = None
+    elif "timeout" in (base_status, plus_status):
+        failure_class = "timeout"
+    else:
+        failure_class = "test_failed"
     return {
         "task_id": task_id,
-        "base_passed": base_passed,
-        "plus_passed": plus_passed,
+        "base_status": base_status,
+        "plus_status": plus_status,
+        "base_passed": base_status == "pass",
+        "plus_passed": plus_status == "pass",
         "passed": passed,
         "failure_class": failure_class,
     }
+
+
+def _validated_case_results(results, expected_task_ids) -> list:
+    """Refuse incomplete, duplicated or inconsistent EvalPlus output before a summary is written."""
+    if not isinstance(results, dict) or not isinstance(results.get("eval"), dict):
+        raise ValueError("EvalPlus results must contain an eval mapping")
+    expected = set(expected_task_ids)
+    if not expected or len(expected) != len(expected_task_ids):
+        raise ValueError("EvalPlus expected task ids must be non-empty and unique")
+    evaluated = results["eval"]
+    missing = sorted(expected - set(evaluated))
+    unexpected_count = len(set(evaluated) - expected)
+    if missing or unexpected_count:
+        raise ValueError(
+            "EvalPlus results do not match the pinned subset: missing=%s; unexpected_count=%d"
+            % (",".join(missing[:10]), unexpected_count)
+        )
+    case_results = [_case_result_for_task(task_id, evaluated[task_id]) for task_id in sorted(expected)]
+    for suite, field in (("base", "base_passed"), ("plus", "passed")):
+        observed = sum(1 for item in case_results if item[field]) / float(len(case_results))
+        if abs(_pass_at_1(results, suite) - observed) > 1e-9:
+            raise ValueError("EvalPlus pass_at_k.%s.pass@1 disagrees with per-task outcomes" % suite)
+    return case_results
 
 def prepare(dataset: str, output_dir: str, limit: int = None) -> None:
     problems = _dataset_problems(dataset)
@@ -256,37 +241,40 @@ def evaluate(dataset: str, output_dir: str) -> None:
 
     _configure_dataset_override(dataset, override_path)
 
-    evalplus_evaluate(
-        dataset=dataset,
-        samples=samples_path,
-        output_file=results_path,
-        parallel=max(1, os.cpu_count() or 1),
-        i_just_wanna_run=True,
-    )
-    with open(results_path, "r", encoding="utf-8") as handle:
-        results = json.load(handle)
-    case_results = [
-        _case_result_for_task(task_id, payload)
-        for task_id, payload in sorted((results.get("eval") or {}).items())
-    ]
+    # The pinned evaluator prompts before overwriting an existing output.
+    # A retry must validate its own fresh file before replacing prior results.
+    with tempfile.TemporaryDirectory(dir=output_dir) as staging:
+        candidate = os.path.join(staging, "eval_results.json")
+        evalplus_evaluate(
+            dataset=dataset,
+            samples=samples_path,
+            output_file=candidate,
+            parallel=max(1, os.cpu_count() or 1),
+            i_just_wanna_run=True,
+        )
+        with open(candidate, "r", encoding="utf-8") as handle:
+            results = json.load(handle)
+        case_results = _validated_case_results(results, [str(task["task_id"]) for task in expected_tasks])
+        os.replace(candidate, results_path)
+    task_ids = [item["task_id"] for item in case_results]
     summary = {
         "benchmark_id": "evalplus_%s" % dataset,
         "display_name": "EvalPlus %s" % dataset,
         "status": "completed",
         "dataset": dataset,
-        "case_count": len(results.get("eval", {})),
+        "case_count": len(task_ids),
         "evalplus_revision": EVALPLUS_REVISION,
-        "sample_policy": _sample_policy(dataset, len(results.get("eval", {}))),
+        "sample_policy": _sample_policy(dataset, len(task_ids)),
         "selection_digest_algorithm": "sorted_utf8_newline_sha256_v1",
-        "selection_sha256": _selection_digest(sorted(str(item) for item in results.get("eval", {}))),
-        "scoring_policy": "evalplus_pass_at_1_normalized_v2",
+        "selection_sha256": _selection_digest(task_ids),
+        "scoring_policy": SCORING_POLICY,
         "primary_metric": {
             "name": "pass_at_1_plus",
-            "value": _primary_plus_metric_value(results),
+            "value": round(_pass_at_1(results, "plus"), 6),
         },
         "metrics": {
-            "pass_at_1_base": _rounded_metric_or_zero(results, "base", "pass@1"),
-            "pass_at_1_plus": _rounded_metric_or_zero(results, "plus", "pass@1"),
+            "pass_at_1_base": round(_pass_at_1(results, "base"), 6),
+            "pass_at_1_plus": round(_pass_at_1(results, "plus"), 6),
             "passed_count": len([item for item in case_results if item.get("passed")]),
             "failed_count": len([item for item in case_results if not item.get("passed")]),
             "total_count": len(case_results),

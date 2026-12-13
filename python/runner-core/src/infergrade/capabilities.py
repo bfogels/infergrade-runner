@@ -1505,6 +1505,9 @@ def execute_capability_suite(
                 benchmark_dir,
                 spec.case_limits.get(request.tier),
             )
+            if spec.benchmark_id in EVALPLUS_BENCHMARK_IDS:
+                # Before any identity, success summary or artifact: a fresh evaluation must name its scorer.
+                _evalplus_scoring_policy(summary)
             phase_timings["scoring_seconds"] = round(time.perf_counter() - phase_started, 6)
             phase_timings["total_wall_seconds"] = round(time.perf_counter() - benchmark_started, 6)
             summary["phase_timings"] = dict(phase_timings)
@@ -1513,7 +1516,7 @@ def execute_capability_suite(
                     **container_image_identity(spec.container_image),
                     "sandbox_policy": _capability_container_policy(spec.container_image),
                 }
-            if spec.benchmark_id in {"evalplus_humaneval", "evalplus_mbpp"}:
+            if spec.benchmark_id in EVALPLUS_BENCHMARK_IDS:
                 summary["completion_normalization"] = _summarize_completion_normalization(predictions)
             summary["task_performance"] = _summarize_task_performance_rows(predictions)
             failed_predictions = [item for item in predictions if item.get("generation_status") != "completed"]
@@ -1595,7 +1598,7 @@ def execute_capability_suite(
                     predictions=predictions,
                     summary=summary,
                 )
-            elif spec.benchmark_id in {"evalplus_humaneval", "evalplus_mbpp"}:
+            elif spec.benchmark_id in EVALPLUS_BENCHMARK_IDS:
                 capability_run_path = _write_evalplus_capability_run_artifact(
                     request=request,
                     spec=spec,
@@ -3157,6 +3160,23 @@ def _write_repository_edit_capability_run_artifact(
     return path
 
 
+EVALPLUS_BENCHMARK_IDS = frozenset({"evalplus_humaneval", "evalplus_mbpp"})
+# Item-outcome rules the EvalPlus container may report. v2 scores items on plus status alone (legacy,
+# still recorded as such); v3 requires base and plus. Neither is ever assumed for a summary.
+EVALPLUS_SCORING_POLICIES = frozenset({
+    "evalplus_pass_at_1_normalized_v2",
+    "evalplus_pass_at_1_plus_conjunction_v3",
+})
+
+
+def _evalplus_scoring_policy(summary: Dict[str, Any]) -> str:
+    """Return the container-reported EvalPlus scorer policy, or raise when absent or unsupported."""
+    policy = summary.get("scoring_policy") if isinstance(summary, dict) else None
+    if not isinstance(policy, str) or policy not in EVALPLUS_SCORING_POLICIES:
+        raise ValueError("EvalPlus scorer policy is missing or unsupported. Check the evaluator image version.")
+    return policy
+
+
 def _write_evalplus_capability_run_artifact(
     request: RunRequest,
     spec: CapabilityBenchmarkSpec,
@@ -3165,6 +3185,7 @@ def _write_evalplus_capability_run_artifact(
     predictions: List[Dict[str, Any]],
     summary: Dict[str, Any],
 ) -> str:
+    policy = _evalplus_scoring_policy(summary)
     check_metadata = _selected_check_metadata(request, spec.benchmark_id)
     primary_metric = dict(summary.get("primary_metric") or {})
     score = primary_metric.get("value")
@@ -3202,9 +3223,7 @@ def _write_evalplus_capability_run_artifact(
             task_score = (1.0 if passed else 0.0) if task_state == "scored" else None
             error_class = "test_failed" if task_state == "scored" and not passed else (None if task_state == "scored" else failure_class)
             scorer_type = "unit_test" if task_state == "scored" else None
-            scoring_policy = (
-                summary.get("scoring_policy") or "evalplus_pass_at_1_normalized_v2"
-            ) if task_state == "scored" else None
+            scoring_policy = policy if task_state == "scored" else None
         tasks.append(
             {
                 "task_id": task_id or str(case.get("task_id") or ""),
@@ -3293,7 +3312,7 @@ def _write_evalplus_capability_run_artifact(
             ),
             "dataset_revision": metadata.get("evalplus_revision") or summary.get("evalplus_revision"),
             "scorer_type": "unit_test",
-            "scoring_policy": summary.get("scoring_policy") or "evalplus_pass_at_1_normalized_v2",
+            "scoring_policy": policy,
             "repetitions": 1,
             "sample_policy": metadata.get("sample_policy") or summary.get("sample_policy"),
             "case_count": len(cases),
@@ -4567,7 +4586,7 @@ def _generate_predictions(
             text = generated.get("text", "")
             status = generated.get("status", "completed")
             error = generated.get("error")
-            if spec.benchmark_id in {"evalplus_humaneval", "evalplus_mbpp"} and status == "completed":
+            if spec.benchmark_id in EVALPLUS_BENCHMARK_IDS and status == "completed":
                 raw_completion = str(text or "")
                 text, normalization = _normalize_evalplus_completion(spec.benchmark_id, case, raw_completion)
                 if normalization.get("error"):
@@ -4637,7 +4656,7 @@ def _generate_predictions(
             record["generation_constraint_receipt"] = generated["generation_constraint_receipt"]
         if protocol_recovery:
             record["direct_answer_protocol_recovery"] = protocol_recovery
-        if spec.benchmark_id in {"evalplus_humaneval", "evalplus_mbpp"}:
+        if spec.benchmark_id in EVALPLUS_BENCHMARK_IDS:
             record["benchmark_prompt_transform"] = "evalplus_code_only_v1"
             record["raw_completion"] = raw_completion
             record["completion_normalization"] = normalization
@@ -4821,7 +4840,7 @@ def _generation_prompt_for_case(spec: CapabilityBenchmarkSpec, case: Dict[str, A
     prompt = str(case["prompt"])
     if spec.benchmark_id == "repository_edit_smoke_v1":
         return prompt
-    if spec.benchmark_id not in {"evalplus_humaneval", "evalplus_mbpp"}:
+    if spec.benchmark_id not in EVALPLUS_BENCHMARK_IDS:
         return prompt
     if spec.benchmark_id == "evalplus_humaneval":
         instruction = (
