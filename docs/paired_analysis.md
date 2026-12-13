@@ -88,10 +88,9 @@ an item present in only one arm is an `item_mismatch` refusal.
 Three measures, kept separate. Direction is always candidate minus reference.
 
 1. **Absolute result per arm** on the full panel denominator: correct,
-   incorrect, invalid outputs, unavailable options, missing, accuracy, and
-   counts per selected option. Invalid outputs and unavailable options count
-   as incorrect and are also reported on their own lines. They are never
-   dropped. `unavailable_option_known` counts answers known to fall outside
+   incorrect, invalid outputs, unavailable options, missing and accuracy.
+   Invalid outputs and unavailable options count as incorrect and are
+   also reported separately. `unavailable_option_known` counts answers known to fall outside
    the options presented (reported by the caller or detected against
    `available_options`). `unavailable_option` is the panel count and is null
    (not assessed) unless every observed scored answer carries
@@ -184,11 +183,19 @@ private script outside the repository reads the archived per-item records,
 maps each to the observation shape above in memory, builds two arms with the
 archive's protocol fingerprint and scorer version, and calls `describe_paired`.
 The churn and correctness counts can then be checked against any aggregate
-counts stored with the archive. This is a count-level cross-check (gains,
-losses, net, churn and per-option counts); the module does not reproduce the
-earlier experimental output files byte for byte, and that format is not part
-of this repository. Only aggregate results should leave the
-private environment.
+counts stored with the archive.
+
+`describe_paired` omits arm labels and selected-option histograms.
+Labels and histogram keys can contain private answer text. The optional
+`focus_option` diagnostic accepts a single public choice code from A
+through Z and repeats that code in the result. Observations can still use arbitrary option text.
+Run IDs, protocol fingerprints and scorer versions also appear in the result.
+Use opaque identifiers suitable for the intended audience. Small counts
+can still identify individual responses, so review aggregates before sharing.
+
+Keep `PairedArm.absolute()` and `compare_paired` output local. These research
+tools retain the supplied arm labels and verbatim per-option histogram keys.
+Use public codes for labels and focus options in any shared analysis.
 
 ## Limits
 

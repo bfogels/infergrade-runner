@@ -348,8 +348,11 @@ class DescriptiveTests(unittest.TestCase):
         result = pa.describe_paired(ref, cand, focus_option="A")
         inverse = pa.describe_paired(cand, ref)
         research = compare(ref, cand, focus_option="A")
-        for key in set(result) - {"record_type"}:
+        for key in set(result) - {"record_type", "absolute"}:
             self.assertEqual(result[key], research[key], key)
+        for side, counts in result["absolute"].items():
+            expected = {k: v for k, v in research["absolute"][side].items() if k not in ("label", "selected_options")}
+            self.assertEqual(counts, expected)
         for report, gains, losses in ((result, 22, 17), (inverse, 17, 22)):
             counts = report["correctness_changes"]
             self.assertEqual((counts["both_correct"], counts["both_wrong"]), (89, 172))
@@ -357,6 +360,34 @@ class DescriptiveTests(unittest.TestCase):
             self.assertEqual(report["answer_churn"]["wrong_to_different_wrong"], 66)
             self.assertEqual(report["answer_churn"]["option_changes"], 105)
         self.assertEqual(inverse["delta_points"], -result["delta_points"])
+
+    def test_descriptive_counts_do_not_echo_private_text_from_either_arm(self):
+        def private_arm(value):
+            row = obs("private-item", False, value, expected_option="private-key",
+                      available_options=["private-reference", "private-candidate", "private-key"])
+            return arm([row], label="private-label")
+
+        ref = private_arm("private-reference")
+        cand = private_arm("private-candidate")
+        for left, right in ((ref, cand), (cand, ref)):
+            result = pa.describe_paired(left, right, focus_option="A")
+            self.assertNotIn("private-", json.dumps(result))
+            self.assertEqual(result["answer_churn"]["wrong_to_different_wrong"], 1)
+            self.assertEqual(result["correctness_changes"]["both_wrong"], 1)
+            for counts in result["absolute"].values():
+                self.assertNotIn("selected_options", counts)
+                self.assertNotIn("label", counts)
+        self.assertEqual(ref.absolute()["selected_options"], {"private-reference": 1})
+        self.assertEqual(compare(ref, cand)["absolute"]["candidate"], cand.absolute())
+
+    def test_descriptive_focus_is_an_explicit_public_choice_code(self):
+        ref, cand = panel(gains=1)
+        result = pa.describe_paired(ref, cand, focus_option="A")
+        self.assertEqual(result["answer_churn"]["focus_option"]["gain"], 1)
+        for choice in ("private-answer", "A\n", "", ["A"]):
+            with self.subTest(choice=choice), self.assertRaises(ValueError) as error:
+                pa.describe_paired(ref, cand, focus_option=choice)
+            self.assertNotIn("private-answer", str(error.exception))
 
     def test_partial_and_invalid_are_different(self):
         ref = arm([obs("a", status="invalid_output"), obs("b", False, "B"), obs("c")])

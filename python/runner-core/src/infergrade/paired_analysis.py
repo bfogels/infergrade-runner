@@ -210,7 +210,14 @@ class PairedArm(object):
         return all(obs["status"] != "missing" for obs in self.observations.values())
 
     def absolute(self) -> Dict[str, Any]:
-        """Absolute result on the full panel denominator.
+        """Local research result including the arm label and verbatim selected options."""
+        selected = Counter(
+            obs["selected_option"] for obs in self.observations.values() if obs["selected_option"] is not None
+        )
+        return {"label": self.label, **self._absolute_counts(), "selected_options": dict(sorted(selected.items()))}
+
+    def _absolute_counts(self) -> Dict[str, Any]:
+        """Absolute result on the full panel denominator, without free-form labels.
 
         Invalid outputs and unavailable options count as incorrect and are also
         reported separately. Accuracy is withheld when any item is missing.
@@ -233,11 +240,7 @@ class PairedArm(object):
         n = len(self.observations)
         complete = self.complete
         accuracy = correct / n if complete else None
-        selected = Counter(
-            obs["selected_option"] for obs in self.observations.values() if obs["selected_option"] is not None
-        )
         return {
-            "label": self.label,
             "denominator": n,
             "correct": correct,
             "incorrect_scored": statuses["scored"] - correct,
@@ -249,7 +252,6 @@ class PairedArm(object):
             "complete": complete,
             "accuracy": accuracy,
             "accuracy_points": None if accuracy is None else 100.0 * accuracy,
-            "selected_options": dict(sorted(selected.items())),
         }
 
 
@@ -628,7 +630,6 @@ def _paired_observations(
         "lineage": lineage,
         "run_ids": {"reference": _required_run_id(reference.run_id), "candidate": _required_run_id(candidate.run_id)},
         "complete": complete,
-        "absolute": {"reference": reference.absolute(), "candidate": candidate.absolute()},
         "answer_churn": churn,
         "correctness_changes": correctness,
         "delta_points": 100.0 * correctness["net"] / n if complete else None,
@@ -646,9 +647,19 @@ def describe_paired(
 
     Missing items withhold the panel difference. Both-wrong counts include
     unchanged incorrect answers and invalid outputs on observed items.
+    The result omits arm labels and selected options. Use public metadata
+    for run IDs, protocol, scorer and any explicitly requested focus code.
     """
+    if focus_option is not None and not (
+        isinstance(focus_option, str) and len(focus_option) == 1 and "A" <= focus_option <= "Z"
+    ):
+        raise ValueError("focus_option must be a public choice code from A to Z")
     observed, _ = _paired_observations(reference, candidate, lineage, focus_option)
-    return {"record_type": COUNTS_TYPE, **observed}
+    return {
+        "record_type": COUNTS_TYPE,
+        **observed,
+        "absolute": {"reference": reference._absolute_counts(), "candidate": candidate._absolute_counts()},
+    }
 
 
 def compare_paired(
@@ -730,6 +741,7 @@ def compare_paired(
     return {
         "record_type": RECORD_TYPE,
         **observed,
+        "absolute": {"reference": reference.absolute(), "candidate": candidate.absolute()},
         "interval": interval,
         "mcnemar_exact_p": p_value,
         "detection_alpha": detection_alpha,
