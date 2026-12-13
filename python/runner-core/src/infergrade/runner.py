@@ -15,6 +15,7 @@ from infergrade import __version__
 from infergrade.adapters import get_adapter
 from infergrade.adapters.llama_cpp import native_cuda_required
 from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
+from infergrade.atomic_json import write_json_atomic
 from infergrade.artifacts import resolve_quant_artifact
 from infergrade.benchmark_catalog import (
     capability_benchmark_ids_for_request,
@@ -681,6 +682,14 @@ def _run_fidelity(adapter, request: RunRequest) -> FidelityExecution:
     return FidelityExecution(state="not_yet_measured", reason_codes=["backend_fidelity_not_implemented"])
 
 
+def _write_evidence(path: str, payload: Dict[str, Any]) -> None:
+    """Completion evidence is replaced atomically and synced; readers never see a partial document.
+
+    A directory-sync error after the replace still raises: the new document is complete on disk, but the
+    write is not reported as durable, so the caller does not record progress past it."""
+    write_json_atomic(path, payload, durable=True)
+
+
 def _load_resumable_result(output_dir: str, progress: Dict[str, Any], profile_id: str) -> Optional[Dict[str, Any]]:
     """Load a completed per-profile result when resume state says it is reusable."""
     profile_progress = progress.get("deployment_profiles", {}).get(profile_id, {})
@@ -1115,7 +1124,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             )
             result_records.append(record)
             result_path = os.path.join(output_dir, "results", "%s.json" % profile_id)
-            write_json(result_path, record)
+            _write_evidence(result_path, record)
             relative_result_path = os.path.relpath(result_path, output_dir)
             result_paths.append(relative_result_path)
             mark_profile_completed(output_dir, progress, profile_id, relative_result_path, record["result_id"])
@@ -1137,12 +1146,12 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             for record, relative_path in zip(result_records, result_paths):
                 record["execution"]["runtime_receipt"] = deepcopy(request.runtime_receipt)
                 record["verification"]["backend_version_pinned"] = True
-                write_json(os.path.join(output_dir, relative_path), record)
+                _write_evidence(os.path.join(output_dir, relative_path), record)
 
         _emit_progress(emit_progress, "Writing bundle artifacts...")
         write_json(os.path.join(output_dir, "artifacts", "environment.json"), environment)
         write_json(os.path.join(output_dir, "artifacts", "ontology.json"), ontology)
-        write_json(os.path.join(output_dir, "artifacts", "deployment_metrics.json"), deployment_artifacts)
+        _write_evidence(os.path.join(output_dir, "artifacts", "deployment_metrics.json"), deployment_artifacts)
         if resolved_artifact is not None:
             write_json(
                 os.path.join(output_dir, "artifacts", "receipts", "artifact_resolution.json"),
@@ -1251,11 +1260,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             },
             "files": manifest_files,
         }
-        write_json(os.path.join(output_dir, "manifest.json"), manifest)
+        _write_evidence(os.path.join(output_dir, "manifest.json"), manifest)
         validation = validate_bundle(output_dir)
-        write_json(os.path.join(output_dir, "validation.json"), validation.to_dict())
+        _write_evidence(os.path.join(output_dir, "validation.json"), validation.to_dict())
         final_validation = validate_bundle(output_dir)
-        write_json(os.path.join(output_dir, "validation.json"), final_validation.to_dict())
+        _write_evidence(os.path.join(output_dir, "validation.json"), final_validation.to_dict())
         selection_metadata = selection_metadata_for_request(request)
         summary = {
             "bundle_id": bundle_id,
@@ -1305,10 +1314,10 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         }
         if capability_summary_path:
             summary["capability_summary"] = os.path.relpath(capability_summary_path, output_dir)
-        write_json(os.path.join(output_dir, "summary.json"), summary)
+        _write_evidence(os.path.join(output_dir, "summary.json"), summary)
         manifest["status"]["validation_status"] = "valid" if final_validation.valid else "invalid"
         manifest["files"]["report"] = "report.md"
-        write_json(os.path.join(output_dir, "manifest.json"), manifest)
+        _write_evidence(os.path.join(output_dir, "manifest.json"), manifest)
         report_path = write_bundle_report(
             output_dir,
             manifest,
