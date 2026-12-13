@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import random
+import unicodedata
 from collections import Counter
 from statistics import NormalDist
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -85,6 +86,10 @@ class PairedInputError(ValueError):
 # ---------------------------------------------------------------------------
 
 
+def _nonblank(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def normalize_observation(raw: Mapping[str, Any]) -> Dict[str, Any]:
     """Validate one per-item observation and return a normalized copy.
 
@@ -99,6 +104,8 @@ def normalize_observation(raw: Mapping[str, Any]) -> Dict[str, Any]:
     """
     if not isinstance(raw, Mapping):
         raise PairedInputError("invalid_observation", "an observation must be a mapping")
+    if any(not isinstance(key, str) for key in raw):
+        raise PairedInputError("invalid_observation", "observation field names must be strings")
     missing = [name for name in _OBSERVATION_FIELDS if name not in raw]
     unknown = sorted(set(raw) - set(_OBSERVATION_FIELDS) - set(_OPTIONAL_FIELDS))
     if missing or unknown:
@@ -111,21 +118,27 @@ def normalize_observation(raw: Mapping[str, Any]) -> Dict[str, Any]:
     def fail(message: str) -> None:
         raise PairedInputError("invalid_observation", message)
 
-    if not isinstance(obs["item_id"], str) or not obs["item_id"]:
-        fail("item_id must be a non-empty string")
+    if not _nonblank(obs["item_id"]):
+        fail("item_id must be a non-blank string")
     status = obs["status"]
     if status not in STATUSES:
         fail("status must be one of %s" % ", ".join(STATUSES))
     for name in ("selected_option", "expected_option"):
-        if obs[name] is not None and (not isinstance(obs[name], str) or not obs[name]):
-            fail("%s must be a non-empty string or null" % name)
+        if obs[name] is not None and not _nonblank(obs[name]):
+            fail("%s must be a non-blank string or null" % name)
     available = obs["available_options"]
     if available is not None:
-        if not isinstance(available, (list, tuple)) or not all(isinstance(v, str) and v for v in available):
-            fail("available_options must be a sequence of non-empty strings")
+        if not isinstance(available, (list, tuple)) or not available or not all(map(_nonblank, available)):
+            fail("available_options must be a non-empty sequence of non-blank strings")
+        if len(set(available)) != len(available):
+            fail("available_options must not repeat an option")
+        if obs["expected_option"] is not None and obs["expected_option"] not in available:
+            fail("expected_option must be one of the presented options")
         obs["available_options"] = tuple(available)
 
     correct = obs["correct"]
+    if correct is not None and not isinstance(correct, bool):
+        fail("correct must be a boolean or null")
     if status == "scored":
         if not isinstance(correct, bool) or obs["selected_option"] is None:
             fail("a scored observation needs selected_option and correct true/false")
@@ -147,7 +160,7 @@ def normalize_observation(raw: Mapping[str, Any]) -> Dict[str, Any]:
         if obs["selected_option"] is not None or correct is not None:
             fail("a missing observation carries no selection or grade")
     if (
-        obs["status"] == "scored"
+        obs["status"] in ("scored", "unavailable_option")
         and obs["expected_option"] is not None
         and (obs["selected_option"] == obs["expected_option"]) != obs["correct"]
     ):
@@ -156,15 +169,17 @@ def normalize_observation(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _required_text(value: Any, name: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise PairedInputError("invalid_arm", "%s must be a non-empty string" % name)
+    if not _nonblank(value):
+        raise PairedInputError("invalid_arm", "%s must be a non-blank string" % name)
     return value
 
 
 def _required_run_id(value: Any) -> str:
     """Every arm names the run (session) it came from; blank ids are refused."""
-    if not isinstance(value, str) or not value.strip():
+    if not _nonblank(value):
         raise PairedInputError("missing_run_id", "each arm needs a non-blank run_id naming its run")
+    if any(unicodedata.category(c) in ("Cc", "Cf") for c in value.strip()):
+        raise PairedInputError("invalid_arm", "run_id cannot contain control or formatting characters")
     return value.strip()
 
 
@@ -273,7 +288,14 @@ def build_arm(
             )
         by_id[obs["item_id"]] = obs
     if panel_item_ids is not None:
-        declared = list(panel_item_ids)
+        if isinstance(panel_item_ids, (str, bytes)):
+            raise PairedInputError("invalid_arm", "panel_item_ids must be a collection of item ids")
+        try:
+            declared = list(panel_item_ids)
+        except TypeError as exc:
+            raise PairedInputError("invalid_arm", "panel_item_ids must be iterable") from exc
+        if not all(map(_nonblank, declared)):
+            raise PairedInputError("invalid_arm", "declared item ids must be non-blank strings")
         if len(set(declared)) != len(declared):
             raise PairedInputError("duplicate_item", "the declared panel lists an item more than once")
         extra = set(by_id) - set(declared)
@@ -329,11 +351,11 @@ def check_compatible(reference: PairedArm, candidate: PairedArm) -> None:
                 # Includes a key present in one arm only: both arms must carry the same key or none.
                 raise PairedInputError("answer_key_mismatch", "%s differs on a shared item" % name)
         if (
-            ref["status"] == cand["status"] == "scored"
+            ref["selected_option"] is not None
             and ref["selected_option"] == cand["selected_option"]
-            and ref["correct"] != cand["correct"]
+            and (ref["status"] != cand["status"] or ref["correct"] != cand["correct"])
         ):
-            raise PairedInputError("grade_mismatch", "the same option is graded differently on a shared item")
+            raise PairedInputError("grade_mismatch", "the same option has conflicting grades or availability")
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +412,10 @@ def paired_bootstrap_interval(
     n = len(differences)
     values = list(differences)
     draws = sorted(100.0 * sum(rng.choices(values, k=n)) / n for _ in range(bootstrap))
-    return quantile(draws, alpha / 2.0), quantile(draws, 1.0 - alpha / 2.0)
+    # Use identical interpolation arithmetic at both tails. Computing 1 - q
+    # separately can move a strict margin boundary when the arms are swapped.
+    tail = alpha / 2.0
+    return quantile(draws, tail), -quantile([-x for x in reversed(draws)], tail)
 
 
 def adjusted_wald_interval(gains: int, losses: int, n: int, *, alpha: float = DEFAULT_ALPHA) -> Tuple[float, float]:
@@ -461,6 +486,10 @@ def holm_adjusted_p(p_values: Sequence[float]) -> List[float]:
     return adjusted
 
 
+def _detected(bounds: Tuple[float, float], p_value: float, threshold: float) -> bool:
+    return p_value < threshold and (bounds[0] > 0.0 or bounds[1] < 0.0)
+
+
 def classify(
     *,
     complete: bool,
@@ -489,7 +518,7 @@ def classify(
     if margin_points is not None and n < MARGIN_SAMPLE_FACTOR * 100.0 / margin_points:
         return "insufficient_data", None
     low, high = interval_points
-    detected = mcnemar_p < detection_alpha and (low > 0.0 or high < 0.0)
+    detected = _detected(interval_points, mcnemar_p, detection_alpha)
     if margin_points is not None:
         if -margin_points < low and high < margin_points:
             return "equivalent_within_margin", None
@@ -650,7 +679,8 @@ def compare_paired(
         margin_points=margin_points,
         detection_alpha=detection_alpha,
     )
-    if outcome == "equivalent_within_margin" and bounds and (bounds[0] > 0.0 or bounds[1] < 0.0):
+    if (outcome == "equivalent_within_margin" and bounds is not None and p_value is not None
+            and _detected(bounds, p_value, detection_alpha)):
         notes.append("A small difference was detected inside the margin.")
     if margin_points is None and complete:
         notes.append("No practical margin declared: equivalence and meaningful difference are unavailable.")

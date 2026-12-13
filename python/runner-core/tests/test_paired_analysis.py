@@ -541,6 +541,62 @@ class OptionMetadataTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason, "answer_key_mismatch", name)
 
 
+class PairedEvidenceRegressionTests(unittest.TestCase):
+    def test_same_choice_cannot_change_availability_or_grade(self):
+        unavailable = arm([obs(str(i), status="unavailable_option") for i in range(100)])
+        for correct in (True, False):
+            scored = arm([obs(str(i), correct) for i in range(100)])
+            for left, right in ((scored, unavailable), (unavailable, scored)):
+                with self.assertRaises(pa.PairedInputError) as caught:
+                    compare(left, right)
+                self.assertEqual(caught.exception.reason, "grade_mismatch")
+        consistent = arm([obs(str(i), status="unavailable_option") for i in range(100)])
+        self.assertEqual(compare(unavailable, consistent)["delta_points"], 0.0)
+
+    def test_impossible_keys_and_malformed_observations(self):
+        cases = [
+            obs("a", False, expected_option="Z", available_options=["A", "B"]),
+            obs("a", status="unavailable_option", expected_option="A"),
+            obs("a", available_options=[]),
+            obs("a", available_options=["A", "A"]),
+            obs("a", available_options=["A", " "]),
+            obs("a", selected=" "),
+            obs(" "),
+            {**obs("a"), 1: False},
+            dict(obs("a", status="unavailable_option"), correct=0),
+            dict(obs("a", status="invalid_output"), correct=0),
+        ]
+        for row in cases:
+            with self.subTest(row=row), self.assertRaises(pa.PairedInputError):
+                arm([row])
+
+    def test_identity_and_panel_metadata(self):
+        for kwargs in ({"protocol_fingerprint": " "}, {"scorer_version": "\t"},
+                       {"run_id": "r\u200b"}, {"panel_item_ids": "01"},
+                       {"panel_item_ids": [["0"]]}, {"panel_item_ids": ["0", " "]}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(pa.PairedInputError):
+                arm([obs("0")], **kwargs)
+
+    def test_reversing_arms_reflects_strict_endpoints(self):
+        for gains, endpoint in ((45, 56.025), (88, 80.975)):
+            ref, cand = panel(both_right=100 - gains, gains=gains)
+            for margin in (math.nextafter(endpoint, 0.0), endpoint, math.nextafter(endpoint, math.inf)):
+                kwargs = dict(margin_points=margin, margin_source="synthetic boundary")
+                forward, reverse = compare(ref, cand, **kwargs), compare(cand, ref, **kwargs)
+                self.assertEqual(forward["outcome"], reverse["outcome"])
+                for key in ("bootstrap_points", "interval_points"):
+                    self.assertEqual(forward["interval"][key], [-v for v in reversed(reverse["interval"][key])])
+                if margin == endpoint:
+                    self.assertEqual(forward["outcome"], "different_size_unresolved")
+
+    def test_equivalence_note_respects_adjusted_detection_threshold(self):
+        ref, cand = panel(both_right=90, gains=10)
+        for count in (1, 100):
+            result = compare(ref, cand, comparisons=count, margin_points=30, margin_source="synthetic")
+            self.assertEqual(result["outcome"], "equivalent_within_margin")
+            self.assertEqual(any("small difference" in note for note in result["notes"]), count == 1)
+
+
 class MarginBoundaryTests(unittest.TestCase):
     def outcome(self, interval, p=0.001, margin=3.0, alpha=0.05):
         return pa.classify(complete=True, n=300, interval_points=interval, mcnemar_p=p,

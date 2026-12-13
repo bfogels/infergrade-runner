@@ -16,19 +16,22 @@ Each arm is one run (one session) built with `build_arm(observations,
 protocol_fingerprint=..., scorer_version=..., panel_item_ids=None,
 label=None, run_id=...)`. Each `run_id` must be a non-blank string naming the
 run the observations came from. The analysis trims surrounding whitespace
-before comparing and recording the two run IDs.
+before comparing and recording the two run IDs. It rejects control and
+formatting characters inside those IDs. Protocol fingerprints and scorer
+versions must contain non-whitespace text. A declared panel must list
+individual non-blank item IDs. A bare string cannot declare a panel.
 Two distinct runs may give identical answers. That pair stays analysable
 because answer content is never used to decide whether two arms are one run.
 Each observation is a mapping:
 
 | Field | Meaning |
 |---|---|
-| `item_id` | Non-empty string, unique within the arm |
+| `item_id` | Non-blank string, unique within the arm |
 | `status` | `scored`, `invalid_output` (no parseable option), `unavailable_option` (an option that was not presented) or `missing` (no observation: runtime failure or not run) |
 | `selected_option` | The chosen option, or null for `invalid_output` and `missing` |
-| `correct` | true/false for `scored`; null or false otherwise |
-| `expected_option` | Optional answer key, checked against the grade and across arms |
-| `available_options` | Optional; a scored answer outside it becomes `unavailable_option` |
+| `correct` | Boolean for `scored`, null for `missing`, null or false for other statuses |
+| `expected_option` | Optional answer key, checked against the grade, the supplied options and the other arm |
+| `available_options` | Optional non-empty list of unique non-blank labels. A wrong answer outside the list becomes `unavailable_option` |
 
 Unknown fields are refused, so a typo cannot drop evidence silently.
 
@@ -49,8 +52,8 @@ Unknown fields are refused, so a typo cannot drop evidence silently.
 - `answer_key_mismatch`: `expected_option` or `available_options` differ on a
   shared item, including when only one arm carries it. Both arms carry the
   same key or neither does. Items missing in either arm are not checked.
-- `grade_mismatch`: a grade contradicts the answer key, or the same option is
-  graded differently in the two arms.
+- `grade_mismatch`: a grade contradicts the answer key, or the same selected
+  option has different grades or availability in the two arms.
 - `invalid_observation`, `invalid_arm`, `empty_panel`: malformed input.
 
 The codes are listed in `REFUSAL_REASONS`; raising an unregistered code is a
@@ -117,7 +120,7 @@ argument.
 |---|---|
 | `withheld_incomplete` | Any missing observation in either arm |
 | `insufficient_data` | n < 100, or a margin m (points) is declared and n < 300 / m (that is, 3 / m with m as a fraction) |
-| `equivalent_within_margin` | A margin is declared and the whole interval lies strictly inside (−m, +m). If the interval also excludes 0, a note says a small difference was detected |
+| `equivalent_within_margin` | A margin is declared and the whole interval lies strictly inside (−m, +m). A note reports a detected difference only if the interval excludes 0 and the exact McNemar p-value falls below the adjusted detection threshold |
 | `different_meaningful` | A margin is declared, a difference is detected, and the whole interval lies strictly beyond the margin on one side (an endpoint equal to the margin is not beyond it) |
 | `different_size_unresolved` | A difference is detected (McNemar p below the detection threshold and the interval excludes 0), but neither row above holds, or no margin was declared |
 | `unresolved` | Everything else. `unresolved_bound_points` gives the largest absolute interval endpoint |
