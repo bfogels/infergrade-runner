@@ -1,5 +1,7 @@
 # Desktop Runner Rust Migration
 
+> This is a migration proposal. See [the current execution path](../ARCHITECTURE.md#follow-a-queued-job) for implemented ownership and packaging.
+
 InferGrade Runner should become an installer-and-go desktop product. A normal user should be able to install the app, pair it with Hub, select a model/runtime, and run a first useful local benchmark without Docker, Python, Rust, a repo checkout, PATH edits, or a terminal.
 
 ## Architecture Recommendation

@@ -672,3 +672,30 @@ test("update failures explain signature, transport, package and permission recov
   assert.match(userSafeUpdateFailure("platform not found"), /No update package/);
   assert.match(userSafeUpdateFailure("Permission denied"), /writable folder/);
 });
+
+test("Hub upload and completion failures keep their phase even on HTTP 403 or 404", () => {
+  for (const status of [403, 404, 409, 503]) {
+    const upload = "Hub did not confirm the result upload (HTTP " + status + ").";
+    const completion = "Completion could not be confirmed (status " + status + ").";
+    for (const recovery of [
+      assignmentFailureRecovery(upload),
+      assignmentFailureRecovery("bundle upload failed (HTTP " + status + "): HTTP GET failed"),
+      assignmentEventRecovery({ recovery_kind: "bundle_upload_failed", description: "HTTP GET failed" }),
+    ]) {
+      assert.equal(recovery.kind, "check_hub_upload");
+      assert.match(recovery.description, /Runs/);
+      assert.doesNotMatch(recovery.description, /Hugging Face|HTTP GET/);
+    }
+    for (const recovery of [
+      assignmentFailureRecovery(completion),
+      assignmentEventRecovery({ recovery_kind: "worker_execution_failed", description: completion }),
+      assignmentEventRecovery({ recovery_kind: "run_completion_failed" }),
+      assignmentFailureRecovery("Completion could not be confirmed for the requested run and bundle."),
+    ]) {
+      assert.equal(recovery.kind, "check_hub_completion");
+      assert.match(recovery.description, /Runs/);
+    }
+  }
+  assert.equal(assignmentFailureRecovery("HTTP GET failed 404").kind, "retry_artifact_download");
+  assert.equal(assignmentFailureRecovery("Completion could not be confirmed by a grader.").kind, "unknown");
+});

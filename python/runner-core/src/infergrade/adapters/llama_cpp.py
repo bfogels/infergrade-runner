@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from functools import lru_cache
 import math
 import os
@@ -16,8 +17,14 @@ from urllib import request as urllib_request
 
 from infergrade import __version__, native_cuda_devices
 from infergrade.adapters.base import BaseAdapter
+from infergrade.answer_constraints import (
+    RAW_CONSTRAINT_PROTOCOL,
+    constraint_fields,
+    constraint_protocol_id,
+)
 from infergrade.benchmark_catalog import (
-    REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
+    # qualify_exact also imports the existing protocol identifier from this module.
+    REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID as REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
     fidelity_enabled_for_request,
 )
 from infergrade.container_runtime import (
@@ -282,7 +289,9 @@ class LlamaCppAdapter(BaseAdapter):
         # native chat server alive only while one suite is executing; individual
         # generate_text calls outside that boundary retain the one-shot path.
         self._capability_server_reuse_enabled = False
+        self._reasoning_context_floor = 0
         self._capability_server_session = None
+        self._capability_child_environment = None
 
     def default_backend_flags(self):
         return ["--n-gpu-layers", "99"] if shutil.which("nvidia-smi") is not None else []
@@ -613,19 +622,80 @@ class LlamaCppAdapter(BaseAdapter):
                 reuse_native_server = True
         if not reuse_native_server:
             return super().run_capability(request, progress_callback=progress_callback)
+        with self.capability_server_session():
+            return super().run_capability(request, progress_callback=progress_callback)
+
+    @contextmanager
+    def capability_server_session(self, *, child_environment=None):
+        self._capability_child_environment = child_environment
         self._capability_server_reuse_enabled = True
         try:
-            return super().run_capability(request, progress_callback=progress_callback)
+            yield
         finally:
-            self._stop_capability_server_session()
             self._capability_server_reuse_enabled = False
+            self._capability_child_environment = None
+            self._reasoning_context_floor = 0
+            self._stop_capability_server_session()
+
+    @property
+    def reasoning_context_planner(self):
+        return self._plan_reasoning_context if self._capability_server_reuse_enabled else None
+
+    def native_raw_constraint_protocol(self, request: RunRequest) -> Optional[str]:
+        if (
+            self._capability_server_reuse_enabled
+            and _can_reuse_native_capability_server(request)
+            and not _uses_native_chat_template_server(request)
+        ):
+            return RAW_CONSTRAINT_PROTOCOL
+        return None
+
+    def uses_native_chat_template(self, request: RunRequest) -> bool:
+        return _uses_native_chat_template_server(request)
+
+    def validate_native_chat_checkpoint(
+        self,
+        request: RunRequest,
+        prompt: str,
+        answer_constraint: Optional[Tuple[str, str]],
+        prediction: Dict[str, Any],
+    ) -> None:
+        # Keep the established chat fingerprint. Old prompt matching could attach
+        # a different grammar to individual cases sharing that fingerprint.
+        _, transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
+        if not transform or prediction.get("generation_prompt_transform") != transform:
+            raise ValueError("Missing or inconsistent chat prompt transform in capability checkpoint.")
+        _require_chat_constraint_receipt(prediction, answer_constraint)
+
+    def _plan_reasoning_context(self, request, prompts):
+        chat = _uses_native_chat_template_server(request)
+        self._reasoning_context_floor = max(
+            _capability_context_size(prompt if chat else _prepare_llama_prompt(request, prompt)[0])
+            for prompt in prompts
+        )
 
     def generate_text(
         self,
         request: RunRequest,
         prompt: str,
         max_tokens: int,
+        *,
+        constraint_protocol: Optional[str] = None,
+        answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
+        native_chat = self.uses_native_chat_template(request)
+        if constraint_protocol is not None:
+            if not constraint_protocol or constraint_protocol != self.native_raw_constraint_protocol(request):
+                raise RuntimeError("The requested answer constraint protocol is unavailable for this generation path.")
+        elif answer_constraint is not None:
+            if not native_chat:
+                raise RuntimeError("The requested answer constraint protocol is unavailable for this generation path.")
+            if (
+                not isinstance(answer_constraint, tuple)
+                or len(answer_constraint) != 2
+                or not all(isinstance(part, str) and part.strip() for part in answer_constraint)
+            ):
+                raise RuntimeError("Constrained chat requires an explicit answer grammar.")
         if request.simulate:
             return super().generate_text(request, prompt, max_tokens)
         if request.execution_mode not in ("local_container", "local_native", "cloud_container"):
@@ -652,20 +722,18 @@ class LlamaCppAdapter(BaseAdapter):
                 "Runner container capability generation still uses llama-completion, which cannot safely apply "
                 "Gemma 4's Jinja chat template."
             )
-        if (
-            request.generation_preset in _REASONING_THINKING_POLICY_IDS
-            and not _uses_native_chat_template_server(request)
-        ):
+        if request.generation_preset in _REASONING_THINKING_POLICY_IDS and not native_chat:
             raise RuntimeError(
                 "Reasoning v2 qualification requires a llama-server chat-template path so "
                 "the registered enabled-thinking policy and thinking budget can be sent explicitly."
             )
-        if _uses_native_chat_template_server(request):
+        if native_chat:
             return self._generate_native_server_text(
                 request=request,
                 model_path=model_path,
                 prompt=prompt,
                 max_tokens=max_tokens,
+                answer_constraint=answer_constraint,
             )
         effective_prompt, prompt_transform = _prepare_llama_prompt(request, prompt)
         if request.execution_mode == "local_native":
@@ -676,6 +744,8 @@ class LlamaCppAdapter(BaseAdapter):
                     prompt=effective_prompt,
                     prompt_transform=prompt_transform,
                     max_tokens=max_tokens,
+                    constraint_protocol=constraint_protocol,
+                    answer_constraint=answer_constraint,
                 )
             command = [self._native_completion_path(request)]
             command.extend(
@@ -763,6 +833,8 @@ class LlamaCppAdapter(BaseAdapter):
         model_path: str,
         prompt: str,
         max_tokens: int,
+        *,
+        answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
         """Generate one capability answer through llama-server's chat template.
 
@@ -773,12 +845,14 @@ class LlamaCppAdapter(BaseAdapter):
         Gemma 4 also requires its Jinja chat template; recent llama-completion
         builds abort when asked to infer that template from a preformatted prompt.
         """
-        messages, prompt_transform = _prepare_llama_server_chat(request, prompt)
+        messages, prompt_transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
         if messages is None:
             raise RuntimeError("Direct-answer generation requires structured chat messages")
         ctx_size = _capability_context_size(prompt)
         if self._capability_server_reuse_enabled:
-            session = self._ensure_capability_server_session(request, model_path, ctx_size)
+            session = self._ensure_capability_server_session(
+                request, model_path, ctx_size, exact=bool(_INFERGRADE_CONTEXT_BUCKET_RE.search(prompt))
+            )
             try:
                 return self._complete_native_server_text(
                     session=session,
@@ -786,6 +860,7 @@ class LlamaCppAdapter(BaseAdapter):
                     prompt_transform=prompt_transform,
                     max_tokens=max_tokens,
                     reuse_session=True,
+                    answer_constraint=answer_constraint,
                 )
             except Exception:
                 # Invalid model output is a case-level benchmark failure, not a
@@ -831,6 +906,7 @@ class LlamaCppAdapter(BaseAdapter):
                 prompt_transform=prompt_transform,
                 max_tokens=max_tokens,
                 reuse_session=False,
+                answer_constraint=answer_constraint,
             )
         except Exception as exc:
             logs_text = _read_log_file(log_path)
@@ -850,10 +926,14 @@ class LlamaCppAdapter(BaseAdapter):
         request: RunRequest,
         model_path: str,
         ctx_size: int,
+        *,
+        exact: bool = False,
     ) -> Dict[str, object]:
-        # Bucket growth so a suite can restart at most twice after its initial
-        # 4K server rather than once for every new prompt-length high water mark.
-        ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
+        # Ordinary prompts can share a larger bucket. Pinned context fixtures
+        # must retain their declared size, including buckets above 16K.
+        if not exact:
+            ctx_size = max(ctx_size, self._reasoning_context_floor)
+            ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
         session = self._capability_server_session
         request_key = (
             os.path.abspath(model_path),
@@ -864,6 +944,7 @@ class LlamaCppAdapter(BaseAdapter):
             session
             and session.get("request_key") == request_key
             and int(session.get("ctx_size") or 0) >= ctx_size
+            and (not exact or session["ctx_size"] == ctx_size)
             and session.get("process") is not None
             and session["process"].poll() is None
         ):
@@ -892,7 +973,10 @@ class LlamaCppAdapter(BaseAdapter):
         started = time.perf_counter()
         try:
             with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
+                kwargs = native_cuda_devices.environment_kwargs(request)
+                if self._capability_child_environment is not None:
+                    kwargs = {"env": self._capability_child_environment}
+                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
             base_url, load_time_ms = _wait_for_native_server_ready(
                 process,
                 published_port,
@@ -928,15 +1012,33 @@ class LlamaCppAdapter(BaseAdapter):
         prompt: str,
         prompt_transform: Optional[Dict[str, str]],
         max_tokens: int,
+        *,
+        constraint_protocol: Optional[str] = None,
+        answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
+        expected = {}
+        if constraint_protocol is not None or answer_constraint is not None:
+            if (
+                constraint_protocol != RAW_CONSTRAINT_PROTOCOL
+                or not isinstance(answer_constraint, tuple)
+                or len(answer_constraint) != 2
+                or not all(isinstance(part, str) and part.strip() for part in answer_constraint)
+            ):
+                raise RuntimeError("Constrained raw completion requires an explicit answer grammar and constraint protocol.")
+            expected = constraint_fields(answer_constraint)
         ctx_size = _capability_context_size(prompt)
-        session = self._ensure_capability_server_session(request, model_path, ctx_size)
+        session = self._ensure_capability_server_session(
+            request, model_path, ctx_size, exact=bool(_INFERGRADE_CONTEXT_BUCKET_RE.search(prompt))
+        )
         try:
             completion = _stream_server_completion(
                 base_url=str(session["base_url"]),
                 prompt=prompt,
                 max_tokens=max_tokens,
+                answer_constraint=answer_constraint,
             )
+            if any(completion.get(key) != value for key, value in expected.items()):
+                raise RuntimeError("Constrained raw completion has no matching grammar request receipt.")
             final_payload = dict(completion.get("final_payload") or {})
             timings = dict(final_payload.get("timings") or {})
             output_tokens = _whole_token_count(
@@ -977,6 +1079,7 @@ class LlamaCppAdapter(BaseAdapter):
                 "runtime_placement": session.get("runtime_placement"),
                 "load_time_ms": metrics.get("load_time_ms"),
                 "prompt_transform": prompt_transform,
+                **({"generation_constraint_path": constraint_protocol, **expected} if expected else {}),
             }
         except Exception:
             process = session.get("process")
@@ -991,21 +1094,18 @@ class LlamaCppAdapter(BaseAdapter):
         prompt_transform: Optional[Dict[str, str]],
         max_tokens: int,
         reuse_session: bool,
+        *,
+        answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
         policy_id = str((prompt_transform or {}).get("policy_id") or "").strip()
-        if policy_id in _REASONING_THINKING_POLICY_IDS:
-            completion = _stream_server_chat_completion(
-                base_url=str(session["base_url"]),
-                messages=messages,
-                max_tokens=max_tokens,
-                generation_policy_id=policy_id,
-            )
-        else:
-            completion = _stream_server_chat_completion(
-                base_url=str(session["base_url"]),
-                messages=messages,
-                max_tokens=max_tokens,
-            )
+        completion = _stream_server_chat_completion(
+            base_url=str(session["base_url"]),
+            messages=messages,
+            max_tokens=max_tokens,
+            generation_policy_id=policy_id if policy_id in _REASONING_THINKING_POLICY_IDS else None,
+            answer_constraint=answer_constraint,
+        )
+        _require_chat_constraint_receipt(completion, answer_constraint)
         _validate_direct_answer_server_completion(completion, prompt_transform)
         parsed = {} if reuse_session else _parse_llama_timings(_read_log_file(str(session["log_path"])))
         report_load_time = not bool(session.get("load_time_reported"))
@@ -1995,7 +2095,7 @@ def _wait_for_server_ready(container_name: str, published_port: int, started_at:
             raise RuntimeError("llama.cpp server exited before becoming ready. %s" % (logs or ""))
         for base_url in _server_base_url_candidates(published_port):
             try:
-                with urllib_request.urlopen("%s/health" % base_url, timeout=1.0) as response:
+                with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
                     if response.status == 200:
                         return base_url, round((time.perf_counter() - started_at) * 1000.0, 2)
             except Exception as exc:
@@ -2016,7 +2116,7 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
             logs = _read_log_file(log_path)
             raise RuntimeError("Native llama.cpp server exited before becoming ready. %s" % (logs or ""))
         try:
-            with urllib_request.urlopen("%s/health" % base_url, timeout=1.0) as response:
+            with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
                 if response.status == 200:
                     return base_url, round((time.perf_counter() - started_at) * 1000.0, 2)
         except Exception as exc:
@@ -2026,6 +2126,18 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
         "Timed out waiting for native llama.cpp server readiness on port %s. %s"
         % (port, last_error or "")
     )
+
+
+class _RejectServerRedirects(urllib_request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_server_request(request, timeout):
+    # A locally launched model must not forward prompts through system proxies
+    # or redirect the caller to another endpoint.
+    opener = urllib_request.build_opener(urllib_request.ProxyHandler({}), _RejectServerRedirects())
+    return opener.open(request, timeout=timeout)
 
 
 def _server_base_url_candidates(published_port: int) -> List[str]:
@@ -2263,7 +2375,23 @@ def _find_free_local_port() -> int:
         return int(handle.getsockname()[1])
 
 
-def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Dict[str, Any]:
+def _request_answer_grammar(
+    payload: Dict[str, Any], constraint: Optional[Tuple[str, str]]
+) -> Dict[str, Any]:
+    """Record the grammar sent to llama.cpp without claiming backend enforcement."""
+    if not constraint:
+        return {}
+    payload["grammar"] = constraint[1]
+    return constraint_fields(constraint)
+
+
+def _stream_server_completion(
+    base_url: str,
+    prompt: str,
+    max_tokens: int,
+    *,
+    answer_constraint: Optional[Tuple[str, str]] = None,
+) -> Dict[str, Any]:
     payload = {
         "prompt": prompt,
         "n_predict": max_tokens,
@@ -2273,6 +2401,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
         "stream": True,
         "cache_prompt": False,
     }
+    grammar_fields = _request_answer_grammar(payload, answer_constraint)
     request = urllib_request.Request(
         "%s/completion" % base_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -2284,7 +2413,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
     final_payload: Optional[Dict[str, Any]] = None
     content_chunks: List[str] = []
     try:
-        with urllib_request.urlopen(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
+        with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
                 line = response.readline()
                 if not line:
@@ -2316,6 +2445,7 @@ def _stream_server_completion(base_url: str, prompt: str, max_tokens: int) -> Di
         "first_token_ms": first_token_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
+        **grammar_fields,
     }
 
 
@@ -2324,6 +2454,8 @@ def _stream_server_chat_completion(
     messages: List[Dict[str, str]],
     max_tokens: int,
     generation_policy_id: Optional[str] = None,
+    *,
+    answer_constraint: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     """Stream a templated chat completion with an explicit policy payload."""
     policy = None
@@ -2360,9 +2492,7 @@ def _stream_server_chat_completion(
             # expose a receipt proving the template enforced them.
             "enforced": None,
         }
-    answer_constraint = _deterministic_answer_constraint_for_messages(messages)
-    if answer_constraint:
-        payload["grammar"] = answer_constraint[1]
+    grammar_fields = _request_answer_grammar(payload, answer_constraint)
     request = urllib_request.Request(
         "%s/v1/chat/completions" % base_url,
         data=json.dumps(payload).encode("utf-8"),
@@ -2375,7 +2505,7 @@ def _stream_server_chat_completion(
     content_chunks: List[str] = []
     finish_reason: Optional[str] = None
     try:
-        with urllib_request.urlopen(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
+        with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
                 line = response.readline()
                 if not line:
@@ -2431,27 +2561,14 @@ def _stream_server_chat_completion(
         # budget, retain the honest requested/unverified state.
         final_payload["generation_policy_enforcement"] = "requested_unverified"
         final_payload["generation_policy_receipt"] = policy_receipt
-    if answer_constraint:
-        constraint_receipt = {
-            "constraint_protocol_id": _generation_constraint_protocol_id(answer_constraint[0]),
-            "constraint_id": answer_constraint[0],
-            "grammar_sha256": stable_hash(answer_constraint[1], length=64),
-            "enforcement_state": "requested_unverified",
-        }
-        final_payload["generation_constraint_receipt"] = constraint_receipt
+    if grammar_fields:
+        final_payload["generation_constraint_receipt"] = grammar_fields["generation_constraint_receipt"]
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
-        **(
-            {
-                "generation_constraint_id": answer_constraint[0],
-                "generation_constraint_receipt": constraint_receipt,
-            }
-            if answer_constraint
-            else {}
-        ),
+        **grammar_fields,
         **(
             {
                 "generation_policy_id": policy.policy_id,
@@ -2624,6 +2741,8 @@ def _prepare_llama_prompt(
 def _prepare_llama_server_chat(
     request: RunRequest,
     prompt: str,
+    *,
+    answer_constraint: Optional[Tuple[str, str]] = None,
 ) -> Tuple[Optional[List[Dict[str, str]]], Optional[Dict[str, str]]]:
     """Use llama-server chat templating when task or model protocol requires it."""
     architecture = str(_infer_llama_cpp_architecture(request) or "")
@@ -2664,8 +2783,11 @@ def _prepare_llama_server_chat(
     user_marker = "\nUser:"
     assistant_index = raw.rfind(assistant_marker)
     user_index = raw.rfind(user_marker, 0, assistant_index if assistant_index >= 0 else len(raw))
-    if user_index < 0 or assistant_index < 0 or user_index >= assistant_index:
-        if not raw.strip():
+    # Constrained benchmark prompts are single questions. Quoted turns inside
+    # the question must never become deployment roles or hide answer choices.
+    if answer_constraint is not None or user_index < 0 or assistant_index < 0 or user_index >= assistant_index:
+        stripped = raw.strip()
+        if not stripped:
             raise RuntimeError("Direct-answer prompt is empty")
         transform = {
             "id": transform_id,
@@ -2673,7 +2795,7 @@ def _prepare_llama_server_chat(
             "state": transform_state_single,
             "placement": "structured_messages",
         }
-        user_content = raw.strip()
+        user_content = raw if answer_constraint is not None else stripped
         if policy is not None:
             transform["thinking_budget_tokens"] = str(policy.thinking_budget_tokens)
             if policy.top_k is not None:
@@ -2682,14 +2804,13 @@ def _prepare_llama_server_chat(
             transform["policy_enforcement"] = "requested_unverified"
             if policy.prompt_directive:
                 transform["prompt_directive"] = policy.prompt_directive
-            if policy.prompt_directive:
                 user_content = "%s\n\n%s" % (user_content, policy.prompt_directive)
-        generation_constraint = _deterministic_answer_constraint(raw)
-        if generation_constraint:
-            transform["generation_constraint_protocol"] = _generation_constraint_protocol_id(
-                generation_constraint[0]
-            )
-            transform["generation_constraint"] = generation_constraint[0]
+        if answer_constraint is not None:
+            transform["generation_constraint_protocol"] = constraint_protocol_id(answer_constraint[0])
+            transform["generation_constraint"] = answer_constraint[0]
+            if raw != stripped:
+                # Distinguish older single-message checkpoints that trimmed this prompt.
+                transform["prompt_whitespace"] = "preserved"
         return [{"role": "user", "content": user_content}], transform
     system_content = raw[:user_index].strip()
     user_content = raw[user_index + len(user_marker) : assistant_index].strip()
@@ -2715,65 +2836,15 @@ def _prepare_llama_server_chat(
         transform["policy_enforcement"] = "requested_unverified"
         if policy.prompt_directive:
             transform["prompt_directive"] = policy.prompt_directive
-    generation_constraint = _deterministic_answer_constraint(user_content)
-    if generation_constraint:
-        transform["generation_constraint_protocol"] = _generation_constraint_protocol_id(
-            generation_constraint[0]
-        )
-        transform["generation_constraint"] = generation_constraint[0]
     return messages, transform
 
 
-def _is_mmlu_choice_prompt(prompt: str) -> bool:
-    text = str(prompt or "")
-    return (
-        "Answer the following multiple-choice question." in text
-        and "Final answer letter:" in text
-        and "\nA. " in text
-    )
-
-
-def _is_gpqa_choice_prompt(prompt: str) -> bool:
-    text = str(prompt or "")
-    return (
-        "Answer the following expert multiple-choice question." in text
-        and "Final answer letter:" in text
-        and all("\n%s. " % letter in text for letter in "ABCD")
-        and "\nE. " not in text
-    )
-
-
-def _deterministic_answer_constraint(prompt: str) -> Optional[Tuple[str, str]]:
-    content = str(prompt or "").strip()
-    if _is_mmlu_choice_prompt(content):
-        return "mmlu_choice_a_j_grammar_v1", "root ::= [A-J]"
-    if _is_gpqa_choice_prompt(content):
-        return "gpqa_choice_a_d_grammar_v1", "root ::= [A-D]"
-    if content.startswith("Answer exactly yes or no.\n"):
-        return "reasoning_exact_yes_no_grammar_v1", 'root ::= "yes" | "no" | "Yes" | "No" | "YES" | "NO"'
-    if content.startswith("Answer only the number.\n"):
-        return "reasoning_exact_number_grammar_v1", 'root ::= "-"? [0-9]+'
-    if content.startswith("Answer only the option letter.\n"):
-        return "reasoning_exact_option_grammar_v1", "root ::= [A-Za-z]"
-    return None
-
-
-def _generation_constraint_protocol_id(constraint_id: str) -> str:
-    if str(constraint_id or "").startswith("reasoning_exact_"):
-        return REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID
-    return str(constraint_id or "")
-
-
-def _deterministic_answer_constraint_for_messages(
-    messages: List[Dict[str, str]],
-) -> Optional[Tuple[str, str]]:
-    for message in messages:
-        if message.get("role") != "user":
-            continue
-        constraint = _deterministic_answer_constraint(str(message.get("content") or ""))
-        if constraint:
-            return constraint
-    return None
+def _require_chat_constraint_receipt(row: Dict[str, Any], answer_constraint: Optional[Tuple[str, str]]) -> None:
+    expected = constraint_fields(answer_constraint) if answer_constraint else {}
+    keys = ("generation_constraint_path", "generation_constraint_id", "generation_constraint_receipt")
+    observed = {key: row[key] for key in keys if key in row}
+    if observed != expected:
+        raise ValueError("Missing or inconsistent chat answer grammar request receipt.")
 
 
 def _infer_llama_cpp_architecture(request: RunRequest) -> Optional[str]:

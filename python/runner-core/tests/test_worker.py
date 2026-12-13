@@ -1,3 +1,4 @@
+from contextlib import ExitStack, contextmanager
 import json
 import os
 import sys
@@ -8,23 +9,44 @@ from urllib import error as urllib_error
 
 sys.path.insert(0, "python/runner-core/src")
 
-from infergrade.transport import RunnerConnectionError, RunnerTokenInvalidError
-from infergrade.worker import _claim_error_message, _classify_worker_failure, _desktop_progress_projection, _emit_desktop_event, _listener_error_summary, _progress_detail, _progress_percent, _runtime_progress_update, run_worker_loop, run_worker_once
+from infergrade.transport import RunnerConnectionError, RunnerTokenInvalidError, upload_run_bundle
+from infergrade.worker import execute_run_job, run_worker_loop, run_worker_once
+from infergrade.worker.events import emit_desktop_event
+from infergrade.worker.failures import classify_worker_failure
+from infergrade.worker.listener import _claim_error_message, _listener_error_summary
+from infergrade.worker.progress import (
+    desktop_progress_projection,
+    progress_detail,
+    progress_percent,
+    runtime_progress_update,
+)
 
 DESKTOP_EVENT_PREFIX = "INFERGRADE_DESKTOP_EVENT "
 
 
+def _patch(stack, target, **kwargs):
+    return stack.enter_context(mock.patch(target, **kwargs))
+
+
+@contextmanager
+def _record_lease(events):
+    events.append("acquired")
+    try:
+        yield
+    finally:
+        events.append("released")
+
+
 class WorkerTests(unittest.TestCase):
     def setUp(self):
-        admission_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(admission_dir.cleanup)
-        admission_env = mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": admission_dir.name})
-        admission_env.start()
-        self.addCleanup(admission_env.stop)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        config_dir = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(mock.patch.dict(os.environ, {"INFERGRADE_CONFIG_DIR": config_dir}))
 
     def test_worker_once_returns_unclaimed_when_no_job_available(self):
         messages = []
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}):
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"run": None}):
             result = run_worker_once(
                 api_url="http://localhost:8000",
                 execution_mode="local_container",
@@ -37,14 +59,16 @@ class WorkerTests(unittest.TestCase):
 
     def test_worker_once_emits_desktop_idle_event_when_enabled(self):
         messages = []
-        with mock.patch.dict("os.environ", {"INFERGRADE_DESKTOP_EVENTS": "1"}, clear=False):
-            with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}):
-                result = run_worker_once(
-                    api_url="http://localhost:8000",
-                    execution_mode="local_container",
-                    worker_id="worker-1",
-                    emit_progress=messages.append,
-                )
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.dict("os.environ", {"INFERGRADE_DESKTOP_EVENTS": "1"}, clear=False))
+            _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": None})
+
+            result = run_worker_once(
+                api_url="http://localhost:8000",
+                execution_mode="local_container",
+                worker_id="worker-1",
+                emit_progress=messages.append,
+            )
 
         self.assertFalse(result["claimed"])
         structured = [
@@ -56,7 +80,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_worker_once_can_suppress_repeated_human_idle_status(self):
         messages = []
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}):
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"run": None}):
             result = run_worker_once(
                 api_url="http://localhost:8000",
                 execution_mode="local_container",
@@ -71,7 +95,7 @@ class WorkerTests(unittest.TestCase):
     def test_desktop_structured_events_redact_token_shaped_values(self):
         messages = []
         with mock.patch.dict("os.environ", {"INFERGRADE_DESKTOP_EVENTS": "1"}, clear=False):
-            _emit_desktop_event(
+            emit_desktop_event(
                 messages.append,
                 "assignment_update",
                 phase="Needs attention",
@@ -93,7 +117,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(event["nested"]["safe"][1], "igrp_[redacted]")
 
     def test_worker_once_passes_run_id_filter_when_provided(self):
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}) as claim_mock:
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"run": None}) as claim_mock:
             result = run_worker_once(
                 api_url="http://localhost:8000",
                 execution_mode="local_container",
@@ -116,7 +140,7 @@ class WorkerTests(unittest.TestCase):
         )
 
     def test_worker_once_reports_string_claim_errors(self):
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"error": "runner session expired"}):
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"error": "runner session expired"}):
             with self.assertRaisesRegex(RuntimeError, "runner session expired"):
                 run_worker_once(
                     api_url="http://localhost:8000",
@@ -125,7 +149,7 @@ class WorkerTests(unittest.TestCase):
                 )
 
     def test_worker_once_reports_detail_only_claim_errors(self):
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"detail": [{"msg": "field required"}]}):
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"detail": [{"msg": "field required"}]}):
             with self.assertRaisesRegex(RuntimeError, "field required"):
                 run_worker_once(
                     api_url="http://localhost:8000",
@@ -174,43 +198,48 @@ class WorkerTests(unittest.TestCase):
                 "INFERGRADE_RUNNER_OUTPUT_ROOT": output_root,
                 "INFERGRADE_DESKTOP_EVENTS": "1",
             }
-            with mock.patch.dict("os.environ", env, clear=False):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}) as claim_mock:
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value=run_config):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}) as doctor_mock:
-                                with mock.patch(
-                                    "infergrade.worker.load_progress",
-                                    return_value={
-                                        "current_stage": "deployment",
-                                        "current_detail": "interactive_chat_v1",
-                                        "request_context": {"deployment_profiles": ["interactive_chat_v1"]},
-                                        "deployment_profiles": {"interactive_chat_v1": {"status": "running"}},
-                                    },
-                                ):
-                                    with mock.patch(
-                                        "infergrade.worker.run_infergrade",
-                                        side_effect=lambda request, emit_progress=None: (
-                                            emit_progress("Running deployment profile interactive_chat_v1...") if emit_progress else None,
-                                            {"bundle_id": "qb_bundle", "output_dir": request.output_dir},
-                                        )[1],
-                                    ):
-                                        with mock.patch("infergrade.worker.upload_run_bundle", return_value={"stored": True}) as upload_mock:
-                                            with mock.patch(
-                                                "infergrade.worker.complete_run_job",
-                                                return_value={
-                                                    "run": {"run_id": "run_example", "status": "completed"},
-                                                    "result_id": "qb_result_example",
-                                                    "publication": {"published_result_ids": ["qb_result_example"]},
-                                                },
-                                            ) as complete_mock:
-                                                with mock.patch("infergrade.worker.heartbeat_run_job") as heartbeat_mock:
-                                                    result = run_worker_once(
-                                                        api_url="http://localhost:8000",
-                                                        execution_mode="local_container",
-                                                        worker_id="worker-1",
-                                                        emit_progress=messages.append,
-                                                    )
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.dict("os.environ", env, clear=False))
+                claim_mock = _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(stack, "infergrade.transport.fetch_run_config", return_value=run_config)
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                doctor_mock = _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.progress.load_progress",
+                    return_value={
+                        "current_stage": "deployment",
+                        "current_detail": "interactive_chat_v1",
+                        "request_context": {"deployment_profiles": ["interactive_chat_v1"]},
+                        "deployment_profiles": {"interactive_chat_v1": {"status": "running"}},
+                    },
+                )
+                _patch(
+                    stack,
+                    "infergrade.worker.job.run_infergrade",
+                    side_effect=lambda request, emit_progress=None: (
+                        emit_progress("Running deployment profile interactive_chat_v1...") if emit_progress else None,
+                        {"bundle_id": "qb_bundle", "output_dir": request.output_dir},
+                    )[1],
+                )
+                upload_mock = _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+                complete_mock = _patch(
+                    stack,
+                    "infergrade.transport.complete_run_job",
+                    return_value={
+                        "run": {"run_id": "run_example", "status": "completed"},
+                        "result_id": "qb_result_example",
+                        "publication": {"published_result_ids": ["qb_result_example"]},
+                    },
+                )
+                heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_run_job")
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_container",
+                    worker_id="worker-1",
+                    emit_progress=messages.append,
+                )
 
         self.assertTrue(result["claimed"])
         self.assertTrue(result["completed"])
@@ -287,53 +316,141 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(completed_event["result_id"], "qb_result_example")
         self.assertEqual(completed_event["published_result_ids"], ["qb_result_example"])
 
+    def test_completion_outcome_survives_final_reporting_errors(self):
+        claim = {"run_id": "run_example", "run_config_id": "cfg"}
+        config = {"run_config_id": "cfg", "request": {"run": {"model": "fixture", "backend": "llama.cpp", "tier": "canary"}}}
+        completed = {"run_id": "run_example", "bundle_id": "bundle", "status": "completed"}
+        for failing, notifications in (
+            ("none", ["Complete", "listening"]),
+            ("desktop", ["Complete", "listening"]),
+            ("heartbeat", ["Complete", "listening"]),
+            ("both", ["Complete", "listening"]),
+            ("completion", ["listening", "Needs attention"]),
+            ("interrupt", ["Complete"]),
+            ("heartbeat_interrupt", ["Complete", "listening"]),
+        ):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as root:
+                phases = []
+                lease_events = []
+                messages = []
+
+                def emit(line):
+                    messages.append(line)
+                    if line.startswith(DESKTOP_EVENT_PREFIX):
+                        phase = json.loads(line[len(DESKTOP_EVENT_PREFIX):])["phase"]
+                        phases.append(phase)
+                        if phase in ("Complete", "Needs attention"):
+                            lease_events.append(phase)
+                        if phase == "Complete" and failing in ("desktop", "both"):
+                            raise BrokenPipeError("Desktop closed")
+                        if phase == "Complete" and failing == "interrupt":
+                            raise KeyboardInterrupt()
+
+                def heartbeat(*args, **kwargs):
+                    if kwargs["status"] == "listening":
+                        lease_events.append("listening")
+                        if failing in ("heartbeat", "both"):
+                            raise RunnerConnectionError("Listener offline")
+                        if failing == "heartbeat_interrupt":
+                            raise KeyboardInterrupt()
+
+                env = {"INFERGRADE_DESKTOP_EVENTS": "1", "INFERGRADE_RUNNER_OUTPUT_ROOT": root}
+                upload = mock.Mock(return_value={"stored": True})
+                complete = mock.Mock(return_value={"run": completed})
+                if failing == "completion":
+                    complete.side_effect = RunnerConnectionError("Completion rejected")
+                fail = mock.Mock()
+                presence = mock.Mock(side_effect=heartbeat)
+                with mock.patch.dict(os.environ, env), mock.patch.multiple(
+                    "infergrade.transport",
+                    claim_run_job=mock.Mock(return_value={"run": claim}),
+                    fetch_run_config=mock.Mock(return_value=config),
+                    heartbeat_runner=presence,
+                    heartbeat_run_job=mock.Mock(),
+                    upload_run_bundle=upload,
+                    complete_run_job=complete,
+                    fail_run_job=fail,
+                ), mock.patch.multiple(
+                    "infergrade.worker.job",
+                    request_cache_lease=mock.Mock(return_value=_record_lease(lease_events)),
+                    run_doctor=mock.Mock(return_value={"ok": True}),
+                    run_infergrade=mock.Mock(return_value={"bundle_id": "bundle", "output_dir": root}),
+                ):
+                    options = dict(worker_id="worker", api_token="fixture", simulate=True, emit_progress=emit)
+                    if failing in ("interrupt", "heartbeat_interrupt"):
+                        with self.assertRaises(KeyboardInterrupt):
+                            run_worker_once("http://localhost:8000", "local_native", **options)
+                    else:
+                        result = run_worker_once("http://localhost:8000", "local_native", **options)
+                upload.assert_called_once()
+                complete.assert_called_once()
+                self.assertEqual(lease_events, ["acquired", *notifications, "released"])
+                if failing == "completion":
+                    self.assertFalse(result["completed"])
+                    fail.assert_called_once()
+                    self.assertIn("Completion rejected", fail.call_args.kwargs["message"])
+                    self.assertEqual(phases[-1], "Needs attention")
+                    self.assertNotIn("Complete", phases)
+                    self.assertEqual(
+                        messages[-1],
+                        "Run run_example completion unconfirmed. Check its status in Hub before retrying.",
+                    )
+                    continue
+                fail.assert_not_called()
+                self.assertEqual(phases[-1], "Complete")
+                statuses = [call.kwargs["status"] for call in presence.call_args_list]
+                self.assertEqual(statuses, ["busy"] if failing == "interrupt" else ["busy", "listening"])
+                if failing not in ("interrupt", "heartbeat_interrupt"):
+                    self.assertTrue(result["completed"])
+                    self.assertEqual(result["run"], completed)
+
     def test_desktop_progress_projection_keeps_claim_bound_preflight_stages_explicit(self):
-        artifact_checking = _desktop_progress_projection("artifact_resolution", "Resolving model artifact...")
+        artifact_checking = desktop_progress_projection("artifact_resolution", "Resolving model artifact...")
         self.assertEqual(artifact_checking["preflight"], {"stage": "artifact", "status": "checking"})
-        artifact_passed = _desktop_progress_projection(
+        artifact_passed = desktop_progress_projection(
             "artifact_resolution",
             "Exact model artifact resolved; configured size and digest constraints passed.",
         )
         self.assertEqual(artifact_passed["preflight"], {"stage": "artifact", "status": "passed"})
-        runtime_passed = _desktop_progress_projection(
+        runtime_passed = desktop_progress_projection(
             "runtime_lock",
             "Immutable runtime bound to this run.",
             execution_mode="local_native",
         )
         self.assertEqual(runtime_passed["preflight"], {"stage": "runtime_lock", "status": "passed"})
-        model_checking = _desktop_progress_projection(
+        model_checking = desktop_progress_projection(
             "backend_resolution",
             "Checking model/runtime compatibility...",
             execution_mode="local_native",
         )
         self.assertEqual(model_checking["preflight"], {"stage": "model_load", "status": "checking"})
-        model_passed = _desktop_progress_projection(
+        model_passed = desktop_progress_projection(
             "backend_resolution",
             "Exact model loaded with the locked runtime before scoring.",
             execution_mode="local_native",
         )
         self.assertEqual(model_passed["preflight"], {"stage": "model_load", "status": "passed"})
-        scoring = _desktop_progress_projection(
+        scoring = desktop_progress_projection(
             "capability",
             "Running capability suite...",
             execution_mode="local_native",
         )
         self.assertEqual(scoring["phase"], "Running")
         self.assertEqual(scoring["preflight"], {"stage": "complete", "status": "passed"})
-        container_scoring = _desktop_progress_projection(
+        container_scoring = desktop_progress_projection(
             "capability",
             "Running capability suite...",
             execution_mode="local_container",
         )
         self.assertNotIn("preflight", container_scoring)
-        container_model = _desktop_progress_projection(
+        container_model = desktop_progress_projection(
             "backend_resolution",
             "Checking model/runtime compatibility...",
             execution_mode="local_container",
         )
         self.assertNotIn("preflight", container_model)
         self.assertNotIn("locked runtime", container_model["description"].lower())
-        simulated_model = _desktop_progress_projection(
+        simulated_model = desktop_progress_projection(
             "backend_resolution",
             "Checking model/runtime compatibility...",
             execution_mode="local_native",
@@ -341,14 +458,14 @@ class WorkerTests(unittest.TestCase):
         )
         self.assertNotIn("preflight", simulated_model)
         self.assertNotIn("locked runtime", simulated_model["description"].lower())
-        container_runtime = _desktop_progress_projection(
+        container_runtime = desktop_progress_projection(
             "runtime_lock",
             "Immutable runtime bound to this run.",
             execution_mode="local_container",
         )
         self.assertNotIn("preflight", container_runtime)
         self.assertNotIn("immutable runtime", container_runtime["description"].lower())
-        simulated_runtime = _desktop_progress_projection(
+        simulated_runtime = desktop_progress_projection(
             "runtime_lock",
             "Immutable runtime bound to this run.",
             execution_mode="local_native",
@@ -373,30 +490,41 @@ class WorkerTests(unittest.TestCase):
             cloud_instance_type=None,
         )
         with tempfile.TemporaryDirectory() as output_root:
-            with mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value={"run_config_id": "rcfg_upload_failure"}):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                                with mock.patch(
-                                    "infergrade.worker.load_progress",
-                                    return_value={"current_stage": "finalization", "stages": {"finalization": {"status": "completed"}}},
-                                ):
-                                    with mock.patch(
-                                        "infergrade.worker.run_infergrade",
-                                        return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_upload_failure"},
-                                    ):
-                                        with mock.patch("infergrade.worker.upload_run_bundle", side_effect=RuntimeError("upload unavailable")):
-                                            with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                                with mock.patch(
-                                                    "infergrade.worker.fail_run_job",
-                                                    return_value={"run": {"run_id": "run_upload_failure", "status": "failed"}},
-                                                ) as fail_mock:
-                                                    result = run_worker_once(
-                                                        api_url="http://localhost:8000",
-                                                        execution_mode="local_native",
-                                                        worker_id="worker-1",
-                                                    )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False)
+                )
+                _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(
+                    stack,
+                    "infergrade.transport.fetch_run_config",
+                    return_value={"run_config_id": "rcfg_upload_failure"},
+                )
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.progress.load_progress",
+                    return_value={"current_stage": "finalization", "stages": {"finalization": {"status": "completed"}}},
+                )
+                _patch(
+                    stack,
+                    "infergrade.worker.job.run_infergrade",
+                    return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_upload_failure"},
+                )
+                _patch(stack, "infergrade.transport.upload_run_bundle", side_effect=RuntimeError("upload unavailable"))
+                _patch(stack, "infergrade.transport.heartbeat_run_job")
+                fail_mock = _patch(
+                    stack,
+                    "infergrade.transport.fail_run_job",
+                    return_value={"run": {"run_id": "run_upload_failure", "status": "failed"}},
+                )
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_native",
+                    worker_id="worker-1",
+                )
 
         self.assertFalse(result["completed"])
         failure_timing = fail_mock.call_args.kwargs["details"]["lifecycle_timing"]
@@ -426,54 +554,47 @@ class WorkerTests(unittest.TestCase):
             return {"run": {"run_id": "run_example"}}
 
         with tempfile.TemporaryDirectory() as output_root:
-            with mock.patch.dict(
-                "os.environ",
-                {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root},
-                clear=False,
-            ):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value={"run_config_id": "rcfg_example"}):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                                with mock.patch(
-                                    "infergrade.worker.load_progress",
-                                    return_value={
-                                        "current_stage": "capability",
-                                        "current_detail": "ifeval",
-                                        "capability_benchmarks": {
-                                            "ifeval": {
-                                                "status": "running",
-                                                "completed_cases": 179,
-                                                "total_cases": 541,
-                                            }
-                                        },
-                                    },
-                                ):
-                                    with mock.patch(
-                                        "infergrade.worker.run_infergrade",
-                                        side_effect=lambda request, emit_progress=None: (
-                                            emit_progress("Capability benchmark IFEval 179/541 cases."),
-                                            {"bundle_id": "qb_bundle", "output_dir": request.output_dir},
-                                        )[1],
-                                    ):
-                                        with mock.patch(
-                                            "infergrade.worker.upload_run_bundle",
-                                            return_value={"stored": True},
-                                        ):
-                                            with mock.patch(
-                                                "infergrade.worker.complete_run_job",
-                                                return_value={"run": {"run_id": "run_example", "status": "completed"}},
-                                            ):
-                                                with mock.patch(
-                                                    "infergrade.worker.heartbeat_run_job",
-                                                    side_effect=heartbeat_side_effect,
-                                                ):
-                                                    result = run_worker_once(
-                                                        api_url="http://localhost:8000",
-                                                        execution_mode="local_native",
-                                                        worker_id="worker-1",
-                                                        emit_progress=messages.append,
-                                                    )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False)
+                )
+                _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(stack, "infergrade.transport.fetch_run_config", return_value={"run_config_id": "rcfg_example"})
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.progress.load_progress",
+                    return_value={
+                        "current_stage": "capability",
+                        "current_detail": "ifeval",
+                        "capability_benchmarks": {
+                            "ifeval": {"status": "running", "completed_cases": 179, "total_cases": 541}
+                        },
+                    },
+                )
+                _patch(
+                    stack,
+                    "infergrade.worker.job.run_infergrade",
+                    side_effect=lambda request, emit_progress=None: (
+                        emit_progress("Capability benchmark IFEval 179/541 cases."),
+                        {"bundle_id": "qb_bundle", "output_dir": request.output_dir},
+                    )[1],
+                )
+                _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+                _patch(
+                    stack,
+                    "infergrade.transport.complete_run_job",
+                    return_value={"run": {"run_id": "run_example", "status": "completed"}},
+                )
+                _patch(stack, "infergrade.transport.heartbeat_run_job", side_effect=heartbeat_side_effect)
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_native",
+                    worker_id="worker-1",
+                    emit_progress=messages.append,
+                )
 
         self.assertTrue(result["completed"])
         self.assertEqual(
@@ -504,48 +625,40 @@ class WorkerTests(unittest.TestCase):
             return {"bundle_id": "qb_bundle", "output_dir": request.output_dir}
 
         with tempfile.TemporaryDirectory() as output_root:
-            with mock.patch.dict(
-                "os.environ",
-                {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root},
-                clear=False,
-            ):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value={"run_config_id": "rcfg_example"}):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                                with mock.patch(
-                                    "infergrade.worker.load_progress",
-                                    return_value={
-                                        "current_stage": "capability",
-                                        "current_detail": "ifeval",
-                                        "capability_benchmarks": {
-                                            "ifeval": {
-                                                "status": "running",
-                                                "completed_cases": 3,
-                                                "total_cases": 541,
-                                            }
-                                        },
-                                    },
-                                ):
-                                    with mock.patch("infergrade.worker.run_infergrade", side_effect=emit_three_cases):
-                                        with mock.patch(
-                                            "infergrade.worker.upload_run_bundle",
-                                            return_value={"stored": True},
-                                        ):
-                                            with mock.patch(
-                                                "infergrade.worker.complete_run_job",
-                                                return_value={"run": {"run_id": "run_example", "status": "completed"}},
-                                            ):
-                                                with mock.patch("infergrade.worker.heartbeat_run_job") as heartbeat_mock:
-                                                    with mock.patch(
-                                                        "infergrade.worker.time.monotonic",
-                                                        side_effect=[100.0, 101.0, 102.0],
-                                                    ):
-                                                        result = run_worker_once(
-                                                            api_url="http://localhost:8000",
-                                                            execution_mode="local_native",
-                                                            worker_id="worker-1",
-                                                        )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False)
+                )
+                _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(stack, "infergrade.transport.fetch_run_config", return_value={"run_config_id": "rcfg_example"})
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.progress.load_progress",
+                    return_value={
+                        "current_stage": "capability",
+                        "current_detail": "ifeval",
+                        "capability_benchmarks": {
+                            "ifeval": {"status": "running", "completed_cases": 3, "total_cases": 541}
+                        },
+                    },
+                )
+                _patch(stack, "infergrade.worker.job.run_infergrade", side_effect=emit_three_cases)
+                _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+                _patch(
+                    stack,
+                    "infergrade.transport.complete_run_job",
+                    return_value={"run": {"run_id": "run_example", "status": "completed"}},
+                )
+                heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_run_job")
+                _patch(stack, "infergrade.worker.job.time.monotonic", side_effect=[100.0, 101.0, 102.0])
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_native",
+                    worker_id="worker-1",
+                )
 
         capability_heartbeats = [
             call
@@ -572,20 +685,35 @@ class WorkerTests(unittest.TestCase):
             fake_request.cloud_provider = None
             fake_request.cloud_instance_type = None
 
-            with mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}) as claim_mock:
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value={"request": {"run": {}}}):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                                with mock.patch("infergrade.worker.run_infergrade", side_effect=lambda request, emit_progress=None: {"bundle_id": "qb_bundle", "output_dir": request.output_dir}):
-                                    with mock.patch("infergrade.worker.upload_run_bundle", return_value={"stored": True}) as upload_mock:
-                                        with mock.patch("infergrade.worker.complete_run_job", return_value={"run": {"run_id": "run_example", "status": "completed"}}):
-                                            with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                                result = run_worker_once(
-                                                    api_url="http://localhost:8000",
-                                                    execution_mode="local_native",
-                                                    worker_id="worker-1",
-                                                )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False)
+                )
+                claim_mock = _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(stack, "infergrade.transport.fetch_run_config", return_value={"request": {"run": {}}})
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.worker.job.run_infergrade",
+                    side_effect=lambda request, emit_progress=None: {
+                        "bundle_id": "qb_bundle",
+                        "output_dir": request.output_dir,
+                    },
+                )
+                upload_mock = _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+                _patch(
+                    stack,
+                    "infergrade.transport.complete_run_job",
+                    return_value={"run": {"run_id": "run_example", "status": "completed"}},
+                )
+                _patch(stack, "infergrade.transport.heartbeat_run_job")
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_native",
+                    worker_id="worker-1",
+                )
 
         self.assertTrue(result["claimed"])
         self.assertTrue(result["completed"])
@@ -616,20 +744,35 @@ class WorkerTests(unittest.TestCase):
         fake_request.cloud_instance_type = None
 
         with tempfile.TemporaryDirectory() as output_root:
-            with mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False):
-                with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-                    with mock.patch("infergrade.worker.fetch_run_config", return_value={"request": {"run": {}}}):
-                        with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                            with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                                with mock.patch("infergrade.worker.run_infergrade", side_effect=lambda request, emit_progress=None: {"bundle_id": "qb_bundle", "output_dir": request.output_dir}):
-                                    with mock.patch("infergrade.worker.upload_run_bundle", return_value={"stored": True}) as upload_mock:
-                                        with mock.patch("infergrade.worker.complete_run_job", return_value={"run": {"run_id": claimed_run["run_id"], "status": "completed"}}):
-                                            with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                                result = run_worker_once(
-                                                    api_url="http://localhost:8000",
-                                                    execution_mode="local_native",
-                                                    worker_id="worker-1",
-                                                )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict("os.environ", {"INFERGRADE_RUNNER_OUTPUT_ROOT": output_root}, clear=False)
+                )
+                _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+                _patch(stack, "infergrade.transport.fetch_run_config", return_value={"request": {"run": {}}})
+                _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+                _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+                _patch(
+                    stack,
+                    "infergrade.worker.job.run_infergrade",
+                    side_effect=lambda request, emit_progress=None: {
+                        "bundle_id": "qb_bundle",
+                        "output_dir": request.output_dir,
+                    },
+                )
+                upload_mock = _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+                _patch(
+                    stack,
+                    "infergrade.transport.complete_run_job",
+                    return_value={"run": {"run_id": claimed_run["run_id"], "status": "completed"}},
+                )
+                _patch(stack, "infergrade.transport.heartbeat_run_job")
+
+                result = run_worker_once(
+                    api_url="http://localhost:8000",
+                    execution_mode="local_native",
+                    worker_id="worker-1",
+                )
 
             expected_output_dir = os.path.join(os.path.realpath(output_root), "_run_escape")
             self.assertTrue(result["claimed"])
@@ -667,25 +810,32 @@ class WorkerTests(unittest.TestCase):
         fake_request.cloud_provider = None
         fake_request.cloud_instance_type = None
 
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-            with mock.patch("infergrade.worker.fetch_run_config", return_value=run_config):
-                with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                    with mock.patch(
-                        "infergrade.worker.run_doctor",
-                        return_value={
-                            "ok": False,
-                            "checks": [
-                                {"id": "docker_daemon", "status": "error", "message": "Docker daemon is not reachable."}
-                            ],
-                        },
-                    ):
-                        with mock.patch("infergrade.worker.fail_run_job", return_value={"run": {"run_id": "run_example", "status": "failed"}}) as fail_mock:
-                            with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                result = run_worker_once(
-                                    api_url="http://localhost:8000",
-                                    execution_mode="local_container",
-                                    worker_id="worker-1",
-                                )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+            _patch(stack, "infergrade.transport.fetch_run_config", return_value=run_config)
+            _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+            _patch(
+                stack,
+                "infergrade.worker.job.run_doctor",
+                return_value={
+                    "ok": False,
+                    "checks": [
+                        {"id": "docker_daemon", "status": "error", "message": "Docker daemon is not reachable."}
+                    ],
+                },
+            )
+            fail_mock = _patch(
+                stack,
+                "infergrade.transport.fail_run_job",
+                return_value={"run": {"run_id": "run_example", "status": "failed"}},
+            )
+            _patch(stack, "infergrade.transport.heartbeat_run_job")
+
+            result = run_worker_once(
+                api_url="http://localhost:8000",
+                execution_mode="local_container",
+                worker_id="worker-1",
+            )
 
         self.assertTrue(result["claimed"])
         self.assertFalse(result["completed"])
@@ -699,45 +849,98 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNotNone(failure_timing["phases"]["preflight"]["elapsed_seconds"])
         self.assertNotIn("output_dir", json.dumps(failure_timing))
 
-    def test_worker_once_marks_interrupted_job_failed_before_exiting(self):
-        claimed_run = {
-            "run_id": "run_interrupted",
-            "run_config_id": "rcfg_interrupted",
-            "execution_mode": "local_native",
-            "output_dir": "runs/run_interrupted",
-            "cloud": None,
-        }
-        fake_request = mock.Mock()
-        fake_request.execution_mode = "local_native"
-        fake_request.resume = False
-        fake_request.output_dir = None
-        fake_request.cloud_provider = None
-        fake_request.cloud_instance_type = None
-        messages = []
+    def test_interrupt_survives_each_failure_reporting_error(self):
+        for broken in ("timing", "desktop", "stderr", "lease"):
+            with self.subTest(broken=broken), ExitStack() as stack:
+                stop = KeyboardInterrupt()
+                stack.enter_context(mock.patch.dict(os.environ, {"INFERGRADE_DESKTOP_EVENTS": "1"}))
+                if broken == "lease":
+                    lease = mock.MagicMock()
+                    lease.__exit__.side_effect = OSError("lease release failed")
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request")
+                    _patch(stack, "infergrade.worker.job.request_cache_lease", return_value=lease)
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.preflight", side_effect=stop)
+                else:
+                    _patch(stack, "infergrade.worker.job._ClaimedJob.fetch_request", side_effect=stop)
+                if broken == "timing":
+                    _patch(stack, "infergrade.worker.job._ClaimedJob._timing", side_effect=ValueError("bad timing"))
+                fail = _patch(stack, "infergrade.transport.fail_run_job")
+                messages = []
 
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-            with mock.patch("infergrade.worker.fetch_run_config", return_value={"request": {"run": {}}}):
-                with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                    with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                        with mock.patch("infergrade.worker.run_infergrade", side_effect=KeyboardInterrupt):
-                            with mock.patch("infergrade.worker.fail_run_job", return_value={}) as fail_mock:
-                                with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                    with self.assertRaises(KeyboardInterrupt):
-                                        run_worker_once(
-                                            api_url="http://localhost:8000",
-                                            execution_mode="local_native",
-                                            worker_id="worker-1",
-                                            emit_progress=messages.append,
-                                        )
+                def emit(message):
+                    messages.append(message)
+                    if broken == ("desktop" if message.startswith(DESKTOP_EVENT_PREFIX) else "stderr"):
+                        raise BrokenPipeError()
 
-        fail_mock.assert_called_once()
-        self.assertEqual(fail_mock.call_args.args[:3], ("http://localhost:8000", "run_interrupted", "worker-1"))
-        self.assertEqual(fail_mock.call_args.kwargs["error_code"], "runner_interrupted")
-        self.assertIn("partial output is preserved", fail_mock.call_args.kwargs["recovery"][0]["detail"])
-        self.assertIn("marked failed and can be retried", messages[-1])
+                with self.assertRaises(KeyboardInterrupt) as caught:
+                    execute_run_job("http://localhost", {"run_id": "example"}, "worker", emit_progress=emit)
+                self.assertIs(caught.exception, stop)
+                fail.assert_called_once()
+                self.assertEqual(fail.call_args.kwargs["error_code"], "runner_interrupted")
+                self.assertEqual(len(messages), 2)
+                self.assertTrue(messages[0].startswith(DESKTOP_EVENT_PREFIX))
+                self.assertIn("Check its status in Hub", messages[1])
+
+    def test_interruption_reports_only_what_runner_knows(self):
+        claim = {"run_id": "run_interrupted", "run_config_id": "cfg"}
+        config = {"run_config_id": "cfg", "request": {"run": {"model": "fixture", "backend": "llama.cpp", "tier": "canary"}}}
+        for after_upload, fail_response in (
+            (False, (200, {})),
+            (True, (409, {"error": "run_not_failable"})),
+            (True, RunnerConnectionError("Hub unavailable")),
+        ):
+            with self.subTest(after_upload=after_upload, fail_response=fail_response), tempfile.TemporaryDirectory() as root:
+                messages = []
+                lease_events = []
+                env = {"INFERGRADE_DESKTOP_EVENTS": "1", "INFERGRADE_RUNNER_OUTPUT_ROOT": root}
+                execute = mock.Mock(return_value={"bundle_id": "bundle", "output_dir": root})
+                upload = mock.Mock(return_value={"stored": True})
+                if not after_upload:
+                    execute.side_effect = KeyboardInterrupt
+                responses = [KeyboardInterrupt, fail_response] if after_upload else [fail_response]
+                with mock.patch.dict(os.environ, env), mock.patch.multiple(
+                    "infergrade.transport",
+                    claim_run_job=mock.Mock(return_value={"run": claim}),
+                    fetch_run_config=mock.Mock(return_value=config),
+                    heartbeat_run_job=mock.Mock(),
+                    upload_run_bundle=upload,
+                ), mock.patch.multiple(
+                    "infergrade.worker.job",
+                    request_cache_lease=mock.Mock(return_value=_record_lease(lease_events)),
+                    run_doctor=mock.Mock(return_value={"ok": True}),
+                    run_infergrade=execute,
+                ), mock.patch("infergrade.transport._json_request", side_effect=responses) as http:
+                    with self.assertRaises(KeyboardInterrupt):
+                        run_worker_once(
+                            "http://localhost:8000", "local_native", worker_id="worker-1",
+                            simulate=True, emit_progress=messages.append,
+                        )
+
+                execute.assert_called_once()
+                self.assertEqual(lease_events, ["acquired", "released"])
+                self.assertEqual(upload.call_count, int(after_upload))
+                paths = [call.args[1] for call in http.call_args_list]
+                expected = ["/v1/runs/run_interrupted/complete"] if after_upload else []
+                self.assertEqual(paths, expected + ["/v1/runs/run_interrupted/fail"])
+                report = http.call_args.kwargs["payload"]
+                self.assertEqual(report["worker_id"], "worker-1")
+                self.assertEqual(report["error_code"], "runner_interrupted")
+                self.assertEqual(report["message"], "Runner was interrupted before it could confirm completion.")
+                self.assertEqual(report["recovery"], [{
+                    "label": "Check the run in Hub",
+                    "detail": "If Hub offers a retry, Runner may reuse completed stages.",
+                }])
+                events = [
+                    json.loads(line[len(DESKTOP_EVENT_PREFIX):])
+                    for line in messages if line.startswith(DESKTOP_EVENT_PREFIX)
+                ]
+                self.assertEqual(events[-1]["phase"], "Interrupted")
+                self.assertEqual(events[-1]["description"], report["message"])
+                self.assertNotIn("Complete", [event["phase"] for event in events])
+                self.assertEqual(messages[-1], "Run run_interrupted interrupted. Check its status in Hub before retrying.")
 
     def test_cloud_worker_passes_provider_filters_when_claiming(self):
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": None}) as claim_mock:
+        with mock.patch("infergrade.transport.claim_run_job", return_value={"run": None}) as claim_mock:
             result = run_worker_once(
                 api_url="http://localhost:8000",
                 execution_mode="cloud_container",
@@ -780,21 +983,31 @@ class WorkerTests(unittest.TestCase):
         fake_request.cloud_provider = None
         fake_request.cloud_instance_type = None
 
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-            with mock.patch("infergrade.worker.fetch_run_config", return_value=run_config):
-                with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                    with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                        with mock.patch("infergrade.worker.run_infergrade", return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_example"}):
-                            with mock.patch("infergrade.worker.upload_run_bundle", return_value={"stored": True}) as scoped_upload_mock:
-                                with mock.patch("infergrade.worker.complete_run_job", return_value={"run": {"run_id": "run_example", "status": "completed"}}):
-                                    with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                        result = run_worker_once(
-                                            api_url="http://localhost:8000",
-                                            execution_mode="local_container",
-                                            worker_id="worker-1",
-                                            run_id="run_example",
-                                            run_token="igrt_example",
-                                        )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+            _patch(stack, "infergrade.transport.fetch_run_config", return_value=run_config)
+            _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+            _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+            _patch(
+                stack,
+                "infergrade.worker.job.run_infergrade",
+                return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_example"},
+            )
+            scoped_upload_mock = _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+            _patch(
+                stack,
+                "infergrade.transport.complete_run_job",
+                return_value={"run": {"run_id": "run_example", "status": "completed"}},
+            )
+            _patch(stack, "infergrade.transport.heartbeat_run_job")
+
+            result = run_worker_once(
+                api_url="http://localhost:8000",
+                execution_mode="local_container",
+                worker_id="worker-1",
+                run_id="run_example",
+                run_token="igrt_example",
+            )
 
         self.assertTrue(result["completed"])
         scoped_upload_mock.assert_called_once_with(
@@ -824,21 +1037,31 @@ class WorkerTests(unittest.TestCase):
         fake_request.cloud_provider = None
         fake_request.cloud_instance_type = None
 
-        with mock.patch("infergrade.worker.claim_run_job", return_value={"run": claimed_run}):
-            with mock.patch("infergrade.worker.fetch_run_config", return_value=run_config):
-                with mock.patch("infergrade.worker.request_from_run_config_document", return_value=fake_request):
-                    with mock.patch("infergrade.worker.run_doctor", return_value={"ok": True, "checks": []}):
-                        with mock.patch("infergrade.worker.run_infergrade", return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_example"}):
-                            with mock.patch("infergrade.worker.upload_run_bundle", return_value={"stored": True}) as scoped_upload_mock:
-                                with mock.patch("infergrade.worker.complete_run_job", return_value={"run": {"run_id": "run_example", "status": "completed"}}):
-                                    with mock.patch("infergrade.worker.heartbeat_run_job"):
-                                        with mock.patch("infergrade.worker.heartbeat_runner"):
-                                            result = run_worker_once(
-                                                api_url="http://localhost:8000",
-                                                execution_mode="local_container",
-                                                worker_id="worker-1",
-                                                api_token="qbhr_runner_session",
-                                            )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.transport.claim_run_job", return_value={"run": claimed_run})
+            _patch(stack, "infergrade.transport.fetch_run_config", return_value=run_config)
+            _patch(stack, "infergrade.worker.job.request_from_run_config_document", return_value=fake_request)
+            _patch(stack, "infergrade.worker.job.run_doctor", return_value={"ok": True, "checks": []})
+            _patch(
+                stack,
+                "infergrade.worker.job.run_infergrade",
+                return_value={"bundle_id": "qb_bundle", "output_dir": "runs/run_example"},
+            )
+            scoped_upload_mock = _patch(stack, "infergrade.transport.upload_run_bundle", return_value={"stored": True})
+            _patch(
+                stack,
+                "infergrade.transport.complete_run_job",
+                return_value={"run": {"run_id": "run_example", "status": "completed"}},
+            )
+            _patch(stack, "infergrade.transport.heartbeat_run_job")
+            _patch(stack, "infergrade.transport.heartbeat_runner")
+
+            result = run_worker_once(
+                api_url="http://localhost:8000",
+                execution_mode="local_container",
+                worker_id="worker-1",
+                api_token="qbhr_runner_session",
+            )
 
         self.assertTrue(result["completed"])
         scoped_upload_mock.assert_called_once_with(
@@ -863,15 +1086,15 @@ class WorkerTests(unittest.TestCase):
                 }
             },
         }
-        self.assertGreater(_progress_percent(payload), 52.0)
-        self.assertLess(_progress_percent(payload), 60.1)
-        self.assertEqual(_progress_detail(payload), "Multi-turn chat memory 5/5")
-        with mock.patch("infergrade.worker.load_progress", return_value=payload):
-            stage, hub_detail, desktop_detail, progress_percent = _runtime_progress_update("runs/run_example")
+        self.assertGreater(progress_percent(payload), 52.0)
+        self.assertLess(progress_percent(payload), 60.1)
+        self.assertEqual(progress_detail(payload), "Multi-turn chat memory 5/5")
+        with mock.patch("infergrade.progress.load_progress", return_value=payload):
+            stage, hub_detail, desktop_detail, reported_percent = runtime_progress_update("runs/run_example")
         self.assertEqual(stage, "capability")
         self.assertEqual(hub_detail, "multi_turn_chat_memory_v1")
         self.assertEqual(desktop_detail, "Multi-turn chat memory 5/5")
-        self.assertGreater(progress_percent, 52.0)
+        self.assertGreater(reported_percent, 52.0)
 
     def test_progress_percent_weights_planned_capability_cases_without_regressing(self):
         capability_benchmarks = {
@@ -894,7 +1117,7 @@ class WorkerTests(unittest.TestCase):
                 "total_cases": 24,
             },
         }
-        during_ifeval = _progress_percent(
+        during_ifeval = progress_percent(
             {
                 "current_stage": "capability",
                 "current_detail": "ifeval",
@@ -905,7 +1128,7 @@ class WorkerTests(unittest.TestCase):
 
         capability_benchmarks["ifeval"]["status"] = "completed"
         capability_benchmarks["multiturn_chat_memory_v1"]["status"] = "running"
-        after_transition = _progress_percent(
+        after_transition = progress_percent(
             {
                 "current_stage": "capability",
                 "current_detail": "multiturn_chat_memory_v1",
@@ -915,7 +1138,7 @@ class WorkerTests(unittest.TestCase):
         self.assertGreaterEqual(after_transition, during_ifeval)
 
         capability_benchmarks["multiturn_chat_memory_v1"]["completed_cases"] = 3
-        during_memory = _progress_percent(
+        during_memory = progress_percent(
             {
                 "current_stage": "capability",
                 "current_detail": "multiturn_chat_memory_v1",
@@ -936,8 +1159,8 @@ class WorkerTests(unittest.TestCase):
                 }
             },
         }
-        self.assertGreater(_progress_percent(payload), 60.0)
-        self.assertLess(_progress_percent(payload), 94.1)
+        self.assertGreater(progress_percent(payload), 60.0)
+        self.assertLess(progress_percent(payload), 94.1)
 
     def test_worker_loop_registers_runner_diagnostics(self):
         snapshot = {
@@ -945,16 +1168,22 @@ class WorkerTests(unittest.TestCase):
             "contract": {"publisher": "infergrade-runner", "contract_version": "0.1.0"},
             "diagnostics": {"status": "ready", "checks": []},
         }
-        with mock.patch("infergrade.worker.collect_runner_diagnostics", return_value=snapshot):
-            with mock.patch("infergrade.worker.register_runner") as register_mock:
-                with mock.patch("infergrade.worker.heartbeat_runner"):
-                    with mock.patch("infergrade.worker.run_worker_once", return_value={"claimed": True, "completed": True, "worker_id": "runner-1"}):
-                        result = run_worker_loop(
-                            api_url="http://localhost:8000",
-                            execution_mode="local_native",
-                            worker_id="runner-1",
-                            max_jobs=1,
-                        )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
+            register_mock = _patch(stack, "infergrade.transport.register_runner")
+            _patch(stack, "infergrade.transport.heartbeat_runner")
+            _patch(
+                stack,
+                "infergrade.worker.listener.run_worker_once",
+                return_value={"claimed": True, "completed": True, "worker_id": "runner-1"},
+            )
+
+            result = run_worker_loop(
+                api_url="http://localhost:8000",
+                execution_mode="local_native",
+                worker_id="runner-1",
+                max_jobs=1,
+            )
 
         self.assertEqual(result["processed_jobs"], 1)
         register_mock.assert_called_once()
@@ -964,18 +1193,22 @@ class WorkerTests(unittest.TestCase):
 
     def test_worker_loop_does_not_claim_connected_when_registration_is_rejected(self):
         messages = []
-        with mock.patch(
-            "infergrade.worker.collect_runner_diagnostics",
-            return_value={"environment": {}, "contract": {}, "diagnostics": {}},
-        ), mock.patch(
-            "infergrade.worker.register_runner",
-            side_effect=RunnerConnectionError(
-                "Runner registration rejected by Hub: HTTP 403: runner token is bound to another runner. "
-                "Omit --worker-id to use the paired Runner identity, or re-pair this Runner."
-            ),
-        ), mock.patch("infergrade.worker.heartbeat_runner") as heartbeat_mock, mock.patch(
-            "infergrade.worker.run_worker_once"
-        ) as once_mock:
+        with ExitStack() as stack:
+            _patch(
+                stack,
+                "infergrade.worker.listener.collect_runner_diagnostics",
+                return_value={"environment": {}, "contract": {}, "diagnostics": {}},
+            )
+            _patch(
+                stack,
+                "infergrade.transport.register_runner",
+                side_effect=RunnerConnectionError(
+                    "Runner registration rejected by Hub: HTTP 403: runner token is bound to another runner. Omit --worker-id to use the paired Runner identity, or re-pair this Runner."
+                ),
+            )
+            heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_runner")
+            once_mock = _patch(stack, "infergrade.worker.listener.run_worker_once")
+
             with self.assertRaisesRegex(
                 RunnerConnectionError,
                 r"Runner registration rejected by Hub.*Omit --worker-id",
@@ -994,15 +1227,20 @@ class WorkerTests(unittest.TestCase):
 
     def test_worker_loop_preserves_revoked_token_as_non_retryable_startup_failure(self):
         messages = []
-        with mock.patch(
-            "infergrade.worker.collect_runner_diagnostics",
-            return_value={"environment": {}, "contract": {}, "diagnostics": {}},
-        ), mock.patch(
-            "infergrade.worker.register_runner",
-            side_effect=RunnerTokenInvalidError("re-pair this Runner"),
-        ), mock.patch("infergrade.worker.heartbeat_runner") as heartbeat_mock, mock.patch(
-            "infergrade.worker.run_worker_once"
-        ) as once_mock:
+        with ExitStack() as stack:
+            _patch(
+                stack,
+                "infergrade.worker.listener.collect_runner_diagnostics",
+                return_value={"environment": {}, "contract": {}, "diagnostics": {}},
+            )
+            _patch(
+                stack,
+                "infergrade.transport.register_runner",
+                side_effect=RunnerTokenInvalidError("re-pair this Runner"),
+            )
+            heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_runner")
+            once_mock = _patch(stack, "infergrade.worker.listener.run_worker_once")
+
             with self.assertRaises(RunnerTokenInvalidError):
                 run_worker_loop(
                     api_url="http://localhost:8000",
@@ -1018,17 +1256,22 @@ class WorkerTests(unittest.TestCase):
 
     def test_worker_loop_does_not_claim_connected_when_initial_heartbeat_is_rejected(self):
         messages = []
-        with mock.patch(
-            "infergrade.worker.collect_runner_diagnostics",
-            return_value={"environment": {}, "contract": {}, "diagnostics": {}},
-        ), mock.patch(
-            "infergrade.worker.register_runner",
-        ), mock.patch(
-            "infergrade.worker.heartbeat_runner",
-            side_effect=RunnerConnectionError(
-                "Runner readiness heartbeat rejected by Hub: HTTP 404: runner not found."
-            ),
-        ), mock.patch("infergrade.worker.run_worker_once") as once_mock:
+        with ExitStack() as stack:
+            _patch(
+                stack,
+                "infergrade.worker.listener.collect_runner_diagnostics",
+                return_value={"environment": {}, "contract": {}, "diagnostics": {}},
+            )
+            _patch(stack, "infergrade.transport.register_runner")
+            _patch(
+                stack,
+                "infergrade.transport.heartbeat_runner",
+                side_effect=RunnerConnectionError(
+                    "Runner readiness heartbeat rejected by Hub: HTTP 404: runner not found."
+                ),
+            )
+            once_mock = _patch(stack, "infergrade.worker.listener.run_worker_once")
+
             with self.assertRaisesRegex(
                 RunnerConnectionError,
                 r"Runner readiness heartbeat rejected by Hub.*runner not found",
@@ -1051,11 +1294,13 @@ class WorkerTests(unittest.TestCase):
             {"claimed": False, "worker_id": "runner-1"},
             {"claimed": True, "completed": True, "worker_id": "runner-1"},
         ]
-        with mock.patch("infergrade.worker.collect_runner_diagnostics", return_value=snapshot), mock.patch(
-            "infergrade.worker.register_runner"
-        ), mock.patch("infergrade.worker.heartbeat_runner"), mock.patch(
-            "infergrade.worker.time.sleep"
-        ), mock.patch("infergrade.worker.run_worker_once", side_effect=attempts) as once_mock:
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
+            _patch(stack, "infergrade.transport.register_runner")
+            _patch(stack, "infergrade.transport.heartbeat_runner")
+            _patch(stack, "infergrade.worker.listener.time.sleep")
+            once_mock = _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=attempts)
+
             result = run_worker_loop(
                 api_url="http://localhost:8000",
                 execution_mode="local_native",
@@ -1087,18 +1332,20 @@ class WorkerTests(unittest.TestCase):
                 raise next_attempt
             return next_attempt
 
-        with mock.patch("infergrade.worker.collect_runner_diagnostics", return_value=snapshot):
-            with mock.patch("infergrade.worker.register_runner"):
-                with mock.patch("infergrade.worker.heartbeat_runner") as heartbeat_mock:
-                    with mock.patch("infergrade.worker.time.sleep") as sleep_mock:
-                        with mock.patch("infergrade.worker.run_worker_once", side_effect=worker_once_side_effect):
-                            result = run_worker_loop(
-                                api_url="http://localhost:8000",
-                                execution_mode="local_native",
-                                worker_id="runner-1",
-                                max_jobs=1,
-                                emit_progress=messages.append,
-                            )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
+            _patch(stack, "infergrade.transport.register_runner")
+            heartbeat_mock = _patch(stack, "infergrade.transport.heartbeat_runner")
+            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=worker_once_side_effect)
+
+            result = run_worker_loop(
+                api_url="http://localhost:8000",
+                execution_mode="local_native",
+                worker_id="runner-1",
+                max_jobs=1,
+                emit_progress=messages.append,
+            )
 
         self.assertEqual(result["processed_jobs"], 1)
         self.assertEqual(result["completed_jobs"], 1)
@@ -1130,21 +1377,22 @@ class WorkerTests(unittest.TestCase):
                 raise next_attempt
             return next_attempt
 
-        with mock.patch("infergrade.worker.collect_runner_diagnostics", return_value=snapshot):
-            with mock.patch("infergrade.worker.register_runner"):
-                with mock.patch(
-                    "infergrade.worker.heartbeat_runner",
-                    side_effect=[None, urllib_error.URLError("still down")],
-                ):
-                    with mock.patch("infergrade.worker.time.sleep") as sleep_mock:
-                        with mock.patch("infergrade.worker.run_worker_once", side_effect=worker_once_side_effect):
-                            result = run_worker_loop(
-                                api_url="http://localhost:8000",
-                                execution_mode="local_native",
-                                worker_id="runner-1",
-                                max_jobs=1,
-                                emit_progress=messages.append,
-                            )
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
+            _patch(stack, "infergrade.transport.register_runner")
+            _patch(
+                stack, "infergrade.transport.heartbeat_runner", side_effect=[None, urllib_error.URLError("still down")]
+            )
+            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=worker_once_side_effect)
+
+            result = run_worker_loop(
+                api_url="http://localhost:8000",
+                execution_mode="local_native",
+                worker_id="runner-1",
+                max_jobs=1,
+                emit_progress=messages.append,
+            )
 
         self.assertEqual(result["processed_jobs"], 1)
         self.assertEqual(result["completed_jobs"], 1)
@@ -1163,11 +1411,13 @@ class WorkerTests(unittest.TestCase):
             {"claimed": True, "completed": True, "worker_id": "runner-1"},
         ]
 
-        with mock.patch("infergrade.worker.collect_runner_diagnostics", return_value=snapshot), mock.patch(
-            "infergrade.worker.register_runner"
-        ), mock.patch("infergrade.worker.heartbeat_runner"), mock.patch(
-            "infergrade.worker.time.sleep"
-        ) as sleep_mock, mock.patch("infergrade.worker.run_worker_once", side_effect=attempts):
+        with ExitStack() as stack:
+            _patch(stack, "infergrade.worker.listener.collect_runner_diagnostics", return_value=snapshot)
+            _patch(stack, "infergrade.transport.register_runner")
+            _patch(stack, "infergrade.transport.heartbeat_runner")
+            sleep_mock = _patch(stack, "infergrade.worker.listener.time.sleep")
+            _patch(stack, "infergrade.worker.listener.run_worker_once", side_effect=attempts)
+
             result = run_worker_loop(
                 api_url="http://localhost:8000",
                 execution_mode="local_native",
@@ -1189,8 +1439,30 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("Bearer [redacted]", summary)
         self.assertLessEqual(len(summary), 180)
 
+    def test_run_upload_http_errors_preserve_phase(self):
+        for status in (400, 401, 403, 404, 409, 413, 429, 500, 502, 503, 504):
+            for body in ({}, {"error": {"message": "HTTP GET failed: private-detail"}}):
+                with self.subTest(status=status, body=bool(body)):
+                    with mock.patch("infergrade.transport.bundle_payload", return_value={}), \
+                            mock.patch("infergrade.transport._json_request", return_value=(status, body)) as post:
+                        with self.assertRaises(RuntimeError) as caught:
+                            upload_run_bundle("fixture", "https://example.invalid", "test-run")
+                    post.assert_called_once()
+                    failure = classify_worker_failure(caught.exception)
+                    self.assertEqual(failure["error_code"], "bundle_upload_failed")
+                    self.assertIn(str(status), failure["message"])
+                    self.assertTrue(failure["recovery"])
+                    self.assertNotIn("Hugging Face", str(failure))
+                    self.assertNotIn("private-detail", str(failure))
+
+    def test_same_status_during_download_still_reports_download_failure(self):
+        for status in (403, 404, 429, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                error = RuntimeError("HTTP GET failed with HTTP %d" % status)
+                self.assertEqual(classify_worker_failure(error)["error_code"], "artifact_download_failed")
+
     def test_classify_worker_failure_maps_download_errors_to_actionable_code(self):
-        failure = _classify_worker_failure(
+        failure = classify_worker_failure(
             RuntimeError("curl failed while downloading https://example.invalid/model.gguf: 404")
         )
 
@@ -1200,13 +1472,13 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("raw_error", failure["details"])
 
     def test_classify_worker_failure_distinguishes_recoverable_and_unqualified_specialized_runtimes(self):
-        recoverable = _classify_worker_failure(
+        recoverable = classify_worker_failure(
             RuntimeError(
                 "requires exact runtime target 'infergrade/prism/runtime.tar.gz' "
                 "(runtime build %s)" % ("a" * 64)
             )
         )
-        unsupported = _classify_worker_failure(
+        unsupported = classify_worker_failure(
             RuntimeError("signed catalog has no valid exact-artifact compatibility assertion for abc")
         )
 
@@ -1223,13 +1495,13 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("reviewed alternative", unsupported["message"])
 
     def test_classify_worker_failure_treats_http_get_as_download_recovery(self):
-        failure = _classify_worker_failure(RuntimeError("HTTP GET failed with HTTP 503"))
+        failure = classify_worker_failure(RuntimeError("HTTP GET failed with HTTP 503"))
 
         self.assertEqual(failure["error_code"], "artifact_download_failed")
         self.assertIn("download", failure["message"].lower())
 
     def test_classify_worker_failure_maps_low_disk_errors_to_actionable_code(self):
-        failure = _classify_worker_failure(
+        failure = classify_worker_failure(
             RuntimeError("insufficient free disk space for artifact cache: 1.00 GB free, 5.00 GB required")
         )
 
@@ -1238,7 +1510,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("raw_error", failure["details"])
 
     def test_classify_doctor_cache_low_disk_failure_uses_disk_error_code(self):
-        failure = _classify_worker_failure(
+        failure = classify_worker_failure(
             RuntimeError("Preflight failed."),
             doctor_report={
                 "ok": False,
@@ -1258,7 +1530,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("failed_check", failure["details"])
 
     def test_classify_doctor_stale_saved_runtime_enables_desktop_repair(self):
-        failure = _classify_worker_failure(
+        failure = classify_worker_failure(
             RuntimeError("Preflight failed."),
             doctor_report={
                 "ok": False,
@@ -1281,7 +1553,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(failure["details"]["failed_check"]["details"]["source"], "managed_runtime")
 
     def test_classify_doctor_missing_native_runtime_enables_managed_install(self):
-        failure = _classify_worker_failure(
+        failure = classify_worker_failure(
             RuntimeError("Preflight failed."),
             doctor_report={
                 "ok": False,

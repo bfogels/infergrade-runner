@@ -1,5 +1,7 @@
 # Capability Benchmarks
 
+For the private 12/48/96-item candidate and promotion criteria, see [Exact-answer v2 qualification](exact_answer_qualification.md).
+
 Capability container defaults use the canonical public `ghcr.io/bfogels/<image>:<runner-version>` release reference. Source checkouts build that exact reference; installed runners pull it. Capability artifacts record the resolved local image ID and any repository digest so the actual scorer can be audited after the run. Source developers may override an image explicitly with `INFERGRADE_IFEVAL_IMAGE`, `INFERGRADE_EVALPLUS_IMAGE`, `INFERGRADE_MMLU_PRO_IMAGE`, `INFERGRADE_GPQA_IMAGE`, or `INFERGRADE_BFCL_IMAGE`; an unversioned `:local` image is never selected implicitly for evidence collection.
 
 InferGrade needs capability benchmarks that are:

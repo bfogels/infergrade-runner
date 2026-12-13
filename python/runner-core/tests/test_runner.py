@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import shutil
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade.models import DeploymentExecution
 from infergrade.models import RunRequest
 from infergrade.runner import _memory_fit_payload, _recorded_elapsed_seconds, _verification_level, run_infergrade
+from infergrade.validators import validate_bundle
 
 
 class RunnerTests(unittest.TestCase):
@@ -1071,6 +1073,264 @@ class RunnerTests(unittest.TestCase):
         with open(os.path.join(output_dir, "summary.json"), "r", encoding="utf-8") as handle:
             summary = json.load(handle)
         self.assertEqual(summary["result_count"], 2)
+
+    def test_resume_stops_on_checkpoint_mismatch_even_before_first_deployment(self):
+        from dataclasses import replace
+        from infergrade.adapters.base import BaseAdapter
+        from infergrade.answer_constraints import RAW_CONSTRAINT_PROTOCOL
+
+        # Exercise the real suite and adapter exception handling with synthetic answers.
+        class Adapter(BaseAdapter):
+            def run_capability(self, request, progress_callback=None):
+                return super().run_capability(replace(request, simulate=False), progress_callback)
+
+        check = "reasoning_exact_answer_v1"
+        profiles = ["interactive_chat_v1", "long_context_v1"]
+        for stopped_profile in profiles:
+            with self.subTest(profile=stopped_profile):
+                root = Path(self.tempdir) / stopped_profile
+                request = RunRequest(
+                    model="fixture/checkpoint", backend="llama.cpp", simulate=True, tier="canary",
+                    use_case="reasoning", benchmark_check_ids=[check, *profiles], output_dir=str(root),
+                )
+                adapter = Adapter()
+                adapter.generate_text = mock.Mock(return_value={"text": "no"})
+                adapter.native_raw_constraint_protocol = mock.Mock(return_value=None)
+                adapter.run_deployment_profile = mock.Mock(wraps=adapter.run_deployment_profile)
+
+                def interrupt(message):
+                    if message.startswith("Running deployment profile " + stopped_profile):
+                        raise RuntimeError("fixture interrupted")
+
+                with mock.patch("infergrade.runner.get_adapter", return_value=adapter), \
+                     mock.patch("infergrade.runner.capture_environment", return_value={}):
+                    with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+                        run_infergrade(request, emit_progress=interrupt)
+                    evidence = root / "artifacts" / "capability"
+                    originals = {p: p.read_bytes() for p in evidence.rglob("*") if p.is_file()}
+                    self.assertIn(evidence / check / "summary.json", originals)
+                    adapter.generate_text.reset_mock()
+                    adapter.run_deployment_profile.reset_mock()
+                    adapter.native_raw_constraint_protocol.return_value = RAW_CONSTRAINT_PROTOCOL
+                    with self.assertRaisesRegex(ValueError, "refusing unsafe reuse.*different output directory"):
+                        run_infergrade(replace(request, resume=True))
+                    adapter.generate_text.assert_not_called()
+                    adapter.run_deployment_profile.assert_not_called()
+                    self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+                    self.assertEqual(json.loads((root / "progress.json").read_text())["status"], "failed")
+                    adapter.native_raw_constraint_protocol.return_value = None
+                    self.assertTrue(run_infergrade(replace(request, resume=True))["validation"]["valid"])
+                    adapter.generate_text.assert_not_called()
+                    self.assertEqual(adapter.run_deployment_profile.call_count, 2 - profiles.index(stopped_profile))
+
+    def _resume_fixture(self, change=None, *, capability="auto", after_cleanup=False):
+        from infergrade.adapters.base import BaseAdapter
+
+        check = "reasoning_exact_answer_v1"
+        request = RunRequest(
+            model="fixture/resume", backend="llama.cpp", tier="canary", simulate=True,
+            deployment_profiles=["interactive_chat_v1", "long_context_v1"],
+            capability=capability, benchmark_check_ids=[check] if capability != "none" else [],
+            output_dir=self.tempdir, resume=change is not None,
+        )
+        adapter = BaseAdapter()
+
+        def run_capability(attempt, progress_callback=None):
+            execution = BaseAdapter.run_capability(adapter, attempt)
+            if capability == "none":
+                self.assertEqual(attempt.output_dir, self.tempdir)
+                return execution
+            directory = Path(attempt.output_dir, "artifacts", "capability", check)
+            directory.mkdir(parents=True, exist_ok=True)
+            checkpoint = directory / "case-checkpoint.jsonl"
+            summary = directory / "summary.json"
+            if attempt.resume:
+                if after_cleanup:
+                    self.assertFalse(checkpoint.exists())
+                else:
+                    self.assertEqual(checkpoint.read_text(), "original")
+            checkpoint.write_text("attempt" if attempt.resume else "original")
+            summary.write_text(json.dumps({"status": "completed", "attempt": attempt.resume}))
+            prediction = {"case_id": "second", "completion": "8" if change == "answer" else "9"}
+            if change == "retry":
+                prediction["direct_answer_protocol_recovery"] = {"status": "recovered"}
+            (directory / "predictions.jsonl").write_text(
+                json.dumps({"case_id": "first", "completion": "no"}) + "\n" + json.dumps(prediction) + "\n"
+            )
+            if change == "interrupt":
+                raise KeyboardInterrupt()
+            execution.artifacts[check] = {"summary_path": str(summary)}
+            execution.status = "failed" if change == "status" else "completed"
+            execution.score = 1.0 if change == "score" else 0.5
+            execution.component_scores = {check: 1.0 if change == "component" else 0.5}
+            execution.task_performance = {
+                "item_observations": [{"task_key": "first", "protocol_recovery": change == "recovery"}],
+            }
+            execution.benchmark_results[check] = {
+                "status": "failed" if change == "check_status" else "completed",
+                "primary_metric": {"name": "exact_answer_accuracy", "value": 0.5},
+                "protocol_identity": {"fingerprint_sha256": ("b" if change == "protocol" else "a") * 64},
+                "phase_timings": {"total_wall_seconds": 1 if attempt.resume else 10},
+                "case_results": [
+                    {
+                        "case_id": "different" if change == "case_id" else "first",
+                        "score": 0 if change == "swap" else 1,
+                        "format_valid": change != "format",
+                        "output_token_budget": 512 if change == "budget" else 32,
+                        "output_tokens": 2 if change == "tokens" else 1,
+                        "latency_ms": 123 if change == "latency" else 45,
+                    },
+                    {"case_id": "second", "score": 1 if change == "swap" else 0},
+                ],
+            }
+            return execution
+
+        def interrupt(message):
+            if not after_cleanup and not request.resume and message.startswith("Running deployment profile long_context_v1"):
+                raise RuntimeError("fixture interrupted")
+
+        with mock.patch("infergrade.runner.get_adapter", return_value=adapter), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}), \
+             mock.patch.object(adapter, "run_capability", side_effect=run_capability):
+            return run_infergrade(request, emit_progress=interrupt)
+
+    def test_partial_resume_rejects_changed_capability_before_replacing_evidence(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture()
+        root = Path(self.tempdir)
+        profile = root / "results" / "interactive_chat_v1.json"
+        evidence = root / "artifacts" / "capability" / "reasoning_exact_answer_v1"
+        originals = {path: path.read_bytes() for path in [profile, *evidence.iterdir()]}
+        for change in ("protocol", "status", "score", "component", "check_status", "interrupt"):
+            with self.subTest(change=change):
+                if change == "interrupt":
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._resume_fixture(change)
+                else:
+                    with self.assertRaisesRegex(ValueError, "capability evidence differs.*interactive_chat_v1"):
+                        self._resume_fixture(change)
+                    progress = json.loads((root / "progress.json").read_text())
+                    self.assertEqual(progress["status"], "failed")
+                    self.assertEqual(progress["current_stage"], "capability")
+                    self.assertEqual(progress["deployment_profiles"]["interactive_chat_v1"]["status"], "completed")
+                self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+                self.assertFalse((root / "results" / "long_context_v1.json").exists())
+                self.assertFalse((root / "validation.json").exists())
+                self.assertFalse(validate_bundle(self.tempdir).valid)
+                self.assertFalse(list(root.glob(".resume-*")))
+
+    def _legacy_failure_after_cleanup(self):
+        # Older versions could rewrite completed progress when the final callback failed.
+        from infergrade.progress import load_progress, mark_failed
+
+        self._resume_fixture(after_cleanup=True)
+        mark_failed(self.tempdir, load_progress(self.tempdir), "finalization", None, "fixture interrupted")
+
+    def test_completed_bundle_notifications_are_best_effort(self):
+        from infergrade.adapters.base import BaseAdapter
+
+        root = Path(self.tempdir)
+        messages = []
+
+        def notify(message):
+            if message.startswith(("Completed bundle ", "Reused completed bundle ")):
+                messages.append(message)
+                if len(messages) == 1:
+                    raise BrokenPipeError("closed progress stream")
+                raise RuntimeError("observer unavailable")
+
+        def request(resume=False):
+            return RunRequest(model="fixture/terminal", backend="llama.cpp", tier="canary",
+                              deployment_profiles=["interactive_chat_v1"], output_dir=self.tempdir,
+                              simulate=True, resume=resume)
+
+        with mock.patch("infergrade.runner.mark_runtime_lock_failed") as failed, \
+             mock.patch("infergrade.runner.get_adapter", return_value=BaseAdapter()), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}) as capture:
+            first = run_infergrade(request(), notify)
+            originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            resumed = run_infergrade(request(True), notify)
+            self.assertEqual(capture.call_count, 1)
+            failed.assert_not_called()
+
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(first, resumed)
+        self.assertTrue(first["validation"]["valid"])
+        self.assertEqual(json.loads((root / "progress.json").read_text())["status"], "completed")
+        self.assertNotIn("failed before a complete bundle", (root / "report.md").read_text())
+        self.assertEqual({p: p.read_bytes() for p in originals}, originals)
+
+    def test_completed_bundle_notifications_preserve_interrupts(self):
+        from infergrade.adapters.base import BaseAdapter
+
+        def notify(message):
+            if message.startswith(("Completed bundle ", "Reused completed bundle ")):
+                raise KeyboardInterrupt()
+
+        with mock.patch("infergrade.runner.get_adapter", return_value=BaseAdapter()), \
+             mock.patch("infergrade.runner.capture_environment", return_value={}) as capture:
+            for resume in (False, True):
+                request = RunRequest(model="fixture/terminal", backend="llama.cpp", tier="canary",
+                                     deployment_profiles=["interactive_chat_v1"], output_dir=self.tempdir,
+                                     simulate=True, resume=resume)
+                with self.assertRaises(KeyboardInterrupt):
+                    run_infergrade(request, notify)
+                progress = json.loads(Path(self.tempdir, "progress.json").read_text())
+                self.assertEqual(progress["status"], "completed")
+            self.assertEqual(capture.call_count, 1)
+
+    def test_resume_after_checkpoint_cleanup_requires_same_cases_even_when_score_matches(self):
+        self._legacy_failure_after_cleanup()
+        root = Path(self.tempdir)
+        paths = [root / "results", root / "artifacts" / "capability"]
+        original = {path: path.read_bytes() for folder in paths for path in folder.rglob("*") if path.is_file()}
+        self.assertFalse(list(root.rglob("case-checkpoint.jsonl")))
+        for change in ("swap", "case_id", "format", "budget", "tokens", "latency", "recovery", "retry", "answer"):
+            with self.subTest(change=change):
+                reason = "answer predictions differ" if change in ("retry", "answer") else "capability evidence differs"
+                with self.assertRaisesRegex(ValueError, reason):
+                    self._resume_fixture(change, after_cleanup=True)
+                self.assertEqual({path: path.read_bytes() for path in original}, original)
+                self.assertEqual(json.loads((root / "progress.json").read_text())["status"], "failed")
+                self.assertFalse(list(root.rglob("case-checkpoint.jsonl")))
+        self.assertTrue(self._resume_fixture("matching", after_cleanup=True)["validation"]["valid"])
+
+    def test_resume_cannot_replace_missing_predictions_with_a_different_answer_at_the_same_score(self):
+        self._legacy_failure_after_cleanup()
+        root = Path(self.tempdir)
+        original = {path: path.read_bytes() for path in (root / "results").glob("*.json")}
+        predictions = root / "artifacts" / "capability" / "reasoning_exact_answer_v1" / "predictions.jsonl"
+        predictions.unlink()
+        with self.assertRaisesRegex(ValueError, "missing answer predictions"):
+            self._resume_fixture("answer", after_cleanup=True)
+        self.assertEqual({path: path.read_bytes() for path in original}, original)
+        self.assertFalse(predictions.exists())
+        self.assertFalse(list(root.rglob("case-checkpoint.jsonl")))
+
+    def test_partial_resume_accepts_matching_legacy_checks_without_aggregate_identity(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture()
+        root = Path(self.tempdir)
+        profile = root / "results" / "interactive_chat_v1.json"
+        legacy = json.loads(profile.read_text())
+        del legacy["capability"]["benchmark_protocol_identity"]
+        profile.write_text(json.dumps(legacy))
+        result = self._resume_fixture("matching")
+        self.assertTrue(result["validation"]["valid"])
+        self.assertEqual(json.loads(profile.read_text()), legacy)
+        resumed = json.loads((root / "results" / "long_context_v1.json").read_text())
+        paths = resumed["capability"]["capability_artifacts"]["reasoning_exact_answer_v1"]
+        self.assertTrue(json.loads(Path(paths["summary_path"]).read_text())["attempt"])
+        self.assertFalse(list(root.glob(".resume-*")))
+        for path in root.rglob("*.json"):
+            self.assertNotIn(".resume-", path.read_text(), path)
+
+    def test_partial_resume_skips_capability_guard_when_disabled(self):
+        with self.assertRaisesRegex(RuntimeError, "fixture interrupted"):
+            self._resume_fixture(capability="none")
+        result = self._resume_fixture("matching", capability="none")
+        self.assertEqual(result["result_count"], 2)
+        self.assertTrue(result["validation"]["valid"])
 
     def test_resume_completed_bundle_reuses_existing_summary(self):
         output_dir = os.path.join(self.tempdir, "completed-bundle")

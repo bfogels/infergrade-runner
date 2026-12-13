@@ -4,6 +4,17 @@ This package contains the Python benchmark runner core for InferGrade.
 
 The current product focus is narrow on purpose: benchmark a quantized model setup on the user's hardware for a concrete use case, then produce normalized evidence that can be compared honestly.
 
+## Where to start
+
+For a queued job, follow [the path from Desktop to Hub](../../ARCHITECTURE.md#follow-a-queued-job).
+The [worker package](src/infergrade/worker/) exposes `run_worker_loop`,
+`run_worker_once` and `execute_run_job`. Local and queued runs share
+[`run_infergrade`](src/infergrade/runner.py).
+
+Desktop ships the interpreter and [schemas](../../schemas/) with this code.
+For development, run the source commands below from the repository root.
+The Python wheel alone lacks the contract manifest required at import time.
+
 ## Responsibilities
 
 - CLI entrypoints

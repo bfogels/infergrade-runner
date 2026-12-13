@@ -7,6 +7,7 @@ import os
 import re
 import time
 import uuid
+from http.client import HTTPException
 from typing import Any, Dict, List, Optional, Tuple
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
@@ -26,8 +27,16 @@ class RunnerTokenInvalidError(RuntimeError):
     """Raised when Hub explicitly revokes or expires a paired runner token."""
 
 
+class RunBundleUploadError(RuntimeError):
+    """Carry the run upload phase without forwarding a server's response body."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__("Hub did not confirm the result upload (HTTP %d)." % status)
+
+
 class RunnerConnectionError(RuntimeError):
-    """Raised when Hub does not acknowledge runner registration or readiness."""
+    """Raised when Hub does not acknowledge registration, readiness or job completion."""
 
 
 RUNNER_TOKEN_INVALID_MESSAGE = "Runner token revoked or expired. Run 'infergrade pair' to re-pair."
@@ -96,6 +105,11 @@ def _request_headers(api_token: str = None, run_token: str = None, content_type:
     return headers
 
 
+class _NoRedirect(urllib_request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _json_request(
     api_url: str,
     path: str,
@@ -106,6 +120,9 @@ def _json_request(
     run_token: str = None,
     idempotency_key: str = None,
     timeout: Optional[float] = None,
+    *,
+    auth_headers: Optional[Dict[str, str]] = None,
+    follow_redirects: bool = True,
 ) -> Tuple[int, Dict[str, Any]]:
     """Send a JSON request to the InferGrade API and return status plus body."""
     url = require_secure_api_url(api_url).rstrip("/") + path
@@ -114,27 +131,41 @@ def _json_request(
         if query:
             url += ("&" if "?" in url else "?") + query
     body = None
-    headers = _request_headers(api_token=api_token, run_token=run_token, content_type="application/json" if payload is not None else None)
+    headers = dict(auth_headers) if auth_headers is not None else _request_headers(api_token=api_token, run_token=run_token)
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     if payload is not None:
+        headers["Content-Type"] = "application/json"
         body = json.dumps(payload).encode("utf-8")
     req = urllib_request.Request(url, data=body, headers=headers, method=method.upper())
     try:
-        request_options = {"context": verified_https_context(url)}
-        if timeout is not None:
-            request_options["timeout"] = timeout
-        with urllib_request.urlopen(req, **request_options) as response:
+        context = verified_https_context(url)
+        request_options = {} if timeout is None else {"timeout": timeout}
+        if follow_redirects:
+            opened = urllib_request.urlopen(req, context=context, **request_options)
+        else:
+            opener = urllib_request.build_opener(_NoRedirect(), urllib_request.HTTPSHandler(context=context))
+            opened = opener.open(req, **request_options)
+        with opened as response:
             status = response.getcode()
             text = response.read().decode("utf-8")
     except urllib_error.HTTPError as exc:
         status = exc.code
-        text = exc.read().decode("utf-8")
+        try:
+            text = exc.read().decode("utf-8")
+        except InterruptedError:
+            raise
+        except (OSError, HTTPException, UnicodeDecodeError):
+            if follow_redirects:
+                raise
+            # A truncated error body must not turn a known refusal into a lost acknowledgement.
+            text = ""
     try:
         parsed = json.loads(text) if text else {}
     except ValueError:
         parsed = {"error": text[:200] if text else ""}
-    if status == 401 and _api_error_code(parsed) in {"runner_token_revoked", "runner_token_expired"}:
+    if (status == 401 and isinstance(parsed, dict)
+            and _api_error_code(parsed) in {"runner_token_revoked", "runner_token_expired"}):
         raise RunnerTokenInvalidError(RUNNER_TOKEN_INVALID_MESSAGE)
     return status, parsed
 
@@ -419,10 +450,7 @@ def upload_run_bundle(bundle_dir: str, api_url: str, run_id: str, run_token: str
         run_token=run_token,
     )
     if status >= 400:
-        detail = payload.get("detail") or payload.get("error") or ""
-        if isinstance(detail, dict):
-            detail = detail.get("message") or str(detail)
-        raise RuntimeError("bundle upload failed (HTTP %d): %s" % (status, detail or "no detail"))
+        raise RunBundleUploadError(status)
     return payload
 
 
@@ -503,6 +531,9 @@ def publish_run_config(
 
 
 CLAIM_REQUEST_TIMEOUT_SECONDS = 30.0
+# Socket inactivity limits. Completion can perform more work than a status read.
+COMPLETION_TIMEOUT_SECONDS = 120.0
+COMPLETION_READBACK_TIMEOUT_SECONDS = 15.0
 
 
 def claim_run_job(
@@ -695,6 +726,25 @@ def heartbeat_run_job(
     return payload
 
 
+def _completed_run(status: int, payload: Any, run_id: str, bundle_id: str) -> bool:
+    run = payload.get("run") if isinstance(payload, dict) else None
+    return (200 <= status < 300 and isinstance(run, dict) and run.get("status") == "completed"
+            and run.get("run_id") == run_id and run.get("bundle_id") == bundle_id)
+
+
+def _completion_cancelled(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    run = payload.get("run")
+    if isinstance(run, dict) and run.get("status") in ("cancelled", "canceled"):
+        return True
+    code = _api_error_code(payload)
+    # The current Hub uses one 409 code for all terminal states.
+    return code in ("run_cancelled", "run_canceled") or (
+        code == "run_not_completable" and _api_error_detail(payload) == "run cannot be completed from status cancelled"
+    )
+
+
 def complete_run_job(
     api_url: str,
     run_id: str,
@@ -705,7 +755,9 @@ def complete_run_job(
     api_token: str = None,
     run_token: str = None,
 ) -> Dict[str, Any]:
-    """Mark a run job as completed."""
+    """Report completion once and reconcile ambiguous acknowledgements with one read."""
+    if not all(isinstance(value, str) and value.strip() for value in (run_id, bundle_id)):
+        raise RunnerConnectionError("Completion requires a run and bundle identifier.")
     request_payload = {
         "worker_id": worker_id,
         "bundle_id": bundle_id,
@@ -713,15 +765,38 @@ def complete_run_job(
     }
     if lifecycle_timing is not None:
         request_payload["lifecycle_timing"] = lifecycle_timing
-    _, payload = _json_request(
-        api_url,
-        "/v1/runs/%s/complete" % run_id,
-        method="POST",
-        payload=request_payload,
-        api_token=api_token,
-        run_token=run_token,
+    # Both requests must target this Hub and use exactly the same authority,
+    # even if the local profile changes while completion is in flight.
+    path = "/v1/runs/" + urllib_parse.quote(run_id, safe="")
+    auth = _request_headers(api_token=api_token, run_token=run_token)
+
+    def request(suffix, **options):
+        try:
+            return _json_request(
+                api_url, path + suffix, auth_headers=auth, follow_redirects=False, **options
+            )
+        except InterruptedError:
+            raise
+        except (OSError, HTTPException, UnicodeDecodeError) as exc:
+            if isinstance(exc, urllib_error.URLError) and isinstance(exc.reason, InterruptedError):
+                raise exc.reason from None
+            # A transport error gives no confirmation of what Hub persisted.
+            return None, {}
+
+    status, payload = request(
+        "/complete", method="POST", payload=request_payload, timeout=COMPLETION_TIMEOUT_SECONDS
     )
-    return payload
+    if status is not None:
+        if _completion_cancelled(payload) or not (200 <= status < 300 or status == 409 or 500 <= status < 600):
+            raise RunnerConnectionError("Completion could not be confirmed (status %d)." % status)
+        if _completed_run(status, payload, run_id, bundle_id):
+            return payload
+
+    # Never repeat the write. The persisted run alone cannot attest to publication.
+    status, payload = request("", timeout=COMPLETION_READBACK_TIMEOUT_SECONDS)
+    if status is not None and _completed_run(status, payload, run_id, bundle_id) and not _completion_cancelled(payload):
+        return {"run": payload["run"]}
+    raise RunnerConnectionError("Completion could not be confirmed for the requested run and bundle.")
 
 
 def fail_run_job(

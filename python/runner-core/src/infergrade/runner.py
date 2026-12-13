@@ -1,13 +1,20 @@
 """Bundle orchestration for InferGrade runner executions."""
 
-from copy import deepcopy
+from contextlib import contextmanager, suppress
+from copy import copy, deepcopy
 from datetime import datetime
+from itertools import zip_longest
+import json
 import os
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+import shutil
+import tempfile
+from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional
 
 from infergrade import __version__
 from infergrade.adapters import get_adapter
 from infergrade.adapters.llama_cpp import native_cuda_required
+from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
 from infergrade.artifacts import resolve_quant_artifact
 from infergrade.benchmark_catalog import (
     capability_benchmark_ids_for_request,
@@ -16,7 +23,7 @@ from infergrade.benchmark_catalog import (
 )
 from infergrade.cuda import WINDOWS_CUDA_BINARY_SET, windows_cuda_preflight
 from infergrade.environment import capture_environment
-from infergrade import native_cuda_devices
+from infergrade import native_cuda_devices, transport
 from infergrade.capabilities import (
     CAPABILITY_BENCHMARKS,
     attach_quant_fidelity_capability_artifact,
@@ -512,6 +519,12 @@ def _emit_progress(callback: Optional[Callable[[str], None]], message: str) -> N
         callback(message)
 
 
+def _notify_completed(callback: Optional[Callable[[str], None]], message: str) -> None:
+    """A failed observer cannot invalidate a durable bundle. Interrupts still propagate."""
+    with suppress(Exception):
+        _emit_progress(callback, message)
+
+
 def _output_dir_has_existing_state(output_dir: str) -> bool:
     """Return whether an output directory already contains InferGrade state."""
     if not os.path.isdir(output_dir):
@@ -528,10 +541,79 @@ def _validate_resume_progress(progress: Dict[str, Any], request: RunRequest) -> 
         )
 
 
-def _completed_bundle_result(output_dir: str, bundle_id: str) -> Dict[str, Any]:
-    """Return the minimal response payload for a previously completed bundle."""
-    summary = read_json(os.path.join(output_dir, "summary.json"))
-    validation = read_json(os.path.join(output_dir, "validation.json"))
+def _completed_bundle_result(
+    output_dir: str, progress: Dict[str, Any], requested_profiles: List[str]
+) -> Dict[str, Any]:
+    """Check the saved identities before reuse. The validation receipt is historical."""
+    def refuse(reason: str) -> NoReturn:
+        raise ValueError(
+            "Completed bundle in this output directory is inconsistent (%s). "
+            "It was left unchanged. Use a new --output directory to run again." % reason
+        )
+
+    def load(name: str) -> Dict[str, Any]:
+        path = os.path.join(output_dir, name)
+        if not os.path.isfile(path):
+            refuse("missing %s" % name)
+        try:
+            value = read_json(path)
+        except (OSError, ValueError) as exc:
+            refuse("unreadable %s (%s)" % (name, type(exc).__name__))
+        if not isinstance(value, dict):
+            refuse("%s is not an object" % name)
+        return value
+
+    summary = load("summary.json")
+    manifest = load("manifest.json")
+    validation = load("validation.json")
+    bundle_id = progress["bundle_id"]
+    for label, document in (("manifest", manifest), ("summary", summary)):
+        if document.get("bundle_id") != bundle_id:
+            refuse("%s bundle_id differs from progress" % label)
+
+    # Match transport's declared paths, including its older summary fallback.
+    try:
+        paths = transport._manifest_result_paths(manifest, summary)
+    except ValueError as exc:
+        refuse(str(exc))
+    if not paths or len(set(paths)) != len(paths) or len(paths) != len(requested_profiles):
+        refuse("manifest result paths differ from the requested profiles")
+    if type(summary.get("result_count")) is not int or summary["result_count"] != len(paths):
+        refuse("summary result_count differs from stored results")
+    profiles = summary.get("deployment_profiles")
+    if profiles != requested_profiles:
+        refuse("summary deployment_profiles differ from this request")
+    ids = summary.get("result_ids")
+    if not isinstance(ids, list) or len(ids) != len(paths) or not all(isinstance(i, str) and i for i in ids):
+        refuse("invalid summary result_ids")
+    if len(set(ids)) != len(ids):
+        refuse("duplicate summary result_ids")
+
+    # Compare each profile, path and ID together. Equal sets alone can hide swaps.
+    completed = progress.get("deployment_profiles")
+    if not isinstance(completed, dict) or len(completed) != len(paths) or set(completed) != set(profiles):
+        refuse("progress completed profile count or names differ from this request")
+    declared = set(paths)
+    for profile, expected_id in zip(profiles, ids):
+        entry = completed[profile]
+        if not isinstance(entry, dict) or entry.get("status") != "completed":
+            refuse("profile %s was not completed" % profile)
+        path = entry.get("result_path")
+        if not isinstance(path, str) or os.path.normpath(path) not in declared:
+            refuse("progress result for profile %s is not listed in the manifest" % profile)
+        path = os.path.normpath(path)
+        declared.remove(path)
+        record = load(path)
+        if record.get("bundle_id") != bundle_id:
+            refuse("result bundle_id differs from progress for profile %s" % profile)
+        deployment = record.get("deployment")
+        if not isinstance(deployment, dict) or deployment.get("deployment_profile_id") != profile:
+            refuse("stored deployment profile differs from %s" % profile)
+        if record.get("result_id") != expected_id:
+            refuse("summary result_ids differ from stored results for profile %s" % profile)
+        if entry.get("result_id") != expected_id:
+            refuse("progress result_id for %s differs from the stored result" % profile)
+
     report_path = os.path.join(output_dir, "report.md")
     return {
         "bundle_id": bundle_id,
@@ -601,6 +683,105 @@ def _load_resumable_result(output_dir: str, progress: Dict[str, Any], profile_id
     return read_json(absolute_path)
 
 
+@contextmanager
+def _capability_attempt(request: RunRequest, saved_profiles: Dict[str, Dict[str, Any]]) -> Iterator[RunRequest]:
+    """Keep the evidence referenced by completed profiles intact until reuse is safe."""
+    checks = capability_benchmark_ids_for_request(request) if saved_profiles and request.capability != "none" else []
+    if not checks:
+        yield request
+        return
+    with tempfile.TemporaryDirectory(prefix=".resume-", dir=request.output_dir) as staging:
+        attempt = copy(request)
+        attempt.output_dir = staging
+        root = Path("artifacts", "capability")
+        (Path(staging) / root).mkdir(parents=True)
+        for benchmark_id in checks:
+            checkpoint = root / benchmark_id / "case-checkpoint.jsonl"
+            source = Path(request.output_dir) / checkpoint
+            if source.is_file():
+                destination = Path(staging) / checkpoint
+                destination.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, destination)
+        yield attempt
+
+
+def _profile_capability_evidence(summary: Dict[str, Any]) -> tuple:
+    """Retain per-case evidence, including timings, but ignore phase durations and paths."""
+    checks = {
+        key: (
+            result.get("status"), result.get("protocol_identity"), result.get("primary_metric"),
+            result.get("case_results") or [],
+            (result.get("task_performance") or {}).get("item_observations") or [],
+        )
+        for key, result in (summary.get("benchmark_results") or {}).items()
+    }
+    return (
+        summary.get("capability_status"), summary.get("capability_score"),
+        summary.get("capability_component_scores") or {}, checks,
+        (summary.get("task_performance") or {}).get("item_observations") or [],
+    )
+
+
+def _check_answer_predictions(output_dir: str, staging: str, checks: List[str]) -> None:
+    """Some scorers omit the actual answer, recovery receipt or budget from case_results."""
+    for check in RAW_CONSTRAINED_CHECKS.intersection(checks):
+        relative = Path("artifacts", "capability", check, "predictions.jsonl")
+        # Use only the fixed Runner paths. Never follow links or saved artifact pointers.
+        old, new = (Path(root).resolve() / relative for root in (output_dir, staging))
+        if old.resolve() != old or new.resolve() != new:
+            raise ValueError("Cannot resume with linked answer predictions.")
+        if not old.exists() and not new.exists():
+            # Some adapters do not produce this artifact on either attempt.
+            continue
+        if not old.is_file() or not new.is_file():
+            raise ValueError(
+                "Cannot resume with missing answer predictions for %s. "
+                "Start a new run in a different output directory." % check
+            )
+        with old.open(encoding="utf-8") as previous, new.open(encoding="utf-8") as current:
+            for left, right in zip_longest(previous, current):
+                if left is None or right is None or json.loads(left) != json.loads(right):
+                    raise ValueError(
+                        "Cannot resume because answer predictions differ for %s. "
+                        "Start a new run in a different output directory." % check
+                    )
+
+
+def _accept_capability_attempt(
+    request: RunRequest,
+    attempt: RunRequest,
+    execution: CapabilityExecution,
+    saved_profiles: Dict[str, Dict[str, Any]],
+) -> None:
+    current = summarize_capability_execution(request, execution)
+    expected = _profile_capability_evidence(current)
+    for profile_id, record in saved_profiles.items():
+        previous = record.get("capability") or {}
+        # Older results can carry per-check identities without the aggregate.
+        identity = previous.get("benchmark_protocol_identity")
+        if _profile_capability_evidence(previous) != expected or (
+            identity is not None and identity != current.get("benchmark_protocol_identity")
+        ):
+            raise ValueError(
+                "Cannot resume because capability evidence differs from completed profile %s. "
+                "Start a new run in a different output directory." % profile_id
+            )
+
+    _check_answer_predictions(request.output_dir, attempt.output_dir, current["selected_benchmark_check_ids"])
+    # All profiles agree. Publish only generated files, retaining other bundle artifacts.
+    staging = Path(attempt.output_dir)
+    for source in (staging / "artifacts").rglob("*"):
+        if source.is_file():
+            target = Path(request.output_dir) / source.relative_to(staging)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+    for paths in (execution.artifacts or {}).values():
+        if isinstance(paths, dict):
+            for key, path in paths.items():
+                if isinstance(path, str) and path.startswith(attempt.output_dir + os.sep):
+                    paths[key] = os.path.join(request.output_dir, os.path.relpath(path, attempt.output_dir))
+
+
 @cache_read_lease
 def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     """Execute an InferGrade request and write a reproducible bundle to disk.
@@ -641,7 +822,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     existing_progress = load_progress(output_dir) if request.resume else None
     if existing_progress:
         _validate_resume_progress(existing_progress, request)
-        bundle_id = existing_progress["bundle_id"]
+        bundle_id = existing_progress.get("bundle_id")
+        if not isinstance(bundle_id, str) or not bundle_id:
+            raise ValueError("Cannot resume: existing progress.json has no bundle_id.")
     else:
         bundle_id = provisional_bundle_id
 
@@ -654,16 +837,17 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     if request.resume and _output_dir_has_existing_state(output_dir) and existing_progress is None:
         raise ValueError("Cannot resume: existing output directory has no progress.json to continue from.")
 
+    if existing_progress and existing_progress.get("status") == "completed":
+        # Decide before creating directories, running the runtime or touching evidence.
+        result = _completed_bundle_result(output_dir, existing_progress, request.deployment_profiles)
+        _notify_completed(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
+        return result
+
     ensure_dir(output_dir)
     ensure_dir(os.path.join(output_dir, "results"))
     ensure_dir(os.path.join(output_dir, "artifacts", "capability"))
     ensure_dir(os.path.join(output_dir, "artifacts", "receipts"))
     ensure_dir(os.path.join(output_dir, "provenance"))
-
-    if existing_progress and existing_progress.get("status") == "completed":
-        if os.path.exists(os.path.join(output_dir, "summary.json")) and os.path.exists(os.path.join(output_dir, "validation.json")):
-            _emit_progress(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
-            return _completed_bundle_result(output_dir, bundle_id)
 
     started_at = existing_progress.get("started_at") if existing_progress else utcnow_iso()
     progress = existing_progress or initialize_progress(
@@ -826,24 +1010,35 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             if payload.get("message"):
                 _emit_progress(emit_progress, str(payload["message"]))
 
-        capability_execution = adapter.run_capability(request, progress_callback=_on_capability_progress)
-        mark_stage_completed(output_dir, progress, current_stage, metadata={"status": capability_execution.status})
+        saved_profiles = {}
+        if request.resume:
+            for profile_id in request.deployment_profiles:
+                saved = _load_resumable_result(output_dir, progress, profile_id)
+                if saved is not None:
+                    saved_profiles[profile_id] = saved
 
-        current_stage = "fidelity"
-        mark_stage_started(output_dir, progress, current_stage)
-        _emit_progress(emit_progress, "Measuring quantization fidelity...")
-        fidelity_execution = _run_fidelity(adapter, request)
-        attach_quant_fidelity_capability_artifact(
-            request=request,
-            execution=capability_execution,
-            fidelity=fidelity_execution,
-            output_dir=output_dir,
-            ontology=ontology,
-            environment=environment,
-            runtime_metadata=runtime_metadata,
-            backend_version=adapter_version,
-        )
-        mark_stage_completed(output_dir, progress, current_stage, metadata={"state": fidelity_execution.state})
+        with _capability_attempt(request, saved_profiles) as attempt:
+            capability_execution = adapter.run_capability(attempt, progress_callback=_on_capability_progress)
+            mark_stage_completed(output_dir, progress, current_stage, metadata={"status": capability_execution.status})
+
+            current_stage = "fidelity"
+            mark_stage_started(output_dir, progress, current_stage)
+            _emit_progress(emit_progress, "Measuring quantization fidelity...")
+            fidelity_execution = _run_fidelity(adapter, attempt)
+            attach_quant_fidelity_capability_artifact(
+                request=attempt,
+                execution=capability_execution,
+                fidelity=fidelity_execution,
+                output_dir=attempt.output_dir,
+                ontology=ontology,
+                environment=environment,
+                runtime_metadata=runtime_metadata,
+                backend_version=adapter_version,
+            )
+            mark_stage_completed(output_dir, progress, current_stage, metadata={"state": fidelity_execution.state})
+            if attempt is not request:
+                current_stage = "capability"
+                _accept_capability_attempt(request, attempt, capability_execution, saved_profiles)
 
         deployment_artifacts: Dict[str, Any] = {}
         existing_metrics_path = os.path.join(output_dir, "artifacts", "deployment_metrics.json")
@@ -853,7 +1048,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         result_records: List[Dict[str, Any]] = []
 
         for profile_id in request.deployment_profiles:
-            existing_record = _load_resumable_result(output_dir, progress, profile_id) if request.resume else None
+            existing_record = saved_profiles.get(profile_id)
             if existing_record is not None:
                 _emit_progress(emit_progress, "Skipping completed deployment profile %s" % profile_id)
                 result_records.append(existing_record)
@@ -1109,7 +1304,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         mark_stage_completed(output_dir, progress, current_stage, metadata={"result_count": len(result_records)})
         mark_completed(output_dir, progress, len(result_records))
         remove_capability_case_checkpoints(output_dir)
-        _emit_progress(emit_progress, "Completed bundle %s" % bundle_id)
+        _notify_completed(emit_progress, "Completed bundle %s" % bundle_id)
         return {
             "bundle_id": bundle_id,
             "output_dir": output_dir,

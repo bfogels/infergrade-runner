@@ -467,7 +467,7 @@ class CliTests(unittest.TestCase):
         output = io.StringIO()
         with mock.patch(
             "infergrade.cli.run_worker_loop",
-            return_value={"worker_id": "worker-test", "processed_jobs": 0, "completed_jobs": 0, "failed_jobs": 0},
+            return_value={"worker_id": "worker-test", "processed_jobs": 3, "completed_jobs": 2, "failed_jobs": 1},
         ) as run_loop_mock, mock.patch(
             "infergrade.cli.resolve_runner_execution_mode",
             return_value="local_native",
@@ -502,7 +502,7 @@ class CliTests(unittest.TestCase):
             max_jobs=None,
             emit_progress=mock.ANY,
         )
-        self.assertIn("Runner stopped · 0 completed · 0 failed.", output.getvalue())
+        self.assertIn("Runner stopped · 2 completed · 1 failed or unconfirmed.", output.getvalue())
 
     def test_start_command_surfaces_rejected_runner_connection_without_stopped_claim(self):
         output = io.StringIO()
@@ -613,6 +613,33 @@ class CliTests(unittest.TestCase):
             max_jobs=None,
             emit_progress=mock.ANY,
         )
+
+    def test_start_once_reports_claim_outcomes_and_preserves_json(self):
+        args = [
+            "start", "--once", "--api-url", "http://localhost:8000",
+            "--execution-mode", "local_native", "--worker-id", "runner-test",
+        ]
+        cases = [
+            ({"claimed": False}, "No benchmark is queued for this runner."),
+            ({"claimed": False, "admission_paused": True}, "New benchmarks are paused; queued jobs keep their place."),
+            ({"claimed": True, "completed": True}, "Benchmark completed."),
+            (
+                {"claimed": True, "completed": False, "run_id": "run-test", "error": "internal details"},
+                "Runner claimed a benchmark but could not confirm completion. Check its status in InferGrade Hub.",
+            ),
+        ]
+        with mock.patch("infergrade.cli.resolve_runner_api_token", return_value=None), mock.patch(
+            "infergrade.cli.run_worker_once"
+        ) as run_once:
+            for result, message in cases:
+                with self.subTest(result=result):
+                    run_once.return_value = result
+                    with redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(main(args), 0)
+                    self.assertEqual(output.getvalue(), message + "\n")
+                    with redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(main(args + ["--json"]), 0)
+                    self.assertEqual(json.loads(output.getvalue()), result)
 
     def test_start_autopilot_runs_only_bounded_agent_work(self):
         output = io.StringIO()

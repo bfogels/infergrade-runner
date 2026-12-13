@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
+
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {
   const capability = JSON.parse(
     readFileSync(new URL("../src-tauri/capabilities/default.json", import.meta.url), "utf8")
@@ -98,18 +100,23 @@ test("desktop onboarding exposes paste-code pairing, reset, and bundled runner s
   assert.ok(rust.includes("fn redeem_runner_pairing"));
   assert.ok(rust.includes("fn reset_runner_pairing"));
   assert.ok(rust.includes("fn runner_pairing_status"));
-  assert.ok(rust.includes("fn listener_start_plan"));
-  assert.ok(rust.includes("fn start_runner_listener"));
+  assert.ok(rust.includes(".manage(listener::ListenerProcess::default())"));
+  for (const command of ["listener_start_plan", "start_runner_listener", "stop_runner_listener"]) {
+    assert.ok(rust.includes("listener::" + command));
+    assert.ok(listener.includes("fn " + command + "("));
+  }
   assert.ok(rust.includes('const SIDECAR_BINARY_NAME: &str = "infergrade-sidecar"'));
   assert.equal(rust.includes('.sidecar("binaries/infergrade-sidecar")'), false);
-  assert.ok(rust.includes("fn stop_runner_listener"));
+  assert.ok(listener.includes(".sidecar(SIDECAR_BINARY_NAME)"));
+  assert.equal(listener.includes('.sidecar("binaries/infergrade-sidecar")'), false);
   assert.ok(rust.includes("fn worker_protocol_preview"));
   assert.ok(rust.includes("fn worker_protocol_ping"));
   assert.ok(rust.includes("send_worker_json_request"));
   assert.ok(rust.includes("runner_register_payload"));
   assert.ok(rust.includes("claim_run_job_payload"));
-  assert.ok(rust.includes("runner-listener-event"));
+  assert.ok(listener.includes("runner-listener-event"));
   assert.equal(rust.includes("#[tauri::command]\nfn load_runner_token"), false);
+  assert.equal(listener.includes("fn load_runner_token"), false);
   assert.ok(rust.includes("save_runner_profile"));
   assert.ok(rust.includes("clear_runner_profile"));
   assert.ok(rust.includes("load_runner_profile"));
@@ -422,11 +429,11 @@ test("desktop assignment panel renders real listener progress updates", () => {
   assert.ok(js.includes("clearFirstRunHandoff();"));
   assert.ok(rust.includes("async fn reconcile_hub_run_handoff"));
   assert.ok(rust.includes('matches!(status, "completed" | "failed" | "cancelled")'));
-  assert.ok(rust.includes('const DESKTOP_EVENT_PREFIX: &str = "INFERGRADE_DESKTOP_EVENT "'));
-  assert.ok(rust.includes("fn desktop_assignment_event_from_line"));
-  assert.ok(rust.includes("fn listener_events_from_output"));
-  assert.ok(rust.includes('.env("INFERGRADE_DESKTOP_EVENTS", "1")'));
-  assert.ok(rust.includes('emit_listener_event(&event_app, payload);'));
+  assert.ok(listener.includes('const DESKTOP_EVENT_PREFIX: &str = "INFERGRADE_DESKTOP_EVENT "'));
+  assert.ok(listener.includes("fn desktop_assignment_event_from_line"));
+  assert.ok(listener.includes("fn listener_events_from_output"));
+  assert.ok(listener.includes('.env("INFERGRADE_DESKTOP_EVENTS", "1")'));
+  assert.ok(listener.includes('emit_listener_event(&event_app, payload);'));
   assert.ok(js.includes("Installed llama.cpp runtime selected. No install command was run."));
 });
 

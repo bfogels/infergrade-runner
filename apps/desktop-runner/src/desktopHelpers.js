@@ -302,8 +302,24 @@ export function userSafeUpdateFailure(message = "") {
   return "Update status is unavailable. You can still pair and start the Runner.";
 }
 
+function hubRecovery(completion) {
+  return {
+    kind: completion ? "check_hub_completion" : "check_hub_upload",
+    description: "Keep any local files. Check Progress & events in Hub Runs before retrying.",
+    checkName: completion ? "Completion unconfirmed" : "Upload unconfirmed",
+    requiredRuntime: null,
+  };
+}
+
 export function assignmentFailureRecovery(message = "") {
   const detail = String(message || "").trim();
+  // Older workers only emitted text. Match their transport errors before generic HTTP hints.
+  if (/^Hub did not confirm the result upload \(HTTP \d{3}\)\.$|^bundle upload failed \(HTTP \d{3}\):/.test(detail)) {
+    return hubRecovery(false);
+  }
+  if (/^Completion could not be confirmed (?:\(status \d{3}\)|for the requested run and bundle)\.$/.test(detail)) {
+    return hubRecovery(true);
+  }
   const runtimeMatch = detail.match(/requires exact runtime target '([^']+)' \(runtime build ([0-9a-f]{64})\)/i);
   if (runtimeMatch) {
     return {
@@ -340,6 +356,9 @@ export function assignmentFailureRecovery(message = "") {
 export function assignmentEventRecovery(payload = {}) {
   const description = String(payload.description || "").trim();
   const recoveryKind = String(payload.recovery_kind || "").trim();
+  if (recoveryKind === "bundle_upload_failed" || recoveryKind === "run_completion_failed") {
+    return hubRecovery(recoveryKind === "run_completion_failed");
+  }
   if (recoveryKind === "runtime_selection_stale") {
     return {
       kind: "repair_saved_runtime",

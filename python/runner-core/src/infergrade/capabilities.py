@@ -1,14 +1,19 @@
 import ast
+import filecmp
 import json
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from infergrade import __version__
+from infergrade.answer_constraints import (
+    RAW_CONSTRAINED_CHECKS, RAW_CONSTRAINT_PROTOCOL, constraint_fields, raw_constraint,
+)
 from infergrade.runtime_placement import merge_runtime_placement_receipts, validated_runtime_placement
 from infergrade.benchmark_catalog import (
     REASONING_EXACT_ANSWER_GENERATION_CONSTRAINT_ID,
@@ -527,6 +532,18 @@ def _case_benchmark_protocol_identity(
             if str(item.get("benchmark_prompt_transform") or "").strip()
         }
     )
+    # Bind new raw-server requests to their case and actual grammar receipt.
+    # Receipt presence records a request, never proof of backend enforcement.
+    raw_requests = [
+        {
+            "case_id": item["case_id"],
+            "path": item["generation_constraint_path"],
+            "receipt": item.get("generation_constraint_receipt"),
+        }
+        for item in predictions if item.get("generation_constraint_path")
+    ]
+    if raw_requests:
+        generation_identity["raw_constraint_requests"] = raw_requests
     if generation_constraint_id:
         generation_identity["generation_constraint_id"] = generation_constraint_id
     if generation_preset_ids:
@@ -1299,11 +1316,96 @@ def _capability_reason_codes(
         for benchmark_id in benchmark_ids
     ):
         codes.append("output_shape_gate_blocked")
-    if not codes and planned_count:
+    # A complete selection can still fall short of the overall score policy.
+    if not codes and scored_count:
+        reason = (execution.score_details or {}).get("reason")
+        if isinstance(reason, str) and reason and reason != "score_ready":
+            codes.append(reason)
+    if not codes and planned_count and not scored_count:
         codes.append("benchmark_not_yet_run")
     if not codes:
         codes.append("capability_not_comparable")
     return codes
+
+
+def _prepare_suite_inputs(spec, benchmark_dir, request):
+    # A checkpoint may be the only durable progress before the first deployment.
+    # Check the current fixtures without overwriting the inputs to its saved answers.
+    if not (request.resume and os.path.isfile(_case_checkpoint_path(request, spec.benchmark_id))
+            and os.path.isfile(os.path.join(benchmark_dir, "cases.jsonl"))):
+        _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
+        return
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=os.path.dirname(benchmark_dir)) as candidate:
+            _prepare_benchmark_cases(spec, candidate, request.tier)
+            # Keep the original scorer inputs and receipts together. The container
+            # sees the same /work mount, including for EvalPlus override paths.
+            names = {"cases.jsonl"} | {n for n in os.listdir(candidate) if n.endswith((".json", ".jsonl"))}
+            for name in names:
+                current = os.path.join(candidate, name)
+                saved = os.path.join(benchmark_dir, name)
+                if (os.path.islink(current) or os.path.islink(saved)
+                        or not filecmp.cmp(current, saved, shallow=False)):
+                    raise ValueError("Benchmark inputs changed.")
+    except Exception as exc:
+        raise CapabilityCheckpointError(
+            "Cannot resume %s. Prepared inputs changed or could not be verified. "
+            "Use the original fixtures or start a new run in a different output directory." % spec.benchmark_id
+        ) from exc
+
+
+def _load_suite_cases(spec, benchmark_dir, request, progress_callback):
+    if progress_callback:
+        preparation = (
+            "Preparing %s benchmark image and cases..."
+            if spec.execution_mode == "container"
+            else "Preparing %s benchmark cases..."
+        ) % spec.display_name
+        progress_callback(
+            {
+                "event": "benchmark_preparing",
+                "benchmark_id": spec.benchmark_id,
+                "display_name": spec.display_name,
+                "message": preparation,
+            }
+        )
+    phase_started = time.perf_counter()
+    _prepare_suite_inputs(spec, benchmark_dir, request)
+    elapsed = round(time.perf_counter() - phase_started, 6)
+    if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
+        _verify_longbench_selection_receipt(benchmark_dir, request.tier)
+    cases = _read_jsonl(os.path.join(benchmark_dir, "cases.jsonl"))
+    return cases, elapsed
+
+
+def _plan_reasoning_cases(adapter, request, benchmark_ids, root, progress_callback):
+    """Size one reusable native session before scoring the first reasoning item."""
+    plan = getattr(adapter, "reasoning_context_planner", None)
+    if (
+        request.simulate or request.execution_mode != "local_native"
+        or not callable(plan)
+        or "mmlu_pro_reference_v1" not in benchmark_ids
+        or set(benchmark_ids) - {"reasoning_exact_answer_v1", "mmlu_pro_reference_v1"}
+    ):
+        return {}
+    prepared = {}
+    prompts = []
+    for key in benchmark_ids:
+        spec = _benchmark_spec_for_request(request, key)
+        directory = os.path.join(root, key)
+        ensure_dir(directory)
+        started = time.perf_counter()
+        try:
+            cases, elapsed = _load_suite_cases(spec, directory, request, progress_callback)
+            prompts.extend([_generation_prompt_for_case(spec, case) for case in cases])
+            prepared[key] = (cases, elapsed, None)
+        except Exception as exc:
+            # Report once through the normal per-benchmark failure path.
+            prepared[key] = ([], time.perf_counter() - started, exc)
+    if prompts:
+        plan(request, prompts)
+    return prepared
 
 
 def execute_capability_suite(
@@ -1353,6 +1455,7 @@ def execute_capability_suite(
     noncomparable = 0
     hard_failed = 0
 
+    prepared = _plan_reasoning_cases(adapter, request, benchmark_ids, benchmark_root, progress_callback)
     for benchmark_id in benchmark_ids:
         spec = _benchmark_spec_for_request(request, benchmark_id)
         benchmark_dir = os.path.join(benchmark_root, benchmark_id)
@@ -1366,26 +1469,14 @@ def execute_capability_suite(
             "total_wall_seconds": None,
         }
         try:
-            if progress_callback:
-                preparation = (
-                    "Preparing %s benchmark image and cases..."
-                    if spec.execution_mode == "container"
-                    else "Preparing %s benchmark cases..."
-                ) % spec.display_name
-                progress_callback(
-                    {
-                        "event": "benchmark_preparing",
-                        "benchmark_id": benchmark_id,
-                        "display_name": spec.display_name,
-                        "message": preparation,
-                    }
-                )
-            phase_started = time.perf_counter()
-            _prepare_benchmark_cases(spec, benchmark_dir, request.tier)
-            phase_timings["fixture_preparation_seconds"] = round(time.perf_counter() - phase_started, 6)
-            if spec.benchmark_id == LONGBENCH_SELECTION_BENCHMARK_ID:
-                _verify_longbench_selection_receipt(benchmark_dir, request.tier)
-            cases = _read_jsonl(os.path.join(benchmark_dir, "cases.jsonl"))
+            if benchmark_id in prepared:
+                cases, elapsed, error = prepared[benchmark_id]
+                benchmark_started -= elapsed
+                if error is not None:
+                    raise error
+            else:
+                cases, elapsed = _load_suite_cases(spec, benchmark_dir, request, progress_callback)
+            phase_timings["fixture_preparation_seconds"] = elapsed
             if progress_callback:
                 progress_callback(
                     {
@@ -1582,6 +1673,9 @@ def execute_capability_suite(
                 degraded += 1
             elif unscored_failure_severity == "all_failed":
                 hard_failed += 1
+        except CapabilityCheckpointError:
+            # A refused resume must not replace a previously successful benchmark summary.
+            raise
         except Exception as exc:
             phase_timings["total_wall_seconds"] = round(time.perf_counter() - benchmark_started, 6)
             failure_summary = {
@@ -4020,6 +4114,10 @@ def _host_mount_path(path: str) -> str:
 _CASE_CHECKPOINT_VERSION = "capability_case_checkpoint_v2"
 
 
+class CapabilityCheckpointError(ValueError):
+    """The saved cases cannot safely be reused by this request."""
+
+
 def _case_checkpoint_path(request: RunRequest, benchmark_id: str) -> str:
     root = request.output_dir or os.path.join("runs", "infergrade_capability")
     return os.path.join(root, "artifacts", "capability", benchmark_id, "case-checkpoint.jsonl")
@@ -4029,12 +4127,21 @@ def _case_checkpoint_fingerprint(
     request: RunRequest,
     spec: CapabilityBenchmarkSpec,
     cases: List[Dict[str, Any]],
+    *,
+    constraints: Optional[List[Tuple[str, str]]] = None,
 ) -> str:
+    grammar_binding = {}
+    if constraints:
+        grammar_binding = {
+            "raw_constraint_protocol": RAW_CONSTRAINT_PROTOCOL,
+            "case_constraints": [constraint_fields(value) for value in constraints],
+        }
     return stable_hash(
         {
             "checkpoint_version": _CASE_CHECKPOINT_VERSION,
             "registry_version": CAPABILITY_REGISTRY_VERSION,
             "request_fingerprint": request_fingerprint(request),
+            **grammar_binding,
             "benchmark": {
                 "benchmark_id": spec.benchmark_id,
                 "benchmark_kind": spec.benchmark_kind,
@@ -4093,7 +4200,8 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
         except (TypeError, ValueError):
             raise ValueError("Capability checkpoint header is unreadable for %s." % spec.benchmark_id)
         if (
-            header.get("record_type") != "header"
+            not isinstance(header, dict)
+            or header.get("record_type") != "header"
             or header.get("checkpoint_version") != _CASE_CHECKPOINT_VERSION
             or header.get("benchmark_id") != spec.benchmark_id
             or header.get("fingerprint_sha256") != fingerprint
@@ -4113,14 +4221,18 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
             except (TypeError, ValueError):
                 # A process can stop between bytes of the final append. Ignore
                 # and remove that incomplete tail before appending new cases.
+                if line.endswith("\n"):
+                    raise ValueError("Capability checkpoint record is unreadable for %s." % spec.benchmark_id)
                 handle.seek(line_offset)
                 handle.truncate()
                 handle.flush()
                 os.fsync(handle.fileno())
                 break
-            prediction = envelope.get("prediction") if envelope.get("record_type") == "prediction" else None
-            if not isinstance(prediction, dict):
-                continue
+            if not isinstance(envelope, dict) or envelope.get("record_type") != "prediction" or not isinstance(
+                envelope.get("prediction"), dict
+            ):
+                raise ValueError("Invalid capability checkpoint record for %s." % spec.benchmark_id)
+            prediction = envelope["prediction"]
             if envelope.get("prediction_sha256") != stable_hash(prediction, length=64):
                 raise ValueError("Capability checkpoint record integrity failed for %s." % spec.benchmark_id)
             if prediction.get("benchmark_id") != spec.benchmark_id:
@@ -4137,8 +4249,13 @@ def _append_case_checkpoint(path: str, prediction: Dict[str, Any]) -> None:
         "prediction_sha256": stable_hash(prediction, length=64),
         "prediction": prediction,
     }
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n")
+    with open(path, "a+b") as handle:
+        # An interrupted write can leave a complete header or prediction without its final LF.
+        if handle.tell():
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.write(b"\n")
+        handle.write((json.dumps(envelope, sort_keys=True, separators=(",", ":")) + os.linesep).encode("utf-8"))
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -4202,6 +4319,37 @@ def _supports_direct_answer_recovery(request: RunRequest) -> bool:
     return architecture.startswith("qwen3") or architecture in {"gemma4", "mistral3"}
 
 
+def _require_constraint_receipt(row, protocol, constraint):
+    if row.get("generation_constraint_path") != protocol or any(
+        row.get(key) != value for key, value in constraint_fields(constraint).items()
+    ):
+        raise ValueError("Missing or inconsistent raw answer grammar request receipt.")
+
+
+def _matches_answer_budget(
+    request: RunRequest, prediction: Dict[str, Any], max_tokens: int, canary_complete: bool
+) -> bool:
+    """A retry can change the budget for every subsequent answer on resume."""
+    budget = prediction.get("output_token_budget")
+    recovery = prediction.get("direct_answer_protocol_recovery")
+    can_retry = not canary_complete and _supports_direct_answer_recovery(request)
+    if recovery is None:
+        # A malformed ordinary answer would trigger a retry if it became the canary.
+        return budget == max_tokens and (
+            not can_retry or _mmlu_completion_has_answer_shape(prediction.get("completion"))
+        )
+    # A later case may have served as the canary after an earlier exception.
+    # Once the earlier case succeeds, even a same-budget retry is out of place.
+    return (
+        can_retry
+        and isinstance(recovery, dict)
+        and recovery.get("policy_id") == "direct_answer_protocol_recovery_v1"
+        and recovery.get("status") in ("recovered", "failed")
+        and recovery.get("initial_max_tokens") == max_tokens
+        and recovery.get("effective_max_tokens") == budget == _DIRECT_ANSWER_RECOVERY_MAX_TOKENS
+    )
+
+
 def _generate_predictions(
     adapter,
     request: RunRequest,
@@ -4225,17 +4373,71 @@ def _generate_predictions(
                 % (qualification_policy.max_output_tokens, spec.generation_max_tokens)
             )
     checkpoint_path = _case_checkpoint_path(request, spec.benchmark_id)
-    checkpoint_fingerprint = _case_checkpoint_fingerprint(request, spec, cases)
-    if request.resume and os.path.exists(checkpoint_path):
-        completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
-    else:
+    resuming = request.resume and os.path.exists(checkpoint_path)
+    try:
+        # Only named tasks opt in. A free-form prompt may resemble a test question.
+        uses_chat = getattr(adapter, "uses_native_chat_template", None)
+        native_chat = callable(uses_chat) and uses_chat(request) is True
+        constraint_protocol = None
+        constraints = []
+        if spec.benchmark_id in RAW_CONSTRAINED_CHECKS:
+            resolve_protocol = getattr(adapter, "native_raw_constraint_protocol", None)
+            if callable(resolve_protocol):
+                protocol = resolve_protocol(request)
+                if isinstance(protocol, str) and protocol:
+                    if protocol != RAW_CONSTRAINT_PROTOCOL:
+                        raise ValueError("Unknown raw answer constraint protocol.")
+                    constraint_protocol = protocol
+            if constraint_protocol or native_chat:
+                constraints = [
+                    raw_constraint(spec.benchmark_id, _generation_prompt_for_case(spec, case)) for case in cases
+                ]
+        # Chat already records the requested grammar in each prompt transform.
+        # Only raw completions bind a new grammar path into the checkpoint header.
+        checkpoint_fingerprint = _case_checkpoint_fingerprint(
+            request, spec, cases, constraints=constraints if constraint_protocol else None
+        )
+        if resuming:
+            completed_checkpoint = _load_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec)
+            # Validate saved rows before generating or appending any missing earlier case.
+            for index, case in enumerate(cases):
+                key = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
+                saved = completed_checkpoint.get(str(key))
+                if saved is None:
+                    continue
+                if constraint_protocol:
+                    _require_constraint_receipt(saved, constraint_protocol, constraints[index])
+                elif native_chat and spec.benchmark_id != "stateful_tool_loop_diagnostic_v1":
+                    # Stateful trajectories have no single prompt transform.
+                    adapter.validate_native_chat_checkpoint(
+                        request, _generation_prompt_for_case(spec, case),
+                        constraints[index] if constraints else None, saved,
+                    )
+    except (OSError, ValueError) as exc:
+        if not resuming:
+            raise
+        reason = "Unreadable capability checkpoint." if isinstance(exc, (OSError, UnicodeError)) else str(exc)
+        raise CapabilityCheckpointError(
+            "Cannot resume %s. %s Start a new run in a different output directory." % (spec.benchmark_id, reason)
+        ) from exc
+    if not resuming:
         _initialize_case_checkpoint(checkpoint_path, checkpoint_fingerprint, spec, total_cases)
         completed_checkpoint = {}
     adaptive_max_tokens = spec.generation_max_tokens
     protocol_canary_complete = spec.benchmark_id not in MULTIPLE_CHOICE_REFERENCE_IDS
     for index, case in enumerate(cases, start=1):
         case_id = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
+        constraint = constraints[index - 1] if constraints else None
+        constraint_args = {"answer_constraint": constraint} if constraint else {}
+        if constraint_protocol:
+            constraint_args["constraint_protocol"] = constraint_protocol
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
+        if (
+            checkpoint_prediction is not None
+            and spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS
+            and not _matches_answer_budget(request, checkpoint_prediction, adaptive_max_tokens, protocol_canary_complete)
+        ):
+            checkpoint_prediction = None
         if checkpoint_prediction is not None:
             if qualification_policy is not None:
                 checkpoint_prediction = dict(checkpoint_prediction)
@@ -4261,10 +4463,14 @@ def _generate_predictions(
                     },
                 )
             predictions.append(checkpoint_prediction)
+            # A completed first answer consumes the canary even when it needed no retry.
+            protocol_canary_complete = True
             recovery = checkpoint_prediction.get("direct_answer_protocol_recovery") or {}
             if recovery.get("status") == "recovered":
                 adaptive_max_tokens = int(recovery.get("effective_max_tokens") or adaptive_max_tokens)
-                protocol_canary_complete = True
+            elif spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS and recovery.get("status") == "failed":
+                # Preserve the same terminal protocol failure as uninterrupted generation.
+                break
             if progress_callback:
                 progress_callback(
                     {
@@ -4310,9 +4516,12 @@ def _generate_predictions(
                     request=request,
                     prompt=generation_prompt,
                     max_tokens=adaptive_max_tokens,
+                    **constraint_args,
                 )
                 or {}
             )
+            if constraint_protocol and generated.get("status", "completed") == "completed":
+                _require_constraint_receipt(generated, constraint_protocol, constraint)
             if qualification_policy is not None:
                 generated_policy_id = str(
                     generated.get("generation_policy_id")
@@ -4334,9 +4543,12 @@ def _generate_predictions(
                             request=request,
                             prompt=generation_prompt,
                             max_tokens=_DIRECT_ANSWER_RECOVERY_MAX_TOKENS,
+                            **constraint_args,
                         )
                         or {}
                     )
+                    if constraint_protocol and generated.get("status", "completed") == "completed":
+                        _require_constraint_receipt(generated, constraint_protocol, constraint)
                     if _non_negative_integer(generated.get("output_token_budget")) is None:
                         generated["output_token_budget"] = _DIRECT_ANSWER_RECOVERY_MAX_TOKENS
                     recovered = _direct_answer_recovery_reason(spec, generated) is None
@@ -4418,6 +4630,8 @@ def _generate_predictions(
         if generated.get("runtime_placement"):
             # Uploaded item timing references this exact invocation receipt.
             record["runtime_placement"] = generated["runtime_placement"]
+        if generated.get("generation_constraint_path"):
+            record["generation_constraint_path"] = generated["generation_constraint_path"]
         if generated.get("generation_constraint_receipt"):
             record["generation_constraint_id"] = generated.get("generation_constraint_id")
             record["generation_constraint_receipt"] = generated["generation_constraint_receipt"]
