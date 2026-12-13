@@ -21,8 +21,10 @@ from infergrade.runtime_locks import (
     _package_records,
     _resolve_file,
     finalize_runtime_receipt,
+    mark_runtime_lock_failed,
     resolve_runtime_lock,
 )
+from infergrade import runtime_locks
 from infergrade.runtimes import selected_llama_cpp_runtime_path
 
 
@@ -518,6 +520,95 @@ class RuntimeLockTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
             finalize_runtime_receipt(lock)
+
+    def _postrun_case(self, bundle_id):
+        lock, summary = resolve_runtime_lock(self._request(self.runtime_a), bundle_id)
+        server = self.runtime_a / "llama-server"
+        lock_path = self.cache / "llama.cpp" / "locks" / (lock["runtime_lock_id"] + ".json")
+        return lock, summary, server, server.read_bytes(), lock_path
+
+    def _resume(self, bundle_id, summary):
+        return resolve_runtime_lock(self._request(self.runtime_a), bundle_id, existing_summary=summary)
+
+    def test_failed_postrun_verification_cannot_be_resumed_after_restoring_the_file(self):
+        lock, summary, server, original, lock_path = self._postrun_case("bundle-postrun")
+        server.write_text("mutated", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+            finalize_runtime_receipt(lock)
+        mark_runtime_lock_failed(lock)  # what run_infergrade's handler does next
+        server.write_bytes(original)  # swap-and-restore: the files verify again
+        persisted = lock_path.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(persisted)["postrun_verification"], "failed")
+        with self.assertRaisesRegex(RuntimeError, "post-run runtime verification failed"):
+            self._resume("bundle-postrun", summary)
+        # A fresh start with the same bundle id and identical binding must not clear the marker either.
+        with self.assertRaisesRegex(RuntimeError, "did not pass post-run verification"):
+            resolve_runtime_lock(self._request(self.runtime_a), "bundle-postrun")
+        self.assertEqual(lock_path.read_text(encoding="utf-8"), persisted)
+
+    def test_failed_marker_write_loss_still_refuses_through_the_pending_marker(self):
+        lock, summary, server, original, lock_path = self._postrun_case("bundle-pending")
+        server.write_text("mutated", encoding="utf-8")
+        real_write = runtime_locks._atomic_write_json
+        writes = []
+
+        def first_write_only(path, payload):
+            writes.append(payload.get("postrun_verification"))
+            if len(writes) > 1:
+                raise OSError("synthetic disk failure")
+            return real_write(path, payload)
+
+        with mock.patch.object(runtime_locks, "_atomic_write_json", side_effect=first_write_only):
+            with self.assertRaisesRegex(RuntimeError, "digest mismatch"):
+                finalize_runtime_receipt(lock)
+            with self.assertRaises(OSError):
+                mark_runtime_lock_failed(lock)
+        self.assertEqual(writes, ["pending", "failed", "failed"])
+        server.write_bytes(original)
+        self.assertEqual(json.loads(lock_path.read_text(encoding="utf-8"))["postrun_verification"], "pending")
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            self._resume("bundle-pending", summary)
+
+    def test_loss_of_every_write_checks_nothing_and_leaves_the_lock_as_it_was(self):
+        # Documented limit: with no durable write possible, no verdict is recorded or produced.
+        lock, summary, server, original, lock_path = self._postrun_case("bundle-no-storage")
+        before = lock_path.read_text(encoding="utf-8")
+        server.write_text("mutated", encoding="utf-8")
+        with mock.patch.object(runtime_locks, "_atomic_write_json", side_effect=OSError("synthetic disk failure")), \
+                mock.patch.object(runtime_locks, "_verify_lock") as verify:
+            with self.assertRaises(OSError):
+                finalize_runtime_receipt(lock)
+            verify.assert_not_called()
+        self.assertEqual(lock_path.read_text(encoding="utf-8"), before)
+        server.write_bytes(original)
+        self._resume("bundle-no-storage", summary)
+
+    def test_interrupted_postrun_check_and_ordinary_later_failure_stay_resumable(self):
+        lock, summary, _, _, lock_path = self._postrun_case("bundle-interrupt")
+        with mock.patch.object(runtime_locks, "_verify_lock", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                finalize_runtime_receipt(lock)
+        self.assertIsNone(json.loads(lock_path.read_text(encoding="utf-8")).get("postrun_verification"))
+        resumed, _ = self._resume("bundle-interrupt", summary)
+        finalize_runtime_receipt(resumed)
+        mark_runtime_lock_failed(resumed)  # e.g. a later artifact write failed
+        self.assertEqual(json.loads(lock_path.read_text(encoding="utf-8"))["postrun_verification"], "passed")
+        again, _ = self._resume("bundle-interrupt", summary)
+        self.assertEqual(again["status"], "active")
+
+    def test_only_an_observed_mismatch_is_a_verification_mismatch(self):
+        lock, _summary = resolve_runtime_lock(self._request(self.runtime_a), "bundle-mismatch-kind")
+        server = self.runtime_a / "llama-server"
+        original = server.read_bytes()
+        server.write_text("mutated", encoding="utf-8")
+        with self.assertRaises(runtime_locks.RuntimeVerificationMismatch):
+            runtime_locks._verify_lock(lock)
+        server.unlink()
+        with self.assertRaisesRegex(RuntimeError, "missing") as missing:
+            runtime_locks._verify_lock(lock)
+        self.assertNotIsInstance(missing.exception, runtime_locks.RuntimeVerificationMismatch)
+        server.write_bytes(original)
+        runtime_locks._verify_lock(lock)
 
     def test_failed_resume_releases_active_lock_for_explicit_cleanup(self):
         request = self._request(self.runtime_a)

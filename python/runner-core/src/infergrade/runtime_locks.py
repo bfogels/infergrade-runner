@@ -715,6 +715,10 @@ def _check_lock_binding(lock: Dict[str, Any], bundle_id: str, existing_summary: 
         raise RuntimeError("Cannot resume: the stored legacy runtime lock id does not recompute.")
 
 
+# A post-run check that started ("pending") or failed ("failed") is never reused or replaced.
+_UNRESUMABLE_POSTRUN = ("pending", "failed")
+
+
 def _write_new_lock(lock: Dict[str, Any]) -> None:
     """Serialize the collision check and publication across simultaneous starts."""
     path = _lock_path(lock["runtime_lock_id"])
@@ -727,6 +731,11 @@ def _write_new_lock(lock: Dict[str, Any]) -> None:
             except (OSError, ValueError):
                 existing = None
             mutable = {"status", "created_at", "updated_at", "postrun_verification"}
+            if isinstance(existing, dict) and existing.get("postrun_verification") in _UNRESUMABLE_POSTRUN:
+                raise RuntimeError(
+                    "Cannot lock llama.cpp runtime: an earlier run with this id did not pass post-run "
+                    "verification. It was left unchanged. Start the run in a new output directory."
+                )
             if not isinstance(existing, dict) or any(
                 existing.get(key) != lock.get(key) for key in (existing.keys() | lock.keys()) - mutable
             ):
@@ -755,6 +764,12 @@ def _public_lock_summary(lock: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+class RuntimeVerificationMismatch(RuntimeError):
+    """A locked file was read and its size, digest or the tree identity differs from the lock.
+
+    Distinct from a missing file or an OSError while reading, which observe no different content."""
+
+
 def _verify_lock(lock: Dict[str, Any]) -> None:
     for item in lock.get("files") or []:
         path = Path(item["source_path"])
@@ -764,13 +779,13 @@ def _verify_lock(lock: Dict[str, Any]) -> None:
                 % item["relative_path"]
             )
         if int(path.stat().st_size) != int(item["size_bytes"]) or _sha256_file(path) != item["sha256"]:
-            raise RuntimeError(
+            raise RuntimeVerificationMismatch(
                 "Locked llama.cpp runtime changed before execution: digest mismatch for %s. Start a new run attempt; InferGrade will not substitute another runtime."
                 % item["relative_path"]
             )
     identity = _build_identity(lock["files"], lock["content_scope"])
     if _canonical_sha256(identity) != lock["runtime_build_id"]:
-        raise RuntimeError("Locked llama.cpp runtime identity no longer matches its execution tree.")
+        raise RuntimeVerificationMismatch("Locked llama.cpp runtime identity no longer matches its execution tree.")
 
 
 def resolve_runtime_lock(
@@ -795,13 +810,23 @@ def resolve_runtime_lock(
         if not isinstance(lock, dict) or lock.get("bundle_id") != bundle_id:
             # Another bundle's lock is left untouched (not marked failed).
             raise RuntimeError("Cannot resume: the stored runtime lock belongs to a different bundle.")
+        if lock.get("postrun_verification") in _UNRESUMABLE_POSTRUN:
+            # Left unchanged: results measured under this lock must not be reused after files are restored.
+            raise RuntimeError(
+                "Cannot resume: post-run runtime verification failed or did not finish for this lock. "
+                "Start a new run attempt."
+            )
         try:
             if lock.get("runtime_lock_id") != lock_id or lock.get("runtime_build_id") != existing_summary.get("runtime_build_id"):
                 raise RuntimeError("Cannot resume: the stored runtime lock does not match progress.json.")
             _check_lock_binding(lock, bundle_id, existing_summary)
             _verify_lock(lock)
-        except Exception:
+        except Exception as exc:
             lock["status"] = "failed"
+            if isinstance(exc, RuntimeVerificationMismatch) and lock.get("postrun_verification") != "passed":
+                # Changed content was observed and the saved results were never verified after they ran,
+                # so they cannot be trusted once the files are restored. A verified run stays resumable.
+                lock["postrun_verification"] = "failed"
             lock["updated_at"] = utcnow_iso()
             _atomic_write_json(path, lock)
             raise
@@ -883,7 +908,36 @@ def resolve_runtime_lock(
 
 def finalize_runtime_receipt(lock: Dict[str, Any]) -> Dict[str, Any]:
     """Verify the execution tree again and emit a path-free public receipt."""
-    _verify_lock(lock)
+    path = _lock_path(lock["runtime_lock_id"])
+    previous = lock.get("postrun_verification")
+    # Persist "pending" first. If this write fails, nothing was checked yet and the lock stays as it was.
+    # If verification then fails and the "failed" write also fails, "pending" remains and still refuses reuse.
+    lock["postrun_verification"] = "pending"
+    lock["updated_at"] = utcnow_iso()
+    try:
+        _atomic_write_json(path, lock)
+    except BaseException:
+        lock["postrun_verification"] = previous
+        raise
+    try:
+        _verify_lock(lock)
+    except Exception:
+        lock["status"] = "failed"
+        lock["postrun_verification"] = "failed"
+        lock["updated_at"] = utcnow_iso()
+        try:
+            _atomic_write_json(path, lock)
+        except OSError:
+            pass  # the durable "pending" marker already refuses reuse
+        raise
+    except BaseException:
+        # Interrupted before a verdict (Ctrl-C, SIGTERM as SystemExit): restore so the run stays resumable.
+        lock["postrun_verification"] = previous
+        try:
+            _atomic_write_json(path, lock)
+        except OSError:
+            pass  # "pending" remains on disk: fail closed
+        raise
     lock["status"] = "completed"
     lock["updated_at"] = utcnow_iso()
     lock["postrun_verification"] = "passed"

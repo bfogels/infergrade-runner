@@ -1127,7 +1127,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             else:
                 deployment_artifacts[profile_id] = execution.metrics
 
+        # Every profile is recorded; later failures belong to finalization and must not demote the last profile.
+        current_stage = "finalization"
+        current_detail = "runtime_receipt" if runtime_lock else None
         runtime_receipt = finalize_runtime_receipt(runtime_lock) if runtime_lock else None
+        current_detail = None
         if runtime_receipt:
             request.runtime_receipt = runtime_receipt_summary(runtime_receipt)
             for record, relative_path in zip(result_records, result_paths):

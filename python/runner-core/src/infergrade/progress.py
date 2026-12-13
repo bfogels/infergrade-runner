@@ -461,8 +461,10 @@ def mark_failed(
         stage_payload.setdefault("started_at", now)
         stage_payload["completed_at"] = now
         progress["stages"][stage] = stage_payload
-    if stage == "deployment" and detail in (progress.get("deployment_profiles") or {}):
-        profile_payload = dict(progress["deployment_profiles"].get(detail) or {})
+    profiles = progress.get("deployment_profiles") or {}
+    if stage == "deployment" and detail in profiles and (profiles.get(detail) or {}).get("status") != "completed":
+        # A profile whose result was already recorded stays completed; only an unfinished profile fails.
+        profile_payload = dict(profiles.get(detail) or {})
         profile_payload["status"] = "failed"
         profile_payload.setdefault("started_at", now)
         profile_payload["completed_at"] = now
