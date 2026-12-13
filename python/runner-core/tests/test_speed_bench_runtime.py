@@ -199,6 +199,227 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.assertNotIn("catalog-use", explicit)
         self.assertNotIn(missing, explicit)
 
+    # Optional hint for the selected managed build when the default pin is missing.
+
+    def _pin_missing_with_selection(self, release="b9000", binaries=None):
+        self.missing_pin = "d" * 64
+        self.missing_target = "infergrade/llama-cpp/b22222/test.tar.gz"
+        self.cache.write_catalog({self.missing_target: self.cache.target(self.missing_pin, "b22222",
+                                                                         rollback=self.rollback)})
+        args = {"binaries": binaries} if binaries is not None else {}
+        build_id, folder, record = self.cache.add_build(release, **args)
+        record["source"] = "managed_download"  # as the native writer records a managed selection
+        (self.cache.llama / "selection-history" / (build_id + ".json")).write_text(json.dumps(record))
+        (self.cache.llama / "selected_runtime.json").write_text(json.dumps(record))
+        return build_id, folder, record
+
+    def _pin_missing_error(self, runtime_build_id=None):
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("no process may start")):
+            with self.assertRaises(sbr.PinnedRuntimeError) as ctx:
+                sbr.resolve_managed_bench_binary(runtime_build_id)
+        return ctx.exception
+
+    def assertNoHint(self, message):
+        self.assertNotIn("--runtime-build-id", message)
+        self.assertNotIn("Optional:", message)
+
+    def test_missing_pin_offers_the_verified_selected_build(self):
+        selected, folder, _ = self._pin_missing_with_selection()
+        message = self._refused_bench()
+        self.assertIn("`--runtime-build-id %s`" % selected, message)
+        self.assertIn("not the catalog pin", message)
+        self.assertIn("only to this machine and that exact build", message)
+        self.assertIn("version and workload checks", message)
+        self.assertIn("without changing any selection", message)
+        self.assertNotIn(str(folder), message)
+        hint = "\n".join(sbr._selected_alternative_hint(self._pin_missing_error()))
+        self.assertNotIn(self.missing_target, hint)
+        self.assertNotIn("catalog-use", hint)
+        self.assertNotIn(self.tempdir, hint)
+        # The suggested id resolves as an explicit unpinned build without changing the selection.
+        before = (self.cache.llama / "selected_runtime.json").read_bytes()
+        identity = sbr.resolve_managed_bench_binary(selected)["identity"]
+        self.assertEqual(identity["selection_basis"], "explicit_managed_build_unpinned")
+        self.assertEqual((self.cache.llama / "selected_runtime.json").read_bytes(), before)
+
+    def test_no_hint_without_a_usable_selection(self):
+        self._pin_missing_with_selection()
+        path = self.cache.llama / "selected_runtime.json"
+        for bad in (None, [], "invalid", {"runtime_build": "invalid"},
+                    {"runtime_build": {"runtime_build_id": "f" * 12}},
+                    {"runtime_build": {"runtime_build_id": "f" * 64}}):
+            with self.subTest(bad=bad):
+                if bad is None:
+                    path.unlink()
+                else:
+                    path.write_text(json.dumps(bad))
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                self.assertNoHint(self._refused_bench())
+
+    def test_no_hint_when_the_selected_build_lacks_the_bench_tool(self):
+        self._pin_missing_with_selection(binaries=("llama-cli", "llama-server", "llama-perplexity"))
+        self.assertIsNone(self._pin_missing_error().selected_alternative)
+        self.assertNoHint(self._refused_bench())
+
+    def test_no_hint_when_a_selected_file_changed(self):
+        _, folder, _ = self._pin_missing_with_selection()
+        (folder / "llama-batched-bench").write_bytes(b"tampered")
+        self.assertIsNone(self._pin_missing_error().selected_alternative)
+        self.assertNoHint(self._refused_bench())
+
+    def test_no_hint_for_an_unnumbered_release(self):
+        self._pin_missing_with_selection(release="custom7")
+        self.assertIsNone(self._pin_missing_error().selected_alternative)
+        self.assertNoHint(self._refused_bench())
+
+    def test_no_hint_for_explicit_requests(self):
+        selected, _, _ = self._pin_missing_with_selection()
+        for requested in (self.missing_pin, "e" * 64):
+            with self.subTest(requested=requested[:4]):
+                self.assertIsNone(self._pin_missing_error(requested).selected_alternative)
+                self.assertNoHint(self._refused_bench("--runtime-build-id", requested).replace(
+                    "Omit --runtime-build-id", ""))
+                self.assertNotIn(selected, self._refused_bench("--runtime-build-id", requested))
+
+    def test_no_hint_when_the_selection_changes_while_checking(self):
+        _, _, record = self._pin_missing_with_selection()
+        changed = json.loads(json.dumps(record))
+        changed["runtime_id"] = "changed"
+        real = sbr._verify_bench_package
+
+        def moving(*args, **kwargs):
+            result = real(*args, **kwargs)
+            (self.cache.llama / "selected_runtime.json").write_text(json.dumps(changed))
+            return result
+
+        with mock.patch.object(sbr, "_verify_bench_package", side_effect=moving):
+            self.assertIsNone(self._pin_missing_error().selected_alternative)
+
+    def test_no_hint_when_the_catalog_changes_while_checking(self):
+        self._pin_missing_with_selection()
+        real = sbr.read_active_catalog
+        calls = []
+
+        def moving(root=None):
+            calls.append(1)
+            catalog = dict(real(root))
+            if len(calls) > 1:
+                catalog["generation"] = "4-moved"
+            return catalog
+
+        with mock.patch.object(sbr, "read_active_catalog", side_effect=moving):
+            self.assertIsNone(self._pin_missing_error().selected_alternative)
+        self.assertEqual(len(calls), 2)  # one resolve read and one change check; no second resolver pass
+
+    def test_no_hint_for_other_failures(self):
+        selected, _, _ = self._pin_missing_with_selection()
+        shutil.rmtree(self.cache.llama / "catalog")
+        self.assertNotIn(selected, self._refused_bench())
+        self.cache.write_catalog({}, corrupt_digest=True)
+        self.assertNotIn(selected, self._refused_bench())
+        # A present pin without the bench tool is a different failure and gets no alternative.
+        pin, _, _ = self.cache.add_build("b23000", binaries=("llama-cli", "llama-server"))
+        self.cache.write_catalog({self.missing_target: self.cache.target(pin, "b23000", rollback=self.rollback)})
+        self.assertNotIn(selected, self._refused_bench())
+
+    def test_only_boolean_true_verifies_the_selection_checksum(self):
+        selected, _, record = self._pin_missing_with_selection()
+        history = self.cache.llama / "selection-history" / (selected + ".json")
+        for value in ("false", "true", "no", "0", 1, [0], {"checked": False}, False, None, 0, ""):
+            with self.subTest(value=value):
+                record["archive"]["checksum_verified"] = value
+                self._write_selection(record)
+                history.write_text(json.dumps(record))
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                self.assertNotIn(selected, self._refused_bench())
+                with self.assertRaises(sbr.PinnedRuntimeError):
+                    sbr.resolve_managed_bench_binary(selected)
+
+    def test_genuinely_checked_receipt_still_verifies(self):
+        selected, _, _ = self._pin_missing_with_selection()
+        self.assertEqual(self._pin_missing_error().selected_alternative, selected)
+        self.assertEqual(sbr.resolve_managed_bench_binary(selected)["identity"]["runtime_build_id"], selected)
+
+    def test_unchecked_source_assertion_is_not_verified(self):
+        selected, _, record = self._pin_missing_with_selection()
+        assertion_path = Path(record["runtime_build"]["source_assertion_path"])
+        assertion = json.loads(assertion_path.read_text())
+        for value in (False, "true", 1):
+            with self.subTest(value=value):
+                assertion["archive"]["checksum_verified"] = value
+                assertion_path.write_text(json.dumps(assertion))
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                with self.assertRaises(sbr.PinnedRuntimeError):
+                    sbr.resolve_managed_bench_binary(selected)
+
+    # Contradictory selections and unreadable pin history.
+
+    def _write_selection(self, record):
+        (self.cache.llama / "selected_runtime.json").write_text(json.dumps(record))
+
+    def test_no_hint_for_a_non_managed_selection_source(self):
+        selected, _, record = self._pin_missing_with_selection()
+        for source in ("manual", "local_binary", None, ["managed_download"]):
+            with self.subTest(source=source):
+                if source is None:
+                    record.pop("source", None)
+                else:
+                    record["source"] = source
+                self._write_selection(record)
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                self.assertNotIn(selected, self._refused_bench())
+
+    def test_no_hint_when_the_selection_names_another_runtime(self):
+        selected, _, record = self._pin_missing_with_selection()
+        for runtime_id in ("different-runtime", None, "llama-cpp-b9000-test "):
+            with self.subTest(runtime_id=runtime_id):
+                record["runtime_id"] = runtime_id
+                self._write_selection(record)
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                self.assertNotIn(selected, self._refused_bench())
+
+    def test_no_hint_without_the_registered_cli(self):
+        selected, folder, record = self._pin_missing_with_selection()
+        outside = Path(self.tempdir) / "llama-cli"
+        outside.write_bytes(b"#!/bin/sh\n")
+        for cli in (str(folder / "absent"), str(folder / "llama-server"), str(outside)):
+            with self.subTest(cli=Path(cli).name):
+                record["binaries"]["cli"] = cli
+                self._write_selection(record)
+                self.assertIsNone(self._pin_missing_error().selected_alternative)
+                self.assertNotIn(selected, self._refused_bench())
+
+    def test_unreadable_pin_history_is_not_missing(self):
+        selected, _, _ = self._pin_missing_with_selection()
+        history = self.cache.llama / "selection-history" / (self.missing_pin + ".json")
+        for content in (b"{", b"\xff\xfe", b""):
+            with self.subTest(content=content):
+                history.write_bytes(content)
+                error = self._pin_missing_error()
+                self.assertEqual(error.kind, "build_unverified")
+                self.assertIsNone(error.selected_alternative)
+                message = self._refused_bench()
+                self.assertNotIn(selected, message)
+                self.assertNotIn("catalog-use", message)
+                self.assertNotIn("Install selected build", message)
+        history.unlink()
+        self.assertEqual(self._pin_missing_error().kind, "build_missing")
+        history.mkdir()
+        self.assertEqual(self._pin_missing_error().kind, "build_unverified")
+
+    def test_valid_selected_rollback_and_explicit_lookups_still_work(self):
+        selected, _, _ = self._pin_missing_with_selection()
+        self.assertEqual(self._pin_missing_error().selected_alternative, selected)
+        # Explicit lookups keep their behaviour; the stricter hint checks apply to the hint only.
+        _, _, legacy = self.cache.add_build("b8000")
+        identity = sbr.resolve_managed_bench_binary(legacy["runtime_build"]["runtime_build_id"])["identity"]
+        self.assertEqual(identity["selection_basis"], "explicit_managed_build_unpinned")
+        rollback = sbr.resolve_managed_bench_binary(self.rollback)["identity"]
+        self.assertEqual(rollback["selection_basis"], "catalog_rollback")
+        missing = self._pin_missing_error("e" * 64)
+        self.assertEqual(missing.kind, "build_missing")
+        self.assertIsNone(missing.selected_alternative)
+
     def test_bench_never_guesses_how_to_install_a_missing_rollback(self):
         spec = self.cache.target("d" * 64, "b22222", rollback=self.rollback)
         spec["custom"]["rollback_runtime_id"] = "managed-previous"

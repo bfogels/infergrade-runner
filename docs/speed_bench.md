@@ -49,6 +49,13 @@ and you want to change the selection, use **Advanced** → **Reviewed build** �
 **Install selected build** in Desktop. Bench also shows the native catalog
 command when it can safely include the exact target and build ID.
 
+If your current managed selection is a different installed build, bench may add
+an optional hint with its full build ID for `--runtime-build-id`. The hint appears
+only for a default request and only when that build passes package verification,
+lists `llama-batched-bench` and has a numbered release. It does not change your
+selection. The result applies only to this machine and that build, and the
+version and workload checks must still pass.
+
 Desktop’s **Make runtime ready** can install a different managed default.
 The Python `install-runtime --execute` command delegates managed installs
 to the native `infergrade-runner` on PATH. Neither guarantees the catalog pin.
@@ -57,6 +64,26 @@ If a file changed after installation, bench refuses to run it. There is no
 verified repair command for immutable builds. If the package lacks
 `llama-batched-bench`, reinstalling that package cannot add the tool.
 Use `infergrade-runner support summary` for diagnostics.
+
+### Measuring an alternate build on your own machine
+
+To measure an already installed managed build, pass its full SHA-256 build ID
+with `--runtime-build-id`. Bench still requires a staged catalog. It checks
+file sizes and hashes against the local package registry and leaves your
+selected runtime unchanged. These checks establish local integrity. They
+cannot establish who built an unpinned package.
+
+An alternate build, including a catalog rollback, must report a commit and a
+build number matching its release label. This check cannot verify the commit
+against a label that contains only a number. Conflicting context reports or
+workload mismatches reported during measurement prevent a result. This
+check covers the measurement process only. The separate load probe cannot
+confirm the measurement settings. Missing reports leave the corresponding
+context size, K/V cache types or Flash Attention mode unconfirmed.
+
+The summary and JSON record mark these observations as local to your machine.
+Keep them separate from results on other builds, even if the release labels
+match. The build ID alone cannot establish comparable hardware or settings.
 
 ## What it does
 
@@ -69,8 +96,8 @@ infergrade bench path/to/model.gguf --json     # internal record instead of the 
 
 1. Reads a few GGUF metadata keys (architecture, layer count, declared context,
    declared file type) without reading tensor data.
-2. Resolves `llama-batched-bench` from the **catalog-pinned managed llama.cpp
-   build** and re-verifies it (see below). If that fails, nothing is measured.
+2. Resolves `llama-batched-bench` from the catalog pin or the exact managed
+   build you requested and verifies it. If that fails, nothing is measured.
 3. Hashes the file (sha256) and calls the verified tool with `--version`.
    A timeout, nonzero exit, conflicting version reports or a build number
    contradicting the package's numbered release stops the command before
@@ -184,11 +211,13 @@ the speed figures, shows both counts and withholds the repeatability verdict.
 - **Machine state** at start and end: load average, and on macOS memory free
   percentage, swap used and power source.
 - A **single run** reports the mean of its repetitions
-  (`central_basis = mean_of_within_run_repetitions`). The `+/-` value gives
-  their sample standard deviation. With one repetition this is undefined,
-  so the record contains null and the summary omits `+/-`.
+  (`central_basis = mean_of_within_run_repetitions`). The **Spread** lines
+  in Details show the sample standard deviation at each prompt length.
+  This describes variation within the process. It cannot establish how
+  closely another run will match. With one repetition the record contains
+  null and the summary says the spread is unavailable.
 - **Repeated runs** report the median of the per-run means
-  (`central_basis = median_of_run_means`). The `+/-` value gives the sample
+  (`central_basis = median_of_run_means`). Spread gives the sample
   standard deviation of those means. The summary also shows their range
   and the individual prompt rates. Only generation rates affect the verdict.
 - **Repeatability** (`--repeat N`): per-run generation tokens/s and
@@ -202,8 +231,8 @@ the speed figures, shows both counts and withholds the repeatability verdict.
 
 ## Safety properties
 
-- **Pinned, verified runtime only.** The active staged catalog's `targets.json`
-  digest must match `active.json`; the pinned build must pass the Runner's
+- **Verified managed runtime only.** The active staged catalog's `targets.json`
+  digest must match `active.json`. The requested build must pass the Runner's
   existing package verification (`runtime_locks._package_root`); every file in
   the build registry must match on size and sha256; and `llama-batched-bench`
   must be one of those files. There is no fallback to `PATH`, to another build

@@ -49,6 +49,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 from dataclasses import dataclass, field
@@ -582,6 +583,13 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
         "device": None,
         "alloc_failure": False,
     }
+
+    def observe_setting(name, value):
+        # Preserve the established scalar report, but retain conflicts for strict measurements.
+        if parsed[name] is not None and parsed[name] != value:
+            parsed["conflicting_setting"] = name
+        parsed[name] = value
+
     for line in (text or "").splitlines():
         reports = _LOG["offloaded"].findall(line)
         if reports:
@@ -596,7 +604,7 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
             continue
         match = _LOG["flash_resolved"].search(line)
         if match:
-            parsed["flash_attn_resolved"] = match.group(1).lower()
+            observe_setting("flash_attn_resolved", match.group(1).lower())
             continue
         match = _LOG["load_time"].search(line)
         if match:
@@ -608,7 +616,7 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
             parsed["kv_cache_cells"] = int(match.group(2))
             types = _LOG["kv_types"].search(line)
             if types:
-                parsed["kv_cache_types"] = [types.group(1).lower(), types.group(2).lower()]
+                observe_setting("kv_cache_types", [types.group(1).lower(), types.group(2).lower()])
             continue
         match = _LOG["model_buffer"].search(line)
         if match:
@@ -645,6 +653,92 @@ def parse_version_output(text: str) -> Dict[str, Any]:
         raise BenchError("The bench tool reported conflicting versions.")
     number, commit_id = next(iter(reports), (None, None))
     return {"build_number": number, "commit": commit_id}
+
+
+# Builds that are not the active catalog pin (an explicit unpinned managed build or the catalog
+# rollback) are measured only for the tester's own machine. They must positively confirm their release
+# before any probe and must run the identical workload; their records carry an own-machine scope.
+PRIMARY_BASIS = "active_signed_catalog"
+NONPRIMARY_LABELS = {
+    "catalog_rollback": "the catalog rollback build",
+    "explicit_managed_build_unpinned": "an explicitly selected unpinned managed build",
+}
+
+
+def _is_nonprimary(runtime: Dict[str, Any]) -> bool:
+    return (runtime.get("identity") or {}).get("selection_basis") != PRIMARY_BASIS
+
+
+def _require_confirmed_version(report: Dict[str, Any], release: Optional[str]) -> None:
+    """Require a matching release number and a reported commit before probing."""
+    if report.get("matches_release") is True:
+        return
+    if report.get("build_number") is None:
+        why = "the bench tool reported no parseable version"
+    elif not (isinstance(release, str) and re.fullmatch(r"b[0-9]{1,10}", release)):
+        why = "the managed package has no numbered release label to compare with"
+    elif not report.get("commit"):
+        why = "the bench tool's version line has no commit"
+    else:
+        why = "the version could not be confirmed"
+    raise BenchError("Bench needs a matching release number and a reported commit for this build, but "
+                     "%s. Nothing was measured." % why)
+
+
+def _context_contradiction(context_check: Dict[str, Any]) -> Optional[str]:
+    """Contradictory context observations (not merely missing ones)."""
+    if context_check.get("state") == CONTEXT_DIFFERS:
+        return context_check.get("reason") or "The runtime reported different allocated contexts."
+    reported = {v for item in context_check.get("reported_by_depth") or [] for v in item.get("reported") or []}
+    logged = set(context_check.get("log_n_ctx") or [])
+    if len(logged) > 1:
+        return "The runtime logged different allocated contexts (%s)." % sorted(logged)
+    if reported and logged and reported != logged:
+        return "The runtime's JSON (%s) and log (%s) disagree on the allocated context." % (
+            ", ".join(str(v) for v in sorted(reported)), ", ".join(str(v) for v in sorted(logged)))
+    # A missing depth can hide a mismatch in the remaining rows or the log.
+    observed = reported | logged
+    if observed and observed != {context_check["requested"]}:
+        return "The runtime reported an allocated context of %s for a request of %s." % (
+            next(iter(observed)), context_check["requested"])
+    return None
+
+
+def _refuse_nonprimary_conflicts(requested: Dict[str, Any], reported: Dict[str, Any],
+                                 context_check: Dict[str, Any]) -> None:
+    confirmed = _settings_mismatches(requested, reported, context_check)
+    flash = {"on": "enabled", "off": "disabled"}.get(requested.get("flash_attn"))
+    resolved = reported.get("flash_attn_resolved")
+    if flash and resolved and resolved != flash:
+        raise BenchError("Requested Flash Attention %s but the runtime reported %s. No result was reported."
+                         % (flash, resolved))
+    if confirmed:
+        raise BenchError("The runtime reported workload settings that differ from the request (%s). A build that "
+                         "is not the catalog pin must run the identical workload, so no result was reported." % ", ".join(
+                             "%s: requested %s, reported %s" % (m["setting"], m["requested"], m["reported"])
+                             for m in confirmed))
+    contradiction = _context_contradiction(context_check)
+    if contradiction:
+        raise BenchError("%s For a build that is not the catalog pin, contradictory context evidence means no "
+                         "result was reported." % contradiction)
+
+
+def _nonprimary_scope(identity: Dict[str, Any]) -> Dict[str, Any]:
+    basis = identity.get("selection_basis")
+    build_id = identity.get("runtime_build_id")
+    statement = ("This measurement applies only to this machine and build %s (%s, release %s). Do not compare, pool "
+                 "or rank these numbers with results from any other build, even one with the same release label."
+                 % (build_id, NONPRIMARY_LABELS.get(basis, basis), identity.get("build") or "unknown"))
+    return {
+        "statement": statement,
+        "own_machine_only": True,
+        "selection_basis": basis,
+        "catalog_rollback": basis == "catalog_rollback",
+        "not_the_catalog_pin": True,
+        "release_label": identity.get("build"),
+        "comparable_only_with_runtime_build_id": build_id,
+        "pool_rank_or_join_with_other_builds": False,
+    }
 
 
 def _checked_version(result: ChildResult, release: Optional[str]) -> Dict[str, Any]:
@@ -1078,11 +1172,18 @@ def run_bench(
         version = runner([runtime["binary_path"], "--version"], "version", measure_memory=False)
         stages["version_s"] = round(time.monotonic() - stage, 3)
         runtime_version = _checked_version(version, runtime["identity"].get("build"))
+        nonprimary = _is_nonprimary(runtime)
+        if nonprimary:
+            _require_confirmed_version(runtime_version, runtime["identity"].get("build"))
         bench = _Bench(options, runtime["binary_path"], metadata, depths, context, runner, progress)
         for run_index in range(options.repeat):
             # Later runs are pinned to run 1's placement so run-to-run spread compares like with like.
             candidates = bench.candidates if run_index == 0 else [runs[0]["n_gpu_layers"]]
             outcome = bench.run_once(run_index, candidates)
+            conflict = outcome["log"].get("conflicting_setting")
+            if nonprimary and conflict:
+                raise BenchError("The measurement log reports conflicting values for %s. No result was reported."
+                                 % conflict)
             runs.append(_run_summary(run_index, outcome["layers"], outcome["probe"], outcome["probe_log"],
                                      outcome["measurements"], outcome["result"], outcome["log"], outcome["rows"]))
     if _file_fingerprint(str(model)) != fingerprint:
@@ -1281,6 +1382,9 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     }
     reported = dict(first["reported"], allocated_context=context_check["allocated_context"],
                     layers_offloaded=first["layers_offloaded"])
+    nonprimary = _is_nonprimary(runtime)
+    if nonprimary:
+        _refuse_nonprimary_conflicts(requested, reported, context_check)
     notes = [
         "Experimental record outside the Runner contract. Local only: nothing was uploaded and no Hub was contacted.",
         WORKLOAD["not_a_deployment_profile"],
@@ -1340,7 +1444,10 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     if runtime["identity"].get("differs_from_selected_runtime"):
         notes.append("The measured runtime build differs from the runtime currently selected for benchmark jobs.")
     identity = dict(runtime["identity"], version_reported=runtime_version)
-    return {
+    scope = _nonprimary_scope(identity) if nonprimary else None
+    if scope:
+        warnings.insert(0, scope["statement"])
+    record = {
         "record_type": RECORD_TYPE,
         "experimental": True,
         "measured_at": utcnow_iso(),
@@ -1409,6 +1516,9 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
         },
         "notes": notes,
     }
+    if scope:
+        record["scope"] = scope
+    return record
 
 
 # --------------------------------------------------------------------------
@@ -1425,7 +1535,136 @@ def _mib(value: Optional[float]) -> str:
     return "%s MiB" % _fmt(value / float(MIB), 0) if value else "n/a"
 
 
-def render_summary(record: Dict[str, Any]) -> str:
+def _depth_list(depths: Sequence[int]) -> str:
+    items = ["{:,}".format(int(d)) for d in depths]
+    return items[0] if len(items) == 1 else "%s and %s" % (", ".join(items[:-1]), items[-1])
+
+
+SUMMARY_WIDTH = 80
+LABEL_WIDTH = 14
+
+
+def _plural(count: int, word: str) -> str:
+    return "%d %s%s" % (count, word, "" if count == 1 else "s")
+
+
+def _measured_line(record: Dict[str, Any]) -> str:
+    """What was measured, in plain words, with the tested prompt lengths and the generated tokens per iteration."""
+    requested = record["settings"]["requested"]
+    runs = (record.get("repeat") or {}).get("runs") or 1
+    reps = requested.get("repetitions") or 1
+    depths = requested["n_prompt"]
+    prompt = ("A prompt of %s runtime-generated token ids" % _depth_list(depths) if len(depths) == 1
+              else "Prompts of %s runtime-generated token ids" % _depth_list(depths))
+    repeat = ("%s per length in one process." % _plural(reps, "repetition") if runs == 1
+              else "%s per length in each of %d separate runs." % (_plural(reps, "repetition"), runs))
+    return ("Measured      One synthetic sequence on this machine with %s, not a Runner deployment profile. "
+            "%s, then %s per iteration. %s" % (WORKLOAD["tool"], prompt, _plural(requested["n_gen"], "generated token"),
+                                               repeat))
+
+
+NOT_MEASURED_LINE = (
+    "Not measured  A chat turn through a server or chat template, contexts longer than tested, several requests at "
+    "once, answer quality or memory fit beside other work. No verdict on whether this file suits your use.")
+
+
+def _rate_limits(record: Dict[str, Any]) -> List[str]:
+    """Reasons the rates must be read as details only, flagged before any figure."""
+    settings, context = record["settings"], record["context"]
+    limits = []
+    if context.get("state") != CONTEXT_CONFIRMED_EQUAL:
+        limits.append("Allocated context was not confirmed equal across the tested depths, so depths are not comparable.")
+    placement = settings.get("placement_consistent_across_runs")
+    if placement is False:
+        limits.append("GPU placement differed between runs or between a probe and its measurement.")
+    elif placement is None:
+        limits.append("GPU placement was not confirmed by the runtime for every load probe and measurement.")
+    if settings.get("offload") == "partial":
+        limits.append("Partial GPU offload: some layers ran on the CPU.")
+    if record.get("skipped_depths"):
+        limits.append("Some requested depths were skipped (listed with the rates).")
+    if settings.get("mismatches"):
+        limits.append("The runtime reported settings different from the request (listed under Context).")
+    want = (settings.get("requested") or {}).get("flash_attn")
+    got = (settings.get("reported") or {}).get("flash_attn_resolved")
+    if (want, got) in (("off", "enabled"), ("on", "disabled")):
+        limits.append("Flash attention was requested %s but the runtime reported it %s." % (want, got))
+    if record.get("status") != "complete" and not (settings.get("offload") == "partial" or record.get("skipped_depths")):
+        limits.append("The record is partial. See notes in --json.")
+    return limits
+
+
+def _settings_lines(requested: Dict[str, Any], reported: Dict[str, Any]) -> List[str]:
+    """Settings the runtime reported, kept apart from requested settings it did not report."""
+    shown, missing = [], []
+    for key, label in (("n_batch", "batch"), ("n_ubatch", "microbatch")):
+        if reported.get(key):
+            shown.append("%s %s" % (label, reported[key]))
+        else:
+            missing.append("%s (requested %s)" % (label, requested[key]))
+    if reported.get("n_threads"):
+        shown.append("threads %s" % reported["n_threads"])
+    else:
+        missing.append("threads (requested %s)" % (requested["n_threads"] or "default"))
+    if reported.get("kv_cache_types"):
+        shown.append("K/V %s" % "/".join(reported["kv_cache_types"]))
+    else:
+        missing.append("K/V cache types (requested %s/%s)" % (requested["cache_type_k"], requested["cache_type_v"]))
+    if reported.get("flash_attn_resolved"):
+        shown.append("flash attention %s (requested %s)" % (reported["flash_attn_resolved"], requested["flash_attn"]))
+    else:
+        missing.append("flash attention (requested %s)" % requested["flash_attn"])
+    lines = ["Settings      One request at a time. Reported by the runtime: %s." % (", ".join(shown) or "none")]
+    if missing:
+        lines.append("              Not reported by the runtime, so unconfirmed: %s." % ", ".join(missing))
+    return lines
+
+
+def _wrap(lines: List[str], width: Optional[int]) -> List[str]:
+    """Wrap each logical line at width with a hanging indent under its label (or its leading spaces)."""
+    if not width:
+        return lines
+    out = []
+    for line in lines:
+        if len(line) <= width:
+            out.append(line)
+            continue
+        body = line.lstrip(" ")
+        lead = len(line) - len(body)
+        if not lead and len(line) > LABEL_WIDTH and line[LABEL_WIDTH - 2:LABEL_WIDTH] == "  " and line[LABEL_WIDTH] != " ":
+            prefix, indent, body = line[:LABEL_WIDTH], " " * LABEL_WIDTH, line[LABEL_WIDTH:]
+        else:
+            prefix = indent = " " * lead
+        out += textwrap.wrap(body, width, initial_indent=prefix, subsequent_indent=indent,
+                             break_long_words=False, break_on_hyphens=False) or [line]
+    return out
+
+
+def _spread_lines(record: Dict[str, Any], within: bool) -> List[str]:
+    """Per-depth spread, labelled with its basis and sample size. Reported only, with no reliability verdict."""
+    reps = record["settings"]["requested"]["repetitions"]
+    if within and reps == 1:
+        return ["Spread        Sample standard deviation is unavailable: one measurement per depth."]
+    basis = ("the sample standard deviation of %d repetitions in one process" % reps if within else
+             "the sample standard deviation of those per-run means (%d separate runs)" % record["repeat"]["runs"])
+    lines = []
+    for item in record["measurements"]:
+        depth = "{:,}".format(item["depth_tokens"])
+        if item.get("pp_stddev") is None or item.get("tg_stddev") is None:
+            text = "%s filled: sample standard deviation unavailable." % depth
+        else:
+            text = "%s filled: prompt +/- %s, generation +/- %s tok/s, %s." % (
+                depth, _fmt(item["pp_stddev"]), _fmt(item["tg_stddev"]), basis)
+        lines.append(("Spread        " if not lines else "              ") + text)
+        if item.get("central_basis") == "median_of_run_means":
+            lines.append("              %s filled per-run means: prompt min %s / max %s tok/s, generation min %s / max "
+                         "%s tok/s." % (depth, _fmt(item["pp_run_means_min"]), _fmt(item["pp_run_means_max"]),
+                                        _fmt(item["tg_run_means_min"]), _fmt(item["tg_run_means_max"])))
+    return lines
+
+
+def render_summary(record: Dict[str, Any], width: Optional[int] = None) -> str:
+    """Plain-text summary. width=None gives one logical line per item. The CLI wraps at SUMMARY_WIDTH."""
     file_info = record["file"]
     runtime = record["runtime"]
     settings = record["settings"]
@@ -1436,106 +1675,102 @@ def render_summary(record: Dict[str, Any]) -> str:
     memory = record["memory"]
     gguf = file_info.get("gguf") or {}
     version = runtime.get("version_reported") or {}
-    lines = [
-        "InferGrade bench (EXPERIMENTAL) - local only, nothing uploaded",
-    ]
+    lines = ["InferGrade bench (EXPERIMENTAL) - local only, nothing uploaded"]
     lines += ["WARNING       %s" % warning for warning in record.get("warnings") or []]
-    lines += [
-        "Workload      %s (%s); not a Runner deployment profile" % (WORKLOAD["label"], WORKLOAD["tool"]),
-        "Runtime       llama.cpp %s (reported build %s), %s; build id %s" % (
-            runtime.get("build") or "unknown build", version["build_number"] if version.get("build_number") is not None else "unknown",
-            "pinned by the active catalog" if runtime.get("pinned") else runtime.get("selection_basis"),
-            (runtime.get("runtime_build_id") or "none")[:12]),
-    ]
     if runtime.get("differs_from_selected_runtime"):
-        lines.append("              NOTE: this build differs from the runtime selected for your benchmark jobs (%s)." % (
+        lines.append("NOTE          This build differs from the runtime selected for your benchmark jobs (%s)." % (
             runtime.get("selected_runtime_id") or "unknown"))
+    limits = _rate_limits(record)
+    lines += ["LIMIT         %s" % item for item in limits]
     lines += [
-        "Your file     %s  sha256 %s" % (file_info["filename"], file_info["sha256"][:16]),
+        _measured_line(record), NOT_MEASURED_LINE,
+        "Your file     %s, sha256 %s" % (file_info["filename"], file_info["sha256"][:16]),
         "              %s, %s, %s bytes" % (gguf.get("architecture") or "unknown architecture",
                                             gguf.get("file_type_label") or "unknown type", "{:,}".format(file_info["size_bytes"])),
+    ]
+
+    rates = [
+        ("Details       Rates measured under the LIMIT lines above. Read them as details, not as this file's speed."
+         if limits else "Results       One synthetic sequence on this machine. Not a chat reply time."),
+        "  %-14s %-18s %-18s %s" % ("filled tokens", "prompt tok/s", "generation tok/s", "prompt time (s)"),
+    ]
+    for item in record["measurements"]:
+        rates.append("  %-14s %-18s %-18s %s" % (
+            "{:,}".format(item["depth_tokens"]), _fmt(item["pp_tokens_per_s"]), _fmt(item["tg_tokens_per_s"]),
+            _fmt(item["prompt_processing_s"], 2)))
+    for item in record.get("skipped_depths") or []:
+        rates.append("  %-14s skipped: %s" % ("{:,}".format(item["depth_tokens"]), item["reason"]))
+    basis = record["measurements"][0].get("stddev_basis") if record["measurements"] else None
+    within = basis == "within_run_repetitions"
+    if within:
+        rates.append("  One measurement per depth." if requested["repetitions"] == 1 else
+                     "  Rates show the mean of %d repetitions in one process." % requested["repetitions"])
+    else:
+        rates.append("  Rates show the median of the per-run means across %d runs." % record["repeat"]["runs"])
+    if context.get("comparable_across_depths") is False:
+        rates.append("  Depths are NOT comparable with each other: allocated context was not confirmed equal.")
+    rates.append("  Prompt time is prompt processing only. It excludes generation and is not the time to first "
+                 "visible text.")
+    if not limits:
+        lines += [""] + rates
+
+    setup = [
+        "",
         "Device        %s, %s, %s" % (
             hardware.get("chip") or "unknown chip",
             ("%d GiB" % round(hardware["memory_bytes"] / float(GIB))) if hardware.get("memory_bytes") else "unknown memory",
             hardware.get("os") or "unknown OS"),
-        "Settings      one request at a time, K/V %s, flash-attn %s%s, batch %s/%s, threads %s (as reported by the runtime)" % (
-            "/".join(reported["kv_cache_types"]) if reported.get("kv_cache_types")
-            else "%s/%s requested, not reported" % (requested["cache_type_k"], requested["cache_type_v"]),
-            requested["flash_attn"], (" -> " + reported["flash_attn_resolved"]) if reported.get("flash_attn_resolved") else "",
-            reported.get("n_batch") or "?", reported.get("n_ubatch") or "?", reported.get("n_threads") or "unknown"),
+        "Runtime       llama.cpp %s (reported build %s), %s, build id %s" % (
+            runtime.get("build") or "unknown build",
+            version["build_number"] if version.get("build_number") is not None else "unknown",
+            "pinned by the active catalog" if runtime.get("pinned")
+            else NONPRIMARY_LABELS.get(runtime.get("selection_basis"), runtime.get("selection_basis")),
+            (runtime.get("runtime_build_id") or "none")[:12] + (" (full id in the warning above)" if record.get("scope") else "")),
     ]
+    setup += _settings_lines(requested, reported)
     if context["state"] == CONTEXT_CONFIRMED_EQUAL:
-        lines.append("Context       %s tokens allocated, confirmed by the runtime%s; room for %s output tokens" % (
+        setup.append("Context       %s tokens allocated, confirmed by the runtime%s. Room for %s." % (
             "{:,}".format(context["allocated_context"]),
-            " for every depth" if len(requested["n_prompt"]) > 1 else "", requested["n_gen"]))
+            " for every depth" if len(requested["n_prompt"]) > 1 else "", _plural(requested["n_gen"], "output token")))
     else:
-        lines.append("Context       NOT CONFIRMED EQUAL: %s Requested %s; reported %s." % (
+        setup.append("Context       NOT CONFIRMED EQUAL: %s Requested %s. Reported %s." % (
             context["reason"], "{:,}".format(context["requested"]),
-            "; ".join("%s filled: %s" % ("{:,}".format(d["depth_tokens"]), d["reported"] or "not reported")
+            ", ".join("%s filled: %s" % ("{:,}".format(d["depth_tokens"]), d["reported"] or "not reported")
                       for d in context["reported_by_depth"])))
     for item in settings.get("mismatches") or []:
-        lines.append("              Requested %s %s, runtime reported %s." % (item["setting"], item["requested"], item["reported"]))
-    lines += [
-        "GPU offload   %s (%s layers requested%s)" % (
-            settings["offload"], "all" if requested["n_gpu_layers"] >= FULL_OFFLOAD_LAYERS else requested["n_gpu_layers"],
-            (", %d/%d offloaded" % tuple(reported["layers_offloaded"]))
-            if settings.get("placement_consistent_across_runs") is True and _valid_layers(reported.get("layers_offloaded"))
-            else "; per-run counts below" if settings.get("placement_consistent_across_runs") is not True else ""),
-    ]
+        setup.append("              Requested %s %s, runtime reported %s." % (item["setting"], item["requested"], item["reported"]))
+    setup.append("GPU offload   %s (%s layers requested%s)" % (
+        settings["offload"], "all" if requested["n_gpu_layers"] >= FULL_OFFLOAD_LAYERS else requested["n_gpu_layers"],
+        (", %d/%d offloaded" % tuple(reported["layers_offloaded"]))
+        if settings.get("placement_consistent_across_runs") is True and _valid_layers(reported.get("layers_offloaded"))
+        else ", per-run counts below" if settings.get("placement_consistent_across_runs") is not True else ""))
     if settings.get("placement_consistent_across_runs") is not True:
-        lines.append("Placement     %s: %s; run-to-run spread not comparable" % (
-            "differed" if settings.get("placement_consistent_across_runs") is False else "not confirmed",
-            "; ".join("run %d %s layers requested, %s offloaded (probe %s)" % (
-                p["run_index"], p["n_gpu_layers"], _layers_text(p["layers_offloaded"]),
-                _layers_text(p["probe_layers_offloaded"]))
-                for p in settings.get("placement_by_run") or [])))
+        per_run = ["run %d %s layers requested, %s offloaded (probe %s)" % (
+            p["run_index"], p["n_gpu_layers"], _layers_text(p["layers_offloaded"]), _layers_text(p["probe_layers_offloaded"]))
+            for p in settings.get("placement_by_run") or []] or ["no per-run counts"]
+        setup.append("Placement     %s: %s" % (
+            "differed" if settings.get("placement_consistent_across_runs") is False else "not confirmed", per_run[0]))
+        setup += ["              %s" % item for item in per_run[1:]]
+        setup.append("              Run-to-run spread is not comparable.")
+    lines += setup + [""]
+    lines += rates if limits else ["Details"]
+    lines += _spread_lines(record, within)
     lines += [
-        "",
-        "  %-14s %-22s %-22s %s" % ("filled tokens", "prompt tok/s", "generation tok/s", "prompt time"),
-    ]
-    def rate(value, deviation):
-        return _fmt(value) if deviation is None else "%s +/- %s" % (_fmt(value), _fmt(deviation))
-
-    for item in record["measurements"]:
-        lines.append("  %-14s %-22s %-22s %s s to process the %s-token prompt" % (
-            "{:,}".format(item["depth_tokens"]),
-            rate(item["pp_tokens_per_s"], item.get("pp_stddev")),
-            rate(item["tg_tokens_per_s"], item.get("tg_stddev")),
-            _fmt(item["prompt_processing_s"], 2), "{:,}".format(item["depth_tokens"])))
-    for item in record.get("skipped_depths") or []:
-        lines.append("  %-14s skipped: %s" % ("{:,}".format(item["depth_tokens"]), item["reason"]))
-    basis = record["measurements"][0].get("stddev_basis") if record["measurements"] else None
-    if basis == "within_run_repetitions":
-        if requested["repetitions"] == 1:
-            lines.append("  One measurement per depth. Sample standard deviation is unavailable.")
-        else:
-            lines.append("  Rates show the mean of %d repetitions in one process. "
-                         "+/- gives their sample standard deviation." % requested["repetitions"])
-    else:
-        lines.append("  Rates show the median of the per-run means across %d runs. "
-                     "+/- gives the sample standard deviation of those per-run means." % record["repeat"]["runs"])
-    for item in record["measurements"]:
-        if item.get("central_basis") == "median_of_run_means":
-            lines.append("  %-14s per-run means    prompt min %s / max %s tok/s, generation min %s / max %s tok/s" % (
-                "{:,}".format(item["depth_tokens"]), _fmt(item["pp_run_means_min"]), _fmt(item["pp_run_means_max"]),
-                _fmt(item["tg_run_means_min"]), _fmt(item["tg_run_means_max"])))
-    if context.get("comparable_across_depths") is False:
-        lines.append("  Depths are NOT comparable with each other: allocated context was not confirmed equal.")
-    lines += [
-        "",
-        "Load time     %s s (file likely in page cache after hashing; not controlled; separate minimal load process; runtime-reported %s s)" % (
+        "Rows          Prompt and generated token counts in every row were checked against the runtime.",
+        "Load time     %ss in a separate minimal load process (runtime-reported %ss). The file was likely in the "
+        "page cache after hashing. Not controlled." % (
             _fmt(record["load"]["probe_s"], 2), _fmt(record["load"].get("runtime_reported_s"), 2)),
     ]
     if memory["method"] == "unavailable" or not memory.get("peak_rss_bytes"):
-        lines.append("Memory        unavailable (no measurement tool); not estimated from file size.")
+        lines.append("Memory        unavailable (no measurement tool). Not estimated from file size.")
     else:
-        lines.append("Memory        peak RSS %s%s of the benchmark process (%s); may exclude GPU buffers on Metal." % (
+        lines.append("Memory        peak RSS %s%s of the benchmark process (%s). It may exclude GPU buffers on Metal." % (
             _mib(memory["peak_rss_bytes"]),
             (", peak footprint %s" % _mib(memory["peak_footprint_bytes"])) if memory.get("peak_footprint_bytes") else "",
             memory["method"]))
-        lines.append("              Applies to this workload at this context only; fit for other tasks or contexts: unknown.")
+        lines.append("              Applies to this workload at this context only. Memory fit for other tasks or contexts: unknown.")
     buffers = memory.get("runtime_buffers_mib") or {}
-    lines.append("Runtime bufs  model %s, KV %s MiB, compute %s (reported by llama.cpp; separate, not added to the above)" % (
+    lines.append("Runtime bufs  model %s, KV %s MiB, compute %s. Reported by llama.cpp, separate and not added to the above." % (
         ", ".join("%s %s MiB" % (k, _fmt(v, 0)) for k, v in sorted((buffers.get("model") or {}).items())) or "n/a",
         _fmt(buffers.get("kv_cache"), 1),
         ", ".join("%s %s MiB" % (k, _fmt(v, 0)) for k, v in sorted((buffers.get("compute") or {}).items())) or "n/a"))
@@ -1546,25 +1781,25 @@ def render_summary(record: Dict[str, Any]) -> str:
         _fmt(start.get("swap_used_mib"), 0)))
     stages = record.get("stage_seconds") or {}
     for run in stages.get("runs", []):
-        lines.append("Run %d         load probe %ss, measure %ss (tool-reported: warmup %ss; %s)" % (
-            run["run_index"], run["load_probe_s"], run["measure_s"], run["warmup_tool_s"],
+        lines.append("%-14sload probe %ss, measure %ss. Tool-reported: warmup %ss, %s." % (
+            "Run %d" % run["run_index"], run["load_probe_s"], run["measure_s"], run["warmup_tool_s"],
             ", ".join("%s filled %ss" % ("{:,}".format(d["depth_tokens"]), d["tool_s"]) for d in run["depths_tool_s"])))
-    lines.append("Wall clock    %s s for the whole command (runtime check %ss, hash %ss, version %ss)" % (
+    lines.append("Wall clock    %ss for the whole command (runtime check %ss, hash %ss, version %ss)" % (
         _fmt(record["wall_clock_s"], 1), stages.get("runtime_verification_s"), stages.get("hash_s"), stages.get("version_s")))
     for item in (record.get("repeat") or {}).get("spread") or []:
         verdict = item["tg_within_proposed_threshold"]
-        lines.append("Run-to-run    %s filled: generation tok/s per run %s; spread (max-min)/median %s; proposed target <= %d%%: %s" % (
+        lines.append("Run-to-run    %s filled: generation tok/s per run %s, spread (max-min)/median %s. Proposed target <= %d%%: %s." % (
             "{:,}".format(item["depth_tokens"]), item["tg_tokens_per_s_per_run"],
             ("%.1f%%" % (100 * item["tg_spread"])) if item["tg_spread"] is not None else "n/a",
             int(100 * item["proposed_threshold"]),
             ("withheld (%s)" % (item.get("withheld_reason") or "not enough runs")) if verdict is None
             else ("met" if verdict else "not met")))
-        lines.append("              prompt tok/s per run %s; spread (max-min)/median %s (reported only, no verdict)" % (
+        lines.append("              prompt tok/s per run %s, spread (max-min)/median %s. Reported only, no verdict." % (
             item.get("pp_tokens_per_s_per_run"),
             ("%.1f%%" % (100 * item["pp_spread"])) if item.get("pp_spread") is not None else "n/a"))
     if record["status"] != "complete":
-        lines.append("Status        PARTIAL - partial offload or skipped depths; see notes in --json.")
-    return "\n".join(lines)
+        lines.append("Status        PARTIAL: partial offload or skipped depths. See notes in --json.")
+    return "\n".join(_wrap(lines, width))
 
 
 # --------------------------------------------------------------------------
@@ -1659,7 +1894,7 @@ def cli_main(args: Any, run: Callable[..., Dict[str, Any]] = run_bench) -> int:
             except ValueError as exc:
                 raise BenchError("The benchmark returned an invalid numeric result.") from exc
         else:
-            output = render_summary(record)
+            output = render_summary(record, width=SUMMARY_WIDTH)
         print(output)
         return 0
     except KeyboardInterrupt as exc:
