@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional
 
 from infergrade import __version__
 from infergrade.adapters import get_adapter
@@ -23,7 +23,7 @@ from infergrade.benchmark_catalog import (
 )
 from infergrade.cuda import WINDOWS_CUDA_BINARY_SET, windows_cuda_preflight
 from infergrade.environment import capture_environment
-from infergrade import native_cuda_devices
+from infergrade import native_cuda_devices, transport
 from infergrade.capabilities import (
     CAPABILITY_BENCHMARKS,
     attach_quant_fidelity_capability_artifact,
@@ -541,10 +541,79 @@ def _validate_resume_progress(progress: Dict[str, Any], request: RunRequest) -> 
         )
 
 
-def _completed_bundle_result(output_dir: str, bundle_id: str) -> Dict[str, Any]:
-    """Return the minimal response payload for a previously completed bundle."""
-    summary = read_json(os.path.join(output_dir, "summary.json"))
-    validation = read_json(os.path.join(output_dir, "validation.json"))
+def _completed_bundle_result(
+    output_dir: str, progress: Dict[str, Any], requested_profiles: List[str]
+) -> Dict[str, Any]:
+    """Check the saved identities before reuse. The validation receipt is historical."""
+    def refuse(reason: str) -> NoReturn:
+        raise ValueError(
+            "Completed bundle in this output directory is inconsistent (%s). "
+            "It was left unchanged. Use a new --output directory to run again." % reason
+        )
+
+    def load(name: str) -> Dict[str, Any]:
+        path = os.path.join(output_dir, name)
+        if not os.path.isfile(path):
+            refuse("missing %s" % name)
+        try:
+            value = read_json(path)
+        except (OSError, ValueError) as exc:
+            refuse("unreadable %s (%s)" % (name, type(exc).__name__))
+        if not isinstance(value, dict):
+            refuse("%s is not an object" % name)
+        return value
+
+    summary = load("summary.json")
+    manifest = load("manifest.json")
+    validation = load("validation.json")
+    bundle_id = progress["bundle_id"]
+    for label, document in (("manifest", manifest), ("summary", summary)):
+        if document.get("bundle_id") != bundle_id:
+            refuse("%s bundle_id differs from progress" % label)
+
+    # Match transport's declared paths, including its older summary fallback.
+    try:
+        paths = transport._manifest_result_paths(manifest, summary)
+    except ValueError as exc:
+        refuse(str(exc))
+    if not paths or len(set(paths)) != len(paths) or len(paths) != len(requested_profiles):
+        refuse("manifest result paths differ from the requested profiles")
+    if type(summary.get("result_count")) is not int or summary["result_count"] != len(paths):
+        refuse("summary result_count differs from stored results")
+    profiles = summary.get("deployment_profiles")
+    if profiles != requested_profiles:
+        refuse("summary deployment_profiles differ from this request")
+    ids = summary.get("result_ids")
+    if not isinstance(ids, list) or len(ids) != len(paths) or not all(isinstance(i, str) and i for i in ids):
+        refuse("invalid summary result_ids")
+    if len(set(ids)) != len(ids):
+        refuse("duplicate summary result_ids")
+
+    # Compare each profile, path and ID together. Equal sets alone can hide swaps.
+    completed = progress.get("deployment_profiles")
+    if not isinstance(completed, dict) or len(completed) != len(paths) or set(completed) != set(profiles):
+        refuse("progress completed profile count or names differ from this request")
+    declared = set(paths)
+    for profile, expected_id in zip(profiles, ids):
+        entry = completed[profile]
+        if not isinstance(entry, dict) or entry.get("status") != "completed":
+            refuse("profile %s was not completed" % profile)
+        path = entry.get("result_path")
+        if not isinstance(path, str) or os.path.normpath(path) not in declared:
+            refuse("progress result for profile %s is not listed in the manifest" % profile)
+        path = os.path.normpath(path)
+        declared.remove(path)
+        record = load(path)
+        if record.get("bundle_id") != bundle_id:
+            refuse("result bundle_id differs from progress for profile %s" % profile)
+        deployment = record.get("deployment")
+        if not isinstance(deployment, dict) or deployment.get("deployment_profile_id") != profile:
+            refuse("stored deployment profile differs from %s" % profile)
+        if record.get("result_id") != expected_id:
+            refuse("summary result_ids differ from stored results for profile %s" % profile)
+        if entry.get("result_id") != expected_id:
+            refuse("progress result_id for %s differs from the stored result" % profile)
+
     report_path = os.path.join(output_dir, "report.md")
     return {
         "bundle_id": bundle_id,
@@ -753,7 +822,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     existing_progress = load_progress(output_dir) if request.resume else None
     if existing_progress:
         _validate_resume_progress(existing_progress, request)
-        bundle_id = existing_progress["bundle_id"]
+        bundle_id = existing_progress.get("bundle_id")
+        if not isinstance(bundle_id, str) or not bundle_id:
+            raise ValueError("Cannot resume: existing progress.json has no bundle_id.")
     else:
         bundle_id = provisional_bundle_id
 
@@ -766,16 +837,17 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     if request.resume and _output_dir_has_existing_state(output_dir) and existing_progress is None:
         raise ValueError("Cannot resume: existing output directory has no progress.json to continue from.")
 
+    if existing_progress and existing_progress.get("status") == "completed":
+        # Decide before creating directories, running the runtime or touching evidence.
+        result = _completed_bundle_result(output_dir, existing_progress, request.deployment_profiles)
+        _notify_completed(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
+        return result
+
     ensure_dir(output_dir)
     ensure_dir(os.path.join(output_dir, "results"))
     ensure_dir(os.path.join(output_dir, "artifacts", "capability"))
     ensure_dir(os.path.join(output_dir, "artifacts", "receipts"))
     ensure_dir(os.path.join(output_dir, "provenance"))
-
-    if existing_progress and existing_progress.get("status") == "completed":
-        if os.path.exists(os.path.join(output_dir, "summary.json")) and os.path.exists(os.path.join(output_dir, "validation.json")):
-            _notify_completed(emit_progress, "Reused completed bundle from %s" % progress_path(output_dir))
-            return _completed_bundle_result(output_dir, bundle_id)
 
     started_at = existing_progress.get("started_at") if existing_progress else utcnow_iso()
     progress = existing_progress or initialize_progress(
