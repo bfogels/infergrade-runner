@@ -27,6 +27,14 @@ class RunnerTokenInvalidError(RuntimeError):
     """Raised when Hub explicitly revokes or expires a paired runner token."""
 
 
+class RunBundleUploadError(RuntimeError):
+    """Carry the run upload phase without forwarding a server's response body."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__("Hub did not confirm the result upload (HTTP %d)." % status)
+
+
 class RunnerConnectionError(RuntimeError):
     """Raised when Hub does not acknowledge registration, readiness or job completion."""
 
@@ -442,10 +450,7 @@ def upload_run_bundle(bundle_dir: str, api_url: str, run_id: str, run_token: str
         run_token=run_token,
     )
     if status >= 400:
-        detail = payload.get("detail") or payload.get("error") or ""
-        if isinstance(detail, dict):
-            detail = detail.get("message") or str(detail)
-        raise RuntimeError("bundle upload failed (HTTP %d): %s" % (status, detail or "no detail"))
+        raise RunBundleUploadError(status)
     return payload
 
 
