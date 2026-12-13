@@ -554,7 +554,7 @@ _LOG = {
     "model_buffer": re.compile(r"load_tensors:\s+(\S+) model buffer size =\s+([\d.]+) MiB"),
     "compute_buffer": re.compile(r"(\S+) compute buffer size =\s+([\d.]+) MiB"),
     "device": re.compile(r"using device \S+ \(([^)]+)\)"),
-    "version": re.compile(r"version:\s*(\d+)\s*\(([0-9a-f]+)\)"),
+    "version": re.compile(r"version:[ \t]*([0-9]{1,10})[ \t]*\(([0-9a-f]+)\)"),
     "alloc_failure": re.compile(
         r"failed to allocate|out of memory|insufficient memory|OutOfMemory|unable to allocate|"
         r"failed to create context|failed to load model|error loading model",
@@ -626,10 +626,28 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
 
 
 def parse_version_output(text: str) -> Dict[str, Any]:
-    match = _LOG["version"].search(text or "")
+    lines = {line.strip() for line in (text or "").splitlines() if line.lstrip().startswith("version:")}
+    if len(lines) > 1:
+        raise BenchError("The bench tool reported conflicting versions.")
+    match = _LOG["version"].fullmatch(next(iter(lines), ""))
     if not match:
         return {"build_number": None, "commit": None}
     return {"build_number": int(match.group(1)), "commit": match.group(2)}
+
+
+def _checked_version(result: ChildResult, release: Optional[str]) -> Dict[str, Any]:
+    if result.timed_out:
+        raise BenchError("The bench tool version check timed out.")
+    if result.returncode:
+        raise BenchError("The bench tool version check failed (exit %d)." % result.returncode)
+    report = parse_version_output(result.stdout + "\n" + result.stderr)
+    # Only a numbered upstream tag can be compared with llama.cpp's version line.
+    tag = re.fullmatch(r"b([0-9]{1,10})", release) if isinstance(release, str) else None
+    number = report["build_number"]
+    comparable = tag is not None and number is not None
+    if comparable and int(tag.group(1)) != number:
+        raise BenchError("The managed package identifies %s but the bench tool reports build %d." % (release, number))
+    return dict(report, matches_release=True if comparable else None)
 
 
 def parse_batched_jsonl(text: str) -> List[Dict[str, Any]]:
@@ -1044,7 +1062,7 @@ def run_bench(
         stage = time.monotonic()
         version = runner([runtime["binary_path"], "--version"], "version", measure_memory=False)
         stages["version_s"] = round(time.monotonic() - stage, 3)
-        runtime_version = parse_version_output(version.stdout + "\n" + version.stderr)
+        runtime_version = _checked_version(version, runtime["identity"].get("build"))
         bench = _Bench(options, runtime["binary_path"], metadata, depths, context, runner, progress)
         for run_index in range(options.repeat):
             # Later runs are pinned to run 1's placement so run-to-run spread compares like with like.
@@ -1265,6 +1283,8 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
         notes.append("The runtime allocated %s tokens of context; %s were requested." % (
             context_check["allocated_context"], context))
     warnings: List[str] = []
+    if runtime_version["matches_release"] is None:
+        warnings.append("Could not compare the bench tool version with the managed package release.")
     if placement_state == PLACEMENT_CONFLICTING:
         warnings.append(PLACEMENT_CONFLICT_WARNING)
         for run in runs:
@@ -1408,7 +1428,7 @@ def render_summary(record: Dict[str, Any]) -> str:
     lines += [
         "Workload      %s (%s); not a Runner deployment profile" % (WORKLOAD["label"], WORKLOAD["tool"]),
         "Runtime       llama.cpp %s (reported build %s), %s; build id %s" % (
-            runtime.get("build") or "unknown build", version.get("build_number") or "unknown",
+            runtime.get("build") or "unknown build", version["build_number"] if version.get("build_number") is not None else "unknown",
             "pinned by the active catalog" if runtime.get("pinned") else runtime.get("selection_basis"),
             (runtime.get("runtime_build_id") or "none")[:12]),
     ]
