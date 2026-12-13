@@ -193,7 +193,9 @@ class AtomicBundleWriteTests(unittest.TestCase):
         cache = Path(self.tempdir) / "cache"
         binaries = Path(self.tempdir) / "bin"
         binaries.mkdir()
-        env = {"INFERGRADE_RUNTIME_CACHE_DIR": str(cache)}
+        # Cache leases use the artifact cache under the user's home separately
+        # from the runtime cache. Exercise the intended write fault in isolation.
+        env = {"INFERGRADE_RUNTIME_CACHE_DIR": str(cache), "HOME": self.tempdir, "USERPROFILE": self.tempdir}
         for role, name in (("CLI", "llama-cli"), ("SERVER", "llama-server"), ("PERPLEXITY", "llama-perplexity")):
             path = binaries / name
             path.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")  # never executed

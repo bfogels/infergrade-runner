@@ -687,7 +687,7 @@ def _write_evidence(path: str, payload: Dict[str, Any]) -> None:
 
     A directory-sync error after the replace still raises: the new document is complete on disk, but the
     write is not reported as durable, so the caller does not record progress past it."""
-    write_json_atomic(path, payload, durable=True)
+    write_json_atomic(path, payload, durable=True, mode=None)  # ordinary bundle evidence: historical permissions
 
 
 def _load_resumable_result(output_dir: str, progress: Dict[str, Any], profile_id: str) -> Optional[Dict[str, Any]]:
