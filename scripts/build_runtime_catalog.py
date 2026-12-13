@@ -363,6 +363,25 @@ def require_matching_online_key(root, role_name, private_key):
         raise SystemExit("Online private key does not match root role: %s" % role_name)
 
 
+def staged_targets_signed(source):
+    return {
+        "_type": "targets", "spec_version": SPEC_VERSION,
+        "version": source["versions"]["targets"],
+        "expires_unix": source["expires_unix"]["targets"],
+        "signing_environment": source.get("signing_environment", "review_candidate"),
+        "targets": source["targets"],
+    }
+
+
+def staged_snapshot_signed(source, targets_bytes):
+    return {
+        "_type": "snapshot", "spec_version": SPEC_VERSION,
+        "version": source["versions"]["snapshot"],
+        "expires_unix": source["expires_unix"]["snapshot"],
+        "meta": {"targets.json": meta_reference(source["versions"]["targets"], targets_bytes)},
+    }
+
+
 def build_targets_snapshot(
     source_path, root_path, targets_private_key, snapshot_private_key, output_dir
 ):
@@ -374,25 +393,10 @@ def build_targets_snapshot(
         raise SystemExit("Source root version does not match the assembled root.")
     require_matching_online_key(root, "targets", targets_private_key)
     require_matching_online_key(root, "snapshot", snapshot_private_key)
-    versions = source["versions"]
-    expiry = source["expires_unix"]
-    signing_environment = source.get("signing_environment", "review_candidate")
-    targets = envelope(
-        {
-            "_type": "targets", "spec_version": SPEC_VERSION, "version": versions["targets"],
-            "expires_unix": expiry["targets"], "signing_environment": signing_environment,
-            "targets": source["targets"],
-        },
-        "targets", targets_private_key,
-    )
+    targets = envelope(staged_targets_signed(source), "targets", targets_private_key)
     targets_bytes = encoded(targets)
     snapshot = envelope(
-        {
-            "_type": "snapshot", "spec_version": SPEC_VERSION, "version": versions["snapshot"],
-            "expires_unix": expiry["snapshot"],
-            "meta": {"targets.json": meta_reference(versions["targets"], targets_bytes)},
-        },
-        "snapshot", snapshot_private_key,
+        staged_snapshot_signed(source, targets_bytes), "snapshot", snapshot_private_key
     )
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "root.json").write_bytes(encoded(root))
@@ -400,23 +404,122 @@ def build_targets_snapshot(
     (output_dir / "snapshot.json").write_bytes(encoded(snapshot))
 
 
-def build_timestamp(source_path, root_path, snapshot_path, private_key, output):
-    source = json.loads(source_path.read_text(encoding="utf-8"))
-    root = json.loads(root_path.read_text(encoding="utf-8"))
+TIMESTAMP_MIN_LIFETIME_SECONDS = 7 * 24 * 60 * 60
+TIMESTAMP_MAX_LIFETIME_SECONDS = 31 * 24 * 60 * 60
+U64_MAX = 2 ** 64 - 1  # Runner reads versions, expiries and lengths with as_u64.
+
+
+def require_metadata_int(value, label):
+    if type(value) is not int or not 1 <= value <= U64_MAX:
+        raise SystemExit("Runtime catalog %s must be an integer in the u64 range." % label)
+    return value
+
+
+def verify_meta_reference(container, name, version, payload):
+    """Compare encoded values so floats and booleans cannot stand in for integers."""
+    actual = container.get("meta", {}).get(name)
+    if not isinstance(actual, dict) or (
+        canonical_bytes(actual) != canonical_bytes(meta_reference(version, payload))
+    ):
+        raise SystemExit("Runtime catalog %s reference does not match signed bytes." % name)
+
+
+def sibling_targets_path(snapshot_path, targets_path):
+    return targets_path if targets_path is not None else snapshot_path.parent / "targets.json"
+
+
+def load_signing_inputs(root_path, snapshot_path, targets_path):
     snapshot_bytes = snapshot_path.read_bytes()
-    snapshot = json.loads(snapshot_bytes)
+    targets_bytes = sibling_targets_path(snapshot_path, targets_path).read_bytes()
+    return (
+        json.loads(root_path.read_text(encoding="utf-8")),
+        json.loads(snapshot_bytes), snapshot_bytes,
+        json.loads(targets_bytes), targets_bytes,
+    )
+
+
+def verify_timestamp_signing_inputs(
+    root, snapshot, targets, targets_bytes, expires_unix, now
+):
+    """Shared pre-sign validation for every timestamp signature.
+
+    Performs no private-key operation. Callers must run it, and their own
+    version checks, before require_matching_online_key or envelope.
+    """
     verify_root(root)
-    snapshot_signed = verify_role(root, "snapshot", snapshot)
+    roles = {
+        "root": root["signed"],
+        "snapshot": verify_role(root, "snapshot", snapshot),
+        "targets": verify_role(root, "targets", targets),
+    }
+    for role_name, signed in roles.items():
+        require_metadata_int(signed.get("version"), role_name + " version")
+        require_metadata_int(signed.get("expires_unix"), role_name + " expiry")
+    require_metadata_int(expires_unix, "proposed timestamp expiry")
+    verify_meta_reference(
+        roles["snapshot"], "targets.json", roles["targets"]["version"], targets_bytes
+    )
+    for role_name, signed in roles.items():
+        if signed["expires_unix"] <= now:
+            raise SystemExit(
+                "Refusing to sign timestamp: runtime catalog %s metadata is expired." % role_name
+            )
+    if not (
+        now + TIMESTAMP_MIN_LIFETIME_SECONDS < expires_unix
+        <= now + TIMESTAMP_MAX_LIFETIME_SECONDS
+    ):
+        raise SystemExit(
+            "Timestamp expiry must be more than 7 days and at most 31 days from now."
+        )
+    for role_name, signed in roles.items():
+        if expires_unix > signed["expires_unix"]:
+            raise SystemExit(
+                "Refusing to sign timestamp: expiry outlives runtime catalog %s metadata."
+                % role_name
+            )
+    return roles
+
+
+def build_timestamp(source_path, root_path, snapshot_path, private_key, output, targets_path=None):
+    now = int(time.time())
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    versions = source.get("versions")
+    expiry = source.get("expires_unix")
+    if not isinstance(versions, dict) or not isinstance(expiry, dict):
+        raise SystemExit("Runtime catalog source must define versions and expires_unix.")
+    root, snapshot, snapshot_bytes, targets, targets_bytes = load_signing_inputs(
+        root_path, snapshot_path, targets_path
+    )
+    roles = verify_timestamp_signing_inputs(
+        root, snapshot, targets, targets_bytes, expiry.get("timestamp"), now
+    )
+    for role_name, signed in roles.items():
+        source_version = require_metadata_int(
+            versions.get(role_name), "source %s version" % role_name
+        )
+        if source_version != signed["version"]:
+            raise SystemExit(
+                "Source %s version does not match signed %s metadata." % (role_name, role_name)
+            )
+    try:
+        staged = {
+            "targets": staged_targets_signed(source),
+            "snapshot": staged_snapshot_signed(source, targets_bytes),
+        }
+    except KeyError as error:
+        raise SystemExit("Runtime catalog source is missing %s." % error)
+    for role_name, expected in staged.items():
+        if canonical_bytes(roles[role_name]) != canonical_bytes(expected):
+            raise SystemExit(
+                "Signed %s metadata does not match the staged catalog source." % role_name
+            )
+    version = require_metadata_int(versions.get("timestamp"), "source timestamp version")
     require_matching_online_key(root, "timestamp", private_key)
-    if source["versions"]["snapshot"] != snapshot_signed["version"]:
-        raise SystemExit("Source snapshot version does not match signed snapshot metadata.")
-    versions = source["versions"]
-    expiry = source["expires_unix"]
     timestamp = envelope(
         {
-            "_type": "timestamp", "spec_version": SPEC_VERSION, "version": versions["timestamp"],
+            "_type": "timestamp", "spec_version": SPEC_VERSION, "version": version,
             "expires_unix": expiry["timestamp"],
-            "meta": {"snapshot.json": meta_reference(versions["snapshot"], snapshot_bytes)},
+            "meta": {"snapshot.json": meta_reference(roles["snapshot"]["version"], snapshot_bytes)},
         },
         "timestamp", private_key,
     )
@@ -424,17 +527,17 @@ def build_timestamp(source_path, root_path, snapshot_path, private_key, output):
     output.write_bytes(encoded(timestamp))
 
 
-def verify_meta_reference(container, name, version, payload):
-    expected = meta_reference(version, payload)
-    actual = container.get("meta", {}).get(name)
-    if actual != expected:
-        raise SystemExit("Runtime catalog %s reference does not match signed bytes." % name)
-
-
 def verify_generation(
     root, timestamp, snapshot, targets, previous_dir=None,
-    snapshot_bytes=None, targets_bytes=None,
+    snapshot_bytes=None, targets_bytes=None, timestamp_bytes=None, root_bytes=None,
 ):
+    """Verify one generation, optionally against the previous directory.
+
+    With previous_dir, a role whose version is unchanged must be byte-identical
+    to the previous file, as the Runner's activation requires. Pass the exact
+    file bytes; a role given only as a parsed value is compared as encoded(),
+    which is exact only for files this tool wrote.
+    """
     verify_root(root)
     targets_signed = verify_role(root, "targets", targets)
     snapshot_signed = verify_role(root, "snapshot", snapshot)
@@ -448,22 +551,25 @@ def verify_generation(
         timestamp_signed, "snapshot.json", snapshot_signed["version"], snapshot_bytes
     )
     if previous_dir:
-        previous = {
-            name: json.loads((previous_dir / (name + ".json")).read_text(encoding="utf-8"))
+        previous_bytes = {
+            name: (previous_dir / (name + ".json")).read_bytes()
             for name in ("root", "timestamp", "snapshot", "targets")
         }
+        previous = {name: json.loads(data) for name, data in previous_bytes.items()}
         verify_root(previous["root"])
         if previous["root"]["signed"] != root["signed"]:
             raise SystemExit("Runtime catalog generation changed root outside root rotation.")
-        for name, current in (
-            ("timestamp", timestamp), ("snapshot", snapshot), ("targets", targets)
+        for name, current, current_bytes in (
+            ("root", root, root_bytes), ("timestamp", timestamp, timestamp_bytes),
+            ("snapshot", snapshot, snapshot_bytes), ("targets", targets, targets_bytes),
         ):
-            old = previous[name]
-            old_version = old["signed"]["version"]
+            old_version = previous[name]["signed"]["version"]
             new_version = current["signed"]["version"]
             if new_version < old_version:
                 raise SystemExit("Runtime catalog %s version rolled back." % name)
-            if new_version == old_version and canonical_bytes(current) != canonical_bytes(old):
+            if current_bytes is None:
+                current_bytes = encoded(current)
+            if new_version == old_version and current_bytes != previous_bytes[name]:
                 raise SystemExit(
                     "Runtime catalog %s bytes changed without a version bump." % name
                 )
@@ -504,25 +610,21 @@ def assemble_generation(
     root_path, timestamp_path, snapshot_path, targets_path, output_dir,
     trust_projection=None, previous_dir=None,
 ):
-    timestamp_bytes = timestamp_path.read_bytes()
-    snapshot_bytes = snapshot_path.read_bytes()
-    targets_bytes = targets_path.read_bytes()
-    values = {
-        "root": json.loads(root_path.read_text(encoding="utf-8")),
-        "timestamp": json.loads(timestamp_bytes),
-        "snapshot": json.loads(snapshot_bytes),
-        "targets": json.loads(targets_bytes),
+    files = {
+        "root": root_path.read_bytes(),
+        "timestamp": timestamp_path.read_bytes(),
+        "snapshot": snapshot_path.read_bytes(),
+        "targets": targets_path.read_bytes(),
     }
+    values = {role: json.loads(data) for role, data in files.items()}
     targets_signed, verified_targets_bytes = verify_generation(
-        values["root"], values["timestamp"], values["snapshot"], values["targets"],
-        previous_dir, snapshot_bytes, targets_bytes,
+        **values, previous_dir=previous_dir,
+        root_bytes=files["root"], timestamp_bytes=files["timestamp"],
+        snapshot_bytes=files["snapshot"], targets_bytes=files["targets"],
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    for name, source in (
-        ("root.json", root_path), ("timestamp.json", timestamp_path),
-        ("snapshot.json", snapshot_path), ("targets.json", targets_path),
-    ):
-        shutil.copyfile(source, output_dir / name)
+    for role, data in files.items():
+        (output_dir / (role + ".json")).write_bytes(data)
     if trust_projection:
         write_trust_projection(
             values["root"], targets_signed, verified_targets_bytes, trust_projection
@@ -545,26 +647,33 @@ def build_online(source_path, root_path, key_dir, output_dir, trust_projection=N
         )
 
 
-def refresh_timestamp(root_path, snapshot_path, current_path, private_key, expires_unix, output):
+def refresh_timestamp(
+    root_path, snapshot_path, current_path, private_key, expires_unix, output,
+    targets_path=None,
+):
     now = int(time.time())
-    if expires_unix <= now or expires_unix > now + 31 * 24 * 60 * 60:
-        raise SystemExit("Timestamp refresh expiry must be within the next 31 days.")
-    root = json.loads(root_path.read_text(encoding="utf-8"))
-    snapshot_bytes = snapshot_path.read_bytes()
-    snapshot = json.loads(snapshot_bytes)
+    root, snapshot, snapshot_bytes, targets, targets_bytes = load_signing_inputs(
+        root_path, snapshot_path, targets_path
+    )
     current = json.loads(current_path.read_text(encoding="utf-8"))
-    verify_root(root)
-    snapshot_signed = verify_role(root, "snapshot", snapshot)
+    roles = verify_timestamp_signing_inputs(
+        root, snapshot, targets, targets_bytes, expires_unix, now
+    )
     current_signed = verify_role(root, "timestamp", current)
+    current_version = require_metadata_int(
+        current_signed.get("version"), "current timestamp version"
+    )
+    require_metadata_int(current_signed.get("expires_unix"), "current timestamp expiry")
+    require_metadata_int(current_version + 1, "refreshed timestamp version")
     verify_meta_reference(
-        current_signed, "snapshot.json", snapshot_signed["version"], snapshot_bytes
+        current_signed, "snapshot.json", roles["snapshot"]["version"], snapshot_bytes
     )
     require_matching_online_key(root, "timestamp", private_key)
     refreshed = envelope(
         {
             "_type": "timestamp", "spec_version": SPEC_VERSION,
-            "version": current_signed["version"] + 1, "expires_unix": expires_unix,
-            "meta": {"snapshot.json": meta_reference(snapshot_signed["version"], snapshot_bytes)},
+            "version": current_version + 1, "expires_unix": expires_unix,
+            "meta": {"snapshot.json": meta_reference(roles["snapshot"]["version"], snapshot_bytes)},
         },
         "timestamp", private_key,
     )
@@ -635,6 +744,10 @@ def main():
     timestamp.add_argument("--snapshot", required=True, type=Path)
     timestamp.add_argument("--timestamp-private-key", required=True, type=Path)
     timestamp.add_argument("--output", required=True, type=Path)
+    timestamp.add_argument(
+        "--targets", type=Path,
+        help="signed targets.json (default: targets.json beside --snapshot)",
+    )
     generation = subparsers.add_parser(
         "assemble-generation", help="verify and assemble one complete signed generation"
     )
@@ -654,6 +767,10 @@ def main():
     refresh.add_argument("--timestamp-private-key", required=True, type=Path)
     refresh.add_argument("--expires-unix", required=True, type=int)
     refresh.add_argument("--output", required=True, type=Path)
+    refresh.add_argument(
+        "--targets", type=Path,
+        help="signed targets.json (default: targets.json beside --snapshot)",
+    )
     expiry = subparsers.add_parser(
         "check-expiry", help="report metadata expiry and fail inside the critical window"
     )
@@ -696,6 +813,7 @@ def main():
             args.snapshot,
             require_external_path(repo_root, args.timestamp_private_key),
             args.output,
+            args.targets,
         )
     elif args.command == "assemble-generation":
         assemble_generation(
@@ -715,6 +833,7 @@ def main():
             require_external_path(repo_root, args.timestamp_private_key),
             args.expires_unix,
             args.output,
+            args.targets,
         )
     elif args.command == "check-expiry":
         if args.critical_seconds < 0 or args.warning_seconds < args.critical_seconds:

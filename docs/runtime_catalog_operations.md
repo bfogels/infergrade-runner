@@ -48,6 +48,19 @@ four role files were imported together from signing run `29943352625`.
 6. Publish all four role files as one reviewed generation. Hub serves the exact
    imported files with ETags; partial publication is not a valid release.
 
+Before using the timestamp key, the builder verifies the signed root,
+snapshot and targets chain. Keep `targets.json` beside `snapshot.json` or
+pass its location with `--targets`. The proposed timestamp must have more
+than seven days and at most 31 days remaining and must expire no later than
+any dependency. The release path also checks that signed snapshot and
+targets payloads match the staged source. These checks do not reserve a
+version or authorize publication.
+
+Always supply the last published generation via `--previous-dir` when
+assembling an update. A role at the same version must retain its exact
+file bytes, including whitespace. Reformatting can invalidate a refresh
+even when the signatures still verify.
+
 The release workflow deliberately uploads a review artifact; it does not push,
 merge, deploy, or make the catalog active. Import all four role files and the
 projection in one reviewed change, then deploy Hub atomically. A successful
