@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from infergrade.environment import _detect_cpu_architecture
 from infergrade.gguf import infer_llama_cpp_architecture
+from infergrade.process_locks import file_lock
 from infergrade.runtimes import llama_cpp_runtime_dir, selected_llama_cpp_runtime
 from infergrade.utils import utcnow_iso
 
@@ -666,6 +667,76 @@ def _build_identity_for_platform(
     }
 
 
+def _role_bindings(records: Iterable[Dict[str, Any]]) -> List[List[str]]:
+    """Path-free binding of each locked role to its file: [role, relative_path, sha256], sorted.
+
+    Built only from data already in the public receipt (synthetic or package-relative paths and digests),
+    so binding roles into the private lock id adds no path or filename to public data."""
+    return sorted([role, item["relative_path"], item["sha256"]] for item in records for role in (item.get("roles") or []))
+
+
+def _lock_id(
+    bundle_id: str,
+    runtime_build_id: str,
+    roles: Iterable[str],
+    role_bindings: Optional[List[List[str]]] = None,
+) -> str:
+    payload: Dict[str, Any] = {
+        "lock_version": RUNTIME_LOCK_VERSION,
+        "bundle_id": bundle_id,
+        "runtime_build_id": runtime_build_id,
+        "resolved_roles": sorted(roles),
+    }
+    if role_bindings is not None:  # locks created before role binding omit it (legacy id)
+        payload["role_bindings"] = role_bindings
+    return _canonical_sha256(payload)
+
+
+def _check_lock_binding(lock: Dict[str, Any], bundle_id: str, existing_summary: Dict[str, Any]) -> None:
+    """Verify the role mapping before reusing an already ownership-checked lock."""
+    paths = lock.get("resolved_paths") or {}
+    records = lock.get("files") or []
+    if "locked_roles" in existing_summary and existing_summary["locked_roles"] != sorted(paths):
+        raise RuntimeError("Cannot resume: the stored runtime lock roles differ from progress.json.")
+    for role, path in paths.items():
+        holders = [item for item in records if role in (item.get("roles") or [])]
+        if len(holders) != 1 or os.path.realpath(holders[0]["source_path"]) != os.path.realpath(path):
+            raise RuntimeError("Cannot resume: the stored runtime lock does not bind role %s to its locked file." % role)
+    if {role for item in records for role in (item.get("roles") or [])} != set(paths):
+        raise RuntimeError("Cannot resume: the stored runtime lock asserts roles it did not resolve.")
+    bindings = _role_bindings(records)
+    if "role_bindings" in lock:
+        expected_id = _lock_id(bundle_id, lock["runtime_build_id"], paths, bindings)
+        if lock["role_bindings"] != bindings or expected_id != lock["runtime_lock_id"]:
+            raise RuntimeError("Cannot resume: the stored runtime lock role binding does not match its id.")
+    # A legacy id can verify role names and file contents, but cannot establish the
+    # original mapping if the same files and roles were swapped consistently.
+    elif _lock_id(bundle_id, lock["runtime_build_id"], paths) != lock["runtime_lock_id"]:
+        raise RuntimeError("Cannot resume: the stored legacy runtime lock id does not recompute.")
+
+
+def _write_new_lock(lock: Dict[str, Any]) -> None:
+    """Serialize the collision check and publication across simultaneous starts."""
+    path = _lock_path(lock["runtime_lock_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(path.parent / ".create.lock"):
+        if path.exists():
+            try:
+                with path.open("r", encoding="utf-8") as handle:
+                    existing = json.load(handle)
+            except (OSError, ValueError):
+                existing = None
+            mutable = {"status", "created_at", "updated_at", "postrun_verification"}
+            if not isinstance(existing, dict) or any(
+                existing.get(key) != lock.get(key) for key in (existing.keys() | lock.keys()) - mutable
+            ):
+                raise RuntimeError(
+                    "Cannot lock llama.cpp runtime: a different lock already uses this id. "
+                    "It was left unchanged. Start the run in a new output directory."
+                )
+        _atomic_write_json(path, lock)
+
+
 def _public_lock_summary(lock: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "lock_version": lock["lock_version"],
@@ -721,9 +792,13 @@ def resolve_runtime_lock(
             )
         with path.open("r", encoding="utf-8") as handle:
             lock = json.load(handle)
+        if not isinstance(lock, dict) or lock.get("bundle_id") != bundle_id:
+            # Another bundle's lock is left untouched (not marked failed).
+            raise RuntimeError("Cannot resume: the stored runtime lock belongs to a different bundle.")
         try:
             if lock.get("runtime_lock_id") != lock_id or lock.get("runtime_build_id") != existing_summary.get("runtime_build_id"):
                 raise RuntimeError("Cannot resume: the stored runtime lock does not match progress.json.")
+            _check_lock_binding(lock, bundle_id, existing_summary)
             _verify_lock(lock)
         except Exception:
             lock["status"] = "failed"
@@ -745,14 +820,8 @@ def resolve_runtime_lock(
             raise RuntimeError(
                 "Cannot lock llama.cpp runtime: the managed package no longer matches its content-addressed build identity."
             )
-        lock_id = _canonical_sha256(
-            {
-                "lock_version": RUNTIME_LOCK_VERSION,
-                "bundle_id": bundle_id,
-                "runtime_build_id": build_id,
-                "resolved_roles": sorted(paths),
-            }
-        )
+        role_bindings = _role_bindings(records)
+        lock_id = _lock_id(bundle_id, build_id, paths, role_bindings)
         origin = selection_metadata["origin"]
         lock = {
             "lock_version": RUNTIME_LOCK_VERSION,
@@ -787,6 +856,7 @@ def resolve_runtime_lock(
             "runtime_id": selection_metadata.get("runtime_id"),
             "archive_sha256": selection_metadata.get("archive_sha256"),
             "resolved_paths": {role: str(path) for role, path in paths.items()},
+            "role_bindings": role_bindings,
             "files": records,
             "created_at": utcnow_iso(),
             "updated_at": utcnow_iso(),
@@ -794,7 +864,7 @@ def resolve_runtime_lock(
             "prelaunch_verification": "passed",
         }
         _verify_lock(lock)
-        _atomic_write_json(_lock_path(lock_id), lock)
+        _write_new_lock(lock)
     if existing_summary:
         # Resuming is a new active execution lease on the same immutable lock.
         lock["status"] = "active"
