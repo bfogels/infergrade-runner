@@ -52,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO_ROOT, "python", "runner-core", "src"))
 
-from infergrade import study_capture  # noqa: E402
+from infergrade import study_capture, study_runtime  # noqa: E402
 from infergrade.runtime_placement import validated_runtime_placement  # noqa: E402
 
 VERIFIER_VERSION = "private_study_verifier_v2"
@@ -78,7 +78,8 @@ REASONS = (
     "expected_digest_mismatch", "document_malformed", "selection_inconsistent", "result_membership_mismatch",
     "profile_not_completed", "profile_study_missing", "profile_study_mismatch", "json_duplicate_key",
     "json_non_finite_number", "json_too_deep",
-) + tuple("commitment_" + reason for reason in study_capture.REASONS)
+) + ("commitment_version_invalid",) + study_runtime.REASONS \
+    + tuple("commitment_" + reason for reason in study_capture.REASONS)
 
 
 class Refusal(Exception):
@@ -304,10 +305,15 @@ def _check_profile(record: Dict[str, Any], summary: Dict[str, Any], study: Dict[
 
 
 def verify_bundle(root: str, expected_study_digest: Optional[str] = None,
-                  prediction_letter: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, Any]:
-    """Allowlisted verification report for the MMLU-Pro study of one bundle, or Refusal."""
+                  prediction_letter: Optional[Callable[[str], Optional[str]]] = None,
+                  commitment_version: int = 1) -> Dict[str, Any]:
+    """Allowlisted verification report for the MMLU-Pro study of one bundle, or Refusal.
+
+    ``commitment_version=2`` must be chosen explicitly; it also binds the runtime (study_runtime)."""
+    if type(commitment_version) is not int or commitment_version not in (1, 2):  # True, 2.0 and "2" are refused
+        raise Refusal("commitment_version_invalid")
     try:
-        return _verify_bundle(root, expected_study_digest, prediction_letter)
+        return _verify_bundle(root, expected_study_digest, prediction_letter, commitment_version)
     except Refusal:
         raise
     except RecursionError:
@@ -318,7 +324,8 @@ def verify_bundle(root: str, expected_study_digest: Optional[str] = None,
 
 
 def _verify_bundle(root: str, expected_study_digest: Optional[str],
-                   prediction_letter: Optional[Callable[[str], Optional[str]]]) -> Dict[str, Any]:
+                   prediction_letter: Optional[Callable[[str], Optional[str]]],
+                   commitment_version: int = 1) -> Dict[str, Any]:
     if expected_study_digest is not None and not _is_sha(expected_study_digest):
         raise Refusal("expected_digest_invalid")
     bundle = Bundle(root)
@@ -405,10 +412,20 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
         if not study_capture._strict_equal(persisted, embedded) or validated_runtime_placement(persisted) is None:
             raise Refusal("placement_persisted_mismatch")
 
+    binding = None
+    if commitment_version == 2:
+        files = _dict(manifest.get("files"))
+        declared_receipt = files.get("runtime_receipt")
+        receipt = bundle.json(declared_receipt) if declared_receipt == study_runtime.RUNTIME_RECEIPT_ARTIFACT_PATH \
+            else None
+        try:
+            binding = study_runtime.runtime_binding(bundle_id, progress, records, files, receipt)
+        except study_runtime.RuntimeBindingError as exc:
+            raise Refusal(exc.reason)
     letter = prediction_letter or trusted_prediction_letter()
     try:
         commitment = study_capture.build_study_commitment(artifact, study_summary, predictions, cases,
-                                                          selection_check, letter)
+                                                          selection_check, letter, binding)
     except study_capture.StudyCommitmentError as exc:
         raise Refusal("commitment_" + exc.reason)
     for record in records:
@@ -416,7 +433,7 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
     digest = commitment["study_commitment_sha256"]
     if expected_study_digest is not None and digest != expected_study_digest:
         raise Refusal("expected_digest_mismatch")
-    return {
+    report = {
         "verifier_version": VERIFIER_VERSION,
         "claim_scope": CLAIM_SCOPE,
         "disposition": "matches_retained_digest" if expected_study_digest else "internally_consistent",
@@ -425,18 +442,23 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
         "counts": dict(commitment["counts"], profiles_checked=len(records)),
         "limitation": LIMITATION,
     }
+    if binding is not None:
+        report["runtime_binding_state"] = binding["state"]
+    return report
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Private offline verifier for one finalized local MMLU-Pro study.")
     parser.add_argument("--bundle", required=True, help="finalized Runner output directory (read only)")
     parser.add_argument("--expected-study-digest", help="independently retained study_commitment_sha256")
+    parser.add_argument("--commitment-version", type=int, choices=(1, 2), default=1,
+                        help="2 also binds the runtime receipt (native) or records it as unbound (container)")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 0 if exc.code == 0 else 2
     try:
-        report = verify_bundle(args.bundle, args.expected_study_digest)
+        report = verify_bundle(args.bundle, args.expected_study_digest, commitment_version=args.commitment_version)
     except Refusal as exc:
         print(json.dumps({"verifier_version": VERIFIER_VERSION, "disposition": "refused", "reason": exc.reason,
                           "limitation": LIMITATION}, sort_keys=True))

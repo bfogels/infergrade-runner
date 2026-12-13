@@ -16,6 +16,8 @@ from infergrade.runtime_placement import validated_runtime_placement
 from infergrade.utils import stable_hash
 
 COMMITMENT_VERSION = "infergrade_study_commitment_v1"
+# v2 is selected only by passing a runtime binding; without one the v1 commitment and digest are unchanged.
+COMMITMENT_VERSION_V2 = "infergrade_study_commitment_v2"
 SUPPORTED_BENCHMARK_ID = "mmlu_pro_reference_v1"
 CLAIM_BOUNDARY = ("Internal consistency of the supplied evidence only. Not evidence of authenticity, of how the "
                   "study ran, or of comparison eligibility.")
@@ -51,12 +53,16 @@ REASONS = (
     "prediction_evidence_mismatch",
     "invocation_membership_mismatch",
     "counts_mismatch",
+    "commitment_version_mismatch",
+    "runtime_binding_invalid",
+    "runtime_mismatch",
 )
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PROTOCOL_DIGESTS = ("input_identity_sha256", "scoring_identity_sha256", "generation_identity_sha256")
 _COMMITMENT_KEYS = frozenset(("commitment_version", "benchmark_id", "artifact_sha256", "protocol", "scorer",
                               "evidence", "invocations", "counts", "claim_boundary", "study_commitment_sha256"))
+_COMMITMENT_KEYS_V2 = _COMMITMENT_KEYS | {"runtime"}
 _METRIC_KEYS = ("accuracy", "correct_count", "total_count", "invalid_count", "malformed_output_count")
 
 
@@ -251,8 +257,12 @@ def _invocations(rows: Sequence[Mapping[str, Any]], performance: Any) -> Dict[st
 
 def build_study_commitment(artifact_sha256: str, summary: Mapping[str, Any], predictions: List[Mapping[str, Any]],
                            cases: List[Mapping[str, Any]], selection_check: Mapping[str, Any],
-                           prediction_letter: Callable[[str], Optional[str]]) -> Dict[str, Any]:
-    """Allowlisted commitment for one internally consistent, completed local MMLU-Pro study."""
+                           prediction_letter: Callable[[str], Optional[str]],
+                           runtime_binding: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Allowlisted commitment for one internally consistent, completed local MMLU-Pro study.
+
+    Passing ``runtime_binding`` (from ``infergrade.study_runtime.runtime_binding``) selects v2, which also
+    binds the runtime state: a bound native receipt or an explicit container ``not_bound``."""
     if not _sha(artifact_sha256):
         raise StudyCommitmentError("invalid_artifact_sha256")
     if not callable(prediction_letter):
@@ -281,6 +291,15 @@ def build_study_commitment(artifact_sha256: str, summary: Mapping[str, Any], pre
                    "invalid": metrics["invalid_count"], "invocations": invocations["count"]},
         "claim_boundary": CLAIM_BOUNDARY,
     }
+    if runtime_binding is not None:
+        from infergrade.study_runtime import validated_binding  # deferred: study_runtime imports this module
+
+        try:
+            validated_binding(runtime_binding)
+        except ValueError:
+            raise StudyCommitmentError("runtime_binding_invalid")
+        commitment["commitment_version"] = COMMITMENT_VERSION_V2
+        commitment["runtime"] = {"state": runtime_binding["state"], "binding_sha256": _digest(dict(runtime_binding))}
     commitment["study_commitment_sha256"] = _digest(commitment)
     return commitment
 
@@ -288,19 +307,25 @@ def build_study_commitment(artifact_sha256: str, summary: Mapping[str, Any], pre
 def verify_study_commitment(commitment: Mapping[str, Any], artifact_sha256: str, summary: Mapping[str, Any],
                             predictions: List[Mapping[str, Any]], cases: List[Mapping[str, Any]],
                             selection_check: Mapping[str, Any],
-                            prediction_letter: Callable[[str], Optional[str]]) -> Dict[str, Any]:
+                            prediction_letter: Callable[[str], Optional[str]],
+                            runtime_binding: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Recompute from supplied evidence; return the commitment or raise with the first differing part."""
-    if not isinstance(commitment, Mapping) or set(commitment) != _COMMITMENT_KEYS \
-            or commitment.get("commitment_version") != COMMITMENT_VERSION:
+    version = commitment.get("commitment_version") if isinstance(commitment, Mapping) else None
+    if version not in (COMMITMENT_VERSION, COMMITMENT_VERSION_V2):
+        raise StudyCommitmentError("commitment_malformed")
+    if (version == COMMITMENT_VERSION_V2) != (runtime_binding is not None):
+        raise StudyCommitmentError("commitment_version_mismatch")  # no implicit upgrade or downgrade
+    if set(commitment) != (_COMMITMENT_KEYS_V2 if version == COMMITMENT_VERSION_V2 else _COMMITMENT_KEYS):
         raise StudyCommitmentError("commitment_malformed")
     body = {k: v for k, v in commitment.items() if k != "study_commitment_sha256"}
     if not _sha(commitment["study_commitment_sha256"]) or _digest(body) != commitment["study_commitment_sha256"]:
         raise StudyCommitmentError("commitment_digest_mismatch")
-    recomputed = build_study_commitment(artifact_sha256, summary, predictions, cases, selection_check, prediction_letter)
-    for key, reason in (("artifact_sha256", "artifact_mismatch"), ("protocol", "protocol_mismatch"),
+    recomputed = build_study_commitment(artifact_sha256, summary, predictions, cases, selection_check, prediction_letter,
+                                        runtime_binding)
+    for key, reason in (("runtime", "runtime_mismatch"), ("artifact_sha256", "artifact_mismatch"), ("protocol", "protocol_mismatch"),
                         ("scorer", "scorer_mismatch"), ("evidence", "prediction_evidence_mismatch"),
                         ("invocations", "invocation_membership_mismatch"), ("counts", "counts_mismatch")):
-        if not _strict_equal(commitment[key], recomputed[key]):
+        if not _strict_equal(commitment.get(key), recomputed.get(key)):
             raise StudyCommitmentError(reason)
     if commitment != recomputed:
         raise StudyCommitmentError("commitment_malformed", "fields outside the bound parts differ")
