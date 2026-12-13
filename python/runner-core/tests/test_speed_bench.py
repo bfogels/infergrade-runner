@@ -691,6 +691,7 @@ def _group_has_live_process(pgid):
 
 
 class InterruptTests(_TempDirTest):
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX-only")
     def test_ctrl_c_kills_the_child_process_group(self):
         proc = _FakeProc()
         runner = sb.ChildRunner(Path(self.tempdir), 30, popen=lambda *a, **k: proc)
@@ -699,7 +700,22 @@ class InterruptTests(_TempDirTest):
                 runner(["llama-batched-bench", "-m", "x"], "measure-r1-ngl999")
         killpg.assert_called_with(proc.pid, signal.SIGTERM)
 
+    def test_windows_cleanup_targets_the_child_without_killpg(self):
+        child = mock.Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("fixture", 1), -1]
+        with mock.patch.object(sb, "os") as windows:
+            windows.name = "nt"
+            sb.terminate_process_group(child, grace_s=1)
+        windows.killpg.assert_not_called()
+        child.terminate.assert_called_once_with()
+        child.kill.assert_called_once_with()
+        self.assertEqual(child.wait.call_count, 2)
+
     def test_ctrl_c_during_measurement_reports_nothing_and_exits_130(self):
+        measurement = _FakeProc(pid=515151, interrupt_on_wait=True)
+        measurement.terminate = mock.Mock()
+
         def popen(command, stdout, stderr, **kwargs):
             joined = " ".join(command)
             if "--version" in joined:
@@ -709,7 +725,7 @@ class InterruptTests(_TempDirTest):
                 stdout.write(PROBE_JSONL.encode())
                 return _FakeProc(interrupt_on_wait=False)
             stdout.write(MEASURE_JSONL.splitlines()[0].encode() + b"\n")  # partial output before the interrupt
-            return _FakeProc(pid=515151, interrupt_on_wait=True)
+            return measurement
 
         def run(options, **kwargs):
             return sb.run_bench(options, runner_factory=lambda path: sb.ChildRunner(path, 30, popen=popen),
@@ -717,11 +733,15 @@ class InterruptTests(_TempDirTest):
                                 state_capture=fake_state, **kwargs)
 
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch("infergrade.speed_bench.os.killpg") as killpg, redirect_stderr(stderr), redirect_stdout(stdout):
+        with mock.patch.object(sb.os, "killpg", create=True) as killpg, redirect_stderr(stderr), redirect_stdout(stdout):
             code = sb.cli_main(bench_args(self.model, json=True, depths="256,512", n_gen=16, repetitions=2), run=run)
         self.assertEqual(code, 130)
         self.assertEqual(stdout.getvalue(), "")
-        killpg.assert_called_with(515151, signal.SIGTERM)
+        if os.name == "nt":
+            measurement.terminate.assert_called_once_with()
+            killpg.assert_not_called()
+        else:
+            killpg.assert_called_with(measurement.pid, signal.SIGTERM)
         self.assertIn("no result was reported", stderr.getvalue())
 
     @unittest.skipIf(os.name == "nt", "process groups are POSIX-only")
