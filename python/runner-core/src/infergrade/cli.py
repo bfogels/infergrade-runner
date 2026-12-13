@@ -83,6 +83,7 @@ ADVANCED_COMMANDS = {
     "show-profiles",
     "show-capabilities",
     "observe-runtime",
+    "bench",
 }
 DEFAULT_COMMANDS = ("benchmark-local", "doctor", "discover-runtimes", "models", "cache", "install-runtime", "pair", "unpair", "start")
 
@@ -369,6 +370,10 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     _add_api_token_argument(run_job_parser)
     _add_run_token_argument(run_job_parser)
+
+    from infergrade.speed_bench import BENCH_HELP, add_bench_parser
+
+    add_bench_parser(subparsers, _command_help("bench", BENCH_HELP, show_advanced))
 
     gpu_parser = subparsers.add_parser("gpu-choice", help="Select physical NVIDIA GPUs for this machine's native benchmarks.")
     gpu_parser.add_argument("action", choices=("status", "select", "reset"))
@@ -712,6 +717,11 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(result, sort_keys=True) if args.json else
               "Private benchmark finished. The result stayed on this machine.\nLocal report: %s" % result["report_path"])
         return 0
+
+    if args.command == "bench":
+        from infergrade.speed_bench import cli_main as bench_main
+
+        return bench_main(args)
 
     if args.command == "gpu-choice":
         from infergrade.cuda_device_policy import policy_status, set_policy
