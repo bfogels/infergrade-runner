@@ -527,6 +527,80 @@ def build_timestamp(source_path, root_path, snapshot_path, private_key, output, 
     output.write_bytes(encoded(timestamp))
 
 
+PRODUCTION_ROOT = Path(__file__).resolve().parents[1] / "runtime/catalog/roots/production-v1.json"
+BURNED_TIMESTAMP_VERSIONS = frozenset({9})  # Used by prior timestamp-only refresh jobs.
+
+
+def preflight_renewal(source_path, active_dir, now):
+    """Keyless preflight for a planned same-targets renewal.
+
+    Scope: unchanged root and targets (exact active payload and encoding),
+    strictly advancing snapshot and timestamp. It reads only public metadata,
+    performs no private-key operation and writes nothing. Active snapshot and
+    timestamp may be expired; their signatures and links must still verify.
+    It does not consult Git history, reservations beyond the burned set, Hub
+    state, or the installed runtime cache. Returns the proposed versions/expiries.
+    """
+    source = json.loads(Path(source_path).read_text(encoding="utf-8"))
+    if not isinstance(source, dict) or source.get("activation_status") != "staged_candidate":
+        raise SystemExit("Renewal preflight requires a staged_candidate catalog source.")
+    versions, expiry = source.get("versions"), source.get("expires_unix")
+    if not isinstance(versions, dict) or not isinstance(expiry, dict):
+        raise SystemExit("Runtime catalog source must define versions and expires_unix.")
+    proposed = {
+        "versions": {r: require_metadata_int(versions.get(r), "source %s version" % r)
+                     for r in ("root", "targets", "snapshot", "timestamp")},
+        "expires_unix": {r: require_metadata_int(expiry.get(r), "source %s expiry" % r)
+                         for r in ("root", "targets", "snapshot", "timestamp")},
+    }
+    require_metadata_int(now, "preflight clock")
+
+    active_dir = Path(active_dir)
+    files = {r: (active_dir / (r + ".json")).read_bytes()
+             for r in ("root", "timestamp", "snapshot", "targets")}
+    active = {r: json.loads(data) for r, data in files.items()}
+    verify_generation(
+        **active, root_bytes=files["root"], timestamp_bytes=files["timestamp"],
+        snapshot_bytes=files["snapshot"], targets_bytes=files["targets"],
+    )
+    current = {}
+    for role in ("root", "targets", "snapshot", "timestamp"):
+        signed = active[role]["signed"]
+        current[role] = (
+            require_metadata_int(signed.get("version"), "active %s version" % role),
+            require_metadata_int(signed.get("expires_unix"), "active %s expiry" % role),
+        )
+    for role in ("root", "targets"):
+        if files[role] != encoded(active[role]):
+            raise SystemExit("Active %s.json is not in the builder's exact encoding." % role)
+        if current[role][1] <= now:
+            raise SystemExit("Active %s metadata is expired; renewal cannot reuse it." % role)
+        if (proposed["versions"][role], proposed["expires_unix"][role]) != current[role]:
+            raise SystemExit("Renewal must keep the active %s version and expiry." % role)
+    if files["root"] != PRODUCTION_ROOT.read_bytes():
+        raise SystemExit("Active root differs from the pinned production root.")
+    if canonical_bytes(source.get("publisher_policies")) != canonical_bytes(
+        active["root"]["signed"].get("publisher_policies")
+    ):
+        raise SystemExit("Source publisher policies do not match the active root.")
+    if canonical_bytes(staged_targets_signed(source)) != canonical_bytes(active["targets"]["signed"]):
+        raise SystemExit("Staged targets do not equal the active signed targets payload.")
+    for role in ("snapshot", "timestamp"):
+        if proposed["versions"][role] <= current[role][0]:
+            raise SystemExit("Renewal %s version must exceed active version %d."
+                             % (role, current[role][0]))
+    if proposed["versions"]["timestamp"] in BURNED_TIMESTAMP_VERSIONS:
+        raise SystemExit("Timestamp version %d is burned and must never be reused."
+                         % proposed["versions"]["timestamp"])
+    e = proposed["expires_unix"]
+    if not now + TIMESTAMP_MIN_LIFETIME_SECONDS < e["timestamp"] <= now + TIMESTAMP_MAX_LIFETIME_SECONDS:
+        raise SystemExit("Timestamp expiry must be more than 7 days and at most 31 days from now.")
+    if not e["timestamp"] <= e["snapshot"] <= min(e["targets"], e["root"]):
+        raise SystemExit(
+            "Renewal expiries must satisfy timestamp <= snapshot <= targets and root.")
+    return proposed
+
+
 def verify_generation(
     root, timestamp, snapshot, targets, previous_dir=None,
     snapshot_bytes=None, targets_bytes=None, timestamp_bytes=None, root_bytes=None,

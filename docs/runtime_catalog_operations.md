@@ -33,8 +33,10 @@ four role files were imported together from signing run `29943352625`.
    and evidence bundle ids. Keep the corresponding bounded qualification record
    under `runtime/qualification/`. Do not create generic runtime-equivalence
    cohorts.
-3. Edit `runtime/catalog/catalog-source.json`. Bump targets, snapshot, and
-   timestamp versions; never rewrite an existing version.
+3. Edit `runtime/catalog/catalog-source.json` in a separate staging PR. A
+   change to the targets requires new targets, snapshot and timestamp
+   versions. For the current expiry recovery, follow the narrower renewal
+   procedure below. Keep the target files and qualification records unchanged.
 4. Dispatch `.github/workflows/runtime-catalog-release.yml` from `main`. The
    manually approved `runtime-catalog-release` job receives only targets and
    snapshot keys. Its public partial artifact is passed to a separate
@@ -167,6 +169,30 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 - Confirm the served role digests after the coordinated import and deployment.
   Monitoring the repository does not establish what clients receive.
 
+## Renewing the generation 8 snapshot and timestamp
+
+Use this path only for an unchanged production root and unchanged targets 8.
+Land the monitoring and preflight tooling on main first. Check the signing
+history separately for dispatches or manual signatures outside the repository.
+A Git history check cannot establish that those signatures never occurred.
+
+Set the source status to `staged_candidate`, advance the snapshot and
+timestamp versions, and set both expiries explicitly. Timestamp 9 is
+unavailable. The timestamp must expire no later than the snapshot, which
+must expire no later than either targets or root.
+
+On a clean checkout of the staged main revision with full history, run
+`python3 scripts/check_catalog_reservations.py`. This reads public metadata
+and uses no signing keys. It checks committed inputs, active signatures,
+the proposed expiry window and first-parent history from the generation 8
+activation in #425. A shallow checkout or a different lineage fails.
+
+A staging commit reserves its versions even after a revert. Changing the
+root, builder or release workflow during staging requires new versions.
+If the check refuses a version, investigate the history before restaging.
+Successful preflight alone does not authorize signing or establish that
+a candidate was published. Verify exact signed bytes at assembly and import.
+
 ## Production gate
 
 Completed production-source gates:
@@ -183,9 +209,8 @@ Remaining delivery gates:
 
 - land the monitoring workflow on `main` before activating a new generation.
   Until then the previous scheduled signer can still run;
-- update the staging check to accommodate the reserved timestamp version
-  before preparing the next protected generation. Keep strict rollback and
-  same-version byte checks in place;
+- require the keyless preflight on trusted main before the protected content
+  signing job, with strict rollback and same-version byte checks in place;
 - verify and import the fresh role files and trust projection into Runner and
   Hub together. After deployment, check the public catalog digests and ETags
   again once any previous responses have expired from caches;
