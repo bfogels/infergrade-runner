@@ -322,41 +322,32 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.cache.write_catalog({self.missing_target: self.cache.target(pin, "b23000", rollback=self.rollback)})
         self.assertNotIn(selected, self._refused_bench())
 
-    def _with_selection_receipt(self, value, assertion_value=True):
+    def test_only_boolean_true_verifies_the_selection_checksum(self):
         selected, _, record = self._pin_missing_with_selection()
-        record["archive"]["checksum_verified"] = value
-        for path in (self.cache.llama / "selected_runtime.json",
-                     self.cache.llama / "selection-history" / (selected + ".json")):
-            path.write_text(json.dumps(record))
-        build = record["runtime_build"]
-        assertion_path = Path(build["source_assertion_path"])
-        assertion = json.loads(assertion_path.read_text())
-        assertion["archive"]["checksum_verified"] = assertion_value
-        assertion_path.write_text(json.dumps(assertion))
-        return selected
-
-    def test_malformed_truthy_checksum_receipt_is_not_verified(self):
+        history = self.cache.llama / "selection-history" / (selected + ".json")
         for value in ("false", "true", "no", "0", 1, [0], {"checked": False}, False, None, 0, ""):
             with self.subTest(value=value):
-                self.tearDown()
-                self.setUp()
-                selected = self._with_selection_receipt(value)
+                record["archive"]["checksum_verified"] = value
+                self._write_selection(record)
+                history.write_text(json.dumps(record))
                 self.assertIsNone(self._pin_missing_error().selected_alternative)
                 self.assertNotIn(selected, self._refused_bench())
                 with self.assertRaises(sbr.PinnedRuntimeError):
                     sbr.resolve_managed_bench_binary(selected)
 
     def test_genuinely_checked_receipt_still_verifies(self):
-        selected = self._with_selection_receipt(True)
+        selected, _, _ = self._pin_missing_with_selection()
         self.assertEqual(self._pin_missing_error().selected_alternative, selected)
         self.assertEqual(sbr.resolve_managed_bench_binary(selected)["identity"]["runtime_build_id"], selected)
 
     def test_unchecked_source_assertion_is_not_verified(self):
+        selected, _, record = self._pin_missing_with_selection()
+        assertion_path = Path(record["runtime_build"]["source_assertion_path"])
+        assertion = json.loads(assertion_path.read_text())
         for value in (False, "true", 1):
             with self.subTest(value=value):
-                self.tearDown()
-                self.setUp()
-                selected = self._with_selection_receipt(True, assertion_value=value)
+                assertion["archive"]["checksum_verified"] = value
+                assertion_path.write_text(json.dumps(assertion))
                 self.assertIsNone(self._pin_missing_error().selected_alternative)
                 with self.assertRaises(sbr.PinnedRuntimeError):
                     sbr.resolve_managed_bench_binary(selected)
