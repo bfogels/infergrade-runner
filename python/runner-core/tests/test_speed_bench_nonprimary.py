@@ -75,8 +75,10 @@ class NonprimaryBench(unittest.TestCase):
         self.assertFalse(scope["pool_rank_or_join_with_other_builds"])
         self.assertEqual(record["warnings"][0], scope["statement"])
         summary = sb.render_summary(record).splitlines()
+        # The complete scope warning comes first with the full id; Runtime gives the short id and points up.
         self.assertTrue(summary[1].startswith("WARNING       This measurement applies only to this machine and build %s" % EXPLICIT_ID))
-        self.assertIn("build id %s" % EXPLICIT_ID, "\n".join(summary))  # full id, not shortened
+        self.assertIn("build id %s (full id in the warning above)" % EXPLICIT_ID[:12], "\n".join(summary))
+        self.assertEqual("\n".join(summary).count(EXPLICIT_ID), 1)
 
     def test_rollback_is_distinct_even_with_the_same_release_label(self):
         record, _ = self.bench("rollback")

@@ -489,8 +489,9 @@ class RunBenchTests(_TempDirTest):
         self.assertIn("not a Runner deployment profile", summary)
         self.assertIn("nothing uploaded", summary)
         self.assertIn("confirmed by the runtime for every depth", summary)
-        self.assertIn("to process the 256-token prompt", summary)
-        self.assertIn("file likely in page cache after hashing; not controlled", summary)
+        self.assertIn("prompt time (s)", summary)
+        self.assertIn("not the time to first visible text", summary)
+        self.assertIn("likely in the page cache after hashing. Not controlled.", summary)
         self.assertNotIn("already in cache", summary)
         self.assertIn("may exclude GPU buffers on Metal", summary)
         self.assertIn("fit for other tasks or contexts: unknown", summary)
@@ -1199,7 +1200,7 @@ class MixedReportTests(_MixedBase):
         self.assertEqual(record["settings"]["offload"], "mixed")
         self.assertTrue(any("run 1 0/23 (probe 0/23); run 2 23/23 (probe 23/23)" in n for n in record["notes"]))
         summary = sb.render_summary(record)
-        self.assertIn("Placement     differed: run 1 999 layers requested, 0/23 offloaded (probe 0/23); "
+        self.assertIn("Placement     differed: run 1 999 layers requested, 0/23 offloaded (probe 0/23)\n              "
                       "run 2 999 layers requested, 23/23 offloaded (probe 23/23)", summary)
         self.assertNotIn(", 0/23 offloaded)", summary)
 
@@ -1212,7 +1213,7 @@ class MixedReportTests(_MixedBase):
         record = self.record((MIX_CPU, MIX_CPU), (MIX_NONE, MIX_NONE))
         self.assert_no_cpu_attribution(record)
         self.assertEqual(record["settings"]["placement"]["state"], "not_reported")
-        self.assertIn("Placement     not confirmed: run 1 999 layers requested, 0/23 offloaded (probe 0/23); "
+        self.assertIn("Placement     not confirmed: run 1 999 layers requested, 0/23 offloaded (probe 0/23)\n              "
                       "run 2 999 layers requested, not reported offloaded (probe not reported)", sb.render_summary(record))
 
     def test_probe_cpu_measurement_full_in_one_run(self):

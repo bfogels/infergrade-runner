@@ -211,11 +211,13 @@ the speed figures, shows both counts and withholds the repeatability verdict.
 - **Machine state** at start and end: load average, and on macOS memory free
   percentage, swap used and power source.
 - A **single run** reports the mean of its repetitions
-  (`central_basis = mean_of_within_run_repetitions`). The `+/-` value gives
-  their sample standard deviation. With one repetition this is undefined,
-  so the record contains null and the summary omits `+/-`.
+  (`central_basis = mean_of_within_run_repetitions`). The **Spread** lines
+  in Details show the sample standard deviation at each prompt length.
+  This describes variation within the process. It cannot establish how
+  closely another run will match. With one repetition the record contains
+  null and the summary says the spread is unavailable.
 - **Repeated runs** report the median of the per-run means
-  (`central_basis = median_of_run_means`). The `+/-` value gives the sample
+  (`central_basis = median_of_run_means`). Spread gives the sample
   standard deviation of those means. The summary also shows their range
   and the individual prompt rates. Only generation rates affect the verdict.
 - **Repeatability** (`--repeat N`): per-run generation tokens/s and
