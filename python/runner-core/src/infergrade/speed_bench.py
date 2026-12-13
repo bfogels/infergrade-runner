@@ -1349,6 +1349,20 @@ def _settings_mismatches(requested: Dict[str, Any], reported: Dict[str, Any], co
             if got is not None and got != want]
 
 
+def catalog_expiry_warning(identity: Dict[str, Any]) -> Optional[str]:
+    """One disclosure line when the staged catalog is expired or its expiry is unknown; else None."""
+    catalog = identity.get("catalog") if isinstance(identity.get("catalog"), dict) else {}
+    expiry = catalog.get("expiry") if isinstance(catalog.get("expiry"), dict) else {}
+    if expiry.get("state") == "expired":
+        return ("The local catalog expired on %s according to this machine's clock. "
+                "Bench verified the installed package. New installs need a renewed catalog."
+                % (expiry.get("earliest_expires_utc") or "an earlier date"))
+    if expiry.get("state") == "unknown":
+        return ("Bench verified the installed package but could not establish the local catalog's expiry. "
+                "The native installer checks expiry before a new installation.")
+    return None
+
+
 def _build_record(options, metadata, file_sha256, size, filename, runtime, runtime_version, hardware, depths,
                   skipped, context, runs, attempts, stages, state_start, state_end, started) -> Dict[str, Any]:
     for run in runs[1:]:
@@ -1404,6 +1418,9 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     warnings: List[str] = []
     if runtime_version["matches_release"] is None:
         warnings.append("Could not compare the bench tool version with the managed package release.")
+    expiry_warning = catalog_expiry_warning(runtime["identity"])
+    if expiry_warning:
+        warnings.append(expiry_warning)
     if placement_state == PLACEMENT_CONFLICTING:
         warnings.append(PLACEMENT_CONFLICT_WARNING)
         for run in runs:
