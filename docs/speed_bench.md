@@ -5,6 +5,46 @@ lists it). The output is an internal record, not part of the Runner contract:
 there is no exported schema, no Hub upload and no effect on scores,
 recommendations or deployment-profile results.
 
+## Before you start
+
+`infergrade bench` belongs to the Runner's Python core (`python/runner-core`).
+The command requires schemas from the full Runner checkout. The project does
+not publish a standalone Python package with these files. Run this from the
+repository root for development.
+
+```bash
+PYTHONPATH=python/runner-core/src python3 -m infergrade bench --help
+```
+
+Bench reads the shared runtime cache at `~/.cache/infergrade/runtimes` or
+`INFERGRADE_RUNTIME_CACHE_DIR`. It never downloads, installs or selects a runtime.
+Open **Advanced** in Desktop or run `infergrade-runner runtime catalog-refresh`
+to stage the signed catalog. By default bench requires the exact llama.cpp
+build pinned for this machine, including `llama-batched-bench`.
+
+### When the pinned build is missing
+
+Catalog installation requires a specific rollback build. Bench checks for
+a managed selection record and build directory. The native installer makes
+the final check. If the rollback is missing, we have no verified way to
+install that exact build on a clean machine. Choosing the same release by
+name does not guarantee the same build ID.
+
+**Installing a runtime changes the selected runtime for other Runner work.**
+Check it with `infergrade-runner runtime status`. If the rollback is present
+and you want to change the selection, use **Advanced** → **Reviewed build** →
+**Install selected build** in Desktop. Bench also shows the native catalog
+command when it can safely include the exact target and build ID.
+
+Desktop’s **Make runtime ready** can install a different managed default.
+The Python `install-runtime --execute` command delegates managed installs
+to the native `infergrade-runner` on PATH. Neither guarantees the catalog pin.
+
+If a file changed after installation, bench refuses to run it. There is no
+verified repair command for immutable builds. If the package lacks
+`llama-batched-bench`, reinstalling that package cannot add the tool.
+Use `infergrade-runner support summary` for diagnostics.
+
 ## What it does
 
 ```bash

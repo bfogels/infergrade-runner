@@ -40,7 +40,23 @@ _MAX_REGISTRY_FILES = 4096
 
 
 class PinnedRuntimeError(RuntimeError):
-    """The pinned runtime cannot be resolved or verified; nothing was run."""
+    """The pinned runtime cannot be resolved or verified; nothing was run.
+
+    ``kind`` classifies the failure for user guidance (see ``recovery_guidance``):
+    catalog_missing, catalog_invalid, platform_unsupported, build_missing,
+    build_unverified, build_changed, tool_missing or invalid_request.
+    """
+
+    def __init__(self, message: str, kind: str = "build_unverified", target: Optional[str] = None,
+                 build_id: Optional[str] = None):
+        super().__init__(message)
+        self.kind = kind
+        self.target = target
+        self.build_id = build_id
+        # For a missing catalog pin: the rollback build a catalog install requires (runner-engine
+        # ensure_rollback_selection) and whether it is recorded as installed here (None = unknown).
+        self.rollback_build_id: Optional[str] = None
+        self.rollback_present: Optional[bool] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -71,26 +87,29 @@ def read_active_catalog(root: Optional[Path] = None) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise PinnedRuntimeError(
             "No active runtime catalog is staged in the Runner runtime cache. "
-            "Set up the managed llama.cpp runtime first; bench does not download or install anything."
+            "Bench does not download or install anything.",
+            kind="catalog_missing",
         ) from exc
     generation = str(active.get("generation") or "") if isinstance(active, dict) else ""
     if not generation or "/" in generation or "\\" in generation or ".." in generation:
-        raise PinnedRuntimeError("The active runtime catalog names an invalid generation.")
+        raise PinnedRuntimeError("The active runtime catalog names an invalid generation.", kind="catalog_invalid")
     targets_path = catalog_root / "generations" / generation / "targets.json"
     try:
         targets_bytes = targets_path.read_bytes()
     except OSError as exc:
-        raise PinnedRuntimeError("The active runtime catalog generation is missing its targets.") from exc
+        raise PinnedRuntimeError("The active runtime catalog generation is missing its targets.",
+                                 kind="catalog_invalid") from exc
     targets_sha256 = hashlib.sha256(targets_bytes).hexdigest()
     if targets_sha256 != active.get("targets_sha256"):
-        raise PinnedRuntimeError("The active runtime catalog targets do not match their recorded digest.")
+        raise PinnedRuntimeError("The active runtime catalog targets do not match their recorded digest.",
+                                 kind="catalog_invalid")
     try:
         envelope = json.loads(targets_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        raise PinnedRuntimeError("The active runtime catalog targets are not valid JSON.") from exc
+        raise PinnedRuntimeError("The active runtime catalog targets are not valid JSON.", kind="catalog_invalid") from exc
     signed = envelope.get("signed") if isinstance(envelope, dict) else None
     if not isinstance(signed, dict) or not isinstance(signed.get("targets"), dict):
-        raise PinnedRuntimeError("The active runtime catalog has no signed targets.")
+        raise PinnedRuntimeError("The active runtime catalog has no signed targets.", kind="catalog_invalid")
     return {
         "generation": generation,
         "targets_sha256": targets_sha256,
@@ -104,7 +123,9 @@ def select_catalog_llama_cpp_target(catalog: Dict[str, Any], keys: Optional[Dict
     keys = keys or _platform_keys()
     candidates = []
     for name, target in sorted((catalog.get("targets") or {}).items()):
-        custom = dict((target or {}).get("custom") or {})
+        if not isinstance(target, dict) or not isinstance(target.get("custom", {}), dict):
+            raise PinnedRuntimeError("The active runtime catalog contains a malformed target.", kind="catalog_invalid")
+        custom = target.get("custom", {})
         if custom.get("runtime_family") != "llama.cpp":
             continue  # forks are never the bench default
         if custom.get("revoked") is True or custom.get("maturity") == "revoked":
@@ -113,13 +134,15 @@ def select_catalog_llama_cpp_target(catalog: Dict[str, Any], keys: Optional[Dict
             continue
         if str(custom.get("arch") or "").lower() not in keys["arches"]:
             continue
-        if not _SHA256.fullmatch(str(custom.get("runtime_build_id") or "")):
+        identifier = custom.get("runtime_build_id")
+        if not isinstance(identifier, str) or not _SHA256.fullmatch(identifier):
             continue
         rank = _MATURITY_RANK.get(str(custom.get("maturity") or ""), 0)
         candidates.append((rank, name, custom))
     if not candidates:
         raise PinnedRuntimeError(
-            "The active runtime catalog has no llama.cpp target for %s/%s." % (keys["system"], sorted(keys["arches"])[0])
+            "The active runtime catalog has no llama.cpp target for %s/%s." % (keys["system"], sorted(keys["arches"])[0]),
+            kind="platform_unsupported",
         )
     _rank, name, custom = max(candidates, key=lambda item: (item[0], item[1]))
     upstream = custom.get("upstream") if isinstance(custom.get("upstream"), dict) else {}
@@ -152,11 +175,22 @@ def _installed_record(root: Path, build_id: str) -> Dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise PinnedRuntimeError(
             "Managed runtime build %s is not installed in the Runner runtime cache; bench does not download it."
-            % build_id[:12]
+            % build_id[:12],
+            kind="build_missing", build_id=build_id,
         ) from exc
-    if not isinstance(record, dict) or str(((record.get("runtime_build") or {}).get("runtime_build_id")) or "") != build_id:
+    build = record.get("runtime_build") if isinstance(record, dict) else None
+    if not isinstance(build, dict) or build.get("runtime_build_id") != build_id:
         raise PinnedRuntimeError("The installed runtime record does not match build %s." % build_id[:12])
     return record
+
+
+def _rollback_recorded(root: Path, build_id: str) -> bool:
+    """Check the managed selection and build directory. The native installer makes the final check."""
+    try:
+        record = _installed_record(root, build_id)
+        return record.get("source") == "managed_download" and (root / "builds" / build_id).is_dir()
+    except (PinnedRuntimeError, OSError):
+        return False
 
 
 def _registry_files(root: Path, build_id: str) -> list:
@@ -183,7 +217,8 @@ def _verify_registry_files(files: list, package_root: Path) -> int:
             raise PinnedRuntimeError("Managed runtime file is missing or outside its package: %s" % relative)
         if int(path.stat().st_size) != int(item.get("size_bytes") or -1) or _sha256_file(path) != item.get("sha256"):
             raise PinnedRuntimeError(
-                "Managed runtime file changed since installation: %s. Reinstall the runtime; bench will not run it." % relative
+                "Managed runtime file changed since installation: %s. Bench will not run this build." % relative,
+                kind="build_changed",
             )
     return len(files)
 
@@ -196,6 +231,65 @@ def _release_label(record: Dict[str, Any], target: Dict[str, Any], build_id: str
     if pinned and label and str(label) != str(pinned):
         raise PinnedRuntimeError("The installed release label conflicts with the active catalog for this build.")
     return str(label or pinned) if label or pinned else None
+
+
+# Commands and labels below were checked against this Runner revision: the native CLI help in
+# apps/runner-cli/src/main.rs, the Desktop views in apps/desktop-runner/src/desktopViews.js, and the
+# catalog installer in crates/runner-engine/src/lib.rs (install_runtime_catalog_target requires an
+# installed rollback build; catalog and managed installs both change the selected runtime).
+_REFRESH = ("Refresh the signed runtime catalog by opening Advanced in Desktop or running "
+            "`infergrade-runner runtime catalog-refresh`. Then run bench again.")
+_SUPPORT = "Use `infergrade-runner support summary` to prepare a summary for support."
+_STATUS = "Check the current selection with `infergrade-runner runtime status`."
+_SAFE_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,200}")
+
+
+def _missing_pin_guidance(error: PinnedRuntimeError) -> list:
+    target = error.target or ""
+    build_id = error.build_id or ""
+    lines = ["The catalog pins build %s." % build_id[:12]]
+    if not error.rollback_build_id:
+        return lines + ["Bench could not identify the required rollback build.", _REFRESH]
+    if not error.rollback_present:
+        return lines + [
+            "Bench could not confirm the required rollback build %s in this cache." % error.rollback_build_id[:12],
+            "Catalog installation requires that exact build. There is no verified way to install it on a clean machine.",
+            _STATUS,
+        ]
+    lines.extend([
+        "Bench found a managed record and directory for rollback build %s." % error.rollback_build_id[:12],
+        "Installing a build changes the selected runtime for other Runner work. " + _STATUS,
+        "To install the pinned build in Desktop, open Advanced, choose the Reviewed build and click Install selected build.",
+    ])
+    if isinstance(target, str) and _SAFE_TARGET.fullmatch(target) and ".." not in target and _SHA256.fullmatch(build_id):
+        lines.append("Or run `infergrade-runner runtime catalog-use --target %s --consent-build %s`."
+                     % (target, build_id))
+    return lines
+
+
+def recovery_guidance(error: PinnedRuntimeError) -> list:
+    """Path-free next steps for a bench runtime failure. Bench itself never installs or downloads."""
+    kind = getattr(error, "kind", "build_unverified")
+    if kind == "catalog_missing":
+        return ["Bench needs the signed runtime catalog and the build it pins for this machine.", _REFRESH]
+    if kind == "catalog_invalid":
+        return [_REFRESH]
+    if kind == "build_missing":
+        if getattr(error, "target", None) and getattr(error, "build_id", None):
+            return _missing_pin_guidance(error)
+        return ["Bench needs the exact build you requested. Omit --runtime-build-id to request the catalog pin.",
+                _STATUS]
+    if kind == "tool_missing":
+        return ["This build lacks llama-batched-bench. Installing the same build again cannot add it.", _STATUS]
+    if kind == "build_changed":
+        return ["Installed builds are immutable, and a file in this one no longer matches its install record.",
+                "This version has no verified command that repairs an installed build, so bench will not run it.",
+                _SUPPORT]
+    if kind == "platform_unsupported":
+        return ["The staged signed catalog has no llama.cpp target for this machine, so bench cannot run here."]
+    if kind == "invalid_request":
+        return []
+    return ["The installed build could not be verified, so bench will not run it.", _SUPPORT]
 
 
 def resolve_managed_bench_binary(
@@ -212,7 +306,7 @@ def resolve_managed_bench_binary(
     fallback: any failure raises ``PinnedRuntimeError``.
     """
     if binary_name != BENCH_TOOL:
-        raise PinnedRuntimeError("Unsupported bench tool: %s" % binary_name)
+        raise PinnedRuntimeError("Unsupported bench tool: %s" % binary_name, kind="invalid_request")
     root = Path(root) if root is not None else llama_cpp_runtime_dir()
     catalog = read_active_catalog(root)
     target = select_catalog_llama_cpp_target(catalog)
@@ -222,14 +316,24 @@ def resolve_managed_bench_binary(
     else:
         build_id = str(runtime_build_id).strip().lower()
         if not _SHA256.fullmatch(build_id):
-            raise PinnedRuntimeError("--runtime-build-id must be a 64-character lowercase sha256 build id.")
+            raise PinnedRuntimeError("--runtime-build-id must be a 64-character lowercase sha256 build id.",
+                                     kind="invalid_request")
         if build_id == target["runtime_build_id"]:
             basis = "active_signed_catalog"
         elif build_id == target.get("rollback_runtime_build_id"):
             basis = "catalog_rollback"
         else:
             basis = "explicit_managed_build_unpinned"
-    record = _installed_record(root, build_id)
+    try:
+        record = _installed_record(root, build_id)
+    except PinnedRuntimeError as exc:
+        if exc.kind == "build_missing" and basis == "active_signed_catalog":
+            exc.target = target["target_name"]
+            rollback = target.get("rollback_runtime_build_id")
+            if isinstance(rollback, str) and _SHA256.fullmatch(rollback):
+                exc.rollback_build_id = rollback
+                exc.rollback_present = _rollback_recorded(root, rollback)
+        raise
     binaries = record.get("binaries") if isinstance(record.get("binaries"), dict) else {}
     paths = {role: Path(str(path)).resolve() for role, path in binaries.items() if path}
     if "cli" not in paths:
@@ -260,7 +364,8 @@ def resolve_managed_bench_binary(
     if entry is None or not binary.is_file():
         raise PinnedRuntimeError(
             "Managed runtime build %s does not include %s. Bench will not use any other binary."
-            % (build_id[:12], binary_name)
+            % (build_id[:12], binary_name),
+            kind="tool_missing", build_id=build_id,
         )
     selected = _selected_record()
     selected_build = selected["runtime_build"]["runtime_build_id"] if selected else None

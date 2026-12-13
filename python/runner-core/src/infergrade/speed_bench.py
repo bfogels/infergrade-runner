@@ -164,6 +164,9 @@ class BenchError(RuntimeError):
 class RuntimeUnavailable(BenchError):
     """The pinned, verified benchmark tool is not available; nothing was measured."""
 
+    kind = "build_unverified"
+    guidance: Tuple[str, ...] = ()
+
 
 # --------------------------------------------------------------------------
 # Options
@@ -1009,7 +1012,10 @@ def resolve_runtime(options: BenchOptions) -> Dict[str, Any]:
     try:
         return speed_bench_runtime.resolve_managed_bench_binary(options.runtime_build_id)
     except speed_bench_runtime.PinnedRuntimeError as exc:
-        raise RuntimeUnavailable(str(exc)) from exc
+        unavailable = RuntimeUnavailable(str(exc))
+        unavailable.kind = getattr(exc, "kind", "build_unverified")
+        unavailable.guidance = tuple(speed_bench_runtime.recovery_guidance(exc))
+        raise unavailable from exc
 
 
 def plan_depths(options: BenchOptions, metadata: Dict[str, Any]) -> Tuple[List[int], List[Dict[str, Any]]]:
@@ -1661,6 +1667,10 @@ def cli_main(args: Any, run: Callable[..., Dict[str, Any]] = run_bench) -> int:
         return EXIT_TERMINATED if isinstance(exc, _Terminated) else EXIT_INTERRUPTED
     except RuntimeUnavailable as exc:
         print("Bench cannot run: the pinned, verified benchmark tool is unavailable. %s" % exc, file=sys.stderr)
+        if exc.guidance:
+            print("Next steps:", file=sys.stderr)
+            for line in exc.guidance:
+                print("  - %s" % line, file=sys.stderr)
         print("Nothing was measured. Bench does not fall back to another binary or build.", file=sys.stderr)
         return 1
     except OSError as exc:

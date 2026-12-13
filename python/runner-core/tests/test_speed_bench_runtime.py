@@ -138,6 +138,100 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.env.stop()
         shutil.rmtree(self.tempdir)
 
+    def _refused_bench(self, *extra):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+
+        from infergrade import cli
+        from test_speed_bench import write_synthetic_gguf
+
+        model = Path(self.tempdir) / "private-model.gguf"
+        write_synthetic_gguf(model)
+        out, err = StringIO(), StringIO()
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("no process may start")), \
+                mock.patch("shutil.which", return_value=None), redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["bench", str(model), "--json", *extra])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+        message = err.getvalue()
+        self.assertIn("Nothing was measured", message)
+        self.assertNotIn(self.tempdir, message)
+        self.assertNotIn(model.name, message)
+        return message
+
+    def test_bench_recovery_for_missing_and_invalid_catalog(self):
+        shutil.rmtree(self.cache.llama / "catalog")
+        message = self._refused_bench()
+        self.assertIn("infergrade-runner runtime catalog-refresh", message)
+        self.assertIn("Advanced", message)
+        self.cache.write_catalog({}, corrupt_digest=True)
+        message = self._refused_bench()
+        self.assertIn("catalog-refresh", message)
+        self.assertNotIn("catalog-use", message)
+
+    def test_malformed_target_does_not_recommend_a_catalog_install(self):
+        for target in ("invalid", {"custom": ["invalid"]}):
+            with self.subTest(target=target):
+                self.cache.write_catalog({"broken": target})
+                message = self._refused_bench()
+                self.assertIn("catalog-refresh", message)
+                self.assertNotIn("catalog-use", message)
+
+    def test_bench_recovery_distinguishes_catalog_pin_from_explicit_build(self):
+        target = "infergrade/llama-cpp/b22222/test.tar.gz"
+        missing = "d" * 64
+        spec = self.cache.target(missing, "b22222", rollback=self.rollback)
+        spec["custom"]["rollback_runtime_id"] = "managed-previous"
+        self.cache.write_catalog({target: spec})
+        history = self.cache.llama / "selection-history" / (self.rollback + ".json")
+        record = json.loads(history.read_text())
+        record["source"] = "managed_download"
+        history.write_text(json.dumps(record))
+        message = self._refused_bench()
+        self.assertIn("catalog-use --target %s --consent-build %s" % (target, missing), message)
+        self.assertIn("selected runtime", message)
+        self.cache.write_catalog({"unsafe target; echo injected": spec})
+        message = self._refused_bench()
+        self.assertNotIn("injected", message)
+        self.assertNotIn("catalog-use --target", message)
+        self.cache.write_catalog({target: spec})
+        explicit = self._refused_bench("--runtime-build-id", "e" * 64)
+        self.assertNotIn("catalog-use", explicit)
+        self.assertNotIn(missing, explicit)
+
+    def test_bench_never_guesses_how_to_install_a_missing_rollback(self):
+        spec = self.cache.target("d" * 64, "b22222", rollback=self.rollback)
+        spec["custom"]["rollback_runtime_id"] = "managed-previous"
+        self.cache.write_catalog({"safe-target": spec})
+        history = self.cache.llama / "selection-history" / (self.rollback + ".json")
+        record = json.loads(history.read_text())
+        record["source"] = "managed_download"
+        history.write_text(json.dumps(record))
+        shutil.rmtree(self.cache.llama / "builds" / self.rollback)
+        for state in ("directory removed", "malformed", "missing"):
+            with self.subTest(state=state):
+                if state == "malformed":
+                    history.write_text(json.dumps({"runtime_build": "malformed"}))
+                elif state == "missing":
+                    history.unlink()
+                message = self._refused_bench()
+                self.assertIn(self.rollback[:12], message)
+                self.assertNotIn("catalog-use --target", message)
+                self.assertNotIn("runtime install", message)
+                self.assertNotIn("--execute", message)
+
+    def test_bench_recovery_distinguishes_changed_bytes_from_missing_tool(self):
+        (self.pinned_dir / "llama-batched-bench").write_bytes(b"changed")
+        message = self._refused_bench()
+        self.assertIn("changed since installation", message)
+        self.assertNotIn("Reinstall", message)
+        self.assertNotIn("catalog-use", message)
+        build, _, _ = self.cache.add_build("b22222", binaries=("llama-cli", "llama-server"))
+        self.cache.write_catalog({"upstream": self.cache.target(build, "b22222")})
+        message = self._refused_bench()
+        self.assertIn("does not include llama-batched-bench", message)
+        self.assertNotIn("catalog-use", message)
+
     def test_resolves_and_verifies_the_catalog_pin(self):
         resolved = sbr.resolve_managed_bench_binary()
         identity = resolved["identity"]
