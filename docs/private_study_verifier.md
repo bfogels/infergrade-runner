@@ -26,7 +26,8 @@ An internally consistent bundle can still be fabricated. The digest covers the [
 - The local run completed, passed validation and recorded no simulation. The root summary, manifest, progress and results identify the same bundle.
 - The check lists agree and contain exactly one `mmlu_pro_reference_v1` entry.
 - Each deployment profile has one completed progress entry, matching result ID and unique manifest path under `results/`. Both native path separators are accepted.
-- Each profile carries the same study status, primary metric, protocol identity and case results as the benchmark summary.
+- Each profile reports completed deployment and capability work. It carries the original selection and lists MMLU-Pro as planned, executed and scored. The selection can include other checks outside the capability run.
+- Each profile agrees with the MMLU-Pro summary on benchmark ID, status, scoring policy, protocol identity, case results, totals and metrics, including category breakdowns.
 - The summary, model provenance, artifact resolution when present and all results agree on one full model digest.
 - Persisted placement receipts match their embedded copies, including field types.
 - The verifier rebuilds the study digest from the recorded cases, predictions, benchmark summary, selection and model identity. It uses the scorer in this checkout at `containers/capability-mmlu-pro/runner.py`.

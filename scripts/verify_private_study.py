@@ -20,8 +20,8 @@ Required before a digest is reported:
 - each summary profile, its result id and its completed progress path match together, every manifest
   result path is used exactly once (``results/<profile>.json`` with either native separator), and each
   stored record names that profile and id;
-- each profile record's MMLU-Pro status, primary metric, protocol identity and case results equal the
-  study summary's;
+- every profile agrees on the selection and reports a completed deployment and capability run.
+  Its MMLU-Pro identity, scoring policy, counts and outcomes agree with the study summary;
 - one full model digest everywhere it is stated (root summary, ``provenance/model_artifact.json``,
   its artifact resolution when present, and each result record);
 - every embedded placement receipt equals its persisted ``artifacts/runtime-placement/<id>.json``;
@@ -57,7 +57,10 @@ from infergrade.runtime_placement import validated_runtime_placement  # noqa: E4
 
 VERIFIER_VERSION = "private_study_verifier_v2"
 CLAIM_SCOPE = "The mmlu_pro_reference_v1 study of this bundle only; other selected checks are not verified."
-PROFILE_STUDY_FIELDS = ("status", "primary_metric", "protocol_identity", "case_results")
+PROFILE_STUDY_FIELDS = (
+    "benchmark_id", "status", "scoring_policy", "protocol_identity", "case_results",
+    "primary_metric", "metrics", "category_metrics", "total_cases", "completed_cases",
+)
 BENCHMARK_ID = "mmlu_pro_reference_v1"
 TRUSTED_SCORER = os.path.join(REPO_ROOT, "containers", "capability-mmlu-pro", "runner.py")
 LOCAL_MODES = ("local_native", "local_container")
@@ -273,6 +276,33 @@ def _selection(summary: Dict[str, Any]) -> Dict[str, Any]:
     return matches[0]
 
 
+def _check_profile(record: Dict[str, Any], summary: Dict[str, Any], study: Dict[str, Any]) -> None:
+    capability = _dict(record.get("capability"))
+    if capability.get("capability_status") != "completed" or record["deployment"].get("deployment_status") != "completed":
+        raise Refusal("profile_not_completed")
+
+    # The request may include non-capability checks. Compare the full request separately
+    # from the capability subset that actually ran on this profile.
+    selected = _tokens(capability.get("selected_benchmark_check_ids"))
+    if (not study_capture._strict_equal(capability.get("benchmark_selection"), summary["benchmark_selection"])
+            or BENCHMARK_ID not in selected or not set(selected).issubset(summary["benchmark_check_ids"])):
+        raise Refusal("selection_inconsistent")
+    coverage = _dict(capability.get("benchmark_coverage"))
+    if (coverage.get("planned_benchmark_ids") != selected
+            or BENCHMARK_ID not in _tokens(coverage.get("executed_benchmark_ids"))
+            or BENCHMARK_ID not in _tokens(coverage.get("scored_benchmark_ids"))
+            or BENCHMARK_ID in _tokens(coverage.get("missing_benchmark_ids"))):
+        raise Refusal("selection_inconsistent")
+
+    recorded = _dict(capability.get("benchmark_results")).get(BENCHMARK_ID)
+    if recorded is None:
+        raise Refusal("profile_study_missing")
+    recorded = _dict(recorded)
+    for field in PROFILE_STUDY_FIELDS:
+        if field not in recorded or field not in study or not study_capture._strict_equal(recorded[field], study[field]):
+            raise Refusal("profile_study_mismatch")
+
+
 def verify_bundle(root: str, expected_study_digest: Optional[str] = None,
                   prediction_letter: Optional[Callable[[str], Optional[str]]] = None) -> Dict[str, Any]:
     """Allowlisted verification report for the MMLU-Pro study of one bundle, or Refusal."""
@@ -303,7 +333,7 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
     status = _dict(manifest.get("status"))
     if validation.get("valid") is not True or _dict(summary.get("validation")).get("valid") is not True \
             or status.get("validation_status") != "valid" or status.get("execution_status") != "completed" \
-            or status.get("capability_status") != "completed":
+            or status.get("capability_status") != "completed" or status.get("deployment_status") != "completed":
         raise Refusal("bundle_invalid")
     bundle_id = summary.get("bundle_id")
     if not isinstance(bundle_id, str) or not bundle_id or progress.get("bundle_id") != bundle_id \
@@ -363,16 +393,6 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
     study_summary = _dict(bundle.json(base + "summary.json"))
     predictions = bundle.jsonl(base + "predictions.jsonl")
     cases = bundle.jsonl(base + "cases.jsonl")
-    # Every profile record carries this study; its status, metric, protocol and case results must be the study's.
-    for record in records:
-        recorded = _dict(record.get("capability")).get("benchmark_results")
-        recorded = _dict(recorded).get(BENCHMARK_ID)
-        if recorded is None:
-            raise Refusal("profile_study_missing")
-        recorded = _dict(recorded)
-        for field in PROFILE_STUDY_FIELDS:
-            if field not in recorded or not study_capture._strict_equal(recorded[field], study_summary.get(field)):
-                raise Refusal("profile_study_mismatch")
     for row in predictions:
         embedded = row.get("runtime_placement") if isinstance(row, dict) else None
         receipt = validated_runtime_placement(embedded)
@@ -391,6 +411,8 @@ def _verify_bundle(root: str, expected_study_digest: Optional[str],
                                                           selection_check, letter)
     except study_capture.StudyCommitmentError as exc:
         raise Refusal("commitment_" + exc.reason)
+    for record in records:
+        _check_profile(record, summary, study_summary)
     digest = commitment["study_commitment_sha256"]
     if expected_study_digest is not None and digest != expected_study_digest:
         raise Refusal("expected_digest_mismatch")

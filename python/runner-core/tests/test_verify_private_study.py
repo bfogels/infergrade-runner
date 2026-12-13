@@ -269,13 +269,14 @@ class VerifyPrivateStudyTests(unittest.TestCase):
     def test_other_checks_with_one_mmlu_pro_are_accepted(self):
         root = self.copy()
 
-        def add(d):
-            selection = d["benchmark_selection"]
-            other = dict(selection["benchmark_checks"][0], check_id="gpqa_diamond_reference_v1")
-            selection["benchmark_checks"] = [other, selection["benchmark_checks"][0]]
-            selection["benchmark_check_ids"] = ["gpqa_diamond_reference_v1", KEY]
-            d["benchmark_check_ids"] = ["gpqa_diamond_reference_v1", KEY]
-        self.edit(root, "summary.json", add)
+        ids = [KEY, "perplexity_reference_v1"]
+        selection = cap.selection_metadata_for_request(
+            t.RunRequest(model="local/synthetic", backend="llama.cpp", tier="standard", use_case="general_assistant",
+                         deployment_profiles=["interactive_chat_v1"], benchmark_check_ids=ids, output_dir=root))
+        self.edit(root, "summary.json", lambda d: d.update(benchmark_selection=selection, benchmark_check_ids=ids))
+        self.refused(root, "selection_inconsistent")
+        self.edit(root, "results/interactive_chat_v1.json",
+                  lambda d: d["capability"].update(benchmark_selection=selection))
         before = snapshot(root)
         report = self.v.verify_bundle(root)
         self.assertEqual(report["disposition"], "internally_consistent")
@@ -494,6 +495,7 @@ class TwoProfileTests(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="infergrade-verify-two-")
         cls.base = os.path.join(cls.tmp, "base")
         make_bundle(cls.base, profiles=cls.PROFILES)
+        cls.digest = cls.v.verify_bundle(cls.base)["study_commitment_sha256"]
 
     @classmethod
     def tearDownClass(cls):
@@ -525,6 +527,34 @@ class TwoProfileTests(unittest.TestCase):
             second["status"] = "failed"
         if case == "swapped_stored_ids":
             a["result_id"], b["result_id"] = b["result_id"], a["result_id"]
+        capability = b["capability"]
+        study = capability["benchmark_results"][KEY]
+        if case == "wrong_study":
+            study["benchmark_id"] = "gpqa_diamond_reference_v1"
+        if case == "wrong_total":
+            study["metrics"]["correct_count"] = 0
+        if case == "wrong_count_type":
+            study["completed_cases"] = float(study["completed_cases"])
+        if case == "wrong_policy":
+            capability["benchmark_selection"]["benchmark_checks"][0]["score_policy_id"] = "other"
+        if case == "missing_selected":
+            capability["selected_benchmark_check_ids"] = []
+        if case == "missing_nested":
+            capability["benchmark_selection"]["benchmark_check_ids"] = []
+        if case == "malformed_selection":
+            capability["benchmark_selection"] = False
+        if case == "missing_executed":
+            capability["benchmark_coverage"]["executed_benchmark_ids"] = []
+        if case == "not_scored":
+            capability["benchmark_coverage"]["scored_benchmark_ids"] = []
+        if case == "missing_despite_scored":
+            capability["benchmark_coverage"]["missing_benchmark_ids"] = [KEY]
+        if case == "simulated_manifest":
+            m["status"]["deployment_status"] = "simulated"
+        if case == "simulated_deployment":
+            b["deployment"]["deployment_status"] = "simulated"
+        if case == "partial_capability":
+            capability["capability_status"] = "partial"
         if case == "mismatched_second_study":
             b["capability"]["benchmark_results"][KEY]["primary_metric"]["value"] = 0.0
         if case == "second_study_missing":
@@ -541,7 +571,7 @@ class TwoProfileTests(unittest.TestCase):
             save(rel, data)
         before = snapshot(root)
         try:
-            outcome = self.v.verify_bundle(root)
+            outcome = self.v.verify_bundle(root, self.digest)
         except self.v.Refusal as exc:
             outcome = exc.reason
         self.assertEqual(snapshot(root), before)
@@ -561,6 +591,19 @@ class TwoProfileTests(unittest.TestCase):
             "crossed_progress_paths": "result_membership_mismatch",
             "failed_profile": "profile_not_completed",
             "swapped_stored_ids": "result_membership_mismatch",
+            "wrong_study": "profile_study_mismatch",
+            "wrong_total": "profile_study_mismatch",
+            "wrong_count_type": "profile_study_mismatch",
+            "wrong_policy": "selection_inconsistent",
+            "missing_selected": "selection_inconsistent",
+            "missing_nested": "selection_inconsistent",
+            "malformed_selection": "selection_inconsistent",
+            "missing_executed": "selection_inconsistent",
+            "not_scored": "selection_inconsistent",
+            "missing_despite_scored": "selection_inconsistent",
+            "simulated_manifest": "bundle_invalid",
+            "simulated_deployment": "profile_not_completed",
+            "partial_capability": "profile_not_completed",
             "mismatched_second_study": "profile_study_mismatch",
             "second_study_missing": "profile_study_missing",
             "duplicate_manifest_path": "result_membership_mismatch",
