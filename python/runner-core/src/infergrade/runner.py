@@ -327,8 +327,9 @@ def _build_result_record(
         "deployment_profile_id": deployment_profile,
         "prompt_profile_id": "%s_prompt_v1" % deployment_profile,
         "context_length_bucket": "2k_to_8k" if deployment_profile != "long_context_v1" else "8k_to_32k",
-        "batch_size": 1 if deployment_profile != "batch_generation_v1" else 8,
-        "concurrency": 1 if deployment_profile != "batch_generation_v1" else 4,
+        # Executed shape when the adapter reports it; otherwise the historical profile values (simulation, old adapters).
+        "batch_size": deployment.get("executed_batch_size", 1 if deployment_profile != "batch_generation_v1" else 8),
+        "concurrency": deployment.get("executed_concurrency", 1 if deployment_profile != "batch_generation_v1" else 4),
         "warmup_runs": deployment.get("warmup_runs", 1 if request.tier == "canary" else 2),
         "measured_runs": deployment.get("measured_runs", 1 if request.tier == "canary" else 5),
         "ttft_p50_ms": deployment["ttft_p50_ms"],
@@ -361,6 +362,9 @@ def _build_result_record(
     model_weights_bytes = deployment.get("model_weights_bytes")
     if model_weights_bytes is None and request.quant_artifact_resolved_path and os.path.isfile(request.quant_artifact_resolved_path):
         model_weights_bytes = os.path.getsize(request.quant_artifact_resolved_path)
+    for key in _REQUEST_EXECUTION_FIELDS:
+        if key in deployment:
+            record["deployment"][key] = deployment[key]
     record["deployment"]["model_weights_bytes"] = model_weights_bytes
     record["deployment"]["memory_fit"] = _memory_fit_payload(
         deployment, deployment_profile, model_weights_bytes
@@ -626,10 +630,18 @@ def _completed_bundle_result(
     }
 
 
+_REQUEST_EXECUTION_FIELDS = ("request_execution", "request_throughput_basis", "aggregate_throughput_measured")
+
+
 def _deployment_metrics_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """Extract the deployment-metric subset needed for resumable artifacts."""
     deployment = record["deployment"]
+    execution = {key: deployment[key] for key in _REQUEST_EXECUTION_FIELDS if key in deployment}
+    if execution:
+        execution["executed_batch_size"] = deployment.get("batch_size")
+        execution["executed_concurrency"] = deployment.get("concurrency")
     return {
+        **execution,
         "warmup_runs": deployment.get("warmup_runs"),
         "measured_runs": deployment.get("measured_runs"),
         "ttft_p50_ms": deployment["ttft_p50_ms"],
