@@ -133,9 +133,18 @@ def select_catalog_llama_cpp_target(catalog: Dict[str, Any], keys: Optional[Dict
     }
 
 
+def _selected_record() -> Dict[str, Any]:
+    selected = selected_llama_cpp_runtime()
+    build = selected.get("runtime_build") if isinstance(selected, dict) else None
+    identifier = build.get("runtime_build_id") if isinstance(build, dict) else None
+    if not isinstance(identifier, str) or not _SHA256.fullmatch(identifier):
+        return {}
+    return selected
+
+
 def _installed_record(root: Path, build_id: str) -> Dict[str, Any]:
-    selected = selected_llama_cpp_runtime() or {}
-    if str(((selected.get("runtime_build") or {}).get("runtime_build_id")) or "") == build_id:
+    selected = _selected_record()
+    if selected and selected["runtime_build"]["runtime_build_id"] == build_id:
         return selected
     history = root / "selection-history" / (build_id + ".json")
     try:
@@ -182,11 +191,11 @@ def _verify_registry_files(files: list, package_root: Path) -> int:
 def _release_label(record: Dict[str, Any], target: Dict[str, Any], build_id: str) -> Optional[str]:
     upstream = record.get("upstream") if isinstance(record.get("upstream"), dict) else {}
     label = upstream.get("release") or upstream.get("tag")
-    if label:
-        return str(label)
-    if build_id == target["runtime_build_id"]:
-        return target.get("upstream_release")
-    return None
+    # Rollbacks and explicit builds need not match the active catalog target.
+    pinned = target.get("upstream_release") if build_id == target["runtime_build_id"] else None
+    if pinned and label and str(label) != str(pinned):
+        raise PinnedRuntimeError("The installed release label conflicts with the active catalog for this build.")
+    return str(label or pinned) if label or pinned else None
 
 
 def resolve_managed_bench_binary(
@@ -253,8 +262,8 @@ def resolve_managed_bench_binary(
             "Managed runtime build %s does not include %s. Bench will not use any other binary."
             % (build_id[:12], binary_name)
         )
-    selected = selected_llama_cpp_runtime() or {}
-    selected_build = str(((selected.get("runtime_build") or {}).get("runtime_build_id")) or "") or None
+    selected = _selected_record()
+    selected_build = selected["runtime_build"]["runtime_build_id"] if selected else None
     identity = {
         "runtime_family": "llama.cpp",
         "runtime_id": metadata.get("runtime_id") or record.get("runtime_id"),
@@ -274,7 +283,8 @@ def resolve_managed_bench_binary(
         },
         "package_verification": "runtime_locks._package_root passed; %d registry files matched size and sha256" % verified_files,
         "bench_tool": {"name": binary_name, "sha256": entry.get("sha256"), "size_bytes": entry.get("size_bytes")},
-        "differs_from_selected_runtime": bool(selected_build and selected_build != build_id),
+        "selected_runtime_build_id": selected_build,
+        "differs_from_selected_runtime": selected_build != build_id if selected_build else None,
         "selected_runtime_id": selected.get("runtime_id") if selected else None,
     }
     return {"binary_path": str(binary), "identity": identity}

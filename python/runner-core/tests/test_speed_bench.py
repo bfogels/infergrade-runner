@@ -384,6 +384,49 @@ class GgufMetadataTests(_TempDirTest):
 
 
 class RunBenchTests(_TempDirTest):
+    def test_bad_version_stops_before_load_even_with_a_plausible_version_line(self):
+        for result, message in (
+            (sb.ChildResult(1, VERSION_TEXT, "", 0.1), "version check failed"),
+            (sb.ChildResult(0, "", VERSION_TEXT, 0.1, timed_out=True), "version check timed out"),
+            (sb.ChildResult(0, "version: 20000 (ab12)", "", 0.1), "reports build 20000"),
+            (sb.ChildResult(0, "version: 20000 (unknown)", "", 0.1), "reports build 20000"),
+            (sb.ChildResult(0, "", "version: 20000", 0.1), "reports build 20000"),
+            (sb.ChildResult(0, "version: 10069 (ab12)", VERSION_TEXT, 0.1), "conflicting versions"),
+            (sb.ChildResult(0, "version: 20000 (unknown)", VERSION_TEXT, 0.1), "conflicting versions"),
+        ):
+            with self.subTest(message=message):
+                runner = default_runner(version=result)
+                with self.assertRaisesRegex(sb.BenchError, message):
+                    run_with(smoke_options(self.model), runner)
+                self.assertEqual([c["label"] for c in runner.calls], ["version"])
+
+    def test_equivalent_version_lines_agree_across_streams(self):
+        version = sb.ChildResult(0, "version:   10069  (178A6C449)\r\n", VERSION_TEXT, 0.1)
+        record = run_with(smoke_options(self.model), default_runner(version=version))
+        self.assertEqual(record["runtime"]["version_reported"],
+                         {"build_number": 10069, "commit": "178a6c449", "matches_release": True})
+
+    def test_opaque_commit_can_disprove_but_cannot_confirm_a_release(self):
+        version = sb.ChildResult(0, "version: 10069 (unknown)", "", 0.1)
+        record = run_with(smoke_options(self.model), default_runner(version=version))
+        self.assertEqual(record["runtime"]["version_reported"],
+                         {"build_number": 10069, "commit": None, "matches_release": None})
+        self.assertIn("Could not compare", sb.render_summary(record))
+
+    def test_unknown_release_comparison_is_visible_and_never_counts_as_agreement(self):
+        for release, text in (("b10069", "library version: 10069 (abc)"),
+                              ("b10069", "version: 20000.1 (abc)"), (None, VERSION_TEXT),
+                              ("custom", VERSION_TEXT)):
+            with self.subTest(release=release):
+                runtime = fake_runtime()
+                runtime["identity"]["build"] = release
+                runner = default_runner(version=sb.ChildResult(0, text, "", 0.1))
+                record = run_with(smoke_options(self.model), runner, runtime=runtime)
+                report = record["runtime"]["version_reported"]
+                self.assertIsNone(report["matches_release"])
+                self.assertEqual(report["build_number"], 10069 if text == VERSION_TEXT else None)
+                self.assertIn("Could not compare the bench tool version", sb.render_summary(record))
+
     def test_complete_record_has_actual_settings_stage_timings_and_no_local_paths(self):
         runner = default_runner()
         record = run_with(smoke_options(self.model), runner)
@@ -411,6 +454,7 @@ class RunBenchTests(_TempDirTest):
         self.assertIn("Derived, not measured", record["derived_fields"]["approx_ttft_s_derived"])
         self.assertIn(sb.CONTEXT_COMPARABILITY, record["notes"])
         self.assertEqual(record["runtime"]["version_reported"]["build_number"], 10069)
+        self.assertIs(record["runtime"]["version_reported"]["matches_release"], True)
         self.assertEqual(record["load"]["probe_s"], 0.34)
         self.assertEqual(record["load"]["runtime_reported_s"], 0.094)
         stages = record["stage_seconds"]

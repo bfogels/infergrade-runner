@@ -150,8 +150,14 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.assertIn("not re-verified", identity["catalog"]["signature_check"])
         self.assertEqual(identity["bench_tool"]["sha256"], _sha(self.pinned_dir / "llama-batched-bench"))
         self.assertEqual(Path(resolved["binary_path"]).name, "llama-batched-bench")
-        self.assertFalse(identity["differs_from_selected_runtime"])
+        self.assertIsNone(identity["selected_runtime_build_id"])
+        self.assertIsNone(identity["differs_from_selected_runtime"])
         self.assertNotIn(self.tempdir, json.dumps(identity))
+
+    def test_installed_label_cannot_override_a_conflicting_catalog_pin(self):
+        self.cache.write_catalog({"x": self.cache.target(self.pinned, "b10069")})
+        with self.assertRaisesRegex(sbr.PinnedRuntimeError, "conflicts with the active catalog"):
+            sbr.resolve_managed_bench_binary()
 
     def test_rollback_and_unpinned_builds_are_labelled(self):
         rollback = sbr.resolve_managed_bench_binary(runtime_build_id=self.rollback)
@@ -163,11 +169,26 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.assertEqual(unpinned["identity"]["selection_basis"], "explicit_managed_build_unpinned")
         self.assertFalse(unpinned["identity"]["pinned"])
 
+    def test_selected_runtime_equal_requires_a_full_build_id(self):
+        path = self.cache.llama / "selected_runtime.json"
+        path.write_text(json.dumps(self.pinned_record))
+        identity = sbr.resolve_managed_bench_binary()["identity"]
+        self.assertEqual(identity["selected_runtime_build_id"], self.pinned)
+        self.assertIs(identity["differs_from_selected_runtime"], False)
+        for bad in ([], "invalid", {"runtime_build": "invalid"},
+                    {"runtime_build": {"runtime_build_id": self.pinned[:12]}}):
+            with self.subTest(bad=bad):
+                path.write_text(json.dumps(bad))
+                identity = sbr.resolve_managed_bench_binary()["identity"]
+                self.assertIsNone(identity["selected_runtime_build_id"])
+                self.assertIsNone(identity["differs_from_selected_runtime"])
+
     def test_selected_runtime_difference_is_reported(self):
         _, _, record = self.cache.add_build("b9000")
         (self.cache.llama / "selected_runtime.json").write_text(json.dumps(record))
         identity = sbr.resolve_managed_bench_binary()["identity"]
         self.assertTrue(identity["differs_from_selected_runtime"])
+        self.assertEqual(identity["selected_runtime_build_id"], record["runtime_build"]["runtime_build_id"])
         self.assertEqual(identity["selected_runtime_id"], "llama-cpp-b9000-test")
 
     def test_tampered_runtime_file_is_refused(self):

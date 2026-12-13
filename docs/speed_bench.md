@@ -18,7 +18,11 @@ infergrade bench path/to/model.gguf --json     # internal record instead of the 
    declared file type) without reading tensor data.
 2. Resolves `llama-batched-bench` from the **catalog-pinned managed llama.cpp
    build** and re-verifies it (see below). If that fails, nothing is measured.
-3. Hashes the file (sha256).
+3. Hashes the file (sha256) and calls the verified tool with `--version`.
+   A timeout, nonzero exit, conflicting version reports or a build number
+   contradicting the package's numbered release stops the command before
+   loading the model. The installed release label must also agree with the
+   catalog when both identify the same pinned build.
 4. Runs a minimal load probe (16 prompt tokens, 1 generated token, same
    placement and requested context). GPU layers step down only on an
    allocation failure (in the probe or the measurement; a measurement retry
@@ -66,6 +70,14 @@ the speed figures, shows both counts and withholds the repeatability verdict.
   `catalog_rollback` or `explicit_managed_build_unpinned`), the verification
   performed, and whether the build differs from the runtime currently selected
   for benchmark jobs (shown in the first lines of the summary when it does).
+  `version_reported.matches_release` is true when the version line includes
+  a hexadecimal commit and its build number agrees with a numbered upstream
+  tag such as `b10069`. A conflicting number stops the command even if the
+  commit is unknown. Otherwise an unrecognized version, missing commit or
+  incomparable release gives a warning and a null comparison. `selected_runtime_build_id` and
+  `differs_from_selected_runtime` are null if the job selection lacks a
+  valid full build ID. A matching release number alone cannot establish
+  identical binaries, active devices or chat settings.
 - **Settings, requested and reported**: requested values next to the values
   the runtime printed (`n_kv_max`, batch sizes, GPU layers, threads, flash
   attention resolution, K/V cache types, layers offloaded). Any disagreement is
