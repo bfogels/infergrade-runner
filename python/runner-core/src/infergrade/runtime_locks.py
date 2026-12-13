@@ -764,6 +764,12 @@ def _public_lock_summary(lock: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+class RuntimeVerificationMismatch(RuntimeError):
+    """A locked file was read and its size, digest or the tree identity differs from the lock.
+
+    Distinct from a missing file or an OSError while reading, which observe no different content."""
+
+
 def _verify_lock(lock: Dict[str, Any]) -> None:
     for item in lock.get("files") or []:
         path = Path(item["source_path"])
@@ -773,13 +779,13 @@ def _verify_lock(lock: Dict[str, Any]) -> None:
                 % item["relative_path"]
             )
         if int(path.stat().st_size) != int(item["size_bytes"]) or _sha256_file(path) != item["sha256"]:
-            raise RuntimeError(
+            raise RuntimeVerificationMismatch(
                 "Locked llama.cpp runtime changed before execution: digest mismatch for %s. Start a new run attempt; InferGrade will not substitute another runtime."
                 % item["relative_path"]
             )
     identity = _build_identity(lock["files"], lock["content_scope"])
     if _canonical_sha256(identity) != lock["runtime_build_id"]:
-        raise RuntimeError("Locked llama.cpp runtime identity no longer matches its execution tree.")
+        raise RuntimeVerificationMismatch("Locked llama.cpp runtime identity no longer matches its execution tree.")
 
 
 def resolve_runtime_lock(
@@ -815,8 +821,12 @@ def resolve_runtime_lock(
                 raise RuntimeError("Cannot resume: the stored runtime lock does not match progress.json.")
             _check_lock_binding(lock, bundle_id, existing_summary)
             _verify_lock(lock)
-        except Exception:
+        except Exception as exc:
             lock["status"] = "failed"
+            if isinstance(exc, RuntimeVerificationMismatch) and lock.get("postrun_verification") != "passed":
+                # Changed content was observed and the saved results were never verified after they ran,
+                # so they cannot be trusted once the files are restored. A verified run stays resumable.
+                lock["postrun_verification"] = "failed"
             lock["updated_at"] = utcnow_iso()
             _atomic_write_json(path, lock)
             raise

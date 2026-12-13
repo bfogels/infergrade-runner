@@ -596,6 +596,20 @@ class RuntimeLockTests(unittest.TestCase):
         again, _ = self._resume("bundle-interrupt", summary)
         self.assertEqual(again["status"], "active")
 
+    def test_only_an_observed_mismatch_is_a_verification_mismatch(self):
+        lock, _summary = resolve_runtime_lock(self._request(self.runtime_a), "bundle-mismatch-kind")
+        server = self.runtime_a / "llama-server"
+        original = server.read_bytes()
+        server.write_text("mutated", encoding="utf-8")
+        with self.assertRaises(runtime_locks.RuntimeVerificationMismatch):
+            runtime_locks._verify_lock(lock)
+        server.unlink()
+        with self.assertRaisesRegex(RuntimeError, "missing") as missing:
+            runtime_locks._verify_lock(lock)
+        self.assertNotIsInstance(missing.exception, runtime_locks.RuntimeVerificationMismatch)
+        server.write_bytes(original)
+        runtime_locks._verify_lock(lock)
+
     def test_failed_resume_releases_active_lock_for_explicit_cleanup(self):
         request = self._request(self.runtime_a)
         lock, summary = resolve_runtime_lock(request, "bundle-failed-resume")
