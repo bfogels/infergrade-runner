@@ -582,6 +582,13 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
         "device": None,
         "alloc_failure": False,
     }
+
+    def observe_setting(name, value):
+        # Preserve the established scalar report, but retain conflicts for strict measurements.
+        if parsed[name] is not None and parsed[name] != value:
+            parsed["conflicting_setting"] = name
+        parsed[name] = value
+
     for line in (text or "").splitlines():
         reports = _LOG["offloaded"].findall(line)
         if reports:
@@ -596,7 +603,7 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
             continue
         match = _LOG["flash_resolved"].search(line)
         if match:
-            parsed["flash_attn_resolved"] = match.group(1).lower()
+            observe_setting("flash_attn_resolved", match.group(1).lower())
             continue
         match = _LOG["load_time"].search(line)
         if match:
@@ -608,7 +615,7 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
             parsed["kv_cache_cells"] = int(match.group(2))
             types = _LOG["kv_types"].search(line)
             if types:
-                parsed["kv_cache_types"] = [types.group(1).lower(), types.group(2).lower()]
+                observe_setting("kv_cache_types", [types.group(1).lower(), types.group(2).lower()])
             continue
         match = _LOG["model_buffer"].search(line)
         if match:
@@ -645,6 +652,92 @@ def parse_version_output(text: str) -> Dict[str, Any]:
         raise BenchError("The bench tool reported conflicting versions.")
     number, commit_id = next(iter(reports), (None, None))
     return {"build_number": number, "commit": commit_id}
+
+
+# Builds that are not the active catalog pin (an explicit unpinned managed build or the catalog
+# rollback) are measured only for the tester's own machine. They must positively confirm their release
+# before any probe and must run the identical workload; their records carry an own-machine scope.
+PRIMARY_BASIS = "active_signed_catalog"
+NONPRIMARY_LABELS = {
+    "catalog_rollback": "the catalog rollback build",
+    "explicit_managed_build_unpinned": "an explicitly selected unpinned managed build",
+}
+
+
+def _is_nonprimary(runtime: Dict[str, Any]) -> bool:
+    return (runtime.get("identity") or {}).get("selection_basis") != PRIMARY_BASIS
+
+
+def _require_confirmed_version(report: Dict[str, Any], release: Optional[str]) -> None:
+    """Require a matching release number and a reported commit before probing."""
+    if report.get("matches_release") is True:
+        return
+    if report.get("build_number") is None:
+        why = "the bench tool reported no parseable version"
+    elif not (isinstance(release, str) and re.fullmatch(r"b[0-9]{1,10}", release)):
+        why = "the managed package has no numbered release label to compare with"
+    elif not report.get("commit"):
+        why = "the bench tool's version line has no commit"
+    else:
+        why = "the version could not be confirmed"
+    raise BenchError("Bench needs a matching release number and a reported commit for this build, but "
+                     "%s. Nothing was measured." % why)
+
+
+def _context_contradiction(context_check: Dict[str, Any]) -> Optional[str]:
+    """Contradictory context observations (not merely missing ones)."""
+    if context_check.get("state") == CONTEXT_DIFFERS:
+        return context_check.get("reason") or "The runtime reported different allocated contexts."
+    reported = {v for item in context_check.get("reported_by_depth") or [] for v in item.get("reported") or []}
+    logged = set(context_check.get("log_n_ctx") or [])
+    if len(logged) > 1:
+        return "The runtime logged different allocated contexts (%s)." % sorted(logged)
+    if reported and logged and reported != logged:
+        return "The runtime's JSON (%s) and log (%s) disagree on the allocated context." % (
+            ", ".join(str(v) for v in sorted(reported)), ", ".join(str(v) for v in sorted(logged)))
+    # A missing depth can hide a mismatch in the remaining rows or the log.
+    observed = reported | logged
+    if observed and observed != {context_check["requested"]}:
+        return "The runtime reported an allocated context of %s for a request of %s." % (
+            next(iter(observed)), context_check["requested"])
+    return None
+
+
+def _refuse_nonprimary_conflicts(requested: Dict[str, Any], reported: Dict[str, Any],
+                                 context_check: Dict[str, Any]) -> None:
+    confirmed = _settings_mismatches(requested, reported, context_check)
+    flash = {"on": "enabled", "off": "disabled"}.get(requested.get("flash_attn"))
+    resolved = reported.get("flash_attn_resolved")
+    if flash and resolved and resolved != flash:
+        raise BenchError("Requested Flash Attention %s but the runtime reported %s. No result was reported."
+                         % (flash, resolved))
+    if confirmed:
+        raise BenchError("The runtime reported workload settings that differ from the request (%s). A build that "
+                         "is not the catalog pin must run the identical workload, so no result was reported." % ", ".join(
+                             "%s: requested %s, reported %s" % (m["setting"], m["requested"], m["reported"])
+                             for m in confirmed))
+    contradiction = _context_contradiction(context_check)
+    if contradiction:
+        raise BenchError("%s For a build that is not the catalog pin, contradictory context evidence means no "
+                         "result was reported." % contradiction)
+
+
+def _nonprimary_scope(identity: Dict[str, Any]) -> Dict[str, Any]:
+    basis = identity.get("selection_basis")
+    build_id = identity.get("runtime_build_id")
+    statement = ("This measurement applies only to this machine and build %s (%s, release %s). Do not compare, pool "
+                 "or rank these numbers with results from any other build, even one with the same release label."
+                 % (build_id, NONPRIMARY_LABELS.get(basis, basis), identity.get("build") or "unknown"))
+    return {
+        "statement": statement,
+        "own_machine_only": True,
+        "selection_basis": basis,
+        "catalog_rollback": basis == "catalog_rollback",
+        "not_the_catalog_pin": True,
+        "release_label": identity.get("build"),
+        "comparable_only_with_runtime_build_id": build_id,
+        "pool_rank_or_join_with_other_builds": False,
+    }
 
 
 def _checked_version(result: ChildResult, release: Optional[str]) -> Dict[str, Any]:
@@ -1078,11 +1171,18 @@ def run_bench(
         version = runner([runtime["binary_path"], "--version"], "version", measure_memory=False)
         stages["version_s"] = round(time.monotonic() - stage, 3)
         runtime_version = _checked_version(version, runtime["identity"].get("build"))
+        nonprimary = _is_nonprimary(runtime)
+        if nonprimary:
+            _require_confirmed_version(runtime_version, runtime["identity"].get("build"))
         bench = _Bench(options, runtime["binary_path"], metadata, depths, context, runner, progress)
         for run_index in range(options.repeat):
             # Later runs are pinned to run 1's placement so run-to-run spread compares like with like.
             candidates = bench.candidates if run_index == 0 else [runs[0]["n_gpu_layers"]]
             outcome = bench.run_once(run_index, candidates)
+            conflict = outcome["log"].get("conflicting_setting")
+            if nonprimary and conflict:
+                raise BenchError("The measurement log reports conflicting values for %s. No result was reported."
+                                 % conflict)
             runs.append(_run_summary(run_index, outcome["layers"], outcome["probe"], outcome["probe_log"],
                                      outcome["measurements"], outcome["result"], outcome["log"], outcome["rows"]))
     if _file_fingerprint(str(model)) != fingerprint:
@@ -1281,6 +1381,9 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     }
     reported = dict(first["reported"], allocated_context=context_check["allocated_context"],
                     layers_offloaded=first["layers_offloaded"])
+    nonprimary = _is_nonprimary(runtime)
+    if nonprimary:
+        _refuse_nonprimary_conflicts(requested, reported, context_check)
     notes = [
         "Experimental record outside the Runner contract. Local only: nothing was uploaded and no Hub was contacted.",
         WORKLOAD["not_a_deployment_profile"],
@@ -1340,7 +1443,10 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     if runtime["identity"].get("differs_from_selected_runtime"):
         notes.append("The measured runtime build differs from the runtime currently selected for benchmark jobs.")
     identity = dict(runtime["identity"], version_reported=runtime_version)
-    return {
+    scope = _nonprimary_scope(identity) if nonprimary else None
+    if scope:
+        warnings.insert(0, scope["statement"])
+    record = {
         "record_type": RECORD_TYPE,
         "experimental": True,
         "measured_at": utcnow_iso(),
@@ -1409,6 +1515,9 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
         },
         "notes": notes,
     }
+    if scope:
+        record["scope"] = scope
+    return record
 
 
 # --------------------------------------------------------------------------
@@ -1445,7 +1554,8 @@ def render_summary(record: Dict[str, Any]) -> str:
         "Runtime       llama.cpp %s (reported build %s), %s; build id %s" % (
             runtime.get("build") or "unknown build", version["build_number"] if version.get("build_number") is not None else "unknown",
             "pinned by the active catalog" if runtime.get("pinned") else runtime.get("selection_basis"),
-            (runtime.get("runtime_build_id") or "none")[:12]),
+            (runtime.get("runtime_build_id") or "none") if record.get("scope")
+            else (runtime.get("runtime_build_id") or "none")[:12]),
     ]
     if runtime.get("differs_from_selected_runtime"):
         lines.append("              NOTE: this build differs from the runtime selected for your benchmark jobs (%s)." % (
