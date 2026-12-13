@@ -665,5 +665,143 @@ class RuntimeLockTests(unittest.TestCase):
         self.assertEqual(receipt["role_files"][0]["roles"], ["cli", "server"])
 
 
+class RuntimeLockRoleBindingTests(unittest.TestCase):
+    """Each locked role is bound to its file in new lock ids; resume checks ownership and binding."""
+
+    setUp = RuntimeLockTests.setUp
+    tearDown = RuntimeLockTests.tearDown
+    _write_runtime = RuntimeLockTests._write_runtime
+    _request = RuntimeLockTests._request
+    _write_managed_selection = RuntimeLockTests._write_managed_selection
+
+    def _swapped_request(self, root: Path = None):
+        request = self._request(root)
+        request.llama_cpp_cli_path, request.llama_cpp_server_path = (
+            request.llama_cpp_server_path, request.llama_cpp_cli_path)
+        return request
+
+    def _lock_file(self, lock_id: str) -> Path:
+        return self.cache / "llama.cpp" / "locks" / (lock_id + ".json")
+
+    def test_swapped_roles_get_a_different_lock_id_and_the_same_build_identity(self):
+        original, original_summary = resolve_runtime_lock(self._request(), "bundle-roles")
+        swapped, _ = resolve_runtime_lock(self._swapped_request(), "bundle-roles")
+        self.assertEqual(original["runtime_build_id"], swapped["runtime_build_id"])
+        self.assertNotEqual(original["runtime_lock_id"], swapped["runtime_lock_id"])
+        stored = json.loads(self._lock_file(original["runtime_lock_id"]).read_text(encoding="utf-8"))
+        self.assertEqual(stored["resolved_paths"]["server"], str((self.runtime_a / "llama-server").resolve()))
+        resumed_request = self._swapped_request()
+        resolve_runtime_lock(resumed_request, "bundle-roles", existing_summary=original_summary)
+        self.assertEqual(resumed_request.llama_cpp_server_path, str((self.runtime_a / "llama-server").resolve()))
+
+    def test_bindings_are_path_free_and_public_outputs_are_unchanged(self):
+        lock, summary = resolve_runtime_lock(self._request(), "bundle-public")
+        self.assertEqual({tuple(b[:1]) for b in lock["role_bindings"]}, {("cli",), ("perplexity",), ("server",)})
+        self.assertNotIn(self.tempdir.name, json.dumps(lock["role_bindings"]))
+        self.assertNotIn("role_bindings", summary)
+        receipt = finalize_runtime_receipt(lock)
+        self.assertNotIn("role_bindings", receipt)
+        self.assertNotIn(self.tempdir.name, json.dumps(receipt))
+
+    def test_existing_different_lock_with_the_same_id_is_not_overwritten(self):
+        lock, _ = resolve_runtime_lock(self._request(), "bundle-copy")
+        before = self._lock_file(lock["runtime_lock_id"]).read_text(encoding="utf-8")
+        copy_root = Path(self.tempdir.name) / "runtime-copy"
+        shutil.copytree(self.runtime_a, copy_root)  # identical bytes elsewhere: same build id and bindings
+        with self.assertRaisesRegex(RuntimeError, "different lock already uses this id"):
+            resolve_runtime_lock(self._request(copy_root), "bundle-copy")
+        self.assertEqual(self._lock_file(lock["runtime_lock_id"]).read_text(encoding="utf-8"), before)
+        again, _ = resolve_runtime_lock(self._request(), "bundle-copy")  # same lock: rewritten in place
+        self.assertEqual(again["runtime_lock_id"], lock["runtime_lock_id"])
+
+    def test_new_lock_is_published_inside_the_collision_guard(self):
+        from infergrade import runtime_locks
+        from infergrade.process_locks import file_lock
+
+        write = runtime_locks._atomic_write_json
+
+        def check_guard(path, payload):
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                with file_lock(path.parent / ".create.lock", blocking=False):
+                    self.fail("a second creator could bypass the collision check")
+            write(path, payload)
+
+        with mock.patch.object(runtime_locks, "_atomic_write_json", side_effect=check_guard) as publish:
+            resolve_runtime_lock(self._request(), "bundle-concurrent")
+        publish.assert_called_once()
+
+    def test_resume_rejects_an_explicitly_empty_role_list(self):
+        _, summary = resolve_runtime_lock(self._request(), "bundle-missing-roles")
+        with self.assertRaisesRegex(RuntimeError, "roles differ"):
+            resolve_runtime_lock(self._request(), "bundle-missing-roles", existing_summary=dict(summary, locked_roles=[]))
+
+    def test_resume_requires_the_owning_bundle(self):
+        lock, summary = resolve_runtime_lock(self._request(), "bundle-owner")
+        before = self._lock_file(lock["runtime_lock_id"]).read_text(encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "different bundle"):
+            resolve_runtime_lock(self._request(), "bundle-other", existing_summary=summary)
+        self.assertEqual(self._lock_file(lock["runtime_lock_id"]).read_text(encoding="utf-8"), before)
+
+    def test_resume_refuses_a_stored_lock_with_a_changed_role_mapping(self):
+        lock, summary = resolve_runtime_lock(self._request(), "bundle-tamper")
+        path = self._lock_file(lock["runtime_lock_id"])
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        paths = stored["resolved_paths"]
+        paths["cli"], paths["server"] = paths["server"], paths["cli"]
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "does not bind role"):
+            resolve_runtime_lock(self._request(), "bundle-tamper", existing_summary=summary)
+        for item in stored["files"]:  # roles swapped consistently in the records too
+            item["roles"] = [{"cli": "server", "server": "cli"}.get(r, r) for r in item["roles"]]
+        stored["status"] = "active"
+        path.write_text(json.dumps(stored), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "role binding does not match its id"):
+            resolve_runtime_lock(self._request(), "bundle-tamper", existing_summary=summary)
+
+    def test_legacy_lock_resumes_when_verifiable(self):
+        lock, summary = resolve_runtime_lock(self._request(), "bundle-legacy")
+        stored = json.loads(self._lock_file(lock["runtime_lock_id"]).read_text(encoding="utf-8"))
+        stored.pop("role_bindings")
+        legacy_id = _canonical_sha256({"lock_version": stored["lock_version"], "bundle_id": "bundle-legacy",
+                                       "runtime_build_id": stored["runtime_build_id"],
+                                       "resolved_roles": sorted(stored["resolved_paths"])})
+        stored["runtime_lock_id"] = legacy_id
+        self._lock_file(legacy_id).write_text(json.dumps(stored), encoding="utf-8")
+        legacy_summary = dict(summary, runtime_lock_id=legacy_id)
+        request = self._swapped_request()
+        resumed, _ = resolve_runtime_lock(request, "bundle-legacy", existing_summary=legacy_summary)
+        self.assertEqual(resumed["runtime_lock_id"], legacy_id)
+        self.assertEqual(request.llama_cpp_server_path, str((self.runtime_a / "llama-server").resolve()))
+        stored["runtime_lock_id"] = "0" * 64  # an id that does not recompute is refused
+        self._lock_file("0" * 64).write_text(json.dumps(stored), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "does not match progress|does not recompute"):
+            resolve_runtime_lock(self._request(), "bundle-legacy",
+                                 existing_summary=dict(summary, runtime_lock_id="0" * 64))
+
+    def test_managed_roles_are_bound_and_resume(self):
+        managed_root = self._write_managed_selection(self.runtime_a)
+        request = self._request()
+        for field in ("llama_cpp_cli_path", "llama_cpp_server_path", "llama_cpp_perplexity_path"):
+            setattr(request, field, None)
+        lock, summary = resolve_runtime_lock(request, "bundle-managed-roles")
+        self.assertIn(["server", "llama-server", hashlib.sha256((self.runtime_a / "llama-server").read_bytes())
+                       .hexdigest()], lock["role_bindings"])
+        resumed = self._request(self.runtime_b)
+        resolve_runtime_lock(resumed, "bundle-managed-roles", existing_summary=summary)
+        self.assertEqual(resumed.llama_cpp_server_path, str((managed_root / "llama-server").resolve()))
+
+    def test_shared_role_file_binds_both_roles_and_resumes(self):
+        shared = self.runtime_a / "llama-cli"
+        request = self._request()
+        request.llama_cpp_server_path = str(shared)
+        request.llama_cpp_perplexity_path = None
+        with mock.patch("infergrade.runtime_locks._resolve_file",
+                        side_effect=lambda candidate: _resolve_file(candidate) if candidate == str(shared) else None):
+            lock, summary = resolve_runtime_lock(request, "bundle-shared-binding")
+            resolve_runtime_lock(self._request(), "bundle-shared-binding", existing_summary=summary)
+        self.assertEqual([b[0] for b in lock["role_bindings"]], ["cli", "server"])
+        self.assertEqual(lock["role_bindings"][0][1:], lock["role_bindings"][1][1:])
+
+
 if __name__ == "__main__":
     unittest.main()
