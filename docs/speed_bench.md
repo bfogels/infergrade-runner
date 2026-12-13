@@ -8,13 +8,26 @@ recommendations or deployment-profile results.
 ## Before you start
 
 `infergrade bench` belongs to the Runner's Python core (`python/runner-core`).
-The command requires schemas from the full Runner checkout. The project does
-not publish a standalone Python package with these files. Run this from the
-repository root for development.
+The command needs the matching Runner schemas. For development, use the
+full checkout and run this from the repository root.
 
 ```bash
 PYTHONPATH=python/runner-core/src python3 -m infergrade bench --help
 ```
+
+For a private macOS candidate built from this revision, check the packaged
+entry point from outside the checkout. Set `APP` to the candidate’s .app path.
+
+```bash
+"$APP/Contents/MacOS/infergrade-sidecar" bench --help
+```
+
+When the sidecar recognizes the app layout and `bench` is the first argument,
+it uses the adjacent Runner core, schemas and receipt-checked Python. Missing
+entry files, a missing schemas directory or a failed interpreter check stop
+the launch. Relative model paths still resolve from your working directory.
+Help checks command discovery only. Verify the app signature and a real
+measurement separately before sharing a candidate.
 
 Bench reads the shared runtime cache at `~/.cache/infergrade/runtimes` or
 `INFERGRADE_RUNTIME_CACHE_DIR`. It never downloads, installs or selects a runtime.
