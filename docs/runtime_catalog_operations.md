@@ -1,9 +1,9 @@
 # Signed Runtime Catalog Operations
 
-Status: production generation version 8 is checked in and cryptographically
-active for this source tree. It pins upstream llama.cpp b10069 and the exact
-Prism Bonsai runtime. Runner 0.3.42 embeds the unchanged production root and can
-verify this generation after Hub imports and deploys the same exact metadata.
+Production generation 8 pins llama.cpp b10069 and the exact Prism Bonsai
+runtime. Its signatures still verify against the embedded production root.
+Its timestamp and snapshot have expired. Runner refuses the catalog for new
+installations until a fresh generation is signed, verified and deployed.
 
 The assembled public production trust anchor is preserved at
 `runtime/catalog/roots/production-v1.json`. `runtime/catalog/signed/` contains
@@ -120,8 +120,9 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 - `root-3`: a distinct end-to-end-encrypted password vault under a separate
   account. Store its compact PKCS#8 DER encoding as a private password item,
   never as a shared-family credential.
-- timestamp: protected secret available only to the timestamp job in the
-  manually dispatched release workflow.
+- timestamp: the manual release workflow passes this protected secret only
+  to its timestamp job. Verify the environment's branch and approval rules
+  before dispatch.
 - snapshot and targets: protected release-environment secrets requiring manual
   approval. A catalog content change uses these roles, but not root.
 - Loss of one root key leaves the 2-of-3 threshold available. Rotate the lost
@@ -135,12 +136,14 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 ### Online workflow boundaries
 
 - The release and monitoring workflows check out the trusted `main` revision
-  with persisted Git credentials disabled. Both refuse other refs.
+  with persisted Git credentials disabled. On other refs, the monitor skips
+  inspection and the release workflow rejects the dispatch.
 - `.github/workflows/runtime-catalog-timestamp-refresh.yml` now only monitors
   the catalog on `main`. The daily run and manual check use no signing keys.
   Both verify the production chain, then report each role's remaining lifetime.
-  At 14 days or less, begin a reviewed renewal. At seven days or less the
-  check fails, including while waiting for a replacement generation.
+  At 14 days or less the report shows a warning while the check stays green.
+  Schedule review of that report and begin renewal during this window. At
+  seven days or less the check fails, including while awaiting a replacement.
 - Use the protected release procedure above to renew the catalog. Only the
   manual release workflow signs metadata. The two online signing jobs retain
   separate keys. An expired snapshot requires a fresh snapshot and timestamp.
@@ -165,6 +168,8 @@ Completed production-source gates:
 
 Remaining delivery gates:
 
+- land the monitoring workflow on `main` before activating a new generation.
+  Until then the previous scheduled signer can still run;
 - update the staging check to accommodate the reserved timestamp version
   before preparing the next protected generation. Keep strict rollback and
   same-version byte checks in place;
