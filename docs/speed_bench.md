@@ -46,6 +46,19 @@ prompt-processing time ("time to process the N-token prompt"); a derived
 `approx_ttft_s_derived` is kept in `--json` only, and the record's
 `derived_fields` entry states how it is derived and that it is not measured.
 
+## Checking the engine output
+
+The probe, warmup and measured rows must match the requested token counts
+and single sequence. Rates must be finite and positive. Durations must be
+finite and nonnegative. A reported context smaller than the prompt plus
+output invalidates the run. The command stops without a result if these
+checks fail or if the engine changes thread counts, configured GPU layers
+or other workload settings between rows or repeated runs.
+
+The runtime reports actual offloaded layer counts separately. If it reports
+conflicting counts during a single probe or measurement, the command keeps
+the speed figures, shows both counts and withholds the repeatability verdict.
+
 ## What is recorded
 
 - **Runtime identity**: build label, the build number the tool itself reports,

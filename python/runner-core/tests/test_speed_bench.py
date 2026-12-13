@@ -1266,6 +1266,64 @@ class SkewedRepeatTests(_TempDirTest):
         self.assertIn("prompt tok/s per run", summary)
 
 
+class RuntimeEvidenceTests(_TempDirTest):
+    def edited(self, index=-1, **edits):
+        rows = [json.loads(line) for line in MEASURE_JSONL.splitlines()]
+        rows[index].update(edits)
+        return measure_ok("\n".join(json.dumps(row) for row in rows))
+
+    def test_bad_measurements_abort_without_cli_output(self):
+        for field, value in (("speed_pp", 0), ("speed_tg", -1), ("speed_tg", None),
+                             ("speed_pp", float("inf")), ("speed_tg", float("nan")),
+                             ("speed_tg", True), ("t_tg", False), ("t_pp", -1),
+                             ("t", float("nan")), ("t_pp", "0.3"),
+                             ("pp", 512.5), ("tg", 16.2), ("pl", 1.9), ("pl", True),
+                             ("n_kv_max", 768.9), ("n_kv_max", 128), ("n_kv", 512)):
+            with self.subTest(field=field, value=value):
+                runner = default_runner(**{"measure-r2": self.edited(**{field: value})})
+                def run(options, **kwargs):
+                    return run_with(smoke_options(self.model, repeat=2), runner)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = sb.cli_main(bench_args(self.model, json=True), run=run)
+                self.assertEqual(code, 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("No result was reported", err.getvalue())
+
+    def test_bad_probe_or_warmup_is_refused(self):
+        probe = sb.ChildResult(0, PROBE_JSONL.replace('"pp": 16', '"pp": 1'), RUNTIME_LOG, 0.34, time_metrics())
+        for key, child in (("probe-r", probe), ("measure-r", self.edited(0, pp=1)),
+                           ("measure-r", self.edited(0, t=float("nan")))):
+            with self.subTest(key=key), self.assertRaises(sb.BenchError):
+                run_with(smoke_options(self.model), default_runner(**{key: child}))
+
+    def test_nonfinite_json_backstop(self):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = sb.cli_main(bench_args(self.model, json=True),
+                               run=lambda *a, **k: {"value": float("nan")})
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_runtime_settings_must_agree_across_rows_and_runs(self):
+        changed = measure_ok(MEASURE_JSONL.replace('"n_threads": 8', '"n_threads": 2'))
+        for child in (self.edited(n_threads=1), self.edited(n_gpu_layers=0),
+                      self.edited(0, n_batch=32), changed):
+            with self.assertRaises(sb.BenchError):
+                run_with(smoke_options(self.model, repeat=2), default_runner(**{"measure-r2": child}))
+
+    def test_conflicting_offload_lines_survive_with_both_counts(self):
+        log = RUNTIME_LOG.replace("23/23", "12/23") + RUNTIME_LOG
+        for key, child in (("probe-r2", probe_ok(log)), ("measure-r2", measure_ok(log=log))):
+            record = run_with(smoke_options(self.model, repeat=2), default_runner(**{key: child}))
+            self.assertEqual(placement(record), "conflicting")
+            self.assertTrue(all(item["tg_within_proposed_threshold"] is None for item in record["repeat"]["spread"]))
+            self.assertIn("12/23", sb.render_summary(record))
+            self.assertIn("23/23", sb.render_summary(record))
+        duplicate = default_runner(**{"measure-r": measure_ok(log=RUNTIME_LOG * 2)})
+        self.assertEqual(placement(run_with(smoke_options(self.model), duplicate)), "confirmed_consistent")
+
+
 class SingleRunLabelTests(_TempDirTest):
     def test_single_run_headline_is_labelled_mean_of_repetitions(self):
         record = run_with(smoke_options(self.model), default_runner())

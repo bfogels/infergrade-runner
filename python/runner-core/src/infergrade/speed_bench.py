@@ -567,6 +567,7 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
     """Extract placement, context, K/V types and buffer facts from llama.cpp logs."""
     parsed: Dict[str, Any] = {
         "layers_offloaded": None,
+        "offload_reports": [],
         "n_ctx_observed": [],
         "flash_attn_resolved": None,
         "load_time_ms": [],
@@ -579,9 +580,12 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
         "alloc_failure": False,
     }
     for line in (text or "").splitlines():
-        match = _LOG["offloaded"].search(line)
-        if match:
-            parsed["layers_offloaded"] = [int(match.group(1)), int(match.group(2))]
+        reports = _LOG["offloaded"].findall(line)
+        if reports:
+            for used, total in reports:
+                counts = [int(used), int(total)]
+                if counts not in parsed["offload_reports"]:
+                    parsed["offload_reports"].append(counts)
             continue
         match = _LOG["n_ctx"].search(line)
         if match:
@@ -616,6 +620,8 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
             parsed["device"] = match.group(1).strip()
         if _LOG["alloc_failure"].search(line):
             parsed["alloc_failure"] = True
+    if len(parsed["offload_reports"]) == 1:
+        parsed["layers_offloaded"] = parsed["offload_reports"][0]
     return parsed
 
 
@@ -641,9 +647,32 @@ def parse_batched_jsonl(text: str) -> List[Dict[str, Any]]:
     return rows
 
 
-def _reported_context(row: Dict[str, Any]) -> Optional[int]:
-    value = row.get("n_kv_max")
-    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+_ROW_SETTINGS = ("n_batch", "n_ubatch", "n_gpu_layers", "n_threads", "n_threads_batch",
+                 "flash_attn", "is_pp_shared")
+
+
+def _validate_row(row: Dict[str, Any], prompt: int, generated: int) -> None:
+    """Validate the engine's single-sequence workload before any numeric conversion."""
+    for field, expected in (("pp", prompt), ("tg", generated), ("pl", 1)):
+        value = row.get(field)
+        if type(value) is not int or value != expected:
+            raise BenchError("Unexpected %s in benchmark output. Expected integer %d." % (field, expected))
+    for field in ("speed_pp", "speed_tg", "t_pp", "t_tg", "t"):
+        if field == "t" and field not in row:
+            continue
+        value = row.get(field)
+        if (type(value) not in (int, float) or not 0 <= value <= sys.float_info.max
+                or (field.startswith("speed_") and value == 0)):
+            raise BenchError("Invalid %s in benchmark output." % field)
+    for field in _ROW_SETTINGS:
+        if field in row and type(row[field]) is not int:
+            raise BenchError("Invalid %s in benchmark settings." % field)
+    tokens = prompt + generated
+    if "n_kv" in row and (type(row["n_kv"]) is not int or row["n_kv"] != tokens):
+        raise BenchError("The reported KV token count disagrees with the workload.")
+    context = row.get("n_kv_max")
+    if context is not None and (type(context) is not int or context < tokens):
+        raise BenchError("The reported n_kv_max must be an integer covering the prompt and generated tokens.")
 
 
 def _summary(values: Sequence[float]) -> Tuple[Optional[float], Optional[float]]:
@@ -663,17 +692,23 @@ def measurements_from_batched(rows: List[Dict[str, Any]], depths: Sequence[int],
     expected = warmup_entries + len(depths) * repetitions
     if len(rows) != expected:
         raise BenchError("llama-batched-bench returned %d of %d expected rows; measurement incomplete." % (len(rows), expected))
+    warmup = min(WARMUP_PROMPT_TOKENS, min(depths))
+    for row in rows[:warmup_entries]:
+        _validate_row(row, warmup, n_gen)
+    for name in _ROW_SETTINGS:
+        if any(row.get(name) != rows[0].get(name) for row in rows):
+            raise BenchError("The runtime changed %s between benchmark rows." % name)
     measured = rows[warmup_entries:]
     results = []
-    for depth in depths:
-        group = [row for row in measured if int(row["pp"]) == int(depth)]
-        if len(group) != repetitions or any(int(row["tg"]) != int(n_gen) or int(row.get("pl", 1)) != 1 for row in group):
-            raise BenchError("Depth %s did not return %d complete single-request rows." % (depth, repetitions))
+    for index, depth in enumerate(depths):
+        group = measured[index * repetitions:(index + 1) * repetitions]
+        for row in group:
+            _validate_row(row, depth, n_gen)
         pp, pp_sd = _summary([row["speed_pp"] for row in group])
         tg, tg_sd = _summary([row["speed_tg"] for row in group])
         t_pp = statistics.fmean(float(row["t_pp"]) for row in group)
         t_tg = statistics.fmean(float(row["t_tg"]) for row in group)
-        reported = [_reported_context(row) for row in group]
+        reported = [row.get("n_kv_max") for row in group]
         results.append({
             "depth_tokens": int(depth),
             "pp_tokens_per_s": pp,
@@ -851,6 +886,8 @@ def _offload_label(log: Dict[str, Any]) -> str:
     An impossible count (more layers offloaded than exist, or zero layers in total) is
     ``invalid_report`` and is treated as unconfirmed placement, never as full offload.
     """
+    if len(log.get("offload_reports", [])) > 1:
+        return "mixed"
     layers = log.get("layers_offloaded")
     if not layers:
         return OFFLOAD_NOT_REPORTED
@@ -916,9 +953,11 @@ class _Bench:
             command = batched_command(self.binary, self.model, self.options, self.context, layers, [PROBE_PROMPT_TOKENS], 1)
             probe = self.runner(command, "probe-r%d-ngl%d" % (run_index + 1, layers))
             probe_log = parse_runtime_log(probe.stderr)
-            if not (probe.returncode == 0 and not probe.timed_out and len(parse_batched_jsonl(probe.stdout)) == 1):
+            probe_rows = parse_batched_jsonl(probe.stdout)
+            if not (probe.returncode == 0 and not probe.timed_out and len(probe_rows) == 1):
                 self._stop_unless_allocation("load probe", self._attempt("probe", layers, probe, probe_log), probe)
                 continue
+            _validate_row(probe_rows[0], PROBE_PROMPT_TOKENS, 1)
             self.progress("Run %d: measuring %s filled tokens" % (run_index + 1, ", ".join("{:,}".format(d) for d in self.depths)))
             command = batched_command(self.binary, self.model, self.options, self.context, layers, prompts, self.options.n_gen)
             result = self.runner(command, "measure-r%d-ngl%d" % (run_index + 1, layers))
@@ -1028,17 +1067,20 @@ def _run_summary(run_index: int, layers: int, probe: ChildResult, probe_log: Dic
     rss = [c.time_metrics.get("max_rss_bytes") for c in children if c.time_metrics.get("max_rss_bytes")]
     footprint = [c.time_metrics.get("peak_footprint_bytes") for c in children if c.time_metrics.get("peak_footprint_bytes")]
     load_ms = probe_log.get("load_time_ms") or []
-    first = rows[0] if rows else {}
+    warmup = rows[0]
+    first = rows[1]  # First measured row, after the discarded warmup.
     return {
         "run_index": run_index + 1,
         "n_gpu_layers": layers,
         "offload": _offload_label(log),
         "layers_offloaded": log.get("layers_offloaded"),
         "probe_layers_offloaded": probe_log.get("layers_offloaded"),
+        "offload_reports": log["offload_reports"],
+        "probe_offload_reports": probe_log["offload_reports"],
         "load_probe_s": round(probe.wall_s, 3),
         "load_internal_s": round(load_ms[-1] / 1000.0, 3) if load_ms else None,
         "measure_s": round(result.wall_s, 3),
-        "warmup_tool_s": round(float(first.get("t", 0.0)), 4) if first else None,
+        "warmup_tool_s": round(float(warmup.get("t", warmup["t_pp"] + warmup["t_tg"])), 4),
         "measurements": measurements,
         "peak_rss_bytes": max(rss) if rss else None,
         "peak_footprint_bytes": max(footprint) if footprint else None,
@@ -1077,6 +1119,8 @@ def _placement_state(runs: List[Dict[str, Any]]) -> str:
     reports = []
     missing = False
     for run in runs:
+        if len(run.get("offload_reports", [])) > 1 or len(run.get("probe_offload_reports", [])) > 1:
+            return PLACEMENT_CONFLICTING
         for key in ("probe_layers_offloaded", "layers_offloaded"):
             value = run.get(key)
             if _valid_layers(value):
@@ -1173,6 +1217,10 @@ def _settings_mismatches(requested: Dict[str, Any], reported: Dict[str, Any], co
 
 def _build_record(options, metadata, file_sha256, size, filename, runtime, runtime_version, hardware, depths,
                   skipped, context, runs, attempts, stages, state_start, state_end, started) -> Dict[str, Any]:
+    for run in runs[1:]:
+        for name, value in run["reported"].items():
+            if value != runs[0]["reported"][name]:
+                raise BenchError("The runtime changed %s between repeated runs." % name)
     context_check = assess_context(context, depths, runs)
     comparable = context_check["state"] == CONTEXT_CONFIRMED_EQUAL
     placement_state = _placement_state(runs)
@@ -1219,6 +1267,11 @@ def _build_record(options, metadata, file_sha256, size, filename, runtime, runti
     warnings: List[str] = []
     if placement_state == PLACEMENT_CONFLICTING:
         warnings.append(PLACEMENT_CONFLICT_WARNING)
+        for run in runs:
+            for key, stage in (("probe_offload_reports", "load probe"), ("offload_reports", "measurement")):
+                if len(run[key]) > 1:
+                    warnings.append("Run %d %s reported conflicting layer counts (%s)." % (
+                        run["run_index"], stage, ", ".join(map(_layers_text, run[key]))))
     elif placement_state == PLACEMENT_NOT_REPORTED:
         warnings.append(PLACEMENT_UNCONFIRMED_WARNING)
     # Set-level offload statements only when one confirmed placement describes every figure.
@@ -1561,8 +1614,18 @@ def cli_main(args: Any, run: Callable[..., Dict[str, Any]] = run_bench) -> int:
     if threading.current_thread() is threading.main_thread():
         previous = signal.signal(signal.SIGTERM, _raise_terminated)
     try:
-        record = run(options_from_args(args), progress=progress, started_monotonic=started)
-        print(json.dumps(record, indent=2, sort_keys=True) if args.json else render_summary(record))
+        try:
+            record = run(options_from_args(args), progress=progress, started_monotonic=started)
+        except OverflowError as exc:
+            raise BenchError("The benchmark returned values outside the supported numeric range.") from exc
+        if args.json:
+            try:
+                output = json.dumps(record, indent=2, sort_keys=True, allow_nan=False)
+            except ValueError as exc:
+                raise BenchError("The benchmark returned an invalid numeric result.") from exc
+        else:
+            output = render_summary(record)
+        print(output)
         return 0
     except KeyboardInterrupt as exc:
         print("Interrupted. The benchmark child was stopped and no result was reported.", file=sys.stderr)
