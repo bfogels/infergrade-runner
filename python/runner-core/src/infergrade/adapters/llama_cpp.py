@@ -577,6 +577,13 @@ class LlamaCppAdapter(BaseAdapter):
             "semantic_task_completion_proof": False,
             "completion_semantics": "natural_stop_is_not_semantic_correctness; use capability task-time for scored task completion",
             "request_throughput_per_minute": round(60000.0 / max(_percentile([item["latency_ms"] for item in measurements], 0.50), 1.0), 2),
+            # Each iteration starts one server (-np 1) and sends one request, so requests never overlap.
+            # The rate above is a single-request estimate (60000 / median latency), not measured aggregate service.
+            "request_execution": "serial",
+            "executed_batch_size": 1,
+            "executed_concurrency": 1,
+            "request_throughput_basis": "serial_single_request_estimate_from_median_latency",
+            "aggregate_throughput_measured": False,
             "peak_vram_mb": _max_or_none([item["peak_vram_mb"] for item in measurements]),
             "peak_memory_mb": _max_or_none([item.get("peak_memory_mb") for item in measurements]),
             "peak_memory_measurement_method": _first_nonempty(
