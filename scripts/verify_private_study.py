@@ -57,10 +57,6 @@ from infergrade.runtime_placement import validated_runtime_placement  # noqa: E4
 
 VERIFIER_VERSION = "private_study_verifier_v2"
 CLAIM_SCOPE = "The mmlu_pro_reference_v1 study of this bundle only; other selected checks are not verified."
-PROFILE_STUDY_FIELDS = (
-    "benchmark_id", "status", "scoring_policy", "protocol_identity", "case_results",
-    "primary_metric", "metrics", "category_metrics", "total_cases", "completed_cases",
-)
 BENCHMARK_ID = "mmlu_pro_reference_v1"
 TRUSTED_SCORER = os.path.join(REPO_ROOT, "containers", "capability-mmlu-pro", "runner.py")
 LOCAL_MODES = ("local_native", "local_container")
@@ -297,10 +293,14 @@ def _check_profile(record: Dict[str, Any], summary: Dict[str, Any], study: Dict[
     recorded = _dict(capability.get("benchmark_results")).get(BENCHMARK_ID)
     if recorded is None:
         raise Refusal("profile_study_missing")
-    recorded = _dict(recorded)
-    for field in PROFILE_STUDY_FIELDS:
-        if field not in recorded or field not in study or not study_capture._strict_equal(recorded[field], study[field]):
-            raise Refusal("profile_study_mismatch")
+    # A resumed run can reuse the original answers but time the scoring phase
+    # again. All other study fields must agree, including per-item receipts.
+    original = dict(study)
+    profile = dict(_dict(recorded))
+    original.pop("phase_timings", None)
+    profile.pop("phase_timings", None)
+    if not study_capture._strict_equal(profile, original):
+        raise Refusal("profile_study_mismatch")
 
 
 def verify_bundle(root: str, expected_study_digest: Optional[str] = None,
@@ -312,7 +312,7 @@ def verify_bundle(root: str, expected_study_digest: Optional[str] = None,
         raise
     except RecursionError:
         raise Refusal("json_too_deep")
-    except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+    except (AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError):
         # Any document of an unexpected shape fails closed with a reason code, never a traceback.
         raise Refusal("document_malformed")
 

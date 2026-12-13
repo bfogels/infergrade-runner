@@ -455,6 +455,16 @@ class VerifyPrivateStudyTests(unittest.TestCase):
         self.refused(root, "commitment_placement_receipt_missing")
 
     # -- tampered or missing study evidence --------------------------------------------------------
+    def test_oversized_latency_returns_a_reason_without_a_traceback(self):
+        root = self.copy()
+        self.edit_rows(root, "artifacts/capability/%s/predictions.jsonl" % KEY,
+                       lambda rows: rows[0].update(latency_ms=10 ** 350))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(self.v.main(["--bundle", root]), 1)
+        self.assertEqual(json.loads(out.getvalue())["reason"], "document_malformed")
+        self.assertEqual(err.getvalue(), "")
+
     def test_tampered_or_missing_study_evidence(self):
         base = "artifacts/capability/%s/" % KEY
         root = self.copy()
@@ -529,6 +539,12 @@ class TwoProfileTests(unittest.TestCase):
             a["result_id"], b["result_id"] = b["result_id"], a["result_id"]
         capability = b["capability"]
         study = capability["benchmark_results"][KEY]
+        if case == "resumed_scoring":
+            study.pop("phase_timings", None)
+        if case in ("generation_failure_count", "model_output_failure_count", "unscored_generation_failure_count"):
+            study[case] = 1
+        if case == "wrong_observation":
+            study["task_performance"]["item_observations"][0]["placement_invocation_id"] = "0" * 32
         if case == "wrong_study":
             study["benchmark_id"] = "gpqa_diamond_reference_v1"
         if case == "wrong_total":
@@ -578,7 +594,7 @@ class TwoProfileTests(unittest.TestCase):
         return outcome
 
     def test_positive_two_profiles_and_native_separators(self):
-        for case in ("control", "windows_paths"):
+        for case in ("control", "windows_paths", "resumed_scoring"):
             with self.subTest(case=case):
                 report = self.run_case(case)
                 self.assertIsInstance(report, dict, report)
@@ -591,6 +607,10 @@ class TwoProfileTests(unittest.TestCase):
             "crossed_progress_paths": "result_membership_mismatch",
             "failed_profile": "profile_not_completed",
             "swapped_stored_ids": "result_membership_mismatch",
+            "generation_failure_count": "profile_study_mismatch",
+            "model_output_failure_count": "profile_study_mismatch",
+            "unscored_generation_failure_count": "profile_study_mismatch",
+            "wrong_observation": "profile_study_mismatch",
             "wrong_study": "profile_study_mismatch",
             "wrong_total": "profile_study_mismatch",
             "wrong_count_type": "profile_study_mismatch",
