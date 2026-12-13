@@ -6,9 +6,22 @@ any CLI command, not used by released scores, weights or the Hub.
 `infergrade.paired_analysis` compares two stored per-item result sets on the
 same item panel, protocol and scorer, for example two quantizations of one
 model answering the same multiple-choice panel. It is a set of pure functions
-over in-memory data. It reads no files and makes no network calls. The result
-is a plain dictionary marked `infergrade.experimental.paired_analysis.v0`; no
-schema is exported for it.
+over in-memory data. It reads no files and makes no network calls. Both
+functions return aggregate dictionaries without an exported schema.
+
+Use `describe_paired(reference, candidate)` for measured results. Its
+`infergrade.experimental.paired_counts.v0` record contains the observations
+below. It skips all interval calculations, tests and outcome labels.
+
+`compare_paired` adds research estimates and proposed labels in
+`infergrade.experimental.paired_analysis.v0`. **Keep those labels out of
+recommendations.** In a boundary check with 300 independent items, each
+with a 3% chance of a gain and no chance of a loss, the true difference
+equals the 3-point margin. The current method called zero through four
+observed gains equivalent for the tested item orders. Those counts have
+a combined binomial probability of 5.24%. The finite bootstrap can depend
+on item order. This example tests calibration. The frequency
+of errors on real models remains unknown.
 
 ## Inputs
 
@@ -91,6 +104,10 @@ Three measures, kept separate. Direction is always candidate minus reference.
    by whether they involve that option. Churn never drives the outcome label.
 3. **Correctness changes**: gains (reference wrong, candidate right), losses,
    net and discordant count, and `delta_points` = 100 × net / n.
+   `both_correct` and `both_wrong` complete the four joint counts on
+   observed pairs. `both_wrong` includes unchanged wrong answers and
+   invalid outputs when neither answer was correct. Only changes between
+   two different wrong options count toward `wrong_to_different_wrong`.
 
 ## Uncertainty
 
@@ -165,7 +182,7 @@ between these two files, not as an effect of quantization.
 Archives and raw answers stay out of this repository. To replay them, a
 private script outside the repository reads the archived per-item records,
 maps each to the observation shape above in memory, builds two arms with the
-archive's protocol fingerprint and scorer version, and calls `compare_paired`.
+archive's protocol fingerprint and scorer version, and calls `describe_paired`.
 The churn and correctness counts can then be checked against any aggregate
 counts stored with the archive. This is a count-level cross-check (gains,
 losses, net, churn and per-option counts); the module does not reproduce the

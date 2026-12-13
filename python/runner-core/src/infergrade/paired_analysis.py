@@ -1,9 +1,8 @@
 """Experimental paired lab analysis over two in-memory per-item result sets.
 
 Lab tooling only. Pure functions: no file or archive reading, no CLI, no
-network, no exported schema. The result dictionary is local and experimental
-(``record_type`` ``infergrade.experimental.paired_analysis.v0``) and is not
-part of the Runner contract. See ``docs/paired_analysis.md`` for the method,
+network, no exported schema. Both result dictionaries are local, experimental
+records outside the Runner contract. See ``docs/paired_analysis.md`` for the method,
 the decision rules and how to feed private records.
 
 Three measures are kept separate and never folded into one number:
@@ -13,9 +12,9 @@ Three measures are kept separate and never folded into one number:
    answer changing to a different wrong answer.
 3. Correctness changes: gains, losses and net.
 
-Only correctness changes drive the outcome label. Every threshold below is a
-proposed policy value recorded in the result; changing one is a reviewed code
-change, not a call-site argument. There is no default practical margin.
+Use describe_paired for observed counts alone. The research-only compare_paired
+adds uncalibrated decisions based on correctness changes. It records the
+proposed policy thresholds and has no default practical margin.
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ from statistics import NormalDist
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 RECORD_TYPE = "infergrade.experimental.paired_analysis.v0"
+COUNTS_TYPE = "infergrade.experimental.paired_counts.v0"
 
 STATUSES = ("scored", "invalid_output", "unavailable_option", "missing")
 LINEAGES = ("verified", "claimed", "unknown")
@@ -539,7 +539,7 @@ def _churn_and_correctness(
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[int]]:
     churn = Counter()
     focus = Counter()
-    gains = losses = 0
+    gains = losses = both_correct = 0
     differences: List[int] = []
     for item_id in reference.item_ids:
         ref = reference.observations[item_id]
@@ -556,6 +556,7 @@ def _churn_and_correctness(
             losses += 1
             state = "loss"
         else:
+            both_correct += int(ref_ok)
             state = "both_wrong" if not ref_ok else "both_right"
         ref_invalid = ref["status"] == "invalid_output"
         cand_invalid = cand["status"] == "invalid_output"
@@ -596,6 +597,8 @@ def _churn_and_correctness(
     partial = churn["abstained_missing"] > 0
     churn_block["partial"] = partial
     correctness = {
+        "both_correct": both_correct,
+        "both_wrong": compared - both_correct - gains - losses,
         "gains": gains,
         "losses": losses,
         "net": gains - losses,
@@ -604,6 +607,48 @@ def _churn_and_correctness(
         "partial": partial,
     }
     return churn_block, correctness, differences
+
+
+def _paired_observations(
+    reference: PairedArm, candidate: PairedArm, lineage: str, focus_option: Optional[str]
+) -> Tuple[Dict[str, Any], List[int]]:
+    check_compatible(reference, candidate)
+    if lineage not in LINEAGES:
+        raise ValueError("lineage must be one of %s" % ", ".join(LINEAGES))
+
+    n = len(reference.observations)
+    complete = reference.complete and candidate.complete
+    churn, correctness, differences = _churn_and_correctness(reference, candidate, focus_option)
+    return {
+        "experimental": True,
+        "direction": "candidate_minus_reference",
+        "panel": {"items": n, "panel_fingerprint": panel_fingerprint(reference.item_ids)},
+        "protocol_fingerprint": reference.protocol_fingerprint,
+        "scorer_version": reference.scorer_version,
+        "lineage": lineage,
+        "run_ids": {"reference": _required_run_id(reference.run_id), "candidate": _required_run_id(candidate.run_id)},
+        "complete": complete,
+        "absolute": {"reference": reference.absolute(), "candidate": candidate.absolute()},
+        "answer_churn": churn,
+        "correctness_changes": correctness,
+        "delta_points": 100.0 * correctness["net"] / n if complete else None,
+    }, differences
+
+
+def describe_paired(
+    reference: PairedArm,
+    candidate: PairedArm,
+    *,
+    lineage: str = "unknown",
+    focus_option: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Report aggregate observations without running statistical tests or assigning a verdict.
+
+    Missing items withhold the panel difference. Both-wrong counts include
+    unchanged incorrect answers and invalid outputs on observed items.
+    """
+    observed, _ = _paired_observations(reference, candidate, lineage, focus_option)
+    return {"record_type": COUNTS_TYPE, **observed}
 
 
 def compare_paired(
@@ -634,7 +679,7 @@ def compare_paired(
     ``lineage`` records whether the two files' common source is verified,
     claimed or unknown; it never changes the label.
     """
-    check_compatible(reference, candidate)
+    observed, differences = _paired_observations(reference, candidate, lineage, focus_option)
     if not (isinstance(alpha, float) and 0.0 < alpha < 0.5):
         raise ValueError("alpha must be a float between 0 and 0.5")
     if isinstance(comparisons, bool) or not isinstance(comparisons, int) or comparisons < 1:
@@ -649,19 +694,15 @@ def compare_paired(
         margin_points = float(margin_points)
     elif margin_source is not None:
         raise ValueError("margin_source given without margin_points")
-    if lineage not in LINEAGES:
-        raise ValueError("lineage must be one of %s" % ", ".join(LINEAGES))
-
-    n = len(reference.observations)
-    complete = reference.complete and candidate.complete
-    churn, correctness, differences = _churn_and_correctness(reference, candidate, focus_option)
+    n = observed["panel"]["items"]
+    complete = observed["complete"]
+    correctness = observed["correctness_changes"]
+    churn = observed["answer_churn"]
     detection_alpha = alpha / comparisons
     notes: List[str] = []
     interval: Optional[Dict[str, Any]] = None
     p_value: Optional[float] = None
-    delta: Optional[float] = None
     if complete:
-        delta = 100.0 * correctness["net"] / n
         p_value = mcnemar_exact_p(correctness["gains"], correctness["losses"])
         interval = combined_interval(differences, bootstrap=bootstrap, seed=seed, alpha=alpha)
     else:
@@ -688,18 +729,7 @@ def compare_paired(
         notes.append("Source lineage is %s: describe any difference as between these two files." % lineage)
     return {
         "record_type": RECORD_TYPE,
-        "experimental": True,
-        "direction": "candidate_minus_reference",
-        "panel": {"items": n, "panel_fingerprint": panel_fingerprint(reference.item_ids)},
-        "protocol_fingerprint": reference.protocol_fingerprint,
-        "scorer_version": reference.scorer_version,
-        "lineage": lineage,
-        "run_ids": {"reference": _required_run_id(reference.run_id), "candidate": _required_run_id(candidate.run_id)},
-        "complete": complete,
-        "absolute": {"reference": reference.absolute(), "candidate": candidate.absolute()},
-        "answer_churn": churn,
-        "correctness_changes": correctness,
-        "delta_points": delta,
+        **observed,
         "interval": interval,
         "mcnemar_exact_p": p_value,
         "detection_alpha": detection_alpha,

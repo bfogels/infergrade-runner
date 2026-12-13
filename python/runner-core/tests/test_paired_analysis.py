@@ -1,9 +1,11 @@
 """Synthetic tests for infergrade.paired_analysis (no archives, no inference, no real data)."""
 
 import itertools
+import json
 import math
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, "python/runner-core/src")
 
@@ -272,7 +274,8 @@ class SeparateMeasuresTests(unittest.TestCase):
         self.assertAlmostEqual(churn["option_change_rate"], 0.2)
         self.assertEqual(
             result["correctness_changes"],
-            {"gains": 6, "losses": 4, "net": 2, "discordant": 10, "items_compared": 100, "partial": False},
+            {"both_correct": 60, "both_wrong": 30, "gains": 6, "losses": 4, "net": 2,
+             "discordant": 10, "items_compared": 100, "partial": False},
         )
         self.assertFalse(churn["partial"])
         self.assertEqual(result["absolute"]["reference"]["correct"], 64)
@@ -302,7 +305,8 @@ class SeparateMeasuresTests(unittest.TestCase):
         self.assertEqual(churn["focus_option"], {"option": "A", "gain": 1, "loss": 0, "wrong_to_different_wrong": 0})
         self.assertEqual(
             result["correctness_changes"],
-            {"gains": 2, "losses": 1, "net": 1, "discordant": 3, "items_compared": 5, "partial": False},
+            {"both_correct": 0, "both_wrong": 2, "gains": 2, "losses": 1, "net": 1,
+             "discordant": 3, "items_compared": 5, "partial": False},
         )
         # The known unavailable answer is preserved; the panel count is not
         # assessed because scored answers carry no available_options.
@@ -321,6 +325,71 @@ class SeparateMeasuresTests(unittest.TestCase):
             result["answer_churn"]["focus_option"],
             {"option": "A", "gain": 0, "loss": 0, "wrong_to_different_wrong": 0},
         )
+
+
+class DescriptiveTests(unittest.TestCase):
+    def test_sparse_panel_has_no_inference_or_item_records(self):
+        ref, cand = panel(both_right=296, gains=4)
+        with mock.patch.object(pa, "combined_interval", side_effect=AssertionError), \
+                mock.patch.object(pa, "mcnemar_exact_p", side_effect=AssertionError), \
+                mock.patch.object(pa, "classify", side_effect=AssertionError):
+            result = pa.describe_paired(ref, cand)
+        self.assertEqual(set(result), {
+            "record_type", "experimental", "direction", "panel", "protocol_fingerprint", "scorer_version",
+            "lineage", "run_ids", "complete", "absolute", "answer_churn", "correctness_changes", "delta_points",
+        })
+        self.assertEqual(result["record_type"], "infergrade.experimental.paired_counts.v0")
+        self.assertNotIn("q0000", json.dumps(result))
+        self.assertEqual(result["run_ids"], {"reference": ref.run_id, "candidate": cand.run_id})
+        self.assertAlmostEqual(result["delta_points"], 400 / 300)
+
+    def test_joint_counts_reverse_and_match_the_research_path(self):
+        ref, cand = panel(both_right=89, both_wrong_same=106, wrong_to_other_wrong=66, gains=22, losses=17)
+        result = pa.describe_paired(ref, cand, focus_option="A")
+        inverse = pa.describe_paired(cand, ref)
+        research = compare(ref, cand, focus_option="A")
+        for key in set(result) - {"record_type"}:
+            self.assertEqual(result[key], research[key], key)
+        for report, gains, losses in ((result, 22, 17), (inverse, 17, 22)):
+            counts = report["correctness_changes"]
+            self.assertEqual((counts["both_correct"], counts["both_wrong"]), (89, 172))
+            self.assertEqual((counts["gains"], counts["losses"]), (gains, losses))
+            self.assertEqual(report["answer_churn"]["wrong_to_different_wrong"], 66)
+            self.assertEqual(report["answer_churn"]["option_changes"], 105)
+        self.assertEqual(inverse["delta_points"], -result["delta_points"])
+
+    def test_partial_and_invalid_are_different(self):
+        ref = arm([obs("a", status="invalid_output"), obs("b", False, "B"), obs("c")])
+        cand = arm([obs("a", status="invalid_output"), obs("b", status="invalid_output")],
+                   panel_item_ids=ref.item_ids)
+        result = pa.describe_paired(ref, cand)
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["delta_points"])
+        self.assertIsNone(result["absolute"]["candidate"]["accuracy"])
+        self.assertEqual(result["absolute"]["candidate"]["denominator"], 3)
+        self.assertTrue(result["correctness_changes"]["partial"])
+        self.assertEqual(result["correctness_changes"]["items_compared"], 2)
+        self.assertEqual(result["correctness_changes"]["both_wrong"], 2)
+        self.assertEqual(result["answer_churn"]["both_invalid"], 1)
+        self.assertEqual(result["answer_churn"]["valid_to_invalid"], 1)
+        self.assertEqual(result["answer_churn"]["wrong_to_different_wrong"], 0)
+
+    def test_nonoverlapping_observations_cannot_supply_a_rate(self):
+        ref = arm([obs("a")], panel_item_ids=["a", "b"])
+        cand = arm([obs("b")], panel_item_ids=["a", "b"])
+        report = pa.describe_paired(ref, cand)
+        self.assertIsNone(report["delta_points"])
+        self.assertIsNone(report["answer_churn"]["option_change_rate"])
+        counts = report["correctness_changes"]
+        self.assertTrue(counts["partial"])
+        self.assertEqual(counts["items_compared"], 0)
+        self.assertEqual(counts["both_correct"] + counts["both_wrong"], 0)
+
+    def test_counts_still_require_independent_matched_runs(self):
+        ref = arm([obs("a")])
+        for other in (ref, arm([obs("a")], scorer_version="other"), arm([obs("b")])):
+            with self.assertRaises(pa.PairedInputError):
+                pa.describe_paired(ref, other)
 
 
 class OutcomeTests(unittest.TestCase):
