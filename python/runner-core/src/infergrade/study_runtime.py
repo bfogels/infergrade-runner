@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Mapping, Optional
 
-from infergrade.runtime_locks import _lock_id, _role_bindings
+from infergrade.runtime_locks import RUNTIME_LOCK_VERSION, _lock_id, _role_bindings
 from infergrade.study_capture import _strict_equal
 from infergrade.transport import RUNTIME_RECEIPT_ARTIFACT_PATH, _validate_runtime_receipt_artifact_for_upload
 
@@ -26,6 +26,7 @@ REASONS = (
     "runtime_lock_mismatch",
     "runtime_lock_not_owned",
     "runtime_roles_incomplete",
+    "runtime_role_holder_invalid",
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _BOUND_KEYS = frozenset(("binding_version", "state", "lock_id_scheme", "runtime_lock_id", "runtime_build_id",
@@ -33,7 +34,8 @@ _BOUND_KEYS = frozenset(("binding_version", "state", "lock_id_scheme", "runtime_
 _VERIFIED = {"prelaunch": "passed", "postrun": "passed", "silent_substitution_allowed": False}
 # Fields the public lock summary in progress.json shares with the compact receipt.
 _SHARED_LOCK_FIELDS = ("runtime_lock_id", "runtime_build_id", "runtime_family", "runtime_interface",
-                       "content_scope", "origin", "provenance_strength", "provenance_evidence", "locked_roles")
+                       "content_scope", "origin", "maturity", "provenance_strength", "provenance_evidence",
+                       "locked_roles")
 
 
 _NATIVE_REQUIRED_ROLES = frozenset(("cli", "server"))
@@ -85,18 +87,26 @@ def runtime_binding(bundle_id: str, progress: Mapping[str, Any], records: List[M
     except ValueError:
         raise RuntimeBindingError("runtime_receipt_invalid")
     expected = {key: value for key, value in receipt_artifact.items() if key != "files"}
-    if not all(_strict_equal(item, expected) for item in compact):  # the upload check compares with ==
+    files = receipt_artifact["files"]
+    # The upload check compares with ==, so 2.0 passes for 2: role_files must be the typed projection of files,
+    # and every compact copy must equal the artifact type-strictly.
+    if not _strict_equal(expected["role_files"], [item for item in files if item["roles"]]) \
+            or not all(_strict_equal(item, expected) for item in compact):
         raise RuntimeBindingError("runtime_receipt_mismatch")
     lock_summary = _mapping(lock_summary)
-    if not all(key in lock_summary and _strict_equal(lock_summary[key], expected.get(key))
-               for key in _SHARED_LOCK_FIELDS) \
+    if not _strict_equal(lock_summary.get("lock_version"), RUNTIME_LOCK_VERSION) \
+            or not all(key in lock_summary and _strict_equal(lock_summary[key], expected.get(key))
+                       for key in _SHARED_LOCK_FIELDS) \
             or not _strict_equal(lock_summary.get("file_count"), expected["content_manifest_file_count"]):
-        raise RuntimeBindingError("runtime_lock_mismatch")
+        raise RuntimeBindingError("runtime_lock_mismatch")  # lock_version: the version _lock_id hashes
     roles = expected["locked_roles"]
     if not _native_roles(roles):  # the upload schema also admits cli+perplexity and perplexity+server
         raise RuntimeBindingError("runtime_roles_incomplete")
+    # Exactly one file holds each locked role (runtime_locks._check_lock_binding); one file may hold several.
+    if any(sum(role in item["roles"] for item in files) != 1 for role in roles):
+        raise RuntimeBindingError("runtime_role_holder_invalid")
     build_id = expected["runtime_build_id"]
-    if expected["runtime_lock_id"] == _lock_id(bundle_id, build_id, roles, _role_bindings(receipt_artifact["files"])):
+    if expected["runtime_lock_id"] == _lock_id(bundle_id, build_id, roles, _role_bindings(files)):
         scheme = "role_bound"
     elif expected["runtime_lock_id"] == _lock_id(bundle_id, build_id, roles):
         scheme = "legacy"  # binds role names and contents, not which file held each role

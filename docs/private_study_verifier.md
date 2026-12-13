@@ -29,6 +29,9 @@ passes the upload checks, including successful verification before launch and af
 must contain the matching compact receipt with the same field types. The lock summary in `progress.json`
 must agree. The sorted role list must include `cli` and `server` and may also include `perplexity`.
 A missing required role or a noncanonical order can cause `runtime_roles_incomplete`.
+Each role must appear on exactly one file. Several roles may share a file. Two files claiming the same
+role cause `runtime_role_holder_invalid`. The role file list must match the manifest entries, including
+field types. The progress lock must use the expected lock version and agree with the receipt's maturity.
 
 The verifier recomputes the lock ID from the bundle ID, build ID and roles. Current IDs also bind the
 file path and digest for each role. A legacy ID cannot establish which file held each role when the lock

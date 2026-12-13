@@ -332,5 +332,91 @@ class NativeRoleTests(_Bundles):
                          study_capture.COMMITMENT_VERSION)  # v1 unaffected
 
 
+class EvidenceAgreementTests(_Bundles):
+    """C92 (S68): role holders, typed role_files projection, lock version and maturity must agree."""
+
+    def _rewrite(self, change_receipt=None, change_lock=None, legacy=False, rebuild_role_files=True):
+        """Native evidence with consistent derived fields after a change: role_files (unless the change sets
+        them itself), manifest digest, a recomputed owned lock id (role-bound unless legacy) and every compact
+        copy."""
+        import copy
+        bundle_id, progress, records, files, receipt = copy.deepcopy(self._evidence(self.native))
+        if change_receipt:
+            change_receipt(receipt)
+            if rebuild_role_files:
+                receipt["role_files"] = [item for item in receipt["files"] if item["roles"]]
+            receipt["content_manifest_sha256"] = rl._canonical_sha256(receipt["files"])
+            receipt["runtime_lock_id"] = rl._lock_id(bundle_id, receipt["runtime_build_id"], receipt["locked_roles"],
+                                                     None if legacy else rl._role_bindings(receipt["files"]))
+            progress["runtime_lock"]["runtime_lock_id"] = receipt["runtime_lock_id"]
+            compact = {key: value for key, value in receipt.items() if key != "files"}
+            for record in records:
+                record["execution"]["runtime_receipt"] = copy.deepcopy(compact)
+        if change_lock:
+            change_lock(progress["runtime_lock"])
+        return bundle_id, progress, records, files, receipt
+
+    def assert_refused(self, evidence, reason):
+        with self.assertRaises(study_runtime.RuntimeBindingError) as caught:
+            study_runtime.runtime_binding(*evidence)
+        self.assertEqual(caught.exception.reason, reason)
+
+    def test_two_files_claiming_one_role_are_refused(self):
+        def duplicate_server(receipt):
+            next(item for item in receipt["files"] if "server" not in item["roles"])["roles"].append("server")
+        self.assert_refused(self._rewrite(duplicate_server), "runtime_role_holder_invalid")
+
+    def test_one_file_may_hold_several_roles(self):
+        def alias_server_to_cli(receipt):
+            for item in receipt["files"]:
+                if "server" in item["roles"]:
+                    item["roles"].remove("server")
+            next(item for item in receipt["files"] if "cli" in item["roles"])["roles"].append("server")
+            for item in receipt["files"]:
+                item["roles"].sort()
+        binding = study_runtime.runtime_binding(*self._rewrite(alias_server_to_cli))
+        self.assertEqual((binding["state"], binding["lock_id_scheme"]), ("bound", "role_bound"))
+
+    def test_legacy_lock_id_still_binds(self):
+        binding = study_runtime.runtime_binding(*self._rewrite(lambda receipt: None, legacy=True))
+        self.assertEqual(binding["lock_id_scheme"], "legacy")
+
+    def test_role_files_must_be_the_typed_projection_of_files(self):
+        def keep_role_files(receipt):  # only the role_files copy changes; files keep the integer
+            receipt["role_files"] = [dict(item) for item in receipt["files"] if item["roles"]]
+            receipt["role_files"][0]["size_bytes"] = float(receipt["role_files"][0]["size_bytes"])
+        self.assert_refused(self._rewrite(keep_role_files, rebuild_role_files=False), "runtime_receipt_mismatch")
+
+    def test_progress_lock_version_and_maturity_must_agree(self):
+        for label, change in (("maturity", lambda lock: lock.update(maturity="synthetic-conflict")),
+                              ("lock_version false", lambda lock: lock.update(lock_version=False)),
+                              ("lock_version other", lambda lock: lock.update(lock_version="infergrade_runtime_lock_v0")),
+                              ("lock_version missing", lambda lock: lock.pop("lock_version")),
+                              ("maturity missing", lambda lock: lock.pop("maturity"))):
+            with self.subTest(label=label):
+                self.assert_refused(self._rewrite(change_lock=change), "runtime_lock_mismatch")
+        self.assertEqual(study_runtime.runtime_binding(*self._rewrite())["state"], "bound")
+
+    def test_mutations_on_disk_are_refused_by_the_verifier(self):
+        def duplicate_server(receipt):
+            next(item for item in receipt["files"] if "server" not in item["roles"])["roles"].append("server")
+        cases = (("runtime_role_holder_invalid", dict(change_receipt=duplicate_server)),
+                 ("runtime_lock_mismatch", dict(change_lock=lambda lock: lock.update(maturity="synthetic-conflict"))))
+        for reason, kwargs in cases:
+            with self.subTest(reason=reason):
+                root = self.copy(self.native)
+                bundle_id, progress, records, files, receipt = self._rewrite(**kwargs)
+                for record in records:
+                    with open(os.path.join(root, "results", record["deployment"]["deployment_profile_id"] + ".json"),
+                              "w", encoding="utf-8") as handle:
+                        json.dump(record, handle)
+                with open(os.path.join(root, "progress.json"), "w", encoding="utf-8") as handle:
+                    json.dump(progress, handle)
+                with open(os.path.join(root, *files["runtime_receipt"].split("/")), "w", encoding="utf-8") as handle:
+                    json.dump(receipt, handle)
+                self.refused(root, reason)
+                self.v.verify_bundle(root)  # v1 is unaffected
+
+
 if __name__ == "__main__":
     unittest.main()
