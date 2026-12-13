@@ -297,7 +297,8 @@ def _release_label(record: Dict[str, Any], target: Dict[str, Any], build_id: str
 # catalog installer in crates/runner-engine/src/lib.rs (install_runtime_catalog_target requires an
 # installed rollback build; catalog and managed installs both change the selected runtime).
 _REFRESH = ("Refresh the signed runtime catalog by opening Advanced in Desktop or running "
-            "`infergrade-runner runtime catalog-refresh`. Then run bench again.")
+            "`infergrade-runner runtime catalog-refresh`. If refresh reports expired metadata, wait for a renewed "
+            "catalog. Run bench again after refresh succeeds.")
 _SUPPORT = "Use `infergrade-runner support summary` to prepare a summary for support."
 _STATUS = "Check the current selection with `infergrade-runner runtime status`."
 _SAFE_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,200}")
@@ -328,8 +329,8 @@ def _missing_pin_steps(error: PinnedRuntimeError) -> list:
         return lines + ["Bench could not identify the required rollback build.", _REFRESH]
     if not error.rollback_present:
         return lines + [
-            "Bench could not confirm the required rollback build %s in this cache." % error.rollback_build_id[:12],
-            "Catalog installation requires that exact build. There is no verified way to install it on a clean machine.",
+            "Bench could not confirm the required rollback build %s in this cache." % error.rollback_build_id,
+            "Catalog installation requires this full build ID. A matching release name alone is insufficient.",
             _STATUS,
         ]
     lines.extend([

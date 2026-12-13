@@ -164,9 +164,12 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         message = self._refused_bench()
         self.assertIn("infergrade-runner runtime catalog-refresh", message)
         self.assertIn("Advanced", message)
+        self.assertIn("If refresh reports expired metadata", message)
+        self.assertNotIn("runtime install", message)
         self.cache.write_catalog({}, corrupt_digest=True)
         message = self._refused_bench()
         self.assertIn("catalog-refresh", message)
+        self.assertIn("If refresh reports expired metadata", message)
         self.assertNotIn("catalog-use", message)
 
     def test_malformed_target_does_not_recommend_a_catalog_install(self):
@@ -436,7 +439,8 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
                 elif state == "missing":
                     history.unlink()
                 message = self._refused_bench()
-                self.assertIn(self.rollback[:12], message)
+                self.assertIn(self.rollback, message)
+                self.assertIn("full build ID", message)
                 self.assertNotIn("catalog-use --target", message)
                 self.assertNotIn("runtime install", message)
                 self.assertNotIn("--execute", message)
