@@ -42,6 +42,7 @@ REASONS = (
     "placement_receipt_missing",
     "placement_receipt_invalid",
     "placement_receipt_conflict",
+    "task_performance_mismatch",
     "commitment_malformed",
     "commitment_digest_mismatch",
     "artifact_mismatch",
@@ -224,7 +225,9 @@ def _check_outcomes(summary: Mapping[str, Any], expected: Mapping[str, Any]) -> 
         raise StudyCommitmentError("generation_failures_reported")
 
 
-def _invocations(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+def _invocations(rows: Sequence[Mapping[str, Any]], performance: Any) -> Dict[str, Any]:
+    from infergrade.capabilities import _summarize_task_performance_rows
+
     receipts: Dict[str, str] = {}
     membership: List[str] = []
     for row in rows:
@@ -238,6 +241,10 @@ def _invocations(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         if receipts.setdefault(invocation, receipt["placement_fingerprint"]) != receipt["placement_fingerprint"]:
             raise StudyCommitmentError("placement_receipt_conflict", "one invocation id with two receipts")
         membership.append(invocation)
+    # The summary caps receipts and observations. Reapply Runner's limits to
+    # check what it retained, but bind every original row above.
+    if not _strict_equal(performance, _summarize_task_performance_rows(list(rows))):
+        raise StudyCommitmentError("task_performance_mismatch")
     return {"count": len(receipts), "set_sha256": _digest(sorted(receipts.items())),
             "membership_sha256": _digest(membership)}
 
@@ -260,7 +267,7 @@ def build_study_commitment(artifact_sha256: str, summary: Mapping[str, Any], pre
     protocol = _protocol(summary, list(cases), rows, selection_check)
     expected = _recomputed_results(rows, cases_by_task, prediction_letter)
     _check_outcomes(summary, expected)
-    invocations = _invocations(rows)
+    invocations = _invocations(rows, summary.get("task_performance"))
     metrics = expected["metrics"]
     commitment = {
         "commitment_version": COMMITMENT_VERSION,

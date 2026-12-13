@@ -46,6 +46,11 @@ placement receipt. The library checks the scorer's per-case outcomes and totals,
 including category accuracy. An unparseable completed answer counts as incorrect.
 A failed generation prevents the study from being committed.
 
+Runner also rebuilds the task performance summary from the prediction rows.
+This checks that each reported observation points to the correct invocation,
+even when two invocations have identical placement fingerprints. The summary
+can omit receipts at its size limit. The commitment still covers every row.
+
 The commitment contains digests, counts and a scope statement. It binds the
 ordered rows and their invocation membership without returning raw answers,
 invocation IDs or scorer labels. A `StudyCommitmentError` includes a `reason`

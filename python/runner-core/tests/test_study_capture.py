@@ -168,16 +168,44 @@ class StudyCommitmentTests(unittest.TestCase):
                      lambda: self.verify(original, self.alt_summary, self.alt_predictions))
         # Even with every other row field equal, swapping only the invocation is caught by membership.
         swapped = [dict(row, runtime_placement=self.other_receipt) for row in self.predictions]
-        body = dict(original)
-        self.refused("prediction_evidence_mismatch",
-                     lambda: self.verify(body, predictions=swapped))
+        self.refused("task_performance_mismatch",
+                     lambda: self.verify(original, predictions=swapped))
 
     def test_invocation_membership_alone_is_bound(self):
         original = self.commit()
         swapped = [dict(row, runtime_placement=self.other_receipt) for row in self.predictions]
-        recomputed = self.commit(predictions=swapped)
+        summary = dict(self.summary, task_performance=cap._summarize_task_performance_rows(swapped))
+        recomputed = self.commit(summary, swapped)
         self.assertNotEqual(original["invocations"], recomputed["invocations"])
         self.assertEqual(original["counts"], recomputed["counts"])
+
+    def test_swapped_invocation_links_in_summary_are_refused(self):
+        rows = copy.deepcopy(self.predictions)
+        rows[1]["runtime_placement"] = self.other_receipt
+        performance = cap._summarize_task_performance_rows(rows)
+        summary = dict(self.summary, task_performance=performance)
+        saved = self.commit(summary, rows)
+        a, b = performance["item_observations"][:2]
+        self.assertEqual(a["placement_fingerprint"], b["placement_fingerprint"])
+        self.assertNotEqual(a["placement_invocation_id"], b["placement_invocation_id"])
+        a["placement_invocation_id"], b["placement_invocation_id"] = (
+            b["placement_invocation_id"], a["placement_invocation_id"]
+        )
+        self.refused("task_performance_mismatch", lambda: self.commit(summary, rows))
+        self.refused("task_performance_mismatch", lambda: self.verify(saved, summary, rows))
+
+    def test_bounded_summary_does_not_truncate_membership(self):
+        rows = [
+            dict(self.predictions[0], case_id=str(i),
+                 runtime_placement=dict(self.receipt, invocation_id="%032x" % i))
+            for i in range(129)
+        ]
+        performance = cap._summarize_task_performance_rows(rows)
+        self.assertFalse(performance["runtime_placement_receipts_complete"])
+        self.assertEqual(len(performance["runtime_placement_receipts"]), 128)
+        self.assertEqual(sc._invocations(rows, performance)["count"], 129)
+        performance["runtime_placement_receipts_complete"] = True
+        self.refused("task_performance_mismatch", lambda: sc._invocations(rows, performance))
 
     # -- changed answers at equal counts --------------------------------------------------------------
     def test_changed_answers_at_equal_counts_are_refused(self):
