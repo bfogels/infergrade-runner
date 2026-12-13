@@ -35,13 +35,33 @@ Open **Advanced** in Desktop or run `infergrade-runner runtime catalog-refresh`
 to stage the signed catalog. By default bench requires the exact llama.cpp
 build pinned for this machine, including `llama-batched-bench`.
 
+If refresh reports expired metadata, stop here. The publisher must renew the
+[signed catalog](runtime_catalog_operations.md) before a new installation
+through that catalog can proceed. Reinstalling Runner cannot renew it.
+Installed builds can still be used offline where supported.
+
 ### When the pinned build is missing
 
 Catalog installation requires a specific rollback build. Bench checks for
 the managed selection, registered files and CLI and server paths. The native
-installer makes the final check. If the rollback is missing, we have no verified way to
-install that exact build on a clean machine. Choosing the same release by
-name does not guarantee the same build ID.
+installer makes the final check. Compare the full required rollback ID with
+`selected_runtime.selection.runtime_build.runtime_build_id` in
+`infergrade-runner runtime status`. A release name alone cannot verify a build.
+
+**One verified prerequisite on macOS arm64.** Only for a clean cache, after
+a successful refresh, when the required rollback ID is exactly
+`b14147180c7fb885c76496ffc052e14d1c8fddaccf47839b7b5d983b386683eb`:
+the following native command downloaded and selected that exact build in
+a fresh test cache. It changes the runtime selection for other Runner work.
+Skip this step if you already have a configured selection.
+
+```bash
+infergrade-runner runtime install --runtime-id llama-cpp-b9050-macos-arm64-metal
+infergrade-runner runtime status
+```
+
+Check the full ID again. Stop on any mismatch. This installs the rollback
+prerequisite only. Run bench again to check whether the pinned build is ready.
 
 **Installing a runtime changes the selected runtime for other Runner work.**
 Check it with `infergrade-runner runtime status`. If the rollback is present
