@@ -554,7 +554,7 @@ _LOG = {
     "model_buffer": re.compile(r"load_tensors:\s+(\S+) model buffer size =\s+([\d.]+) MiB"),
     "compute_buffer": re.compile(r"(\S+) compute buffer size =\s+([\d.]+) MiB"),
     "device": re.compile(r"using device \S+ \(([^)]+)\)"),
-    "version": re.compile(r"version:[ \t]*([0-9]{1,10})[ \t]*\(([0-9a-f]+)\)"),
+    "version": re.compile(r"version:\s*([0-9]{1,10})(?=$|[\s(])(.*)"),
     "alloc_failure": re.compile(
         r"failed to allocate|out of memory|insufficient memory|OutOfMemory|unable to allocate|"
         r"failed to create context|failed to load model|error loading model",
@@ -626,13 +626,22 @@ def parse_runtime_log(text: str) -> Dict[str, Any]:
 
 
 def parse_version_output(text: str) -> Dict[str, Any]:
-    lines = {line.strip() for line in (text or "").splitlines() if line.lstrip().startswith("version:")}
-    if len(lines) > 1:
+    reports = set()
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("version:"):
+            continue
+        match = _LOG["version"].fullmatch(line)
+        if not match:
+            reports.add((None, None))
+            continue
+        # A numeric contradiction matters even if the commit is absent or opaque.
+        commit = re.fullmatch(r"\(([0-9a-fA-F]+)\)", match.group(2).strip())
+        reports.add((int(match.group(1)), commit.group(1).lower() if commit else None))
+    if len(reports) > 1:
         raise BenchError("The bench tool reported conflicting versions.")
-    match = _LOG["version"].fullmatch(next(iter(lines), ""))
-    if not match:
-        return {"build_number": None, "commit": None}
-    return {"build_number": int(match.group(1)), "commit": match.group(2)}
+    number, commit_id = next(iter(reports), (None, None))
+    return {"build_number": number, "commit": commit_id}
 
 
 def _checked_version(result: ChildResult, release: Optional[str]) -> Dict[str, Any]:
@@ -647,7 +656,7 @@ def _checked_version(result: ChildResult, release: Optional[str]) -> Dict[str, A
     comparable = tag is not None and number is not None
     if comparable and int(tag.group(1)) != number:
         raise BenchError("The managed package identifies %s but the bench tool reports build %d." % (release, number))
-    return dict(report, matches_release=True if comparable else None)
+    return dict(report, matches_release=True if comparable and report["commit"] else None)
 
 
 def parse_batched_jsonl(text: str) -> List[Dict[str, Any]]:

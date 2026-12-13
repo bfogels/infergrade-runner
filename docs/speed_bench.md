@@ -70,10 +70,11 @@ the speed figures, shows both counts and withholds the repeatability verdict.
   `catalog_rollback` or `explicit_managed_build_unpinned`), the verification
   performed, and whether the build differs from the runtime currently selected
   for benchmark jobs (shown in the first lines of the summary when it does).
-  `version_reported.matches_release` is true when the tool's build number
-  agrees with a numbered upstream tag such as `b10069`. A successful call
-  with an unknown version format or an incomparable release gives a warning
-  and a null comparison. `selected_runtime_build_id` and
+  `version_reported.matches_release` is true when the version line includes
+  a hexadecimal commit and its build number agrees with a numbered upstream
+  tag such as `b10069`. A conflicting number stops the command even if the
+  commit is unknown. Otherwise an unrecognized version, missing commit or
+  incomparable release gives a warning and a null comparison. `selected_runtime_build_id` and
   `differs_from_selected_runtime` are null if the job selection lacks a
   valid full build ID. A matching release number alone cannot establish
   identical binaries, active devices or chat settings.

@@ -389,6 +389,8 @@ class RunBenchTests(_TempDirTest):
             (sb.ChildResult(1, VERSION_TEXT, "", 0.1), "version check failed"),
             (sb.ChildResult(0, "", VERSION_TEXT, 0.1, timed_out=True), "version check timed out"),
             (sb.ChildResult(0, "version: 20000 (ab12)", "", 0.1), "reports build 20000"),
+            (sb.ChildResult(0, "version: 20000 (unknown)", "", 0.1), "reports build 20000"),
+            (sb.ChildResult(0, "", "version: 20000", 0.1), "reports build 20000"),
             (sb.ChildResult(0, "version: 10069 (ab12)", VERSION_TEXT, 0.1), "conflicting versions"),
             (sb.ChildResult(0, "version: 20000 (unknown)", VERSION_TEXT, 0.1), "conflicting versions"),
         ):
@@ -398,8 +400,22 @@ class RunBenchTests(_TempDirTest):
                     run_with(smoke_options(self.model), runner)
                 self.assertEqual([c["label"] for c in runner.calls], ["version"])
 
+    def test_equivalent_version_lines_agree_across_streams(self):
+        version = sb.ChildResult(0, "version:   10069  (178A6C449)\r\n", VERSION_TEXT, 0.1)
+        record = run_with(smoke_options(self.model), default_runner(version=version))
+        self.assertEqual(record["runtime"]["version_reported"],
+                         {"build_number": 10069, "commit": "178a6c449", "matches_release": True})
+
+    def test_opaque_commit_can_disprove_but_cannot_confirm_a_release(self):
+        version = sb.ChildResult(0, "version: 10069 (unknown)", "", 0.1)
+        record = run_with(smoke_options(self.model), default_runner(version=version))
+        self.assertEqual(record["runtime"]["version_reported"],
+                         {"build_number": 10069, "commit": None, "matches_release": None})
+        self.assertIn("Could not compare", sb.render_summary(record))
+
     def test_unknown_release_comparison_is_visible_and_never_counts_as_agreement(self):
-        for release, text in (("b10069", "library version: 10069 (abc)"), (None, VERSION_TEXT),
+        for release, text in (("b10069", "library version: 10069 (abc)"),
+                              ("b10069", "version: 20000.1 (abc)"), (None, VERSION_TEXT),
                               ("custom", VERSION_TEXT)):
             with self.subTest(release=release):
                 runtime = fake_runtime()
