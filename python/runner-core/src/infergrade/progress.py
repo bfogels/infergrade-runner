@@ -80,7 +80,7 @@ def load_progress(output_dir: str) -> Optional[Dict[str, Any]]:
 def save_progress(output_dir: str, progress: Dict[str, Any]) -> None:
     progress["updated_at"] = utcnow_iso()
     # Atomic but not synced: saved often, and the next save supersedes it.
-    write_json_atomic(progress_path(output_dir), progress)
+    write_json_atomic(progress_path(output_dir), progress, mode=None)  # historical permissions, like utils.write_json
 
 
 def _timestamp_seconds(value: Any) -> Optional[float]:

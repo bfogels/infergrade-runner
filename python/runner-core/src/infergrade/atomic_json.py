@@ -35,7 +35,15 @@ Scope and limits:
   not any error on other platforms; never cancellation. The old target is
   never deleted and there is no fallback to a direct write.
 - New files are created with ``mode`` (private ``0o600`` by default), unlike
-  ``utils.write_json`` which follows the process umask.
+  ``utils.write_json`` which follows the process umask. ``mode=None`` keeps
+  the permissions ``open(path, "w")`` would have left: an existing regular
+  target keeps its permission bits (setuid, setgid and sticky are dropped),
+  except that a group change limits both group and other access to their
+  intersection. A new target gets ``0o666`` masked by the current umask, read from a
+  throwaway probe created exclusively without following symlinks (the process
+  umask is never changed). Ownership, ACLs and extended attributes of an
+  existing target are not copied: the replacement is a new file owned by the
+  writing process. On Windows ``mode=None`` applies no chmod at all.
 """
 
 from __future__ import annotations
@@ -43,9 +51,11 @@ from __future__ import annotations
 import errno
 import json
 import os
+import secrets
+import stat
 import tempfile
 import time
-from typing import Any
+from typing import Any, Optional
 
 __all__ = ["dumps_like_write_json", "write_json_atomic"]
 
@@ -106,7 +116,44 @@ def _sync_directory(directory: str) -> None:
         os.close(fd)
 
 
-def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: int = 0o600) -> None:
+def _umask_mode(directory: str) -> int:
+    """Permission bits a new file gets from ``open(..., "w")`` here, without touching the process umask."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(100):
+        probe = os.path.join(directory, ".infergrade-mode-probe.%s.tmp" % secrets.token_hex(8))
+        try:
+            fd = os.open(probe, flags, 0o666)
+        except FileExistsError:
+            continue
+        try:
+            return stat.S_IMODE(os.fstat(fd).st_mode) & 0o777
+        finally:
+            os.close(fd)
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass  # a stray dot-prefixed .tmp probe is never read as a document
+    raise FileExistsError(errno.EEXIST, "could not create a unique permission probe", directory)
+
+
+def _bundle_mode(path: str, directory: str, replacement_gid: int) -> int:
+    """Keep ordinary bundle permissions without copying special bits or expanding group access."""
+    try:
+        existing = os.lstat(path)
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and stat.S_ISREG(existing.st_mode):
+        mode = existing.st_mode & 0o777
+        if existing.st_gid != replacement_gid:
+            # Members of either group can move between the group and other
+            # classes. Only carry forward permissions already shared by both.
+            shared = (mode >> 3) & mode & 0o7
+            return (mode & 0o700) | (shared << 3) | shared
+        return mode
+    return _umask_mode(directory)  # absent target or a symlink (replaced, never followed)
+
+
+def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: Optional[int] = 0o600) -> None:
     """Replace ``path`` with ``payload`` serialized as ``utils.write_json`` does, atomically.
 
     Serialization errors are raised before any file is touched. Write, flush,
@@ -117,10 +164,13 @@ def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: i
     path = os.fspath(path)
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
+    posix = hasattr(os, "fchmod")
     fd, temporary = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=directory)
     try:
         try:
-            if hasattr(os, "fchmod"):
+            if posix:
+                if mode is None:
+                    mode = _bundle_mode(path, directory, os.fstat(fd).st_gid)
                 os.fchmod(fd, mode)
             # Text mode with the same encoding and newline handling as open(path, "w", encoding="utf-8").
             handle = os.fdopen(fd, "w", encoding="utf-8")
@@ -132,7 +182,7 @@ def write_json_atomic(path: str, payload: Any, *, durable: bool = False, mode: i
             handle.flush()
             if durable:
                 os.fsync(handle.fileno())
-        if not hasattr(os, "fchmod"):
+        if not posix and mode is not None:
             os.chmod(temporary, mode)
         _replace(temporary, path)
     except BaseException:
