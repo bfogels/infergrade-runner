@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -14,9 +13,15 @@ SPEC = importlib.util.spec_from_file_location("build_runtime_catalog", SCRIPT_PA
 CATALOG = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CATALOG)
 
+FIXED_NOW = 1890000000  # before the fixture's hard-coded 1900000000 expiries
+FIXED_TIMESTAMP_EXPIRES = FIXED_NOW + 21 * 24 * 60 * 60
+
 
 class RuntimeCatalogSigningTests(unittest.TestCase):
     def setUp(self):
+        clock = mock.patch.object(CATALOG.time, "time", return_value=float(FIXED_NOW))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.private = self.root / "private"
@@ -28,7 +33,7 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
                     "versions": {"root": 1, "timestamp": 1, "snapshot": 1, "targets": 1},
                     "expires_unix": {
                         "root": 2000000000,
-                        "timestamp": 1900000000,
+                        "timestamp": FIXED_TIMESTAMP_EXPIRES,
                         "snapshot": 1900000000,
                         "targets": 1900000000,
                     },
@@ -128,7 +133,7 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
             complete / "snapshot.json",
             complete / "timestamp.json",
             self.private / "timestamp.pem",
-            int(time.time()) + 24 * 60 * 60,
+            FIXED_TIMESTAMP_EXPIRES,
             refreshed,
         )
         self.assertEqual(
@@ -171,7 +176,7 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
                 output / "snapshot.json",
                 output / "timestamp.json",
                 self.private / "targets.pem",
-                int(time.time()) + 24 * 60 * 60,
+                FIXED_TIMESTAMP_EXPIRES,
                 self.root / "wrong-key-timestamp.json",
             )
 
@@ -267,12 +272,24 @@ class RuntimeCatalogSigningTests(unittest.TestCase):
             "snapshot": active_snapshot["signed"]["version"],
             "targets": active_targets["signed"]["version"],
         }
+        directory = REPO_ROOT / "runtime/catalog/signed"
         if source.get("activation_status") == "staged_candidate":
-            self.assertEqual(source["versions"]["root"], active_versions["root"])
-            for role in ("timestamp", "snapshot", "targets"):
-                self.assertEqual(source["versions"][role], active_versions[role] + 1)
+            # Exercise the dispatch gate deterministically. Dispatch itself uses the real clock.
+            CATALOG.preflight_renewal(
+                directory.parent / "catalog-source.json", directory,
+                source["expires_unix"]["timestamp"] - CATALOG.TIMESTAMP_MAX_LIFETIME_SECONDS,
+            )
         else:
+            self.assertEqual(source.get("activation_status"), "active")
             self.assertEqual(source["versions"], active_versions)
+            self.assertEqual(source["expires_unix"]["root"], active_root["signed"]["expires_unix"])
+            self.assertEqual(source["publisher_policies"], active_root["signed"]["publisher_policies"])
+            targets = CATALOG.staged_targets_signed(source)
+            snapshot = CATALOG.staged_snapshot_signed(source, (directory / "targets.json").read_bytes())
+            self.assertEqual(CATALOG.canonical_bytes(targets), CATALOG.canonical_bytes(active_targets["signed"]))
+            self.assertEqual(CATALOG.canonical_bytes(snapshot), CATALOG.canonical_bytes(active_snapshot["signed"]))
+            # Assembly below independently verifies the timestamp's signed snapshot link.
+            self.assertEqual(source["expires_unix"]["timestamp"], active_timestamp["signed"]["expires_unix"])
         with tempfile.TemporaryDirectory() as temporary:
             CATALOG.assemble_generation(
                 REPO_ROOT / "runtime/catalog/signed/root.json",

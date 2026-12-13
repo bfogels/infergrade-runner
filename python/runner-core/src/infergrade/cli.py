@@ -42,7 +42,7 @@ from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
 from infergrade.run_configs import request_from_run_config_document
 from infergrade.runner import run_infergrade
-from infergrade.runtimes import install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
+from infergrade.runtimes import NativeRuntimeCommandError, install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
 from infergrade.support import build_support_export, write_support_export
 from infergrade.templates import render_run_config_template, render_run_request_template
 from infergrade.transport import (
@@ -83,6 +83,7 @@ ADVANCED_COMMANDS = {
     "show-profiles",
     "show-capabilities",
     "observe-runtime",
+    "bench",
 }
 DEFAULT_COMMANDS = ("benchmark-local", "doctor", "discover-runtimes", "models", "cache", "install-runtime", "pair", "unpair", "start")
 
@@ -369,6 +370,10 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     _add_api_token_argument(run_job_parser)
     _add_run_token_argument(run_job_parser)
+
+    from infergrade.speed_bench import BENCH_HELP, add_bench_parser
+
+    add_bench_parser(subparsers, _command_help("bench", BENCH_HELP, show_advanced))
 
     gpu_parser = subparsers.add_parser("gpu-choice", help="Select physical NVIDIA GPUs for this machine's native benchmarks.")
     gpu_parser.add_argument("action", choices=("status", "select", "reset"))
@@ -682,6 +687,33 @@ def _runtime_manifest_summary(payload: Dict) -> str:
     return "\n".join(lines)
 
 
+def _native_runtime_error(exc: NativeRuntimeCommandError) -> int:
+    """Report a native runtime command failure on stderr without its raw output; nothing goes to stdout."""
+    command = "infergrade-runner runtime %s" % exc.operation
+    # Never suggest repeating a mutating install; point to the read-only status command instead.
+    check = ("The installation is unconfirmed. The selected runtime may have changed. "
+             "Check with the read-only `infergrade-runner runtime status` before any retry.")
+    if exc.kind == "missing_cli":
+        message = ("the native InferGrade Runner CLI (infergrade-runner) is not on PATH. Install it, or use "
+                   "Desktop → Make runtime ready. Docker and WSL are optional.")
+    elif exc.kind == "command_error":
+        message = "could not run the native Runner command or read its output. "
+        message += check if exc.operation == "install" else "Check that infergrade-runner works on this machine."
+    elif exc.operation == "install":
+        detail = {"operation_failed": "failed (exit %s)" % exc.returncode,
+                  "invalid_receipt": "returned output that is not a runtime receipt",
+                  "unconfirmed": "did not confirm the requested runtime selection"}.get(exc.kind, "did not complete")
+        message = "the native runtime install %s. %s" % (detail, check)
+    elif exc.kind == "operation_failed":  # plan and list are read-only
+        message = ("`%s` failed (exit %s). Run that read-only command directly "
+                   "to see it." % (command, exc.returncode))
+    else:
+        message = ("`%s` returned output that is not a runtime receipt. Run that read-only command directly to "
+                   "inspect it." % command)
+    print("infergrade install-runtime: %s" % message, file=sys.stderr)
+    return 1
+
+
 def main(argv: Optional[list] = None) -> int:
     """Run the InferGrade CLI."""
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
@@ -712,6 +744,11 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(result, sort_keys=True) if args.json else
               "Private benchmark finished. The result stayed on this machine.\nLocal report: %s" % result["report_path"])
         return 0
+
+    if args.command == "bench":
+        from infergrade.speed_bench import cli_main as bench_main
+
+        return bench_main(args)
 
     if args.command == "gpu-choice":
         from infergrade.cuda_device_policy import policy_status, set_policy
@@ -988,7 +1025,10 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "install-runtime":
         if args.list:
-            payload = runtime_manifest()
+            try:
+                payload = runtime_manifest()
+            except NativeRuntimeCommandError as exc:
+                return _native_runtime_error(exc)
             print(json.dumps(payload, indent=2, sort_keys=True) if args.json else _runtime_manifest_summary(payload))
             return 0
         if args.select_existing:
@@ -999,7 +1039,11 @@ def main(argv: Optional[list] = None) -> int:
                 perplexity_path=args.llama_cpp_perplexity_path,
             )
         else:
-            payload = install_llama_cpp_runtime(runtime_id=args.runtime_id, execute=args.execute)
+            try:
+                payload = install_llama_cpp_runtime(runtime_id=args.runtime_id, execute=args.execute,
+                                                    confirm_selection=True)
+            except NativeRuntimeCommandError as exc:
+                return _native_runtime_error(exc)
         payload = dict(payload)
         payload["current_selection"] = selected_llama_cpp_runtime()
         print(json.dumps(payload, indent=2, sort_keys=True) if args.json else _runtime_summary(payload))

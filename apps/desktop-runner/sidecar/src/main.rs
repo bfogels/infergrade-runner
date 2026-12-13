@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::env;
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
@@ -764,6 +766,127 @@ fn exec_repo_python(repo_root: &Path, args: &[OsString]) -> Result<(), String> {
     ))
 }
 
+/// Resources folder of a packaged macOS app, recognised only from the sidecar's own path:
+/// `<Name>.app/Contents/MacOS/<sidecar>` gives `<Name>.app/Contents/Resources`. Development builds
+/// (for example `target/debug` or `src-tauri/binaries`) never match.
+#[cfg(unix)]
+fn packaged_macos_resources(executable: &Path) -> Option<PathBuf> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    if macos.file_name() == Some(OsStr::new("MacOS"))
+        && contents.file_name() == Some(OsStr::new("Contents"))
+        && app.extension() == Some(OsStr::new("app"))
+    {
+        Some(contents.join("Resources"))
+    } else {
+        None
+    }
+}
+
+/// The adjacent bundled components a packaged `bench` must use, all inside one app's Resources.
+#[cfg(unix)]
+#[derive(Debug)]
+struct PackagedBench {
+    resources: PathBuf,
+    /// The bundled `runner-core/src` as exactly one Python search-path entry (checked with `env::join_paths`).
+    pythonpath: OsString,
+    python: BundledPythonRuntime,
+}
+
+#[cfg(unix)]
+fn packaged_bench(resources: &Path) -> Result<PackagedBench, String> {
+    let runner_src = bundled_runner_core_src(&resources.join("runner-core"));
+    let package = runner_src.join("infergrade");
+    if !package.join("__init__.py").is_file() || !package.join("__main__.py").is_file() {
+        return Err(format!(
+            "this app's bundled Runner core is missing or incomplete at {}; bench will not run another copy",
+            runner_src.display()
+        ));
+    }
+    // A path that cannot be one PYTHONPATH entry (for example one containing ':') would be split.
+    let pythonpath = env::join_paths([&runner_src])
+        .ok()
+        .filter(|joined| env::split_paths(joined).collect::<Vec<_>>() == [runner_src.clone()])
+        .ok_or_else(|| {
+            format!(
+                "this app's bundled Runner core path cannot be used as a single Python search path entry: {}",
+                runner_src.display()
+            )
+        })?;
+    if !resources.join("schemas").is_dir() {
+        return Err(format!(
+            "this app's bundled Runner schemas are missing at {}; bench will not run",
+            resources.join("schemas").display()
+        ));
+    }
+    let python_root = resources.join("python-runtime");
+    let python = bundled_python_runtime_at(&python_root).ok_or_else(|| {
+        format!(
+            "this app's bundled Python runtime is missing or failed its receipt check at {}; bench will not use another interpreter",
+            python_root.display()
+        )
+    })?;
+    Ok(PackagedBench {
+        resources: resources.to_path_buf(),
+        pythonpath,
+        python,
+    })
+}
+
+/// Variables that would point the child at another Runner core, schemas root or interpreter.
+#[cfg(unix)]
+const PACKAGED_BENCH_REMOVED_VARS: &[&str] = &[
+    "INFERGRADE_RUNNER_REPO",
+    "INFERGRADE_BUNDLED_RUNNER_CORE",
+    "INFERGRADE_BUNDLED_PYTHON_ROOT",
+    "INFERGRADE_RUNNER_ROOT",
+];
+
+/// Inherited variables of this form are dropped from a packaged bench child.
+#[cfg(unix)]
+fn is_inherited_python_key(key: &OsStr) -> bool {
+    key.to_str().is_some_and(|name| name.starts_with("PYTHON"))
+}
+
+/// The bundled Python running `infergrade bench` from the bundled core only. Inherited `PYTHON*`
+/// variables (from `inherited_keys`) and Runner overrides are dropped, `PYTHONPATH` is exactly the
+/// bundled source, and `-P` keeps the caller's directory off `sys.path` (Python 3.11+; the app bundles
+/// 3.12). The working directory is inherited, so relative model paths still resolve against the caller.
+#[cfg(unix)]
+fn packaged_bench_command(
+    bench: &PackagedBench,
+    args: &[OsString],
+    inherited_keys: impl IntoIterator<Item = OsString>,
+) -> Command {
+    let mut command = Command::new(&bench.python.executable);
+    command.args(["-B", "-P", "-m", "infergrade"]);
+    command.args(args);
+    command.stdin(Stdio::inherit());
+    command.stdout(Stdio::inherit());
+    command.stderr(Stdio::inherit());
+    for key in inherited_keys {
+        if is_inherited_python_key(&key) {
+            command.env_remove(&key);
+        }
+    }
+    for key in PACKAGED_BENCH_REMOVED_VARS {
+        command.env_remove(key);
+    }
+    command.env("PYTHONPATH", &bench.pythonpath);
+    configure_bundled_python(&mut command, &bench.python);
+    command.env("INFERGRADE_RUNNER_ROOT", &bench.resources);
+    if let Some(value) = path_with_macos_gui_defaults(env::var_os("PATH")) {
+        command.env("PATH", value);
+    }
+    command
+}
+
+#[cfg(unix)]
+fn is_bench_command(args: &[OsString]) -> bool {
+    args.first().and_then(|value| value.to_str()) == Some("bench")
+}
+
 fn python_programs() -> &'static [&'static str] {
     if cfg!(windows) {
         &["py", "python", "python3"]
@@ -797,6 +920,27 @@ fn main() {
     if args == [OsString::from("desktop-readiness")] {
         println!("{}", desktop_readiness());
         std::process::exit(0);
+    }
+
+    // A packaged app's bench uses only that app's bundled core, schemas and receipt-checked Python,
+    // and replaces this process so Python owns interruption and the exit status.
+    #[cfg(unix)]
+    if is_bench_command(&args) {
+        let resources = env::current_exe()
+            .ok()
+            .and_then(|executable| packaged_macos_resources(&executable));
+        if let Some(resources) = resources {
+            match packaged_bench(&resources) {
+                Ok(bench) => {
+                    use std::os::unix::process::CommandExt;
+                    let inherited = env::vars_os().map(|(key, _)| key);
+                    let error = packaged_bench_command(&bench, &args, inherited).exec();
+                    eprintln!("could not launch this app's bundled Python for bench: {error}");
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+            std::process::exit(1);
+        }
     }
 
     #[cfg(unix)]
@@ -1100,6 +1244,224 @@ mod tests {
         assert!(!payload.contains("first-run benchmark executor is still in progress"));
         assert!(payload.contains("\"docker\""));
         assert!(payload.contains("\"podman\""));
+    }
+
+    #[cfg(unix)]
+    fn write_python_runtime(root: &Path) {
+        let executable = root.join("bin").join("python-test");
+        let ca_bundle = root.join("certs").join("cacert.pem");
+        let license = root.join("LICENSE.txt");
+        std::fs::create_dir_all(executable.parent().expect("executable parent")).expect("bin");
+        std::fs::create_dir_all(ca_bundle.parent().expect("CA parent")).expect("certs");
+        std::fs::write(&executable, b"python-runtime").expect("executable");
+        std::fs::write(&ca_bundle, b"ca-bundle").expect("CA bundle");
+        std::fs::write(&license, b"license").expect("license");
+        let receipt = json!({
+            "schema_version": "infergrade.desktop_python_runtime_receipt.v1",
+            "executable": "bin/python-test",
+            "executable_sha256": file_sha256(&executable).expect("executable digest"),
+            "ca_bundle": "certs/cacert.pem",
+            "ca_bundle_sha256": file_sha256(&ca_bundle).expect("CA digest"),
+            "license_path": "LICENSE.txt",
+            "license_sha256": file_sha256(&license).expect("license digest"),
+        });
+        std::fs::write(
+            root.join(BUNDLED_PYTHON_RECEIPT),
+            serde_json::to_vec(&receipt).expect("receipt JSON"),
+        )
+        .expect("receipt");
+    }
+
+    #[cfg(unix)]
+    fn packaged_app(name: &str, app_name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let temp =
+            env::temp_dir().join(format!("infergrade-sidecar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let contents = temp.join(app_name).join("Contents");
+        let sidecar = contents.join("MacOS").join("infergrade-sidecar");
+        let resources = contents.join("Resources");
+        let package = resources.join("runner-core").join("src").join("infergrade");
+        std::fs::create_dir_all(sidecar.parent().expect("MacOS")).expect("MacOS dir");
+        std::fs::create_dir_all(&package).expect("bundled package");
+        std::fs::write(package.join("__init__.py"), b"").expect("package init");
+        std::fs::write(package.join("__main__.py"), b"").expect("package main");
+        std::fs::create_dir_all(resources.join("schemas")).expect("schemas");
+        write_python_runtime(&resources.join("python-runtime"));
+        (temp, sidecar, resources)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_layout_is_recognised_only_from_an_app_bundle_path() {
+        let app =
+            PathBuf::from("/Applications/InferGrade Runner.app/Contents/MacOS/infergrade-sidecar");
+        assert_eq!(
+            packaged_macos_resources(&app),
+            Some(PathBuf::from(
+                "/Applications/InferGrade Runner.app/Contents/Resources"
+            ))
+        );
+        for other in [
+            "/repo/target/debug/infergrade-sidecar",
+            "/repo/apps/desktop-runner/src-tauri/binaries/infergrade-sidecar",
+            "/tmp/Contents/MacOS/infergrade-sidecar",
+            "/Applications/InferGrade Runner.app/Contents/MacOS/binaries/infergrade-sidecar",
+            "infergrade-sidecar",
+        ] {
+            assert_eq!(packaged_macos_resources(Path::new(other)), None, "{other}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_bench_uses_only_adjacent_components_and_refuses_missing_ones() {
+        let (temp, sidecar, resources) = packaged_app("bench-components", "InferGrade Runner.app");
+        assert_eq!(packaged_macos_resources(&sidecar), Some(resources.clone()));
+        let bench = packaged_bench(&resources).expect("complete packaged layout");
+        assert_eq!(
+            bench.pythonpath,
+            resources.join("runner-core").join("src").into_os_string()
+        );
+        assert_eq!(bench.python.root, resources.join("python-runtime"));
+
+        std::fs::write(
+            resources
+                .join("python-runtime")
+                .join("certs")
+                .join("cacert.pem"),
+            b"tampered",
+        )
+        .expect("tamper CA bundle");
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("receipt check"));
+        std::fs::remove_dir_all(resources.join("python-runtime")).expect("remove runtime");
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("Python runtime is missing"));
+        write_python_runtime(&resources.join("python-runtime"));
+        std::fs::remove_dir_all(resources.join("schemas")).expect("remove schemas");
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("schemas are missing"));
+        std::fs::create_dir_all(resources.join("schemas")).expect("schemas");
+        let package = resources.join("runner-core").join("src").join("infergrade");
+        std::fs::remove_file(package.join("__main__.py")).expect("remove package main");
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("missing or incomplete"));
+        std::fs::remove_dir_all(resources.join("runner-core")).expect("remove core");
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("missing or incomplete"));
+
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_bench_refuses_a_core_path_that_is_not_one_search_entry() {
+        let (temp, sidecar, resources) = packaged_app("bench-colon", "InferGrade:Runner.app");
+        assert_eq!(packaged_macos_resources(&sidecar), Some(resources.clone()));
+        assert!(packaged_bench(&resources)
+            .unwrap_err()
+            .contains("single Python search path entry"));
+
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_bench_command_is_isolated_and_keeps_caller_relative_paths() {
+        let (temp, _sidecar, resources) = packaged_app("bench-command", "InferGrade Runner.app");
+        let bench = packaged_bench(&resources).expect("complete packaged layout");
+        let args = vec![
+            OsString::from("bench"),
+            OsString::from("models/relative.gguf"),
+        ];
+        let inherited = [
+            "PYTHON_C93_PROBE",
+            "PYTHONSTARTUP",
+            "HOME",
+            "INFERGRADE_RUNTIME_CACHE_DIR",
+        ]
+        .map(OsString::from);
+        let command = packaged_bench_command(&bench, &args, inherited);
+
+        assert_eq!(command.get_program(), bench.python.executable.as_os_str());
+        let argv = command.get_args().collect::<Vec<_>>();
+        assert_eq!(
+            argv,
+            [
+                "-B",
+                "-P",
+                "-m",
+                "infergrade",
+                "bench",
+                "models/relative.gguf"
+            ]
+            .map(OsStr::new)
+        );
+        assert_eq!(command.get_current_dir(), None);
+        let envs = command
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect::<Vec<_>>();
+        let value = |name: &str| {
+            envs.iter()
+                .find(|(key, _)| key.as_os_str() == OsStr::new(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            value("PYTHONPATH"),
+            Some(Some(
+                resources.join("runner-core").join("src").into_os_string()
+            ))
+        );
+        assert_eq!(
+            value("INFERGRADE_RUNNER_ROOT"),
+            Some(Some(resources.clone().into_os_string()))
+        );
+        assert_eq!(
+            value("PYTHONHOME"),
+            Some(Some(bench.python.root.clone().into_os_string()))
+        );
+        assert_eq!(value("PYTHONNOUSERSITE"), Some(Some(OsString::from("1"))));
+        assert_eq!(value("PYTHON_C93_PROBE"), Some(None));
+        assert_eq!(value("PYTHONSTARTUP"), Some(None));
+        assert_eq!(value("HOME"), None); // not a PYTHON* key: inherited untouched
+        assert_eq!(value("INFERGRADE_RUNTIME_CACHE_DIR"), None);
+        for removed in [
+            "INFERGRADE_RUNNER_REPO",
+            "INFERGRADE_BUNDLED_RUNNER_CORE",
+            "INFERGRADE_BUNDLED_PYTHON_ROOT",
+        ] {
+            assert_eq!(value(removed), Some(None), "{removed}");
+        }
+
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_python_keys_are_recognised_by_name_only() {
+        assert!(is_inherited_python_key(OsStr::new("PYTHONPATH")));
+        assert!(is_inherited_python_key(OsStr::new("PYTHON_C93_PROBE")));
+        assert!(!is_inherited_python_key(OsStr::new("HOME")));
+        assert!(!is_inherited_python_key(OsStr::new("XPYTHONPATH")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_bench_takes_the_packaged_route() {
+        assert!(is_bench_command(&[
+            OsString::from("bench"),
+            OsString::from("model.gguf")
+        ]));
+        assert!(!is_bench_command(&[OsString::from("start")]));
+        assert!(!is_bench_command(&[OsString::from("desktop-self-test")]));
+        assert!(!is_bench_command(&[]));
+        assert!(!is_long_running_command(&[OsString::from("bench")]));
     }
 
     #[test]

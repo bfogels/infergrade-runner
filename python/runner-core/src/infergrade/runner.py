@@ -15,6 +15,7 @@ from infergrade import __version__
 from infergrade.adapters import get_adapter
 from infergrade.adapters.llama_cpp import native_cuda_required
 from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
+from infergrade.atomic_json import write_json_atomic
 from infergrade.artifacts import resolve_quant_artifact
 from infergrade.benchmark_catalog import (
     capability_benchmark_ids_for_request,
@@ -327,8 +328,9 @@ def _build_result_record(
         "deployment_profile_id": deployment_profile,
         "prompt_profile_id": "%s_prompt_v1" % deployment_profile,
         "context_length_bucket": "2k_to_8k" if deployment_profile != "long_context_v1" else "8k_to_32k",
-        "batch_size": 1 if deployment_profile != "batch_generation_v1" else 8,
-        "concurrency": 1 if deployment_profile != "batch_generation_v1" else 4,
+        # Executed shape when the adapter reports it; otherwise the historical profile values (simulation, old adapters).
+        "batch_size": deployment.get("executed_batch_size", 1 if deployment_profile != "batch_generation_v1" else 8),
+        "concurrency": deployment.get("executed_concurrency", 1 if deployment_profile != "batch_generation_v1" else 4),
         "warmup_runs": deployment.get("warmup_runs", 1 if request.tier == "canary" else 2),
         "measured_runs": deployment.get("measured_runs", 1 if request.tier == "canary" else 5),
         "ttft_p50_ms": deployment["ttft_p50_ms"],
@@ -361,6 +363,9 @@ def _build_result_record(
     model_weights_bytes = deployment.get("model_weights_bytes")
     if model_weights_bytes is None and request.quant_artifact_resolved_path and os.path.isfile(request.quant_artifact_resolved_path):
         model_weights_bytes = os.path.getsize(request.quant_artifact_resolved_path)
+    for key in _REQUEST_EXECUTION_FIELDS:
+        if key in deployment:
+            record["deployment"][key] = deployment[key]
     record["deployment"]["model_weights_bytes"] = model_weights_bytes
     record["deployment"]["memory_fit"] = _memory_fit_payload(
         deployment, deployment_profile, model_weights_bytes
@@ -626,10 +631,18 @@ def _completed_bundle_result(
     }
 
 
+_REQUEST_EXECUTION_FIELDS = ("request_execution", "request_throughput_basis", "aggregate_throughput_measured")
+
+
 def _deployment_metrics_from_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """Extract the deployment-metric subset needed for resumable artifacts."""
     deployment = record["deployment"]
+    execution = {key: deployment[key] for key in _REQUEST_EXECUTION_FIELDS if key in deployment}
+    if execution:
+        execution["executed_batch_size"] = deployment.get("batch_size")
+        execution["executed_concurrency"] = deployment.get("concurrency")
     return {
+        **execution,
         "warmup_runs": deployment.get("warmup_runs"),
         "measured_runs": deployment.get("measured_runs"),
         "ttft_p50_ms": deployment["ttft_p50_ms"],
@@ -667,6 +680,14 @@ def _run_fidelity(adapter, request: RunRequest) -> FidelityExecution:
     if request.simulate:
         return FidelityExecution(state="not_yet_measured", reason_codes=["simulated_run_skips_fidelity"])
     return FidelityExecution(state="not_yet_measured", reason_codes=["backend_fidelity_not_implemented"])
+
+
+def _write_evidence(path: str, payload: Dict[str, Any]) -> None:
+    """Completion evidence is replaced atomically and synced; readers never see a partial document.
+
+    A directory-sync error after the replace still raises: the new document is complete on disk, but the
+    write is not reported as durable, so the caller does not record progress past it."""
+    write_json_atomic(path, payload, durable=True, mode=None)  # ordinary bundle evidence: historical permissions
 
 
 def _load_resumable_result(output_dir: str, progress: Dict[str, Any], profile_id: str) -> Optional[Dict[str, Any]]:
@@ -1103,7 +1124,7 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             )
             result_records.append(record)
             result_path = os.path.join(output_dir, "results", "%s.json" % profile_id)
-            write_json(result_path, record)
+            _write_evidence(result_path, record)
             relative_result_path = os.path.relpath(result_path, output_dir)
             result_paths.append(relative_result_path)
             mark_profile_completed(output_dir, progress, profile_id, relative_result_path, record["result_id"])
@@ -1115,18 +1136,22 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             else:
                 deployment_artifacts[profile_id] = execution.metrics
 
+        # Every profile is recorded; later failures belong to finalization and must not demote the last profile.
+        current_stage = "finalization"
+        current_detail = "runtime_receipt" if runtime_lock else None
         runtime_receipt = finalize_runtime_receipt(runtime_lock) if runtime_lock else None
+        current_detail = None
         if runtime_receipt:
             request.runtime_receipt = runtime_receipt_summary(runtime_receipt)
             for record, relative_path in zip(result_records, result_paths):
                 record["execution"]["runtime_receipt"] = deepcopy(request.runtime_receipt)
                 record["verification"]["backend_version_pinned"] = True
-                write_json(os.path.join(output_dir, relative_path), record)
+                _write_evidence(os.path.join(output_dir, relative_path), record)
 
         _emit_progress(emit_progress, "Writing bundle artifacts...")
         write_json(os.path.join(output_dir, "artifacts", "environment.json"), environment)
         write_json(os.path.join(output_dir, "artifacts", "ontology.json"), ontology)
-        write_json(os.path.join(output_dir, "artifacts", "deployment_metrics.json"), deployment_artifacts)
+        _write_evidence(os.path.join(output_dir, "artifacts", "deployment_metrics.json"), deployment_artifacts)
         if resolved_artifact is not None:
             write_json(
                 os.path.join(output_dir, "artifacts", "receipts", "artifact_resolution.json"),
@@ -1235,11 +1260,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
             },
             "files": manifest_files,
         }
-        write_json(os.path.join(output_dir, "manifest.json"), manifest)
+        _write_evidence(os.path.join(output_dir, "manifest.json"), manifest)
         validation = validate_bundle(output_dir)
-        write_json(os.path.join(output_dir, "validation.json"), validation.to_dict())
+        _write_evidence(os.path.join(output_dir, "validation.json"), validation.to_dict())
         final_validation = validate_bundle(output_dir)
-        write_json(os.path.join(output_dir, "validation.json"), final_validation.to_dict())
+        _write_evidence(os.path.join(output_dir, "validation.json"), final_validation.to_dict())
         selection_metadata = selection_metadata_for_request(request)
         summary = {
             "bundle_id": bundle_id,
@@ -1289,10 +1314,10 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         }
         if capability_summary_path:
             summary["capability_summary"] = os.path.relpath(capability_summary_path, output_dir)
-        write_json(os.path.join(output_dir, "summary.json"), summary)
+        _write_evidence(os.path.join(output_dir, "summary.json"), summary)
         manifest["status"]["validation_status"] = "valid" if final_validation.valid else "invalid"
         manifest["files"]["report"] = "report.md"
-        write_json(os.path.join(output_dir, "manifest.json"), manifest)
+        _write_evidence(os.path.join(output_dir, "manifest.json"), manifest)
         report_path = write_bundle_report(
             output_dir,
             manifest,

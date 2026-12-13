@@ -106,7 +106,8 @@ class RuntimeCatalogContractTests(unittest.TestCase):
         )
         active_targets = load_json("runtime/catalog/signed/targets.json")
 
-        self.assertEqual(source["activation_status"], "active")
+        self.assertIn(source["activation_status"], ("active", "staged_candidate"))
+        self.assertEqual(source["targets"], active_targets["signed"]["targets"])
         self.assertEqual(source["versions"]["targets"], active_targets["signed"]["version"])
         self.assertIn(BONSAI_TARGET_NAME, active_targets["signed"]["targets"])
         target = source["targets"][BONSAI_TARGET_NAME]
