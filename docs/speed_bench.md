@@ -49,6 +49,13 @@ and you want to change the selection, use **Advanced** → **Reviewed build** �
 **Install selected build** in Desktop. Bench also shows the native catalog
 command when it can safely include the exact target and build ID.
 
+If your current managed selection is a different installed build, bench may add
+an optional hint with its full build ID for `--runtime-build-id`. The hint appears
+only for a default request and only when that build passes package verification,
+lists `llama-batched-bench` and has a numbered release. It does not change your
+selection. The result applies only to this machine and that build, and the
+version and workload checks must still pass.
+
 Desktop’s **Make runtime ready** can install a different managed default.
 The Python `install-runtime --execute` command delegates managed installs
 to the native `infergrade-runner` on PATH. Neither guarantees the catalog pin.

@@ -35,6 +35,8 @@ from infergrade.runtimes import llama_cpp_runtime_dir, selected_llama_cpp_runtim
 
 BENCH_TOOL = "llama-batched-bench"
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
+_NUMBERED_RELEASE = re.compile(r"b[0-9]{1,10}")
+_CLI_NAMES = ("llama-cli", "llama-cli.exe")  # names the native writer installs
 _MATURITY_RANK = {"stable": 3, "reviewed": 2, "reviewed_candidate": 1, "candidate": 0}
 _MAX_REGISTRY_FILES = 4096
 
@@ -57,6 +59,8 @@ class PinnedRuntimeError(RuntimeError):
         # ensure_rollback_selection) and whether it is recorded as installed here (None = unknown).
         self.rollback_build_id: Optional[str] = None
         self.rollback_present: Optional[bool] = None
+        # Full id of the already selected managed build, only when it verified as a bench candidate.
+        self.selected_alternative: Optional[str] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -171,13 +175,21 @@ def _installed_record(root: Path, build_id: str) -> Dict[str, Any]:
         return selected
     history = root / "selection-history" / (build_id + ".json")
     try:
-        record = json.loads(history.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        text = history.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
         raise PinnedRuntimeError(
             "Managed runtime build %s is not installed in the Runner runtime cache; bench does not download it."
             % build_id[:12],
             kind="build_missing", build_id=build_id,
         ) from exc
+    except (OSError, ValueError) as exc:
+        # Present but unreadable is not "missing": no install or alternative-build advice (as the native rollback
+        # reader, which reports an invalid history record separately from an absent one).
+        raise PinnedRuntimeError("The installed runtime record for build %s is unreadable." % build_id[:12]) from exc
+    try:
+        record = json.loads(text)
+    except ValueError as exc:
+        raise PinnedRuntimeError("The installed runtime record for build %s is not valid JSON." % build_id[:12]) from exc
     build = record.get("runtime_build") if isinstance(record, dict) else None
     if not isinstance(build, dict) or build.get("runtime_build_id") != build_id:
         raise PinnedRuntimeError("The installed runtime record does not match build %s." % build_id[:12])
@@ -291,7 +303,24 @@ _STATUS = "Check the current selection with `infergrade-runner runtime status`."
 _SAFE_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,200}")
 
 
+def _selected_alternative_hint(error: PinnedRuntimeError) -> list:
+    alternative = getattr(error, "selected_alternative", None)
+    if not isinstance(alternative, str) or not _SHA256.fullmatch(alternative) or alternative == error.build_id:
+        return []
+    return [
+        "Optional: your currently selected managed runtime is a different installed build that passed package "
+        "verification here. To measure it instead, without changing any selection, run bench again with "
+        "`--runtime-build-id %s`." % alternative,
+        "That is not the catalog pin. Its numbers apply only to this machine and that exact build, and bench still "
+        "refuses the result unless the version and workload checks pass.",
+    ]
+
+
 def _missing_pin_guidance(error: PinnedRuntimeError) -> list:
+    return _missing_pin_steps(error) + _selected_alternative_hint(error)
+
+
+def _missing_pin_steps(error: PinnedRuntimeError) -> list:
     target = error.target or ""
     build_id = error.build_id or ""
     lines = ["The catalog pins build %s." % build_id[:12]]
@@ -340,6 +369,87 @@ def recovery_guidance(error: PinnedRuntimeError) -> list:
     return ["The installed build could not be verified, so bench will not run it.", _SUPPORT]
 
 
+def _verify_bench_package(root: Path, build_id: str, record: Dict[str, Any], binary_name: str):
+    """Runner package verification plus a registry-listed bench tool. Raises ``PinnedRuntimeError``."""
+    binaries = record.get("binaries") if isinstance(record.get("binaries"), dict) else {}
+    paths = {role: Path(str(path)).resolve() for role, path in binaries.items() if path}
+    if "cli" not in paths:
+        raise PinnedRuntimeError("The installed runtime record has no llama-cli binary.")
+    archive = record.get("archive") if isinstance(record.get("archive"), dict) else {}
+    metadata = {
+        "origin": "managed_download",
+        "managed_runtime_build": record.get("runtime_build") if isinstance(record.get("runtime_build"), dict) else {},
+        "archive_sha256": archive.get("sha256"),
+        # A receipt must record an actual boolean true; truthy strings or numbers are malformed.
+        "archive_checksum_verified": archive.get("checksum_verified") is True,
+    }
+    try:
+        package_root = runtime_locks._package_root(paths, metadata)
+    except RuntimeError as exc:
+        raise PinnedRuntimeError(str(exc)) from exc
+    if package_root is None:
+        raise PinnedRuntimeError(
+            "Managed runtime build %s failed Runner package verification (%s)." % (build_id[:12], metadata.get("origin"))
+        )
+    files = _registry_files(root, build_id)
+    verified_files = _verify_registry_files(files, package_root)
+    binary = paths["cli"].parent / binary_name
+    try:
+        relative = binary.resolve().relative_to(package_root.resolve()).as_posix()
+    except ValueError:
+        relative = None
+    entry = next((item for item in files if relative and item.get("relative_path") == relative), None)
+    if entry is None or not binary.is_file():
+        raise PinnedRuntimeError(
+            "Managed runtime build %s does not include %s. Bench will not use any other binary."
+            % (build_id[:12], binary_name),
+            kind="tool_missing", build_id=build_id,
+        )
+    try:
+        cli_relative = paths["cli"].relative_to(package_root.resolve()).as_posix()
+    except ValueError:
+        cli_relative = None
+    cli_registered = bool(cli_relative) and paths["cli"].name in _CLI_NAMES and paths["cli"].is_file() and any(
+        item.get("relative_path") == cli_relative for item in files)
+    return binary, entry, verified_files, metadata, cli_registered
+
+
+def _selected_alternative(root: Path, target: Dict[str, Any], catalog: Dict[str, Any],
+                          binary_name: str = BENCH_TOOL) -> Optional[str]:
+    """Full id of the already selected managed build when it is a verifiable bench candidate, else None.
+
+    Read-only and process-free: the existing managed selection record (source and runtime id as the native
+    writer records them), Runner package verification, registry file hashes, registry-listed CLI and bench
+    tool and a numbered release label. No scanning, no other build, no second
+    resolver pass. Any failure, or a selection or catalog that changes while checking, yields no hint.
+    """
+    try:
+        selected = _selected_record()
+        if not selected:
+            return None
+        build_id = selected["runtime_build"]["runtime_build_id"]
+        if build_id == target["runtime_build_id"]:
+            return None
+        if selected.get("source") != "managed_download":
+            return None
+        _binary, _entry, _count, metadata, cli_registered = _verify_bench_package(root, build_id, selected,
+                                                                                  binary_name)
+        # As the native writer: the selection names the verified assertion's runtime and its registered CLI.
+        runtime_id = metadata.get("runtime_id")
+        if not cli_registered or not isinstance(runtime_id, str) or selected.get("runtime_id") != runtime_id:
+            return None
+        label = _release_label(selected, target, build_id)
+        if not isinstance(label, str) or not _NUMBERED_RELEASE.fullmatch(label):
+            return None
+        again = read_active_catalog(root)
+        if _selected_record() != selected or (again.get("generation"), again.get("targets_sha256")) != (
+                catalog.get("generation"), catalog.get("targets_sha256")):
+            return None
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+    return build_id
+
+
 def resolve_managed_bench_binary(
     runtime_build_id: Optional[str] = None,
     root: Optional[Path] = None,
@@ -381,40 +491,11 @@ def resolve_managed_bench_binary(
             if isinstance(rollback, str) and _SHA256.fullmatch(rollback):
                 exc.rollback_build_id = rollback
                 exc.rollback_present = _rollback_recorded(root, rollback)
+            if runtime_build_id is None:
+                exc.selected_alternative = _selected_alternative(root, target, catalog, binary_name)
         raise
-    binaries = record.get("binaries") if isinstance(record.get("binaries"), dict) else {}
-    paths = {role: Path(str(path)).resolve() for role, path in binaries.items() if path}
-    if "cli" not in paths:
-        raise PinnedRuntimeError("The installed runtime record has no llama-cli binary.")
-    archive = record.get("archive") if isinstance(record.get("archive"), dict) else {}
-    metadata = {
-        "origin": "managed_download",
-        "managed_runtime_build": record.get("runtime_build") if isinstance(record.get("runtime_build"), dict) else {},
-        "archive_sha256": archive.get("sha256"),
-        "archive_checksum_verified": bool(archive.get("checksum_verified")),
-    }
-    try:
-        package_root = runtime_locks._package_root(paths, metadata)
-    except RuntimeError as exc:
-        raise PinnedRuntimeError(str(exc)) from exc
-    if package_root is None:
-        raise PinnedRuntimeError(
-            "Managed runtime build %s failed Runner package verification (%s)." % (build_id[:12], metadata.get("origin"))
-        )
-    files = _registry_files(root, build_id)
-    verified_files = _verify_registry_files(files, package_root)
-    binary = paths["cli"].parent / binary_name
-    try:
-        relative = binary.resolve().relative_to(package_root.resolve()).as_posix()
-    except ValueError:
-        relative = None
-    entry = next((item for item in files if relative and item.get("relative_path") == relative), None)
-    if entry is None or not binary.is_file():
-        raise PinnedRuntimeError(
-            "Managed runtime build %s does not include %s. Bench will not use any other binary."
-            % (build_id[:12], binary_name),
-            kind="tool_missing", build_id=build_id,
-        )
+    binary, entry, verified_files, metadata, _cli_registered = _verify_bench_package(root, build_id, record,
+                                                                                     binary_name)
     selected = _selected_record()
     selected_build = selected["runtime_build"]["runtime_build_id"] if selected else None
     identity = {
