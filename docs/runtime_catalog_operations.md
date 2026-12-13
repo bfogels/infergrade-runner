@@ -181,8 +181,10 @@ timestamp versions, and set both expiries explicitly. Timestamp 9 is
 unavailable. The timestamp must expire no later than the snapshot, which
 must expire no later than either targets or root.
 
-On a clean checkout of the staged main revision with full history, run
-`python3 scripts/check_catalog_reservations.py`. This reads public metadata
+The manual release workflow runs the following check before either protected
+job can start. To reproduce it on a clean checkout of the staged main revision
+with full history, run `python3 -I -B scripts/check_catalog_reservations.py`.
+This reads public metadata
 and uses no signing keys. It checks committed inputs, active signatures,
 the proposed expiry window and first-parent history from the generation 8
 activation in #425. A shallow checkout or a different lineage fails.
@@ -209,8 +211,8 @@ Remaining delivery gates:
 
 - land the monitoring workflow on `main` before activating a new generation.
   Until then the previous scheduled signer can still run;
-- require the keyless preflight on trusted main before the protected content
-  signing job, with strict rollback and same-version byte checks in place;
+- land the keyless preflight on main before staging a source change.
+  Keep strict rollback and same-version byte checks in place;
 - verify and import the fresh role files and trust projection into Runner and
   Hub together. After deployment, check the public catalog digests and ETags
   again once any previous responses have expired from caches;
