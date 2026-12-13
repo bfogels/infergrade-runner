@@ -48,7 +48,7 @@ class FinalWriteResumeTests(unittest.TestCase):
     def _fail_then_resume(self, failing_name):
         root = Path(self.tempdir) / failing_name
         adapter = CountingAdapter()
-        write = runner.write_json
+        write = runner.write_json_atomic  # the writer these evidence files actually use
 
         def fault(path, *args, **kwargs):
             if Path(path).name == failing_name:
@@ -56,7 +56,7 @@ class FinalWriteResumeTests(unittest.TestCase):
             return write(path, *args, **kwargs)
 
         with mock.patch.object(runner, "get_adapter", return_value=adapter):
-            with mock.patch.object(runner, "write_json", side_effect=fault):
+            with mock.patch.object(runner, "write_json_atomic", side_effect=fault):
                 with self.assertRaisesRegex(OSError, "synthetic failure"):
                     runner.run_infergrade(self._request(root))
             progress = self._progress(root)

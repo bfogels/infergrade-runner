@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from infergrade.atomic_json import write_json_atomic
 from infergrade.request import request_to_dict
-from infergrade.utils import read_json, stable_hash, utcnow_iso, write_json
+from infergrade.utils import read_json, stable_hash, utcnow_iso
 
 
 def progress_path(output_dir: str) -> str:
@@ -78,7 +79,8 @@ def load_progress(output_dir: str) -> Optional[Dict[str, Any]]:
 
 def save_progress(output_dir: str, progress: Dict[str, Any]) -> None:
     progress["updated_at"] = utcnow_iso()
-    write_json(progress_path(output_dir), progress)
+    # Atomic but not synced: saved often, and the next save supersedes it.
+    write_json_atomic(progress_path(output_dir), progress)
 
 
 def _timestamp_seconds(value: Any) -> Optional[float]:

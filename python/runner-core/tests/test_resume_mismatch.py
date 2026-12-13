@@ -108,7 +108,7 @@ class ResumeMismatchTests(unittest.TestCase):
 
     def test_verified_results_stay_resumable_after_a_later_mismatch_is_restored(self):
         adapter = NativeFixtureAdapter()
-        write = runner.write_json
+        write = runner.write_json_atomic
 
         def fail_summary(path, *args, **kwargs):
             if Path(path).name == "summary.json" and Path(path).parent == self.root:
@@ -116,7 +116,7 @@ class ResumeMismatchTests(unittest.TestCase):
             return write(path, *args, **kwargs)
 
         with mock.patch.object(runner, "get_adapter", return_value=adapter):
-            with mock.patch.object(runner, "write_json", side_effect=fail_summary), self.assertRaises(OSError):
+            with mock.patch.object(runner, "write_json_atomic", side_effect=fail_summary), self.assertRaises(OSError):
                 runner.run_infergrade(self._request())
             self.assertEqual(self._lock()["postrun_verification"], "passed")
             self._change()
