@@ -15,7 +15,12 @@ benchmark tool is missing or fails verification it raises
 What is and is not verified here:
 
 * ``targets.json`` bytes must match the digest recorded in ``active.json``
-  (the same check ``runtime_locks`` applies). The catalog signatures are
+  (the same check ``runtime_locks`` applies).
+* Catalog expiry is disclosed, never enforced: an installed, verified build
+  stays usable offline. Expiry is read only from role files bound to what the
+  native installer staged (``metadata_sha256``, or the generation name for
+  older pointers) and judged against this machine's clock. It describes
+  whether *new* catalog installs can proceed, not the installed build. The catalog signatures are
   verified by the native installer when it stages a generation; this Python
   path does not re-verify them and says so in the returned identity.
 * The installed build must pass ``runtime_locks._package_root`` (registry and
@@ -27,6 +32,8 @@ import hashlib
 import json
 import platform
 import re
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -39,6 +46,10 @@ _NUMBERED_RELEASE = re.compile(r"b[0-9]{1,10}")
 _CLI_NAMES = ("llama-cli", "llama-cli.exe")  # names the native writer installs
 _MATURITY_RANK = {"stable": 3, "reviewed": 2, "reviewed_candidate": 1, "candidate": 0}
 _MAX_REGISTRY_FILES = 4096
+_CATALOG_ROLES = ("root", "timestamp", "snapshot", "targets")
+# Same per-role size bounds as the native loader (runtime_catalog.rs, load_active_runtime_catalog).
+_CATALOG_ROLE_MAX_BYTES = {"root": 256 * 1024, "timestamp": 256 * 1024, "snapshot": 512 * 1024}
+EXPIRY_BASIS = "role files matching staged digests; this machine's clock; signatures not re-verified here"
 
 
 class PinnedRuntimeError(RuntimeError):
@@ -61,6 +72,8 @@ class PinnedRuntimeError(RuntimeError):
         self.rollback_present: Optional[bool] = None
         # Full id of the already selected managed build, only when it verified as a bench candidate.
         self.selected_alternative: Optional[str] = None
+        # Disclosure of the staged catalog's expiry (see catalog_expiry); None when not established.
+        self.catalog_expiry: Optional[Dict[str, Any]] = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -80,6 +93,88 @@ def _platform_keys() -> Dict[str, Any]:
     if arch in ("aarch64", "arm64"):
         arches.update({"aarch64", "arm64"})
     return {"system": system, "arches": arches}
+
+
+def _bounded_role_bytes(path: Path, limit: int) -> Optional[bytes]:
+    try:
+        size = path.stat().st_size
+        if size <= 0 or size > limit:
+            return None
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        return data if len(data) == size else None
+    except OSError:
+        return None
+
+
+def _role_expiry(data: Optional[bytes]) -> Optional[int]:
+    try:
+        value = json.loads(data.decode("utf-8"))["signed"]["expires_unix"]
+    except (AttributeError, UnicodeDecodeError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return value if type(value) is int and 0 < value < 2**64 else None
+
+
+def catalog_expiry(generation_dir: Path, active: Dict[str, Any], targets_bytes: bytes,
+                   now: Optional[int] = None) -> Dict[str, Any]:
+    """Disclose whether the staged catalog generation has expired. Never raises; never a refusal.
+
+    A role counts only when its bytes match a binding the native installer recorded: the per-role
+    ``metadata_sha256`` in ``active.json``, or, for an older pointer without it, the generation name
+    ``<timestamp version>-<first 16 hex of sha256(root|timestamp|snapshot|targets)>``. ``targets`` is
+    always bound by the mandatory ``targets_sha256`` check. State: ``expired`` when any bound role
+    expires at or before now (the native boundary), ``not_expired`` when all four are bound and later,
+    otherwise ``unknown``.
+    """
+    now = int(time.time()) if now is None else int(now)
+    raw = {role: _bounded_role_bytes(generation_dir / (role + ".json"), limit)
+           for role, limit in _CATALOG_ROLE_MAX_BYTES.items()}
+    raw["targets"] = targets_bytes
+    bound = {"targets"}
+    hashes = active.get("metadata_sha256")
+    if isinstance(hashes, dict):
+        bound.update(role for role in ("root", "timestamp", "snapshot")
+                     if raw[role] is not None and hashes.get(role) == hashlib.sha256(raw[role]).hexdigest())
+    elif "metadata_sha256" not in active and None not in raw.values():
+        try:
+            version = json.loads(raw["timestamp"].decode("utf-8"))["signed"]["version"]
+        except (UnicodeDecodeError, ValueError, KeyError, TypeError, RecursionError):
+            version = None
+        if type(version) is int and 0 < version < 2**64:
+            digest = hashlib.sha256(b"".join(raw[role] for role in _CATALOG_ROLES)).hexdigest()
+            if active.get("generation") == "%d-%s" % (version, digest[:16]):
+                bound.update(_CATALOG_ROLES)
+    expiries = {role: _role_expiry(raw[role]) for role in sorted(bound)}
+    known = {role: value for role, value in expiries.items() if value is not None}
+    unbound = sorted(role for role in _CATALOG_ROLES if role not in known)
+    if any(value <= now for value in known.values()):
+        state = "expired"
+    elif not unbound:
+        state = "not_expired"
+    else:
+        state = "unknown"
+    earliest = min(known.values()) if known else None
+    return {
+        "state": state,
+        "earliest_expires_unix": earliest,
+        "earliest_expires_utc": _utc(earliest),
+        "unbound_roles": unbound,
+        "new_catalog_installs": {
+            "expired": "requires a renewed catalog on this machine",
+            "unknown": "decided by the native installer, which refuses an expired catalog",
+            "not_expired": "decided by the native installer; the catalog was unexpired when bench checked",
+        }[state],
+        "basis": EXPIRY_BASIS,
+    }
+
+
+def _utc(value: Optional[int]) -> Optional[str]:
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def read_active_catalog(root: Optional[Path] = None) -> Dict[str, Any]:
@@ -119,6 +214,7 @@ def read_active_catalog(root: Optional[Path] = None) -> Dict[str, Any]:
         "targets_sha256": targets_sha256,
         "targets_version": signed.get("version"),
         "targets": signed["targets"],
+        "expiry": catalog_expiry(catalog_root / "generations" / generation, active, targets_bytes),
     }
 
 
@@ -321,10 +417,24 @@ def _missing_pin_guidance(error: PinnedRuntimeError) -> list:
     return _missing_pin_steps(error) + _selected_alternative_hint(error)
 
 
+_INSTALLER_DECIDES = ("Bench could not confirm the staged catalog's expiry here. The native installer makes the "
+                      "final check and refuses an expired catalog.")
+
+
 def _missing_pin_steps(error: PinnedRuntimeError) -> list:
     target = error.target or ""
     build_id = error.build_id or ""
     lines = ["The catalog pins build %s." % build_id[:12]]
+    expiry = error.catalog_expiry if isinstance(error.catalog_expiry, dict) else {}
+    if expiry.get("state") == "expired":
+        when = expiry.get("earliest_expires_utc") or "an earlier date"
+        return lines + [
+            "The staged signed catalog expired on %s by this machine's clock, so it cannot install the pinned "
+            "build until you refresh to a renewed catalog." % when,
+            _REFRESH,
+        ]
+    if expiry.get("state") != "not_expired":
+        lines.append(_INSTALLER_DECIDES)
     if not error.rollback_build_id:
         return lines + ["Bench could not identify the required rollback build.", _REFRESH]
     if not error.rollback_present:
@@ -488,6 +598,7 @@ def resolve_managed_bench_binary(
     except PinnedRuntimeError as exc:
         if exc.kind == "build_missing" and basis == "active_signed_catalog":
             exc.target = target["target_name"]
+            exc.catalog_expiry = catalog.get("expiry")
             rollback = target.get("rollback_runtime_build_id")
             if isinstance(rollback, str) and _SHA256.fullmatch(rollback):
                 exc.rollback_build_id = rollback
@@ -515,6 +626,7 @@ def resolve_managed_bench_binary(
             "target_runtime_build_id": target["runtime_build_id"],
             "signature_check": "verified by the native installer when staged; not re-verified by this Python path",
             "targets_digest_check": "targets.json sha256 matches active.json",
+            "expiry": catalog.get("expiry"),
         },
         "package_verification": "runtime_locks._package_root passed; %d registry files matched size and sha256" % verified_files,
         "bench_tool": {"name": binary_name, "sha256": entry.get("sha256"), "size_bytes": entry.get("size_bytes")},

@@ -35,12 +35,26 @@ Open **Advanced** in Desktop or run `infergrade-runner runtime catalog-refresh`
 to stage the signed catalog. By default bench requires the exact llama.cpp
 build pinned for this machine, including `llama-batched-bench`.
 
-If refresh reports expired metadata, stop here. The publisher must renew the
-[signed catalog](runtime_catalog_operations.md) before a new installation
-through that catalog can proceed. Reinstalling Runner cannot renew it.
-Installed builds can still be used offline where supported.
+If refresh reports expired metadata and you need to install a build, wait
+for the publisher to renew the [signed catalog](runtime_catalog_operations.md).
+Reinstalling Runner cannot renew it. If you already have a staged catalog and
+a verified installation, you can still run bench offline.
+
+Bench uses the machine's clock and expiry dates from role files that match
+the staged digests in `active.json` or, for older caches, the generation
+name. Python does not re-verify catalog signatures. One known expired role
+is enough to report expiry. If some dates cannot be verified and none of
+the known dates has passed, bench reports the expiry as unknown. Both
+conditions produce a warning in the record and the summary. The native
+installer makes the final decision on any new installation.
 
 ### When the pinned build is missing
+
+If the staged catalog has expired, bench names the expiry date and shows only
+the refresh step and, when available, the hint for measuring an installed
+build. It shows no install commands, because the native installer refuses an
+expired catalog. If the expiry is unknown, bench shows the steps below and
+notes that the installer makes the final check.
 
 Catalog installation requires a specific rollback build. Bench checks for
 the managed selection, registered files and CLI and server paths. The native
@@ -170,6 +184,10 @@ the speed figures, shows both counts and withholds the repeatability verdict.
   `catalog_rollback` or `explicit_managed_build_unpinned`), the verification
   performed, and whether the build differs from the runtime currently selected
   for benchmark jobs (shown in the first lines of the summary when it does).
+  `runtime.catalog.expiry` adds `state` (`not_expired`, `expired` or
+  `unknown`), the earliest known expiry, roles whose files could not be bound,
+  what that means for new catalog installs, and the basis of the check. It
+  describes a condition for new catalog installations.
   `version_reported.matches_release` is true when the version line includes
   a hexadecimal commit and its build number agrees with a numbered upstream
   tag such as `b10069`. A conflicting number stops the command even if the
