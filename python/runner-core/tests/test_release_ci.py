@@ -570,6 +570,22 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertNotIn("issues: write", workflow)
         self.assertNotIn("model_compatibility_verified: true", workflow)
 
+    def test_runtime_catalog_preflight_precedes_both_signing_environments(self):
+        release = (ROOT / ".github/workflows/runtime-catalog-release.yml").read_text(encoding="utf-8")
+        gate, signing = release.split("\n  sign-content:", 1)
+        self.assertIn("fetch-depth: 0", gate)
+        self.assertIn("persist-credentials: false", gate)
+        self.assertNotIn("environment:", gate)
+        self.assertNotIn("secrets.", gate)
+        self.assertNotIn("continue-on-error", gate)
+        command = "python3 -I -B scripts/check_catalog_reservations.py"
+        self.assertEqual(release.count(command), 1)
+        self.assertIn(f"        run: {command}", gate.splitlines())
+        self.assertLess(gate.index('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'), gate.index(command))
+        content, timestamp = signing.split("\n  sign-timestamp:", 1)
+        self.assertIn("needs: trusted-main", content)
+        self.assertIn("needs: sign-content", timestamp)
+
     def test_runtime_catalog_workflows_keep_online_role_authority_separate(self):
         release = (ROOT / ".github" / "workflows" / "runtime-catalog-release.yml").read_text(
             encoding="utf-8"
