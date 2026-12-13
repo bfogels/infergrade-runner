@@ -653,20 +653,20 @@ _ROW_SETTINGS = ("n_batch", "n_ubatch", "n_gpu_layers", "n_threads", "n_threads_
 
 def _validate_row(row: Dict[str, Any], prompt: int, generated: int) -> None:
     """Validate the engine's single-sequence workload before any numeric conversion."""
-    for field, expected in (("pp", prompt), ("tg", generated), ("pl", 1)):
-        value = row.get(field)
+    for key, expected in (("pp", prompt), ("tg", generated), ("pl", 1)):
+        value = row.get(key)
         if type(value) is not int or value != expected:
-            raise BenchError("Unexpected %s in benchmark output. Expected integer %d." % (field, expected))
-    for field in ("speed_pp", "speed_tg", "t_pp", "t_tg", "t"):
-        if field == "t" and field not in row:
+            raise BenchError("Unexpected %s in benchmark output. Expected integer %d." % (key, expected))
+    for key in ("speed_pp", "speed_tg", "t_pp", "t_tg", "t"):
+        if key == "t" and key not in row:
             continue
-        value = row.get(field)
+        value = row.get(key)
         if (type(value) not in (int, float) or not 0 <= value <= sys.float_info.max
-                or (field.startswith("speed_") and value == 0)):
-            raise BenchError("Invalid %s in benchmark output." % field)
-    for field in _ROW_SETTINGS:
-        if field in row and type(row[field]) is not int:
-            raise BenchError("Invalid %s in benchmark settings." % field)
+                or (key.startswith("speed_") and value == 0)):
+            raise BenchError("Invalid %s in benchmark output." % key)
+    for key in _ROW_SETTINGS:
+        if key in row and type(row[key]) is not int:
+            raise BenchError("Invalid %s in benchmark settings." % key)
     tokens = prompt + generated
     if "n_kv" in row and (type(row["n_kv"]) is not int or row["n_kv"] != tokens):
         raise BenchError("The reported KV token count disagrees with the workload.")
