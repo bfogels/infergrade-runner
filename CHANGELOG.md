@@ -5,6 +5,19 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## 0.3.72 (contract 0.3.43)
+
+- Checks that Hub confirmed the same run and bundle before announcing success.
+  If the reply is lost, Runner checks the recorded status once. Upload and
+  completion errors now point to Runs in Hub.
+- Checks saved results and scoring records before resuming. A resumed run keeps
+  the answer budget established by the first successful retry.
+- Preserves question text and records which answer format Runner requested.
+  Private reports explain withheld scores and token limits.
+- Flags saved GPU choices that no longer match the device inventory. Improves
+  Apple Silicon detection when the desktop app has a restricted search path.
+- Keeps the new exact-answer evaluation experimental and outside published scores.
+
 ## 0.3.71 (contract 0.3.43)
 
 - Rebuilds Desktop around status-first Home, Models, Activity, and grouped
