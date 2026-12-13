@@ -404,21 +404,73 @@ def select_llama_cpp_runtime(
     return payload
 
 
+class NativeRuntimeCommandError(RuntimeError):
+    """A native ``infergrade-runner runtime`` command was unavailable, failed, or returned an unusable result.
+
+    ``kind`` is ``missing_cli``, ``command_error``, ``operation_failed``, ``invalid_receipt`` or ``unconfirmed`` (a readable result
+    that does not confirm the requested managed selection); ``operation`` is the runtime
+    subcommand and ``returncode`` the native exit status for ``operation_failed``. The message keeps its
+    previous wording for existing callers. It can contain native stderr, so CLI output should be built from
+    ``kind``, ``operation`` and ``returncode`` instead.
+    """
+
+    def __init__(self, kind: str, operation: str, message: str, returncode: Optional[int] = None):
+        super().__init__(message)
+        self.kind, self.operation, self.returncode = kind, operation, returncode
+
+
 def _native_runtime_command(arguments: List[str]) -> Dict[str, Any]:
+    operation = arguments[0] if arguments else ""
     executable = shutil.which("infergrade-runner")
     if not executable:
-        raise RuntimeError(
+        raise NativeRuntimeCommandError(
+            "missing_cli", operation,
             "Install the native InferGrade Runner CLI or use Desktop → Make runtime ready. "
             "The compatibility Python CLI needs infergrade-runner on PATH for managed installation. "
             "Docker and WSL are optional."
         )
-    completed = subprocess.run([executable, "runtime", *arguments], capture_output=True, text=True)
-    if completed.returncode:
-        raise RuntimeError((completed.stderr or "Managed native runtime operation failed.").strip())
     try:
-        return json.loads(completed.stdout)
+        completed = subprocess.run([executable, "runtime", *arguments], capture_output=True, text=True)
+    except (OSError, UnicodeError) as exc:
+        # Decoding can fail after the native process already changed the selected runtime.
+        raise NativeRuntimeCommandError(
+            "command_error", operation, "Could not run the native Runner command or read its output."
+        ) from exc
+    if completed.returncode:
+        raise NativeRuntimeCommandError("operation_failed", operation,
+                                        (completed.stderr or "Managed native runtime operation failed.").strip(),
+                                        returncode=completed.returncode)
+    try:
+        receipt = json.loads(completed.stdout)
     except ValueError as exc:
-        raise RuntimeError("Native Runner returned an invalid runtime receipt.") from exc
+        raise NativeRuntimeCommandError("invalid_receipt", operation,
+                                        "Native Runner returned an invalid runtime receipt.") from exc
+    if not isinstance(receipt, dict):  # callers read it with .get(); a list or scalar is not a receipt
+        raise NativeRuntimeCommandError("invalid_receipt", operation, "Native Runner returned an invalid runtime receipt.")
+    return receipt
+
+
+_RUNTIME_BUILD_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _confirmed_install(result: Dict[str, Any], requested_runtime_id: Optional[str]) -> Dict[str, Any]:
+    """Return the selection of a confirmed managed install, or raise ``unconfirmed``.
+
+    The native Runner reports success as ``{"status": "selected", "selection": {"runtime_id": ...,
+    "runtime_build": {"runtime_build_id": <sha256>, ...}, ...}}`` (runner-engine lib.rs, managed install).
+    An explicitly requested runtime ID must be the one selected.
+    """
+    selection = result.get("selection")
+    build = selection.get("runtime_build") if isinstance(selection, dict) else None
+    runtime_id = selection.get("runtime_id") if isinstance(selection, dict) else None
+    if result.get("status") != "selected" or not isinstance(build, dict) \
+            or type(runtime_id) is not str or not runtime_id.strip() \
+            or type(build.get("runtime_build_id")) is not str \
+            or not _RUNTIME_BUILD_ID.fullmatch(build["runtime_build_id"]) \
+            or (requested_runtime_id is not None and runtime_id != requested_runtime_id):
+        raise NativeRuntimeCommandError("unconfirmed", "install",
+                                        "Native Runner did not confirm the requested managed runtime selection.")
+    return selection
 
 
 def prepare_native_listener_runtime(emit_progress=None, prefer_managed=False) -> None:
@@ -499,14 +551,21 @@ def prepare_native_listener_runtime(emit_progress=None, prefer_managed=False) ->
         emit_progress("Native runtime ready.")
 
 
-def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = False) -> Dict[str, Any]:
+def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = False,
+                              confirm_selection: bool = False) -> Dict[str, Any]:
+    """Plan or install a runtime.
+
+    ``confirm_selection`` (used by the ``install-runtime`` CLI) requires the native install result to confirm
+    the selected runtime, see ``_confirmed_install``. The listener's first-start path checks the selected
+    binaries itself afterwards and keeps the previous behaviour."""
     # The Rust engine owns downloads, archive safety and immutable build receipts.
     # Explicit legacy Homebrew/manual IDs retain their original compatibility path.
     if runtime_id is None or runtime_id not in (LLAMA_CPP_RUNTIME_ID, WINDOWS_CUDA_RUNTIME_ID):
         if execute:
             args = ["install"] + (["--runtime-id", runtime_id] if runtime_id else [])
             result = _native_runtime_command(args)
-            return {"action": "installed", "selected": result.get("selection"), "receipt": result}
+            selection = _confirmed_install(result, runtime_id) if confirm_selection else result.get("selection")
+            return {"action": "installed", "selected": selection, "receipt": result}
         if not shutil.which("infergrade-runner"):
             return {"action": "plan", "selected": None, "supported_on_this_platform": False,
                     "runtime": {"runtime_id": runtime_id, "backend": "llama.cpp",
