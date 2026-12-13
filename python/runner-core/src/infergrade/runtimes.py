@@ -236,9 +236,46 @@ def known_llama_cpp_runtimes() -> List[Dict[str, Any]]:
     ]
 
 
+def _native_reported_error(receipt: Dict[str, Any], *, nested: bool = True) -> bool:
+    """Reject explicit errors anywhere in data returned to the CLI, even at exit zero."""
+    pending = [receipt]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if "error" in value or value.get("status") in ("error", "failed"):
+                return True
+            if nested:
+                pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
+
+
+def _valid_native_runtime(record: Any) -> bool:
+    if not isinstance(record, dict):
+        return False
+    runtime_id = record.get("runtime_id")
+    archive = record.get("archive")
+    return (isinstance(runtime_id, str) and bool(runtime_id.strip())
+            and all(record.get(field) is None or isinstance(record[field], str)
+                    for field in ("version_label", "support_tier", "source"))
+            and isinstance(record.get("supported_on_this_platform", False), bool)
+            and ("archive" not in record or (isinstance(archive, dict)
+                 and isinstance(archive.get("url"), str) and bool(archive["url"].strip()))))
+
+
+def _validated_list(receipt: Dict[str, Any]) -> Dict[str, Any]:
+    """``runtime list`` success shape: a ``runtimes`` list of runtime records (mappings)."""
+    runtimes = receipt.get("runtimes")
+    if _native_reported_error(receipt) or not isinstance(runtimes, list) \
+            or not all(_valid_native_runtime(item) for item in runtimes):
+        raise NativeRuntimeCommandError("invalid_receipt", "list", "Native Runner returned an invalid runtime list.")
+    return receipt
+
+
 def runtime_manifest() -> Dict[str, Any]:
     if shutil.which("infergrade-runner"):
-        return _native_runtime_command(["list"])
+        return _validated_list(_native_runtime_command(["list"]))
     return {
         "manifest_version": RUNTIME_MANIFEST_VERSION,
         "runtime_family": "llama.cpp",
@@ -404,21 +441,73 @@ def select_llama_cpp_runtime(
     return payload
 
 
+class NativeRuntimeCommandError(RuntimeError):
+    """A native ``infergrade-runner runtime`` command was unavailable, failed, or returned an unusable result.
+
+    ``kind`` is ``missing_cli``, ``command_error``, ``operation_failed``, ``invalid_receipt`` or ``unconfirmed`` (a readable result
+    that does not confirm the requested managed selection); ``operation`` is the runtime
+    subcommand and ``returncode`` the native exit status for ``operation_failed``. The message keeps its
+    previous wording for existing callers. It can contain native stderr, so CLI output should be built from
+    ``kind``, ``operation`` and ``returncode`` instead.
+    """
+
+    def __init__(self, kind: str, operation: str, message: str, returncode: Optional[int] = None):
+        super().__init__(message)
+        self.kind, self.operation, self.returncode = kind, operation, returncode
+
+
 def _native_runtime_command(arguments: List[str]) -> Dict[str, Any]:
+    operation = arguments[0] if arguments else ""
     executable = shutil.which("infergrade-runner")
     if not executable:
-        raise RuntimeError(
+        raise NativeRuntimeCommandError(
+            "missing_cli", operation,
             "Install the native InferGrade Runner CLI or use Desktop → Make runtime ready. "
             "The compatibility Python CLI needs infergrade-runner on PATH for managed installation. "
             "Docker and WSL are optional."
         )
-    completed = subprocess.run([executable, "runtime", *arguments], capture_output=True, text=True)
-    if completed.returncode:
-        raise RuntimeError((completed.stderr or "Managed native runtime operation failed.").strip())
     try:
-        return json.loads(completed.stdout)
+        completed = subprocess.run([executable, "runtime", *arguments], capture_output=True, text=True)
+    except (OSError, UnicodeError) as exc:
+        # Decoding can fail after the native process already changed the selected runtime.
+        raise NativeRuntimeCommandError(
+            "command_error", operation, "Could not run the native Runner command or read its output."
+        ) from exc
+    if completed.returncode:
+        raise NativeRuntimeCommandError("operation_failed", operation,
+                                        (completed.stderr or "Managed native runtime operation failed.").strip(),
+                                        returncode=completed.returncode)
+    try:
+        receipt = json.loads(completed.stdout)
     except ValueError as exc:
-        raise RuntimeError("Native Runner returned an invalid runtime receipt.") from exc
+        raise NativeRuntimeCommandError("invalid_receipt", operation,
+                                        "Native Runner returned an invalid runtime receipt.") from exc
+    if not isinstance(receipt, dict):  # callers read it with .get(); a list or scalar is not a receipt
+        raise NativeRuntimeCommandError("invalid_receipt", operation, "Native Runner returned an invalid runtime receipt.")
+    return receipt
+
+
+_RUNTIME_BUILD_ID = re.compile(r"[0-9a-f]{64}")
+
+
+def _confirmed_install(result: Dict[str, Any], requested_runtime_id: Optional[str]) -> Dict[str, Any]:
+    """Return the selection of a confirmed managed install, or raise ``unconfirmed``.
+
+    The native Runner reports success as ``{"status": "selected", "selection": {"runtime_id": ...,
+    "runtime_build": {"runtime_build_id": <sha256>, ...}, ...}}`` (runner-engine lib.rs, managed install).
+    An explicitly requested runtime ID must be the one selected.
+    """
+    selection = result.get("selection")
+    build = selection.get("runtime_build") if isinstance(selection, dict) else None
+    runtime_id = selection.get("runtime_id") if isinstance(selection, dict) else None
+    if _native_reported_error(result) or result.get("status") != "selected" or not isinstance(build, dict) \
+            or type(runtime_id) is not str or not runtime_id.strip() \
+            or type(build.get("runtime_build_id")) is not str \
+            or not _RUNTIME_BUILD_ID.fullmatch(build["runtime_build_id"]) \
+            or (requested_runtime_id is not None and runtime_id != requested_runtime_id):
+        raise NativeRuntimeCommandError("unconfirmed", "install",
+                                        "Native Runner did not confirm the requested managed runtime selection.")
+    return selection
 
 
 def prepare_native_listener_runtime(emit_progress=None, prefer_managed=False) -> None:
@@ -499,14 +588,21 @@ def prepare_native_listener_runtime(emit_progress=None, prefer_managed=False) ->
         emit_progress("Native runtime ready.")
 
 
-def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = False) -> Dict[str, Any]:
+def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = False,
+                              confirm_selection: bool = False) -> Dict[str, Any]:
+    """Plan or install a runtime.
+
+    ``confirm_selection`` (used by the ``install-runtime`` CLI) requires the native install result to confirm
+    the selected runtime, see ``_confirmed_install``. The listener's first-start path checks the selected
+    binaries itself afterwards and keeps the previous behaviour."""
     # The Rust engine owns downloads, archive safety and immutable build receipts.
     # Explicit legacy Homebrew/manual IDs retain their original compatibility path.
     if runtime_id is None or runtime_id not in (LLAMA_CPP_RUNTIME_ID, WINDOWS_CUDA_RUNTIME_ID):
         if execute:
             args = ["install"] + (["--runtime-id", runtime_id] if runtime_id else [])
             result = _native_runtime_command(args)
-            return {"action": "installed", "selected": result.get("selection"), "receipt": result}
+            selection = _confirmed_install(result, runtime_id) if confirm_selection else result.get("selection")
+            return {"action": "installed", "selected": selection, "receipt": result}
         if not shutil.which("infergrade-runner"):
             return {"action": "plan", "selected": None, "supported_on_this_platform": False,
                     "runtime": {"runtime_id": runtime_id, "backend": "llama.cpp",
@@ -514,10 +610,22 @@ def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = 
                                 "install_command": ["infergrade-runner", "runtime", "install"]},
                     "message": "Use Desktop → Make runtime ready, or install the native infergrade-runner CLI on PATH. Docker and WSL are optional."}
         result = _native_runtime_command(["plan"])
-        runtime = result.get("recommended_runtime") or {}
+        recommended = result.get("recommended_runtime")
+        # The plan also includes optional binary diagnostics. Only the recommendation is returned.
+        if (_native_reported_error(result, nested=False) or "recommended_runtime" not in result
+                or (recommended is not None and
+                    (not _valid_native_runtime(recommended) or _native_reported_error(recommended)))):
+            raise NativeRuntimeCommandError("invalid_receipt", "plan", "Native Runner returned an invalid runtime plan.")
+        if recommended is None:  # a valid plan with no managed recommendation for this machine
+            return {"action": "plan", "runtime": {}, "selected": None, "supported_on_this_platform": False,
+                    "message": "No managed runtime is recommended for this machine. Nothing was downloaded."}
+        runtime = recommended
+        supported = runtime.get("supported_on_this_platform", bool(runtime.get("archive")))
         return {"action": "plan", "runtime": runtime, "selected": None,
-                "supported_on_this_platform": runtime.get("supported_on_this_platform", bool(runtime.get("archive"))),
-                "message": "No runtime was downloaded. Re-run with --execute to install the pinned native runtime."}
+                "supported_on_this_platform": supported,
+                "message": ("No runtime was downloaded. Re-run with --execute to install the pinned native runtime."
+                            if supported is True else
+                            "No runtime was downloaded. The recommended runtime is not installable on this machine.")}
     runtime = find_known_runtime(runtime_id)
     payload = {
         "runtime": runtime,
