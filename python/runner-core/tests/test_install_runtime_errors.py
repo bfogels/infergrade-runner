@@ -67,6 +67,30 @@ class InstallRuntimeErrorTests(unittest.TestCase):
                     code, out, err, _ = self.cli_with(flags + style, payload)
                     self.assert_clean_failure(code, out, err, "not a runtime receipt")
 
+    def test_explicit_errors_inside_an_apparent_success_are_private(self):
+        for key in ("version_label", "archive", "source", "support_tier"):
+            record = {"runtime_id": "fixture", key: {"error": PRIVATE}}
+            for args, receipt in (([], {"recommended_runtime": record}), (["--list"], {"runtimes": [record]})):
+                for style in ([], ["--json"]):
+                    with self.subTest(field=key, args=args, style=style):
+                        code, out, err, _ = self.cli_with(args + style, receipt)
+                        self.assert_clean_failure(code, out, err, "read-only command")
+                        self.assertNotIn("--execute", err)
+        for field in ("selection", "runtime_build"):
+            receipt = json.loads(json.dumps(RECEIPT))
+            selection = receipt["selection"]
+            target = selection if field == "selection" else selection["runtime_build"]
+            target["error"] = PRIVATE
+            code, out, err, _ = self.cli_with(["--execute", "--json"], receipt)
+            self.assert_clean_failure(code, out, err, STATUS_ADVICE)
+
+    def test_plan_ignores_unrelated_detection_failures(self):
+        receipt = {"recommended_runtime": None, "detected_binaries": {"cli": {"error": PRIVATE}}}
+        code, out, err, _ = self.cli_with(["--json"], receipt)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn(PRIVATE, out)
+        self.assertNotIn("--execute", out)
+
     def test_valid_list_is_unchanged(self):
         payload = {"runtimes": [{"runtime_id": "llama-cpp-test", "version_label": "llama.cpp test", "source": "managed"}]}
         code, out, err, _ = self.cli_with(["--list"], payload)

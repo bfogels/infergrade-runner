@@ -236,18 +236,32 @@ def known_llama_cpp_runtimes() -> List[Dict[str, Any]]:
     ]
 
 
-def _native_reported_error(receipt: Dict[str, Any]) -> bool:
-    """An error envelope from a native read-only command, even with exit status zero."""
-    return "error" in receipt or receipt.get("status") in ("error", "failed")
+def _native_reported_error(receipt: Dict[str, Any], *, nested: bool = True) -> bool:
+    """Reject explicit errors anywhere in data returned to the CLI, even at exit zero."""
+    pending = [receipt]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if "error" in value or value.get("status") in ("error", "failed"):
+                return True
+            if nested:
+                pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 def _valid_native_runtime(record: Any) -> bool:
-    if not isinstance(record, dict) or _native_reported_error(record):
+    if not isinstance(record, dict):
         return False
     runtime_id = record.get("runtime_id")
+    archive = record.get("archive")
     return (isinstance(runtime_id, str) and bool(runtime_id.strip())
+            and all(record.get(field) is None or isinstance(record[field], str)
+                    for field in ("version_label", "support_tier", "source"))
             and isinstance(record.get("supported_on_this_platform", False), bool)
-            and isinstance(record.get("archive", {}), dict))
+            and ("archive" not in record or (isinstance(archive, dict)
+                 and isinstance(archive.get("url"), str) and bool(archive["url"].strip()))))
 
 
 def _validated_list(receipt: Dict[str, Any]) -> Dict[str, Any]:
@@ -597,8 +611,10 @@ def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = 
                     "message": "Use Desktop → Make runtime ready, or install the native infergrade-runner CLI on PATH. Docker and WSL are optional."}
         result = _native_runtime_command(["plan"])
         recommended = result.get("recommended_runtime")
-        if (_native_reported_error(result) or "recommended_runtime" not in result
-                or (recommended is not None and not _valid_native_runtime(recommended))):
+        # The plan also includes optional binary diagnostics. Only the recommendation is returned.
+        if (_native_reported_error(result, nested=False) or "recommended_runtime" not in result
+                or (recommended is not None and
+                    (not _valid_native_runtime(recommended) or _native_reported_error(recommended)))):
             raise NativeRuntimeCommandError("invalid_receipt", "plan", "Native Runner returned an invalid runtime plan.")
         if recommended is None:  # a valid plan with no managed recommendation for this machine
             return {"action": "plan", "runtime": {}, "selected": None, "supported_on_this_platform": False,
