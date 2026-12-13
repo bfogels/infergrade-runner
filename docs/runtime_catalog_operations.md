@@ -1,9 +1,9 @@
 # Signed Runtime Catalog Operations
 
-Status: production generation version 8 is checked in and cryptographically
-active for this source tree. It pins upstream llama.cpp b10069 and the exact
-Prism Bonsai runtime. Runner 0.3.42 embeds the unchanged production root and can
-verify this generation after Hub imports and deploys the same exact metadata.
+Production generation 8 pins llama.cpp b10069 and the exact Prism Bonsai
+runtime. Its signatures still verify against the embedded production root.
+Its timestamp and snapshot have expired. Runner refuses the catalog for new
+installations until a fresh generation is signed, verified and deployed.
 
 The assembled public production trust anchor is preserved at
 `runtime/catalog/roots/production-v1.json`. `runtime/catalog/signed/` contains
@@ -120,8 +120,9 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 - `root-3`: a distinct end-to-end-encrypted password vault under a separate
   account. Store its compact PKCS#8 DER encoding as a private password item,
   never as a shared-family credential.
-- timestamp: protected automation secret; the only role eligible for routine
-  unattended refresh.
+- timestamp: the manual release workflow passes this protected secret only
+  to its timestamp job. Verify the environment's branch and approval rules
+  before dispatch.
 - snapshot and targets: protected release-environment secrets requiring manual
   approval. A catalog content change uses these roles, but not root.
 - Loss of one root key leaves the 2-of-3 threshold available. Rotate the lost
@@ -134,20 +135,24 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 
 ### Online workflow boundaries
 
-- Both signing workflows refuse non-`main` refs and explicitly check out the
-  trusted `main` revision with persisted Git credentials disabled.
-- `runtime-catalog-release` is a manual content-authority surface. Its job can
-  change targets and snapshot, but never receives timestamp or root keys.
-- `runtime-catalog-timestamp` may run unattended. Its refresh job can only
-  increment timestamp metadata over the already-signed snapshot bytes. It never
-  receives targets, snapshot, or root keys.
-- `.github/workflows/runtime-catalog-timestamp-refresh.yml` checks expiry daily.
-  It signs a 21-day timestamp refresh when fewer than 14 days remain and uploads
-  a complete verified artifact for coordinated Runner/Hub promotion. Fewer than
-  seven days remaining is a failing Actions alert.
-- Refresh artifacts are not live publication. Until the coordinated import and
-  Hub deployment are automated and separately protected, an owner must promote
-  the artifact before the served timestamp expires.
+- The release and monitoring workflows check out the trusted `main` revision
+  with persisted Git credentials disabled. On other refs, the monitor skips
+  inspection and the release workflow rejects the dispatch.
+- `.github/workflows/runtime-catalog-timestamp-refresh.yml` now only monitors
+  the catalog on `main`. The daily run and manual check use no signing keys.
+  Both verify the production chain, then report each role's remaining lifetime.
+  At 14 days or less the report shows a warning while the check stays green.
+  Schedule review of that report and begin renewal during this window. At
+  seven days or less the check fails, including while awaiting a replacement.
+- Use the protected release procedure above to renew the catalog. Only the
+  manual release workflow signs metadata. The two online signing jobs retain
+  separate keys. An expired snapshot requires a fresh snapshot and timestamp.
+- Reserve every signed version, including unimported review artifacts. The
+  former daily workflow signed multiple timestamp version 9 payloads from
+  generation 8. Do not sign timestamp version 9 again. Check signing history
+  before staging a replacement and stop if the proposed version was used.
+- Confirm the served role digests after the coordinated import and deployment.
+  Monitoring the repository does not establish what clients receive.
 
 ## Production gate
 
@@ -157,15 +162,20 @@ Completed production-source gates:
   policy;
 - targets, snapshot, and timestamp version 8 were produced by split protected
   environments and imported byte-for-byte from signing run `29943352625`;
-- scheduled timestamp refresh and expiry monitoring are assigned;
-- Runner verifies these exact production bytes, while the synthetic acceptance
-  matrix covers tamper, expiry, rollback, wrong platform, explicit consent, and
-  last-known-good offline behavior.
+- daily expiry monitoring is separate from protected signing;
+- generation 8 is a historical chain verification fixture. Its timestamp and
+  snapshot have expired. A clean installation requires a fresh generation.
 
 Remaining delivery gates:
 
-- import the same exact role files and trust projection into Hub, deploy them
-  atomically at the public catalog URL, and verify ETags;
+- land the monitoring workflow on `main` before activating a new generation.
+  Until then the previous scheduled signer can still run;
+- update the staging check to accommodate the reserved timestamp version
+  before preparing the next protected generation. Keep strict rollback and
+  same-version byte checks in place;
+- verify and import the fresh role files and trust projection into Runner and
+  Hub together. After deployment, check the public catalog digests and ETags
+  again once any previous responses have expired from caches;
 - verify a real Result shows one compact “InferGrade-pinned runtime” indicator.
 
 The b10069 target is qualified by exact local, unpublished standard-depth

@@ -580,7 +580,6 @@ class ReleaseCiTests(unittest.TestCase):
 
         self.assertIn("environment: runtime-catalog-release", release)
         self.assertIn("environment: runtime-catalog-timestamp", release)
-        self.assertIn("environment: runtime-catalog-timestamp", refresh)
         content_job, timestamp_job = release.split("  sign-timestamp:", 1)
         self.assertIn("INFERGRADE_RUNTIME_TARGETS_PRIVATE_KEY", content_job)
         self.assertIn("INFERGRADE_RUNTIME_SNAPSHOT_PRIVATE_KEY", content_job)
@@ -588,9 +587,6 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("INFERGRADE_RUNTIME_TIMESTAMP_PRIVATE_KEY", timestamp_job)
         self.assertNotIn("INFERGRADE_RUNTIME_TARGETS_PRIVATE_KEY", timestamp_job)
         self.assertNotIn("INFERGRADE_RUNTIME_SNAPSHOT_PRIVATE_KEY", timestamp_job)
-        self.assertIn("INFERGRADE_RUNTIME_TIMESTAMP_PRIVATE_KEY", refresh)
-        self.assertNotIn("INFERGRADE_RUNTIME_TARGETS_PRIVATE_KEY", refresh)
-        self.assertNotIn("INFERGRADE_RUNTIME_SNAPSHOT_PRIVATE_KEY", refresh)
         for workflow in (release, refresh):
             self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
             self.assertIn("ref: main", workflow)
@@ -601,8 +597,28 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("build-targets-snapshot", release)
         self.assertIn("build-timestamp", release)
         self.assertIn("assemble-generation", release)
-        self.assertIn("refresh-timestamp", refresh)
-        self.assertIn("check-expiry", refresh)
+        self.assertNotIn("schedule:", release)
+
+    def test_daily_runtime_catalog_monitor_has_no_signing_authority(self):
+        monitor = (
+            ROOT / ".github" / "workflows" / "runtime-catalog-timestamp-refresh.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn('cron: "41 8 * * *"', monitor)
+        self.assertIn("workflow_dispatch:", monitor)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', monitor)
+        self.assertIn("runtime/catalog/roots/production-v1.json", monitor)
+        self.assertIn("assemble-generation", monitor)
+        self.assertIn("check-expiry", monitor)
+        self.assertIn("--warning-seconds 1209600", monitor)
+        self.assertIn("--critical-seconds 604800", monitor)
+        self.assertIn("set -euo pipefail", monitor.split("Report role expiry", 1)[1])
+        for marker in (
+            "environment:", "secrets.", "_PRIVATE_KEY", "refresh-timestamp",
+            "build-timestamp", "build-online", "upload-artifact", "inputs.force",
+            "continue-on-error",
+        ):
+            with self.subTest(marker=marker):
+                self.assertNotIn(marker, monitor)
 
     def test_publish_container_workflow_defaults_to_version_file_at_runtime(self):
         workflow = (ROOT / ".github" / "workflows" / "publish-containers.yml").read_text(encoding="utf-8")
