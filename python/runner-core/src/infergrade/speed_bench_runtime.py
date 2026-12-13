@@ -184,13 +184,60 @@ def _installed_record(root: Path, build_id: str) -> Dict[str, Any]:
     return record
 
 
+_ROLLBACK_REQUIRED_ROLES = ("cli", "server")
+
+
 def _rollback_recorded(root: Path, build_id: str) -> bool:
-    """Check the managed selection and build directory. The native installer makes the final check."""
+    """Whether the rollback is a complete, verifiable managed package in this cache.
+
+    Requires a matching managed record, the Runner's package identity check (exact registry-backed root,
+    source assertion, verified archive checksum), every registry file intact, and the CLI and server
+    binaries listed in that exact package. The benchmark tool is not required of a rollback. The native
+    installer still makes the final check; a stale directory or partial record is not a usable rollback.
+    """
     try:
         record = _installed_record(root, build_id)
-        return record.get("source") == "managed_download" and (root / "builds" / build_id).is_dir()
     except (PinnedRuntimeError, OSError):
         return False
+    if not isinstance(record, dict) or record.get("source") != "managed_download":
+        return False
+    binaries = record.get("binaries") if isinstance(record.get("binaries"), dict) else {}
+    paths = {}
+    for role in _ROLLBACK_REQUIRED_ROLES:
+        value = binaries.get(role)
+        if not isinstance(value, str) or not value.strip():
+            return False
+        try:
+            paths[role] = Path(value).resolve()
+        except (ValueError, OSError, RuntimeError):
+            return False
+    archive = record.get("archive") if isinstance(record.get("archive"), dict) else {}
+    metadata = {
+        "origin": "managed_download",
+        "managed_runtime_build": record.get("runtime_build") if isinstance(record.get("runtime_build"), dict) else {},
+        "archive_sha256": archive.get("sha256"),
+        "archive_checksum_verified": archive.get("checksum_verified") is True,
+    }
+    try:
+        package_root = runtime_locks._package_root(paths, metadata)
+        if package_root is None:
+            return False
+        package_root = Path(package_root).resolve()
+        if package_root != (root / "builds" / build_id).resolve():
+            return False
+        files = _registry_files(root, build_id)
+        _verify_registry_files(files, package_root)
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError, OverflowError):
+        return False
+    listed = {str(item.get("relative_path")) for item in files if isinstance(item, dict)}
+    for path in paths.values():
+        try:
+            relative = path.relative_to(package_root).as_posix()
+        except ValueError:
+            return False
+        if relative not in listed or not path.is_file():
+            return False
+    return True
 
 
 def _registry_files(root: Path, build_id: str) -> list:
@@ -257,7 +304,8 @@ def _missing_pin_guidance(error: PinnedRuntimeError) -> list:
             _STATUS,
         ]
     lines.extend([
-        "Bench found a managed record and directory for rollback build %s." % error.rollback_build_id[:12],
+        "Bench verified the installed managed package for rollback build %s (record, files, CLI and server)."
+        % error.rollback_build_id[:12],
         "Installing a build changes the selected runtime for other Runner work. " + _STATUS,
         "To install the pinned build in Desktop, open Advanced, choose the Reviewed build and click Install selected build.",
     ])

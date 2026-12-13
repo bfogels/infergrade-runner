@@ -236,9 +236,32 @@ def known_llama_cpp_runtimes() -> List[Dict[str, Any]]:
     ]
 
 
+def _native_reported_error(receipt: Dict[str, Any]) -> bool:
+    """An error envelope from a native read-only command, even with exit status zero."""
+    return "error" in receipt or receipt.get("status") in ("error", "failed")
+
+
+def _valid_native_runtime(record: Any) -> bool:
+    if not isinstance(record, dict) or _native_reported_error(record):
+        return False
+    runtime_id = record.get("runtime_id")
+    return (isinstance(runtime_id, str) and bool(runtime_id.strip())
+            and isinstance(record.get("supported_on_this_platform", False), bool)
+            and isinstance(record.get("archive", {}), dict))
+
+
+def _validated_list(receipt: Dict[str, Any]) -> Dict[str, Any]:
+    """``runtime list`` success shape: a ``runtimes`` list of runtime records (mappings)."""
+    runtimes = receipt.get("runtimes")
+    if _native_reported_error(receipt) or not isinstance(runtimes, list) \
+            or not all(_valid_native_runtime(item) for item in runtimes):
+        raise NativeRuntimeCommandError("invalid_receipt", "list", "Native Runner returned an invalid runtime list.")
+    return receipt
+
+
 def runtime_manifest() -> Dict[str, Any]:
     if shutil.which("infergrade-runner"):
-        return _native_runtime_command(["list"])
+        return _validated_list(_native_runtime_command(["list"]))
     return {
         "manifest_version": RUNTIME_MANIFEST_VERSION,
         "runtime_family": "llama.cpp",
@@ -463,7 +486,7 @@ def _confirmed_install(result: Dict[str, Any], requested_runtime_id: Optional[st
     selection = result.get("selection")
     build = selection.get("runtime_build") if isinstance(selection, dict) else None
     runtime_id = selection.get("runtime_id") if isinstance(selection, dict) else None
-    if result.get("status") != "selected" or not isinstance(build, dict) \
+    if _native_reported_error(result) or result.get("status") != "selected" or not isinstance(build, dict) \
             or type(runtime_id) is not str or not runtime_id.strip() \
             or type(build.get("runtime_build_id")) is not str \
             or not _RUNTIME_BUILD_ID.fullmatch(build["runtime_build_id"]) \
@@ -573,10 +596,20 @@ def install_llama_cpp_runtime(runtime_id: Optional[str] = None, execute: bool = 
                                 "install_command": ["infergrade-runner", "runtime", "install"]},
                     "message": "Use Desktop → Make runtime ready, or install the native infergrade-runner CLI on PATH. Docker and WSL are optional."}
         result = _native_runtime_command(["plan"])
-        runtime = result.get("recommended_runtime") or {}
+        recommended = result.get("recommended_runtime")
+        if (_native_reported_error(result) or "recommended_runtime" not in result
+                or (recommended is not None and not _valid_native_runtime(recommended))):
+            raise NativeRuntimeCommandError("invalid_receipt", "plan", "Native Runner returned an invalid runtime plan.")
+        if recommended is None:  # a valid plan with no managed recommendation for this machine
+            return {"action": "plan", "runtime": {}, "selected": None, "supported_on_this_platform": False,
+                    "message": "No managed runtime is recommended for this machine. Nothing was downloaded."}
+        runtime = recommended
+        supported = runtime.get("supported_on_this_platform", bool(runtime.get("archive")))
         return {"action": "plan", "runtime": runtime, "selected": None,
-                "supported_on_this_platform": runtime.get("supported_on_this_platform", bool(runtime.get("archive"))),
-                "message": "No runtime was downloaded. Re-run with --execute to install the pinned native runtime."}
+                "supported_on_this_platform": supported,
+                "message": ("No runtime was downloaded. Re-run with --execute to install the pinned native runtime."
+                            if supported is True else
+                            "No runtime was downloaded. The recommended runtime is not installable on this machine.")}
     runtime = find_known_runtime(runtime_id)
     payload = {
         "runtime": runtime,

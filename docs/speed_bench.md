@@ -25,8 +25,8 @@ build pinned for this machine, including `llama-batched-bench`.
 ### When the pinned build is missing
 
 Catalog installation requires a specific rollback build. Bench checks for
-a managed selection record and build directory. The native installer makes
-the final check. If the rollback is missing, we have no verified way to
+the managed selection, registered files and CLI and server paths. The native
+installer makes the final check. If the rollback is missing, we have no verified way to
 install that exact build on a clean machine. Choosing the same release by
 name does not guarantee the same build ID.
 

@@ -232,6 +232,68 @@ class PinnedBenchRuntimeTests(unittest.TestCase):
         self.assertIn("does not include llama-batched-bench", message)
         self.assertNotIn("catalog-use", message)
 
+    def _make_rollback(self, binaries=("llama-cli", "llama-server", "llama-perplexity"), source="managed_download"):
+        build_id, folder, record = self.cache.add_build("b21000", binaries=binaries)
+        history = self.cache.llama / "selection-history" / (build_id + ".json")
+        if source is not None:
+            record["source"] = source
+        history.write_text(json.dumps(record))
+        self.cache.write_catalog({"test/target": self.cache.target("d" * 64, "b22222", rollback=build_id)})
+        return build_id, folder, record, history
+
+    def assert_no_install_advice(self, message, build_id):
+        self.assertIn("could not confirm the required rollback build %s" % build_id[:12], message)
+        for text in ("catalog-use --target", "Install selected build", "runtime install", "--execute"):
+            self.assertNotIn(text, message)
+
+    def test_verified_rollback_gets_catalog_advice(self):
+        build_id, _, _, _ = self._make_rollback()
+        message = self._refused_bench()
+        self.assertIn("verified the installed managed package for rollback build %s" % build_id[:12], message)
+        self.assertIn("catalog-use --target %s --consent-build %s" % ("test/target", "d" * 64), message)
+        self.assertIn("changes the selected runtime", message)
+
+    def test_rollback_need_not_contain_the_bench_tool(self):
+        self._make_rollback(binaries=("llama-cli", "llama-server"))
+        self.assertIn("catalog-use --target", self._refused_bench())
+
+    def test_stale_empty_directory_gets_no_advice(self):
+        build_id, _, _, _ = self._make_rollback()
+        package = self.cache.llama / "builds" / build_id
+        shutil.rmtree(package)
+        package.mkdir()
+        self.assert_no_install_advice(self._refused_bench(), build_id)
+
+    def test_stub_record_gets_no_advice(self):
+        build_id, _, _, history = self._make_rollback()
+        history.write_text(json.dumps({"source": "managed_download", "runtime_build": {"runtime_build_id": build_id}}))
+        self.assert_no_install_advice(self._refused_bench(), build_id)
+
+    def test_record_without_server_gets_no_advice(self):
+        build_id, _, record, history = self._make_rollback()
+        record["binaries"].pop("server")
+        history.write_text(json.dumps(record))
+        self.assert_no_install_advice(self._refused_bench(), build_id)
+
+    def test_missing_server_file_gets_no_advice(self):
+        build_id, folder, _, _ = self._make_rollback()
+        (folder / "llama-server").unlink()
+        self.assert_no_install_advice(self._refused_bench(), build_id)
+
+    def test_changed_package_file_gets_no_advice(self):
+        build_id, folder, _, _ = self._make_rollback()
+        (folder / "llama-cli").write_bytes(b"changed\n")
+        self.assert_no_install_advice(self._refused_bench(), build_id)
+
+    def test_invalid_rollback_evidence_gets_no_install_advice(self):
+        build_id, _, record, history = self._make_rollback()
+        for item in (1, dict(record, source="manual"), dict(record, runtime_build={"runtime_build_id": "a" * 64}),
+                     dict(record, binaries=dict(record["binaries"], server="broken\0path")),
+                     dict(record, archive=dict(record["archive"], checksum_verified="false"))):
+            with self.subTest(item=item):
+                history.write_text(json.dumps(item))
+                self.assert_no_install_advice(self._refused_bench(), build_id)
+
     def test_resolves_and_verifies_the_catalog_pin(self):
         resolved = sbr.resolve_managed_bench_binary()
         identity = resolved["identity"]

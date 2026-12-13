@@ -42,6 +42,60 @@ class InstallRuntimeErrorTests(unittest.TestCase):
         for text in expected:
             self.assertIn(text, err)
 
+    def cli_with(self, flags, payload):
+        return self.run_cli(["install-runtime", *flags], completed=_completed(stdout=json.dumps(payload)))
+
+    def test_error_envelopes_are_clean_failures(self):
+        for flags, payload in ((["--list"], {"error": PRIVATE}), ([], {"error": PRIVATE}),
+                               (["--list"], {"status": "error", "runtimes": []}),
+                               ([], {"status": "failed", "recommended_runtime": None})):
+            for style in ([], ["--json"]):
+                with self.subTest(flags=flags, payload=list(payload), style=style):
+                    code, out, err, _ = self.cli_with(flags + style, payload)
+                    self.assert_clean_failure(code, out, err, "read-only command")
+                    self.assertNotIn("--execute", err)
+
+    def test_malformed_records_are_clean_failures(self):
+        for flags, payload in ((["--list"], {"runtimes": ["bad"]}), (["--list"], {"runtimes": "bad"}),
+                               (["--list"], {}), ([], {}), ([], {"recommended_runtime": "bad"}),
+                               (["--list"], {"runtimes": [{"error": PRIVATE}]}),
+                               ([], {"recommended_runtime": {"error": PRIVATE}}),
+                               ([], {"recommended_runtime": {"runtime_id": "test", "supported_on_this_platform": "false"}}),
+                               ([], {"recommended_runtime": ["bad"]})):
+            for style in ([], ["--json"]):
+                with self.subTest(flags=flags, payload=payload, style=style):
+                    code, out, err, _ = self.cli_with(flags + style, payload)
+                    self.assert_clean_failure(code, out, err, "not a runtime receipt")
+
+    def test_valid_list_is_unchanged(self):
+        payload = {"runtimes": [{"runtime_id": "llama-cpp-test", "version_label": "llama.cpp test", "source": "managed"}]}
+        code, out, err, _ = self.cli_with(["--list"], payload)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("- llama.cpp test · managed", out)
+        code, out, _, _ = self.cli_with(["--list", "--json"], payload)
+        self.assertEqual(json.loads(out)["runtimes"], payload["runtimes"])
+
+    def test_null_recommendation_is_valid_without_execute_advice(self):
+        for style in ([], ["--json"]):
+            code, out, err, _ = self.cli_with(style, {"recommended_runtime": None})
+            self.assertEqual((code, err), (0, ""))
+            self.assertNotIn("--execute", out)
+            self.assertIn("No managed runtime is recommended for this machine.", out)
+
+    def test_supported_plan_still_suggests_execute(self):
+        payload = {"recommended_runtime": {"runtime_id": "llama-cpp-test", "version_label": "llama.cpp test",
+                                           "archive": {"url": "https://example.invalid/a.tar.gz"},
+                                           "supported_on_this_platform": True}}
+        code, out, err, _ = self.cli_with([], payload)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--execute", out)
+
+    def test_unsupported_plan_does_not_suggest_execute(self):
+        payload = {"recommended_runtime": {"runtime_id": "llama-cpp-native-manual", "supported_on_this_platform": False}}
+        code, out, err, _ = self.cli_with([], payload)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("--execute", out)
+
     def test_missing_native_cli(self):
         for argv in (["install-runtime", "--execute"], ["install-runtime", "--execute", "--json"]):
             with self.subTest(argv=argv):
