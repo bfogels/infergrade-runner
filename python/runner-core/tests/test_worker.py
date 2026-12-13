@@ -9,7 +9,7 @@ from urllib import error as urllib_error
 
 sys.path.insert(0, "python/runner-core/src")
 
-from infergrade.transport import RunnerConnectionError, RunnerTokenInvalidError
+from infergrade.transport import RunnerConnectionError, RunnerTokenInvalidError, upload_run_bundle
 from infergrade.worker import execute_run_job, run_worker_loop, run_worker_once
 from infergrade.worker.events import emit_desktop_event
 from infergrade.worker.failures import classify_worker_failure
@@ -1438,6 +1438,28 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("qbhr_secret", summary)
         self.assertIn("Bearer [redacted]", summary)
         self.assertLessEqual(len(summary), 180)
+
+    def test_run_upload_http_errors_preserve_phase(self):
+        for status in (400, 401, 403, 404, 409, 413, 429, 500, 502, 503, 504):
+            for body in ({}, {"error": {"message": "HTTP GET failed: private-detail"}}):
+                with self.subTest(status=status, body=bool(body)):
+                    with mock.patch("infergrade.transport.bundle_payload", return_value={}), \
+                            mock.patch("infergrade.transport._json_request", return_value=(status, body)) as post:
+                        with self.assertRaises(RuntimeError) as caught:
+                            upload_run_bundle("fixture", "https://example.invalid", "test-run")
+                    post.assert_called_once()
+                    failure = classify_worker_failure(caught.exception)
+                    self.assertEqual(failure["error_code"], "bundle_upload_failed")
+                    self.assertIn(str(status), failure["message"])
+                    self.assertTrue(failure["recovery"])
+                    self.assertNotIn("Hugging Face", str(failure))
+                    self.assertNotIn("private-detail", str(failure))
+
+    def test_same_status_during_download_still_reports_download_failure(self):
+        for status in (403, 404, 429, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                error = RuntimeError("HTTP GET failed with HTTP %d" % status)
+                self.assertEqual(classify_worker_failure(error)["error_code"], "artifact_download_failed")
 
     def test_classify_worker_failure_maps_download_errors_to_actionable_code(self):
         failure = classify_worker_failure(

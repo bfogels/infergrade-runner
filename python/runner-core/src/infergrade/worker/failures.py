@@ -3,6 +3,8 @@
 import re
 from typing import Any, Dict, Optional
 
+from infergrade.transport import RunBundleUploadError
+
 
 def interrupted_failure() -> Dict[str, Any]:
     """Report an interruption without assuming whether Hub accepted the result."""
@@ -48,6 +50,18 @@ def classify_worker_failure(exc: Exception, doctor_report: Optional[Dict[str, An
     """Normalize common first-user-path failures into actionable error codes."""
     if doctor_report and not doctor_report.get("ok"):
         return _classify_doctor_failure(doctor_report)
+    if isinstance(exc, RunBundleUploadError):
+        return {
+            "error_code": "bundle_upload_failed",
+            "message": str(exc),
+            "recovery": [
+                {
+                    "label": "Check the run in Hub",
+                    "detail": "Keep any local output and check Progress & events in Runs before retrying.",
+                },
+            ],
+            "details": {"http_status": exc.status},
+        }
     message = str(exc)
     lowered = message.lower()
     required_runtime = _specialized_runtime_requirement(message)
