@@ -580,6 +580,7 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", gate)
         command = "python3 -I -B scripts/check_catalog_reservations.py"
         self.assertEqual(release.count(command), 1)
+        self.assertIn(f"        run: {command}", gate.splitlines())
         self.assertLess(gate.index('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'), gate.index(command))
         content, timestamp = signing.split("\n  sign-timestamp:", 1)
         self.assertIn("needs: trusted-main", content)

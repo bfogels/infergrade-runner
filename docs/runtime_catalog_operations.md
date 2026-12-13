@@ -37,6 +37,9 @@ four role files were imported together from signing run `29943352625`.
    change to the targets requires new targets, snapshot and timestamp
    versions. For the current expiry recovery, follow the narrower renewal
    procedure below. Keep the target files and qualification records unchanged.
+   The current workflow accepts only a generation 8 renewal. A targets
+   change requires a separately reviewed extension to the preflight before
+   staging or dispatch.
 4. Dispatch `.github/workflows/runtime-catalog-release.yml` from `main`. The
    manually approved `runtime-catalog-release` job receives only targets and
    snapshot keys. Its public partial artifact is passed to a separate
