@@ -9,6 +9,49 @@ python3 scripts/verify_private_study.py --bundle "$BUNDLE_DIR" --expected-study-
 
 Set `BUNDLE_DIR` to the output directory. For a later comparison, set `RETAINED_SHA256` to the study digest you saved independently when the evidence was trusted. Calculating both digests from the same copy only checks reproducibility.
 
+## Commitment versions
+
+Version 1 remains the default. Its digest is unchanged. To include the runtime evidence, select version 2
+both when recording the study digest and when checking it later.
+
+```bash
+python3 scripts/verify_private_study.py --bundle "$BUNDLE_DIR" --commitment-version 2
+python3 scripts/verify_private_study.py --bundle "$BUNDLE_DIR" --commitment-version 2 --expected-study-digest "$RETAINED_SHA256"
+```
+
+Keep the version with the retained digest. Only versions 1 and 2 are supported. The two versions produce
+different digests. The library refuses cross-version checks with `commitment_version_mismatch`.
+
+### What version 2 checks
+
+**Native runs** require `local_native` on every profile. The manifest must declare a runtime receipt that
+passes the upload checks, including successful verification before launch and after the run. Every result
+must contain the matching compact receipt with the same field types. The lock summary in `progress.json`
+must agree. The sorted role list must include `cli` and `server` and may also include `perplexity`.
+A missing required role or a noncanonical order can cause `runtime_roles_incomplete`.
+Each role must appear on exactly one file. Several roles may share a file. Two files claiming the same
+role cause `runtime_role_holder_invalid`. The role file list must match the manifest entries, including
+field types. The progress lock must use the expected lock version and agree with the receipt's maturity.
+
+The verifier recomputes the lock ID from the bundle ID, build ID and roles. Current IDs also bind the
+file path and digest for each role. A legacy ID cannot establish which file held each role when the lock
+was created. Both forms can return `runtime_binding_state` of `bound`. The checks can also fail with
+`runtime_receipt_artifact_missing`, `runtime_receipt_invalid`, `runtime_receipt_mismatch`,
+`runtime_lock_mismatch` or `runtime_lock_not_owned`.
+
+**Container runs** require `local_container` on every profile. The report gives `runtime_binding_state`
+of `not_bound`. Runner omits the receipt and lock keys for these runs. Any value in those fields,
+including `false`, `0`, `[]`, `{}` or `null`, causes `runtime_receipt_unexpected`.
+Mixed execution modes cause `execution_mode_inconsistent`.
+
+When calling `study_capture` directly, pass only a binding returned by
+`infergrade.study_runtime.runtime_binding` for the same bundle. Anything other than its two exact shapes is
+refused (`runtime_binding_invalid`). The caller remains responsible for reading the bundle safely and for
+retaining the original digest independently.
+
+The binding covers the bundle's runtime evidence only. It does not prove the binaries were unchanged for each
+request, that the private lock file still exists, or which template was used.
+
 ## Interpret the JSON response
 
 | Disposition | Meaning |
