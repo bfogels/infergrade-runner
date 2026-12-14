@@ -247,7 +247,14 @@ the speed figures, shows both counts and withholds the repeatability verdict.
   statement is made, and memory is never estimated from file size. Without
   `/usr/bin/time` the record says memory is unavailable.
 - **Machine state** at start and end: load average, and on macOS memory free
-  percentage, swap used and power source.
+  percentage, swap used, power source and kernel memory pressure level.
+- **Readiness checkpoints** (`readiness`; pressure is read on macOS only): the kernel memory pressure
+  level before hashing, after hashing before any child starts, and immediately
+  before every model-bearing child (each load probe and measurement, including
+  GPU-layer fallbacks and later repeats), with free percentage, swap used and
+  the change since the previous checkpoint. `not_monitored` means the platform or sample has no pressure field;
+  `unknown` means the field was unavailable, unreadable or an unsupported value.
+  Neither counts as a pass.
 - A **single run** reports the mean of its repetitions
   (`central_basis = mean_of_within_run_repetitions`). The **Spread** lines
   in Details show the sample standard deviation at each prompt length.
@@ -266,6 +273,33 @@ the speed figures, shows both counts and withholds the repeatability verdict.
   `confirmed_consistent`; it is withheld with the reason "placement not
   reported by the runtime" or "placement differed between runs" (each run's
   placement is then listed in the summary).
+
+## Readiness checkpoints (macOS)
+
+Bench reads macOS's own memory pressure level (normal, warning or critical)
+before hashing the model file, again after hashing and before any child starts,
+and immediately before **every** child that loads the model: each load probe
+and measurement, including GPU-layer fallbacks and later repeats. A **warning or
+critical** reading **defers** the run before that launch. A child that is
+already running is never cancelled by this check. No model is loaded, nothing is
+measured, completed repeats are not reported, and the command exits with status
+**75**. The message names the checkpoint and gives a safe recheck path: wait
+until memory pressure returns to normal (green in Activity Monitor), finish or
+pause other memory-heavy work if you choose, then run the same command again.
+Bench never closes apps or changes settings.
+
+- **What it monitors:** the kernel pressure level at each checkpoint, plus free
+  percentage, swap used and power source, recorded for context.
+- **What it does not monitor:** pressure while a model child is running (a change
+  during a child is seen only at the next checkpoint); GPU
+  memory, thermal state or other processes; memory pressure on Linux or Windows.
+  A normal reading is not a guarantee that a run fits.
+- **No other gates:** there is no free-percentage threshold and no gate on swap
+  size. Those values are recorded only, because historical swap and the free
+  percentage vary with background activity. An unavailable, unreadable or
+  unsupported pressure reading (for example superscript or very long digit
+  strings) is reported as `unknown` and does not defer; on other platforms
+  checkpoints are `not_monitored`.
 
 ## Safety properties
 
