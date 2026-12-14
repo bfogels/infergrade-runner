@@ -1,8 +1,10 @@
-"""Experimental, offline: which exact model file feels faster for document chat on this machine?
+"""Experimental, offline: compare models. Which model or quant feels faster for document chat on this machine?
 
-Reads one local session of raw document-chat waits for one or two exact model files and prints a short,
-plain-language comparison. It never loads a model, runs a measurement, reads prompts or answers, or contacts a
-service. Answer quality is always reported as unknown.
+Reads one local session of raw document-chat waits for Model A and, optionally, Model B and prints a short,
+plain-language comparison. Each is an exact model or quant file identified by sha256; Model A and Model B may be
+different models or two quants of one model. Labels are display names only and are never parsed. It never loads a
+model, runs a measurement, reads prompts or answers, or contacts a service. Answer quality is always reported as
+unknown.
 
     python -m infergrade.file_choice SESSION.json [--json]
 
@@ -38,13 +40,13 @@ LABEL = re.compile(r"[A-Za-z0-9 ._+()\-]{1,60}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 QUALITY = "Answer quality unknown: these are waits only, not a judgment of the answers."
 PROVENANCE = "Read from one local session file. Not independently verified."
-# Display threshold, fixed before any real two-file session. A provisional display choice, not measured perception:
-# a file is called sooner on a step only when it was sooner in every matched block and the median paired saving is at
-# least max(DISPLAY_MIN_S, DISPLAY_FRACTION * the slower file's median wait on those blocks). Waits are compared as the
-# exact decimals recorded, so a saving that equals the threshold meets it.
+# Display threshold, fixed before any real two-model session. A provisional display choice, not measured perception:
+# a model is called sooner on a step only when it was sooner in every matched block and the median paired saving is
+# at least max(DISPLAY_MIN_S, DISPLAY_FRACTION * the slower model's median wait on those blocks). Waits are compared
+# as the exact decimals recorded, so a saving that equals the threshold meets it.
 DISPLAY_MIN_S = Fraction(1, 10)
 DISPLAY_FRACTION = Fraction(1, 10)
-DISPLAY_RULE = ("Display threshold: sooner in every block, by a median of at least 0.1 s or 10% of the slower file's "
+DISPLAY_RULE = ("Display threshold: sooner in every block, by a median of at least 0.1 s or 10% of the slower model's "
                 "median.", "It is a provisional display choice, not a measured limit of what people notice.")
 
 
@@ -122,7 +124,7 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
         _reject("synthetic", "must be true (invented fixture values) or false (local measurements)")
     files = data["files"]
     if not isinstance(files, list) or not 1 <= len(files) <= 2:
-        _reject("files", "must list one or two files")
+        _reject("files", "must list one or two models (Model A and optionally Model B)")
     by_role: Dict[str, Dict[str, Any]] = {}
     for i, f in enumerate(files):
         where = "files[%d]" % i
@@ -136,7 +138,7 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
         if f["status"] not in STATUSES:
             _reject(where + ".status", "must be measured, deferred or failed")
         if (f["status"] == "measured") == ("reason" in f):
-            _reject(where + ".reason", "is required for a deferred or failed file and not allowed for a measured one")
+            _reject(where + ".reason", "is required for a deferred or failed model and not allowed for a measured one")
         if "reason" in f and f["reason"] not in FILE_REASONS:
             _reject(where + ".reason", "must be one of " + ", ".join(FILE_REASONS))
         c = _only(f["conditions"], where + ".conditions", REQUIRED_CONDITIONS, OPTIONAL_CONDITIONS)
@@ -147,13 +149,13 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
                 _safe(c[key], "%s.conditions.%s" % (where, key))
         by_role[f["role"]] = f
     if len(by_role) == 2 and by_role["A"]["sha256"] == by_role["B"]["sha256"]:
-        _reject("files", "the same exact file (sha256) appears twice; compare two different files")
+        _reject("files", "Model A and Model B have the same sha256; compare two different models or quants")
     measured = sorted(r for r, f in by_role.items() if f["status"] == "measured")
     blocks = data["blocks"]
     if not isinstance(blocks, list) or len(blocks) > 1000:
         _reject("blocks", "must be a list of at most 1000 blocks")
     if not measured and blocks:
-        _reject("blocks", "no file was measured, so there can be no timed blocks")
+        _reject("blocks", "no model was measured, so there can be no timed blocks")
     normalized = []
     for i, b in enumerate(blocks):
         where = "blocks[%d]" % i
@@ -163,7 +165,7 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
         order = b["order"]
         if not isinstance(order, list) or not all(isinstance(r, str) for r in order) or sorted(order) != measured \
                 or len(set(order)) != len(order):
-            _reject(where + ".order", "must list each measured file's role (A or B) exactly once, in the order it ran")
+            _reject(where + ".order", "must list each measured model's role (A or B) exactly once, in the order it ran")
         if not isinstance(b["waits"], list):
             _reject(where + ".waits", "must be a list")
         seen = set()
@@ -172,11 +174,11 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
             wwhere = "%s.waits[%d]" % (where, j)
             _only(w, wwhere, ("file", "step"), ("first_visible_s", "withheld"))
             if w["file"] not in measured:
-                _reject(wwhere + ".file", "must name a measured file in this session")
+                _reject(wwhere + ".file", "must name a measured model (A or B) in this session")
             if w["step"] not in STEPS:
                 _reject(wwhere + ".step", "must be one of " + ", ".join(STEPS))
             if (w["file"], w["step"]) in seen:
-                _reject(wwhere, "a file has at most one wait per step in a block")
+                _reject(wwhere, "a model has at most one wait per step in a block")
             seen.add((w["file"], w["step"]))
             if ("first_visible_s" in w) == ("withheld" in w):
                 _reject(wwhere, "needs exactly one of first_visible_s or withheld")
@@ -298,7 +300,7 @@ def _compare_step(session: Dict[str, Any], step: str) -> Dict[str, Any]:
                    display_threshold_s=_round(threshold))
         if saving >= threshold:
             out.update(status="consistent", faster=faster)
-        else:  # no directional advantage, and not evidence that the files are equally fast
+        else:  # no directional advantage, and not evidence that the models are equally fast
             out["status"] = "below_display_threshold"
     else:
         out["status"] = "inconsistent"
@@ -314,7 +316,10 @@ def _small(x: float) -> str:
 
 
 def _describe(affected: List[Dict[str, Any]], blocks: int, name) -> str:
-    """One sentence per file lacking valid waits, with counts, e.g. 'A (x) had 1 of 4 follow-up waits withheld'."""
+    """One sentence per model lacking valid waits, with counts.
+
+    For example: 'Model A (x) had 1 of 4 follow-up waits withheld (timeout).'
+    """
     sentences = []
     for a in affected:
         step = STEP_WAITS[a["step"]]
@@ -348,31 +353,34 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
     what = " and ".join(differences).replace("_", " ")
 
     def name(role: str) -> str:
-        return "%s (%s)" % (role, files[role]["label"])
+        return "Model %s (%s)" % (role, files[role]["label"])
 
     if len(roles) == 1:
         role = roles[0]
-        result.update(verdict="single_file", statement="Only %s is in this session. No two-file comparison." % name(role),
-                      next_action="Measure both files in one session, alternating their order across matched blocks.")
+        result.update(verdict="single_file",
+                      statement="Only %s is in this session. There is no second model or quant to compare it with."
+                      % name(role),
+                      next_action="To compare models, measure Model A and Model B in one session, alternating "
+                                  "their order across matched blocks.")
         if files[role]["status"] != "measured":
             result["next_action"] = _retry(files[role], name(role))
         return result
     missing = [r for r in roles if r not in measured]
-    if missing:  # before the condition check: a file that did not run is never described as having run
+    if missing:  # before the condition check: a model that did not run is never described as having run
         role = missing[0]
         has = "".join("%s has a result. " % name(r) for r in measured)
         result.update(verdict="no_comparison", statement="%s%s has no result (%s). No comparison yet." % (
             has, name(role), files[role]["reason"].replace("_", " ")), next_action=_retry(files[role], name(role), what))
         if len(missing) == 2:
-            result["statement"] = "Neither file has a result. No comparison yet."
+            result["statement"] = "Neither model has a result. No comparison yet."
         if differences:
-            result["statement"] += " The declared %s also differ%s between the files." % (
+            result["statement"] += " The declared %s also differ%s between the models." % (
                 what, "" if len(differences) > 1 else "s")
         return result
     if differences:
-        result.update(verdict="not_comparable", statement="The files ran under different conditions (%s). Each file's "
-                      "waits are shown on their own." % what,
-                      next_action="Match the %s before comparing files." % what)
+        result.update(verdict="not_comparable", statement="Model A and Model B ran under different conditions (%s). "
+                      "Each model's waits are shown on their own." % what,
+                      next_action="Match the %s before comparing models." % what)
         return result
     comparison = {step: _compare_step(session, step) for step in COMPARED}
     result["comparison"] = {step: dict(c, **({"faster_sha256": files[c["faster"]]["sha256"]} if c.get("faster") else {}))
@@ -392,15 +400,15 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
         result.update(verdict="withheld", statement="Observed waits are shown. No overall speed verdict: %s.%s" % (
             flagged, details), next_action=_resolve(undecided))
     elif not decided and not small:
-        result.update(verdict="withheld", statement="Neither file has matched first-question or follow-up waits.",
-                      next_action="Record first-question and follow-up waits for both files in the same blocks.")
+        result.update(verdict="withheld", statement="Neither model has matched first-question or follow-up waits.",
+                      next_action="Record first-question and follow-up waits for both models in the same blocks.")
     elif not decided:
         gaps = ", ".join("%s %s s" % (STEP_NAMES[s].lower(), _small(c["median_difference_s"])) for s, c in small.items())
-        result.update(verdict="below_display_threshold", statement="Neither file is called sooner: the median difference "
-                      "was below the display threshold (%s).%s This does not show that the files are equally fast." % (
+        result.update(verdict="below_display_threshold", statement="Too close to call: the median difference was below "
+                      "the display threshold (%s).%s This does not show that Model A and Model B are equally fast." % (
                           gaps, "".join(" The %s wait was not measured." % a for a in absent)),
                       next_action="Check answer quality on your own documents before choosing. These waits did not "
-                                  "separate the files at the display threshold.")
+                                  "separate Model A and Model B at the display threshold.")
     elif len(decided) == 2 and first["faster"] == follow["faster"]:
         result.update(verdict="sooner_for_both", statement="%s responded sooner for both questions on this machine in "
                       "these tests. Median paired savings: %s s on the first question, %s s on follow-ups." % (
@@ -415,19 +423,19 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
         step, c = next(iter(decided.items()))
         other = STEP_WAITS["follow_up" if step == "first_question" else "first_question"]
         if small:
-            tail = "The %s difference (%s s) was below the display threshold, so neither file is called sooner there." % (
+            tail = "The %s difference (%s s) was below the display threshold, so that step is too close to call." % (
                 other, _small(next(iter(small.values()))["median_difference_s"]))
         else:
             tail = "The %s wait was not measured." % other
         result.update(verdict="one_step_only", statement="%s responded sooner on the %s in these tests. %s" % (
             name(c["faster"]), STEP_NAMES[step].lower(), tail))
     result.setdefault("next_action", "Check answer quality on your own documents before choosing. A faster reply "
-                                     "says nothing about which file answers better.")
+                                     "says nothing about which model or quant answers better.")
     return result
 
 
 def _retry(f: Dict[str, Any], name: str, match: str = "") -> str:
-    matched = ", with the %s matched between the files" % match if match else ""
+    matched = ", with the %s matched between the models" % match if match else ""
     if f.get("reason") == "memory_pressure":
         return "Retry %s after memory pressure subsides%s." % (name, matched)
     return "Rerun %s%s; it did not complete (%s)." % (name, matched, f.get("reason", "other").replace("_", " "))
@@ -437,14 +445,14 @@ def _resolve(undecided: Dict[str, Dict[str, Any]]) -> str:
     step, c = next(iter(undecided.items()))
     label = STEP_NAMES[step].lower()
     if c["status"] == "incomplete":
-        return "Repeat the session with both files; comparing the %s needs a valid wait from each file in every " \
-               "block." % label
+        return "Repeat the session with both models; comparing the %s needs a valid wait from each model in " \
+               "every block." % label
     if c["status"] == "too_few_blocks":
         more = MIN_BLOCKS - c["matched_blocks"]
-        return "Run %d more matched block%s with both files for the %s." % (more, "" if more == 1 else "s", label)
+        return "Run %d more matched block%s with both models for the %s." % (more, "" if more == 1 else "s", label)
     if c["status"] == "one_order_only":
-        return "Run a matched block in the opposite file order for the %s." % label
-    return "Repeat matched blocks, alternating file order, to resolve the %s direction." % label
+        return "Run a matched block with the models in the opposite order for the %s." % label
+    return "Repeat matched blocks, alternating which model runs first, to resolve the %s direction." % label
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -473,7 +481,7 @@ def _table(result: Dict[str, Any], measured: List[str]) -> List[str]:
             rows.append((STEP_NAMES[step], ["Not measured"]))
         elif any(cell != "-" for cell in cells):
             rows.append((STEP_NAMES[step], cells))
-    heads = ["File " + r for r in measured]
+    heads = ["Model " + r for r in measured]
     widths = [max([len(h)] + [len(cells[i]) for _, cells in rows if len(cells) == len(heads)])
               for i, h in enumerate(heads)]
     return [("  %-17s" % label + "   ".join(c.ljust(w) for c, w in zip(cells, widths))).rstrip()
@@ -488,7 +496,7 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
     lines.append("")
     for role, f in result["files"].items():
         state = f["status"] + (" (%s)" % f["reason"].replace("_", " ") if "reason" in f else "")
-        lines.append("File %s  %s · sha256 %s… · %s · %s" % (role, f["label"], f["sha256"][:12], _size(f["size_bytes"]), state))
+        lines.append("Model %s  %s · sha256 %s… · %s · %s" % (role, f["label"], f["sha256"][:12], _size(f["size_bytes"]), state))
     conditions = [session["files"][r]["conditions"] for r in sorted(session["files"])]
     if len(conditions) == 1 or not result.get("condition_differences"):
         c = conditions[0]
@@ -496,9 +504,9 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
             c["machine"], c["runtime"], c["backend"], c["context_tokens"], c["workload"], c["generation"]))
     else:
         for key in result["condition_differences"]:
-            lines.append("Differs     %s: A %s, B %s" % (key.replace("_", " "), conditions[0][key], conditions[1][key]))
+            lines.append("Differs     %s: Model A %s, Model B %s" % (key.replace("_", " "), conditions[0][key], conditions[1][key]))
     for key in result.get("disclosed_differences", []):
-        lines.append("Note        %s differs between the files (disclosed, not matched)." % key)
+        lines.append("Note        %s differs between the models (disclosed, not matched)." % key)
     measured = [r for r, f in result["files"].items() if f["status"] == "measured"]
     if measured:
         lines.append("")
@@ -507,19 +515,19 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
         for r in measured:
             reuse = result["files"][r].get("reuse_vs_fresh")
             if reuse and reuse["status"] == "compared":
-                lines.append("  File %s reusing the unchanged document: follow-up %.2f s vs %.2f s fresh (reuse sooner in %d of %d blocks)."
+                lines.append("  Model %s reusing the unchanged document: follow-up %.2f s vs %.2f s fresh (reuse sooner in %d of %d blocks)."
                              % (r, reuse["reuse_median_s"], reuse["fresh_median_s"],
                                 reuse["reuse_sooner"], reuse["blocks"]))
             elif reuse:
-                lines.append("  File %s reuse vs fresh follow-up: not compared. %s" % (
-                    r, _describe(reuse["affected"], reuse["blocks"], lambda role: "File " + role)))
+                lines.append("  Model %s reuse vs fresh follow-up: not compared. %s" % (
+                    r, _describe(reuse["affected"], reuse["blocks"], lambda role: "Model " + role)))
     lines.append("")
     lines.append("Result: " + result["statement"])
     for step, c in (result.get("comparison") or {}).items():
         if c["status"] == "not_measured":
             continue
         if c["status"] == "incomplete":
-            lines.append("  %s: not compared. Valid waits: A %d, B %d of %d blocks." % (
+            lines.append("  %s: not compared. Valid waits: Model A %d, Model B %d of %d blocks." % (
                 STEP_NAMES[step], c["valid_waits"]["A"], c["valid_waits"]["B"], c["blocks"]))
             continue
         if c["status"] == "below_display_threshold":  # no per-block tally: it would read as a direction
@@ -528,7 +536,7 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
                                                              c["matched_blocks"], ", ".join(c["orders"]),
                                                              _small(c["display_threshold_s"])))
             continue
-        line = "  %s: A sooner in %d, B sooner in %d of %d matched blocks (orders %s)" % (
+        line = "  %s: Model A sooner in %d, Model B sooner in %d of %d matched blocks (orders %s)" % (
             STEP_NAMES[step], c["a_sooner_blocks"], c["b_sooner_blocks"], c["matched_blocks"], ", ".join(c["orders"]))
         if c["status"] == "consistent":
             line += ", median saving %s s" % _seconds(c["median_difference_s"])
@@ -542,8 +550,10 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m infergrade.file_choice",
-                                     description="[experimental] Compare document-chat waits for one or two exact files "
-                                                 "from one local session file. Offline; nothing is measured or uploaded.")
+                                     description="[experimental] Compare models for document chat: the waits for "
+                                                 "Model A and optionally Model B, each an exact model or quant "
+                                                 "identified by sha256, from one local session file. Offline; "
+                                                 "nothing is measured or uploaded.")
     parser.add_argument("session", help="session JSON file (format %s)" % FORMAT)
     parser.add_argument("--json", action="store_true", help="print the derived result as JSON")
     args = parser.parse_args(argv)
