@@ -9,16 +9,11 @@ sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import calibration_bundle_fixture as fixture  # noqa: E402
-import test_capability_calibration_sources as base  # noqa: E402
 
-KEY = base.KEY
+KEY = fixture.KEY
 
 
-class WriterFallbackTests(unittest.TestCase):
-    setUp = base.CalibrationSourceTests.setUp
-    bundle = base.CalibrationSourceTests.bundle
-    run_dir = base.CalibrationSourceTests.run_dir
-    extract = base.CalibrationSourceTests.extract
+class WriterFallbackTests(fixture.BundleCase):
 
     def test_actual_v2_writer_path_is_admitted(self):
         _, admitted, rejected = self.extract(self.bundle("v2", policy=fixture.V2))

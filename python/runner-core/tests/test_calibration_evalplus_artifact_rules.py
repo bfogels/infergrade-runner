@@ -1,5 +1,4 @@
 """EvalPlus artifact rules enforced without a sibling summary (standalone and duplicate paths)."""
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -8,26 +7,10 @@ sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import calibration_bundle_fixture as fixture  # noqa: E402
-import test_capability_calibration_sources as base  # noqa: E402
 from infergrade import capability_calibration as cal  # noqa: E402
 
 
-class EvalPlusArtifactRuleTests(unittest.TestCase):
-    setUp = base.CalibrationSourceTests.setUp
-    bundle = base.CalibrationSourceTests.bundle
-    run_dir = base.CalibrationSourceTests.run_dir
-    extract = base.CalibrationSourceTests.extract
-
-    def standalone(self, name, mutate=None, policy=fixture.V2):
-        """A plain copy of one writer-produced artifact, optionally edited, with no sibling summary."""
-        source = self.run_dir(self.bundle("src-" + name, policy=policy)) / "capability_run.json"
-        target = self.work / name
-        target.mkdir()
-        payload = json.loads(source.read_text())
-        if mutate:
-            mutate(payload)
-        (target / "capability_run.json").write_text(json.dumps(payload))
-        return target
+class EvalPlusArtifactRuleTests(fixture.BundleCase):
 
     @staticmethod
     def plus_only_pass(payload):

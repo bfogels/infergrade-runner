@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import calibration_bundle_fixture  # noqa: E402
 import fidelity_writer_fixture as fixture  # noqa: E402
 from infergrade import capability_calibration as cal  # noqa: E402
 from infergrade.benchmark_readiness import audit_benchmark_readiness  # noqa: E402
@@ -48,12 +49,8 @@ class PerplexitySeparateMetricTests(unittest.TestCase):
         return target
 
     def load(self, *paths):
-        rejected, withheld = [], []
-        observations = cal.extract_calibration_observations(
-            cal.load_json_documents([str(p) for p in paths]),
-            rejected_capability_runs=rejected, withheld_capability_runs=withheld)
-        admitted = [o for o in observations if o.get("admission_status") not in ("rejected", "withheld")]
-        return observations, admitted, rejected, withheld
+        loaded = calibration_bundle_fixture.load_observations(*paths)
+        return loaded.observations, loaded.kept, loaded.rejected, loaded.withheld
 
     def assertSeparate(self, path):
         observations, admitted, rejected, withheld = self.load(path)

@@ -8,18 +8,14 @@ from pathlib import Path
 sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import test_capability_calibration_sources as base  # noqa: E402
+import calibration_bundle_fixture as fixture  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPO_ROOT / "scripts" / "audit_capability_calibration.py"
-KEY = base.KEY
+KEY = fixture.KEY
 
 
-class CalibrationCliTests(unittest.TestCase):
-    setUp = base.CalibrationSourceTests.setUp
-    bundle = base.CalibrationSourceTests.bundle
-    run_dir = base.CalibrationSourceTests.run_dir
-    _edit_summary = base.CalibrationSourceTests._edit_summary
+class CalibrationCliTests(fixture.BundleCase):
 
     def cli(self, *args):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.work), "TMPDIR": str(self.work),
@@ -35,7 +31,7 @@ class CalibrationCliTests(unittest.TestCase):
         path.write_text(json.dumps(payload))
 
     def test_two_policies_fail_clearly_and_identically_in_both_orders(self):
-        v2, v3 = self.bundle("v2", policy=base.harness.V2), self.bundle("v3", policy=base.harness.V3)
+        v2, v3 = self.bundle("v2", policy=fixture.V2), self.bundle("v3", policy=fixture.V3)
         first = self.cli(v2, v3, "--benchmark-id", KEY)
         second = self.cli(v3, v2, "--benchmark-id", KEY)
         self.assertEqual(first[0], 3)
@@ -51,14 +47,14 @@ class CalibrationCliTests(unittest.TestCase):
                              (0, version, 1))
 
     def test_single_admitted_version_is_selected(self):
-        code, report, _ = self.cli(self.bundle("v3", policy=base.harness.V3), "--benchmark-id", KEY)
+        code, report, _ = self.cli(self.bundle("v3", policy=fixture.V3), "--benchmark-id", KEY)
         self.assertEqual(code, 0)
-        self.assertTrue(report["score_version"].endswith(base.harness.V3))
+        self.assertTrue(report["score_version"].endswith(fixture.V3))
         self.assertEqual(report["metrics"]["observation_count"], 1)
 
     def test_invalid_strict_artifact_blocks_every_policy_version(self):
-        v2, v3 = self.bundle("v2", policy=base.harness.V2), self.bundle("v3", policy=base.harness.V3)
-        bad = self.bundle("bad", policy=base.harness.V3)
+        v2, v3 = self.bundle("v2", policy=fixture.V2), self.bundle("v3", policy=fixture.V3)
+        bad = self.bundle("bad", policy=fixture.V3)
         self.forge_invalid(bad)
         _, v3_alone, _ = self.cli(v3, "--benchmark-id", KEY)
         for args in ((v3, bad, "--benchmark-id", KEY), (bad, v3, "--benchmark-id", KEY),
@@ -74,13 +70,13 @@ class CalibrationCliTests(unittest.TestCase):
         self.assertIn("capability_run_admission_rejected", report["blockers"])
 
     def test_forged_rejection_never_selects_a_version(self):
-        v2 = self.bundle("v2", policy=base.harness.V2)
-        bad = self.bundle("bad", policy=base.harness.V3)
+        v2 = self.bundle("v2", policy=fixture.V2)
+        bad = self.bundle("bad", policy=fixture.V3)
         self.forge_invalid(bad)  # its claimed (v3) version must not be chosen
         for order in ((v2, bad), (bad, v2)):
             code, report, _ = self.cli(*order, "--benchmark-id", KEY)
             self.assertEqual(code, 0)
-            self.assertFalse(report["score_version"].endswith(base.harness.V3))
+            self.assertFalse(report["score_version"].endswith(fixture.V3))
             self.assertEqual(report["metrics"]["rejected_capability_run_count"], 1)
 
     def test_no_admitted_version_keeps_an_informative_result(self):

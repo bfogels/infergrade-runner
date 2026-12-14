@@ -5,10 +5,8 @@ test_capabilities_evalplus_policy (no container, model or real evidence).
 """
 
 import json
-import os
 import shutil
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,38 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import calibration_bundle_fixture as harness  # noqa: E402
 from infergrade import capability_calibration as cal  # noqa: E402
 
-KEY = "evalplus_humaneval"
+KEY = harness.KEY
 
 
-class CalibrationSourceTests(unittest.TestCase):
-    def setUp(self):
-        self.work = Path(tempfile.mkdtemp(prefix="ig-cal-sources-"))
-        self.addCleanup(shutil.rmtree, self.work)
-        self.suite = harness.BundleProducer()
-        self.suite.setUp()
-        self.addCleanup(self.suite.doCleanups)
-
-    def bundle(self, name, policy=harness.V3, retry=None):
-        """Run the mocked suite; optionally re-run in the same directory (a retry)."""
-        self.suite.run_suite({KEY: policy})
-        if retry is not None:
-            self.suite.run_suite({KEY: retry})
-        target = self.work / name
-        shutil.copytree(self.suite.tempdir, target)
-        shutil.rmtree(self.suite.tempdir)
-        os.makedirs(self.suite.tempdir)
-        return target
-
-    def run_dir(self, bundle):
-        return bundle / "artifacts" / "capability" / KEY
-
-    def extract(self, *paths):
-        rejected = []
-        documents = cal.load_json_documents([str(p) for p in paths])
-        observations = cal.extract_calibration_observations(documents, rejected_capability_runs=rejected)
-        admitted = [o for o in observations if o.get("admission_status") == "current_verified"]
-        return documents, admitted, rejected
-
+class CalibrationSourceTests(harness.BundleCase):
     # Origin is loader state, not payload ---------------------------------------------
     def test_standalone_valid_file_is_admitted_without_injected_keys(self):
         bundle = self.bundle("b1")
@@ -196,12 +166,6 @@ class CalibrationSourceTests(unittest.TestCase):
                          "benchmark:%s:r:unknown_scoring_policy" % KEY)
 
     # EvalPlus producer fields, renamed copies, malformed kinds ----------------------
-    def _edit_summary(self, bundle, mutate):
-        path = self.run_dir(bundle) / "summary.json"
-        summary = json.loads(path.read_text())
-        mutate(summary)
-        path.write_text(json.dumps(summary))
-
     def test_evalplus_bundle_requires_producer_fields_and_per_task_agreement(self):
         def swap_outcomes(summary):
             for row in summary["case_results"]:

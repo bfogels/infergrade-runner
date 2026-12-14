@@ -35,12 +35,8 @@ class IFEvalMissingIdentityTests(unittest.TestCase):
         return bench
 
     def load(self, *paths):
-        rejected, withheld = [], []
-        observations = cal.extract_calibration_observations(
-            cal.load_json_documents([str(p) for p in paths]),
-            rejected_capability_runs=rejected, withheld_capability_runs=withheld)
-        admitted = [o for o in observations if o.get("admission_status") == "current_verified"]
-        return observations, admitted, rejected, withheld
+        loaded = evalplus.load_observations(*paths)
+        return loaded.observations, loaded.admitted, loaded.rejected, loaded.withheld
 
     def assertWithheldOnly(self, bench):
         observations, admitted, rejected, withheld = self.load(bench)

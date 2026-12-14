@@ -13,37 +13,19 @@ from pathlib import Path
 sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import test_capability_calibration_sources as base  # noqa: E402
+import calibration_bundle_fixture as harness  # noqa: E402
 from infergrade import capability_calibration as cal  # noqa: E402
 from infergrade.benchmark_readiness import audit_benchmark_readiness  # noqa: E402
 
-harness = base.harness
-KEY = base.KEY
+KEY = harness.KEY
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "audit_capability_calibration.py"
 
 
-class UnadmittedCopyTests(unittest.TestCase):
-    setUp = base.CalibrationSourceTests.setUp
-    bundle = base.CalibrationSourceTests.bundle
-    run_dir = base.CalibrationSourceTests.run_dir
-    _edit_summary = base.CalibrationSourceTests._edit_summary
-
-    def copy_out(self, bundle, name, mutate=None):
-        target = self.work / name
-        target.mkdir()
-        payload = json.loads((self.run_dir(bundle) / "capability_run.json").read_text())
-        if mutate:
-            mutate(payload)
-        (target / "capability_run.json").write_text(json.dumps(payload))
-        return target
+class UnadmittedCopyTests(harness.BundleCase):
 
     def classify(self, *paths):
-        rejected, withheld = [], []
-        observations = cal.extract_calibration_observations(
-            cal.load_json_documents([str(p) for p in paths]),
-            rejected_capability_runs=rejected, withheld_capability_runs=withheld)
-        admitted = [o for o in observations if o.get("admission_status") not in ("rejected", "withheld")]
-        return observations, admitted, rejected, withheld
+        loaded = self.load(*paths)
+        return loaded.observations, loaded.kept, loaded.rejected, loaded.withheld
 
     def stale(self, name="stale"):
         return self.bundle(name, policy=harness.V3, retry=harness.FAIL)

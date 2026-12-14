@@ -8,7 +8,6 @@ sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import calibration_bundle_fixture as fixture  # noqa: E402
-import test_calibration_evalplus_artifact_rules as rules  # noqa: E402
 
 # Writer output from the synthetic fixture: 2 tasks, task 0 passes, task 1 fails plus; score 0.5,
 # passed_count 1, failed_count 1, pass_at_1_base 1.0, pass_at_1_plus 0.5.
@@ -32,12 +31,7 @@ def chain(*steps):
     return mutate
 
 
-class EvalPlusAggregateTests(rules.EvalPlusArtifactRuleTests.__bases__[0]):
-    setUp = rules.EvalPlusArtifactRuleTests.setUp
-    bundle = rules.EvalPlusArtifactRuleTests.bundle
-    run_dir = rules.EvalPlusArtifactRuleTests.run_dir
-    extract = rules.EvalPlusArtifactRuleTests.extract
-    standalone = rules.EvalPlusArtifactRuleTests.standalone
+class EvalPlusAggregateTests(fixture.BundleCase):
 
     def outcome(self, name, mutate=None, policy=fixture.V2):
         _, admitted, rejected = self.extract(self.standalone(name, mutate, policy=policy))

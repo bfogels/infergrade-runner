@@ -10,26 +10,13 @@ from pathlib import Path
 sys.path.insert(0, "python/runner-core/src")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import test_capability_calibration_sources as base  # noqa: E402
+import calibration_bundle_fixture as fixture  # noqa: E402
 from infergrade import benchmark_readiness, capability_calibration as cal  # noqa: E402
 
-KEY = base.KEY
+KEY = fixture.KEY
 
 
-class WithheldSiblingTests(unittest.TestCase):
-    # Reuse the bundle fixture helpers without re-running their tests.
-    setUp = base.CalibrationSourceTests.setUp
-    bundle = base.CalibrationSourceTests.bundle
-    run_dir = base.CalibrationSourceTests.run_dir
-    _edit_summary = base.CalibrationSourceTests._edit_summary
-
-    def classify(self, *paths):
-        rejected, withheld = [], []
-        documents = cal.load_json_documents([str(p) for p in paths])
-        observations = cal.extract_calibration_observations(
-            documents, rejected_capability_runs=rejected, withheld_capability_runs=withheld)
-        admitted = [o for o in observations if o.get("admission_status") == "current_verified"]
-        return documents, observations, admitted, rejected, withheld
+class WithheldSiblingTests(fixture.BundleCase):
 
     def test_three_explicit_states_are_withheld_and_counted_by_reason(self):
         bundles = []
@@ -37,7 +24,7 @@ class WithheldSiblingTests(unittest.TestCase):
             bundle = self.bundle("w-" + status)
             self._edit_summary(bundle, lambda s, status=status: s.update(status=status))
             bundles.append(bundle)
-        _, observations, admitted, rejected, withheld = self.classify(*bundles)
+        _, observations, admitted, rejected, withheld = self.load(*bundles)
         self.assertEqual((admitted, rejected), ([], []))
         self.assertEqual(sorted(w["withheld_reason"] for w in withheld),
                          ["bundle_summary_degraded", "bundle_summary_failed", "bundle_summary_partial"])
@@ -75,12 +62,12 @@ class WithheldSiblingTests(unittest.TestCase):
                                output_shape_gate={"status": "blocked"})
                 summary["primary_metric"]["value"] = None
                 sibling.write_text(json.dumps(summary))
-                _, _, accepted, rejected, withheld = self.classify(bundle)
+                _, _, accepted, rejected, withheld = self.load(bundle)
                 self.assertEqual((accepted, rejected), ([], []))
                 self.assertEqual([row["withheld_reason"] for row in withheld], ["bundle_summary_not_comparable"])
                 summary["output_shape_gate"]["status"] = "passed"
                 sibling.write_text(json.dumps(summary))
-                _, _, accepted, rejected, withheld = self.classify(bundle)
+                _, _, accepted, rejected, withheld = self.load(bundle)
                 self.assertEqual((accepted, withheld, len(rejected)), ([], [], 1))
 
     def test_other_cases_stay_fail_closed(self):
@@ -103,14 +90,14 @@ class WithheldSiblingTests(unittest.TestCase):
             "not_comparable status": edit(status="not_comparable"),
             "status missing": lambda b: self._edit_summary(b, lambda s: s.pop("status")),
             "failed for another benchmark": edit(status="failed", benchmark_id="evalplus_mbpp"),
-            "contradictory completed": edit(scoring_policy=base.harness.V2),
+            "contradictory completed": edit(scoring_policy=fixture.V2),
             "malformed strict artifact beside failed": forge_artifact,
         }
         for label, mutate in cases.items():
             with self.subTest(label):
                 bundle = self.bundle("fc-" + "".join(ch for ch in label if ch.isalnum()))
                 mutate(bundle)
-                _, _, admitted, rejected, withheld = self.classify(bundle)
+                _, _, admitted, rejected, withheld = self.load(bundle)
                 self.assertEqual((admitted, withheld), ([], []))
                 self.assertEqual(len(rejected), 1)
 

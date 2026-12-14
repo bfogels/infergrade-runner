@@ -14,16 +14,21 @@ from the evaluator summary. Summaries here are synthetic container outputs:
 - FAIL makes the evaluator raise, so the writer's own failure path writes a failed summary.
 """
 
+import collections
 import json
 import os
 import shutil
 import tempfile
+import unittest
+from pathlib import Path
 from unittest import mock
 
 from infergrade import capabilities
+from infergrade import capability_calibration as cal
 from infergrade.capabilities import execute_capability_suite
 from infergrade.models import RunRequest
 
+KEY = "evalplus_humaneval"
 V2 = "evalplus_pass_at_1_normalized_v2"
 V3 = "evalplus_pass_at_1_plus_conjunction_v3"
 MISSING = object()
@@ -97,3 +102,76 @@ class BundleProducer(object):
         with mock.patch.object(capabilities, "_prepare_benchmark_cases", side_effect=_prepare), \
                 mock.patch.object(capabilities, "_evaluate_benchmark", side_effect=evaluate or evaluator(policies)):
             return execute_capability_suite(_Adapter(), request)
+
+
+class Loaded(collections.namedtuple("Loaded", "documents observations admitted rejected withheld")):
+    """One reader pass. ``admitted``: current_verified observations."""
+
+    __slots__ = ()
+
+    @property
+    def kept(self):
+        """Every observation neither rejected nor withheld (the stricter "nothing scored leaks" view)."""
+        return [o for o in self.observations if o.get("admission_status") not in ("rejected", "withheld")]
+
+
+def load_observations(*paths):
+    """load_json_documents + extract_calibration_observations, collecting rejected and withheld runs."""
+    rejected, withheld = [], []
+    documents = cal.load_json_documents([str(p) for p in paths])
+    observations = cal.extract_calibration_observations(
+        documents, rejected_capability_runs=rejected, withheld_capability_runs=withheld)
+    admitted = [o for o in observations if o.get("admission_status") == "current_verified"]
+    return Loaded(documents, observations, admitted, rejected, withheld)
+
+
+class BundleCase(unittest.TestCase):
+    """Shared helpers for tests over real-writer EvalPlus bundles. Defines no tests of its own."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="ig-cal-sources-"))
+        self.addCleanup(shutil.rmtree, self.work)
+        self.suite = BundleProducer()
+        self.suite.setUp()
+        self.addCleanup(self.suite.doCleanups)
+
+    def bundle(self, name, policy=V3, retry=None):
+        """Run the mocked suite; optionally re-run in the same directory (a retry)."""
+        self.suite.run_suite({KEY: policy})
+        if retry is not None:
+            self.suite.run_suite({KEY: retry})
+        target = self.work / name
+        shutil.copytree(self.suite.tempdir, target)
+        shutil.rmtree(self.suite.tempdir)
+        os.makedirs(self.suite.tempdir)
+        return target
+
+    def run_dir(self, bundle):
+        return bundle / "artifacts" / "capability" / KEY
+
+    def copy_out(self, bundle, name, mutate=None):
+        """A plain copy of the bundle's artifact, optionally edited, with no sibling summary."""
+        target = self.work / name
+        target.mkdir()
+        payload = json.loads((self.run_dir(bundle) / "capability_run.json").read_text())
+        if mutate:
+            mutate(payload)
+        (target / "capability_run.json").write_text(json.dumps(payload))
+        return target
+
+    def standalone(self, name, mutate=None, policy=V2):
+        """A plain copy of one fresh writer-produced artifact, optionally edited, with no sibling summary."""
+        return self.copy_out(self.bundle("src-" + name, policy=policy), name, mutate)
+
+    def _edit_summary(self, bundle, mutate):
+        path = self.run_dir(bundle) / "summary.json"
+        summary = json.loads(path.read_text())
+        mutate(summary)
+        path.write_text(json.dumps(summary))
+
+    def load(self, *paths):
+        return load_observations(*paths)
+
+    def extract(self, *paths):
+        loaded = self.load(*paths)
+        return loaded.documents, loaded.admitted, loaded.rejected
