@@ -1,0 +1,28 @@
+{
+  "format": "infergrade.experimental.document_chat_timings.v0",
+  "synthetic": true,
+  "files": [
+    {"role": "A", "label": "Example 4B Q4_K_M", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size_bytes": 2497280256, "status": "measured", "conditions": {"machine": "M1 Pro 16 GiB", "runtime": "llama.cpp b10069", "backend": "metal", "context_tokens": 4096, "workload": "handbook-chat-v1", "generation": "greedy-32"}},
+    {"role": "B", "label": "Example 4B Q8_0", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size_bytes": 4280404704, "status": "measured", "conditions": {"machine": "M1 Pro 16 GiB", "runtime": "llama.cpp b10069", "backend": "metal", "context_tokens": 4096, "workload": "handbook-chat-v1", "generation": "greedy-32"}}
+  ],
+  "blocks": [
+    {"block": 1, "order": ["A", "B"], "waits": [
+      {"file": "A", "step": "first_question", "first_visible_s": 1.21},
+      {"file": "A", "step": "follow_up", "first_visible_s": 0.405},
+      {"file": "B", "step": "first_question", "first_visible_s": 2.19},
+      {"file": "B", "step": "follow_up", "first_visible_s": 0.1}
+    ]},
+    {"block": 2, "order": ["B", "A"], "waits": [
+      {"file": "B", "step": "first_question", "first_visible_s": 2.2},
+      {"file": "B", "step": "follow_up", "first_visible_s": 0.1},
+      {"file": "A", "step": "first_question", "first_visible_s": 1.2},
+      {"file": "A", "step": "follow_up", "first_visible_s": 0.4}
+    ]},
+    {"block": 3, "order": ["A", "B"], "waits": [
+      {"file": "A", "step": "first_question", "first_visible_s": 1.19},
+      {"file": "A", "step": "follow_up", "first_visible_s": 0.395},
+      {"file": "B", "step": "first_question", "first_visible_s": 2.21},
+      {"file": "B", "step": "follow_up", "first_visible_s": 0.1}
+    ]}
+  ]
+}
