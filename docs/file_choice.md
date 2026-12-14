@@ -31,24 +31,38 @@ The file holds identities, matching conditions and **raw** waits per matched blo
 - duplicate JSON keys, NaN or Infinity, non-UTF-8 input, more than 1 MiB;
 - the same digest twice;
 - timings for a file that was not measured;
-- blocks out of sequence, and orders that don't list each measured file exactly once;
+- blocks out of sequence, and orders that don't list each measured file's role exactly once;
 - invalid waits.
 
 Error messages name the location, never the offending value.
 
 ## How it reads a session
-- **Per file and step:** the median and range of valid waits, plus counts of withheld waits. A file's values are kept when the other file was deferred, failed or ran under different conditions. `load` is reported separately and never compared.
-- **One file:** reused follow-up versus identical fresh follow-up is reported on its own line, separate from the first question.
+- **Per file and step:** the median and range of valid waits, plus counts of withheld waits. A file's values are kept when the other file was deferred, failed or ran under different conditions, and when a comparison is withheld. `load` is reported separately and never compared.
+- **Attempted versus absent:** a step is *attempted* when any file has a wait entry for it, valid or withheld. A step with no entries at all is "not measured". An attempted step is *incomplete* when any block lacks a valid wait for a compared file, because the wait was withheld or has no entry. An incomplete comparison is never computed from the remaining blocks: the output names each affected file with its withheld and missing counts and withholds that comparison and the overall verdict.
+- **One file:** reused follow-up versus identical fresh follow-up is reported on its own line, separate from the first question. It needs both waits in every block. Otherwise the line says "not compared" and gives the counts.
 - **Two files:**
+  - a file that was deferred or failed is reported first: the other file's values stand alone, and the next action is to retry it. If the declared conditions also differ, that is noted, and the retry asks for them to be matched. A file that did not run is never described as having run;
   - the required conditions must match; otherwise there is no comparison and the next action is to match them;
-  - a step gets a direction only with **at least 3 matched blocks** where both files have a valid wait, **both orders** (AB and BA) present, and **every** block agreeing on which file was sooner;
-  - the stated difference is the median of the per-block differences.
+  - each compared step needs a valid wait from both files in **every** block, **at least 3 blocks**, **both orders** (AB and BA) and **every** block agreeing on which file was sooner. Ties count as disagreement;
+  - the stated difference is the median of the per-block savings. A file is called sooner only when that saving meets the display threshold below.
 - **Overall:**
-  - *sooner for both* when both steps favour one file;
-  - *split* when they favour different files, naming each difference;
-  - *withheld* when a step with data is inconsistent, has too few blocks or only one order;
-  - a step nobody measured is called "not measured".
+  - *sooner for both* when both steps favour one file, with each median paired saving;
+  - *split* when they favour different files, naming each saving;
+  - *one step only* when one step favours a file and the other step was not measured or is below the threshold;
+  - *below display threshold* when every measured step is below the threshold. No file is called sooner, and the output says this does not show the files are equally fast;
+  - *withheld* when any measured step is incomplete, inconsistent, has too few blocks or has only one order.
 - **Every result** ends with one next action and "Answer quality unknown".
+
+## Display threshold (provisional, fixed before any real two-file session)
+For each compared step, a file is called sooner only when:
+- it was sooner in every block; **and**
+- the median paired saving is **at least 0.1 s, or 10% of the slower file's median wait on those same blocks, whichever is larger**.
+
+The values are compared as the exact decimals recorded. A saving equal to the threshold meets it; floating-point rounding cannot push it below.
+
+A smaller consistent gap is reported as "below the display threshold" with its size. It gives no direction and is **not** evidence that the files are equally fast.
+
+This threshold is a provisional display choice, not a measured limit of what people notice. It was fixed before any real two-file session was read. Change it only before reading new data, and record the change.
 
 ## Limits
 - Reads only what the session file says. It does not verify that the timings were measured, that the digests match files on disk, or that the conditions were what they claim. The output says "Not independently verified".

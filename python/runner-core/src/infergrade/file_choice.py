@@ -10,6 +10,7 @@ Exit status: 0 result printed (including "no verdict"), 2 invalid or unreadable 
 The input format is documented in docs/file_choice.md.
 """
 import argparse
+from fractions import Fraction
 import json
 import math
 import re
@@ -25,6 +26,8 @@ STEPS = ("load", "first_question", "follow_up", "follow_up_fresh")
 COMPARED = ("first_question", "follow_up")
 STEP_NAMES = {"load": "Load (separate)", "first_question": "First question", "follow_up": "Follow-up",
               "follow_up_fresh": "Fresh follow-up"}
+STEP_WAITS = {"load": "load", "first_question": "first-question", "follow_up": "follow-up",
+              "follow_up_fresh": "fresh follow-up"}
 STATUSES = ("measured", "deferred", "failed")
 FILE_REASONS = ("memory_pressure", "load_failed", "interrupted", "other")
 WITHHELD = ("timeout", "no_visible_text", "count_mismatch", "failed")
@@ -35,6 +38,14 @@ LABEL = re.compile(r"[A-Za-z0-9 ._+()\-]{1,60}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 QUALITY = "Answer quality unknown: these are waits only, not a judgment of the answers."
 PROVENANCE = "Read from one local session file. Not independently verified."
+# Display threshold, fixed before any real two-file session. A provisional display choice, not measured perception:
+# a file is called sooner on a step only when it was sooner in every matched block and the median paired saving is at
+# least max(DISPLAY_MIN_S, DISPLAY_FRACTION * the slower file's median wait on those blocks). Waits are compared as the
+# exact decimals recorded, so a saving that equals the threshold meets it.
+DISPLAY_MIN_S = Fraction(1, 10)
+DISPLAY_FRACTION = Fraction(1, 10)
+DISPLAY_RULE = ("Display threshold: sooner in every block, by a median of at least 0.1 s or 10% of the slower file's "
+                "median.", "It is a provisional display choice, not a measured limit of what people notice.")
 
 
 class InputError(ValueError):
@@ -149,8 +160,10 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
         _only(b, where, ("block", "order", "waits"))
         if type(b["block"]) is not int or b["block"] != i + 1:
             _reject(where + ".block", "blocks must be numbered 1, 2, 3 ... in execution order")
-        if not isinstance(b["order"], list) or sorted(b["order"]) != measured or len(set(b["order"])) != len(b["order"]):
-            _reject(where + ".order", "must list each measured file exactly once, in the order it ran")
+        order = b["order"]
+        if not isinstance(order, list) or not all(isinstance(r, str) for r in order) or sorted(order) != measured \
+                or len(set(order)) != len(order):
+            _reject(where + ".order", "must list each measured file's role (A or B) exactly once, in the order it ran")
         if not isinstance(b["waits"], list):
             _reject(where + ".waits", "must be a list")
         seen = set()
@@ -184,11 +197,25 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
 # Derivation
 
 
-def _value(block: Dict[str, Any], role: str, step: str) -> Optional[float]:
+def _entry(block: Dict[str, Any], role: str, step: str) -> Optional[Dict[str, Any]]:
     for w in block["waits"]:
-        if w["file"] == role and w["step"] == step and "first_visible_s" in w:
-            return float(w["first_visible_s"])
+        if w["file"] == role and w["step"] == step:
+            return w
     return None
+
+
+def _value(block: Dict[str, Any], role: str, step: str) -> Optional[float]:
+    w = _entry(block, role, step)
+    return float(w["first_visible_s"]) if w is not None and "first_visible_s" in w else None
+
+
+def _exact(block: Dict[str, Any], role: str, step: str) -> Fraction:
+    """The recorded decimal exactly (1.2 - 1.1 is 0.1, not 0.0999...). Only called for valid waits."""
+    return Fraction(repr(_value(block, role, step)))
+
+
+def _round(x: Fraction) -> float:
+    return float(round(x, 4))
 
 
 def _stats(values: List[float]) -> Optional[Dict[str, float]]:
@@ -196,6 +223,25 @@ def _stats(values: List[float]) -> Optional[Dict[str, float]]:
         return None
     return {"n": len(values), "median": round(statistics.median(values), 4),
             "min": round(min(values), 4), "max": round(max(values), 4)}
+
+
+def _gaps(session: Dict[str, Any], keys: List[Tuple[str, str]]) -> Optional[List[Dict[str, Any]]]:
+    """For (file, step) pairs that are compared with each other: None when none of them was attempted, otherwise the
+    pairs lacking a valid wait in some block (withheld or no entry). An empty list means complete in every block."""
+    attempted, affected = False, []
+    for role, step in keys:
+        withheld: Dict[str, int] = {}
+        missing = 0
+        for b in session["blocks"]:
+            w = _entry(b, role, step)
+            if w is None:
+                missing += 1
+            elif "withheld" in w:
+                withheld[w["withheld"]] = withheld.get(w["withheld"], 0) + 1
+        attempted = attempted or missing < len(session["blocks"])
+        if withheld or missing:
+            affected.append({"file": role, "step": step, "withheld": withheld, "missing": missing})
+    return affected if attempted else None
 
 
 def _per_file(session: Dict[str, Any], role: str) -> Dict[str, Any]:
@@ -209,33 +255,51 @@ def _per_file(session: Dict[str, Any], role: str) -> Dict[str, Any]:
                     withheld[w["withheld"]] = withheld.get(w["withheld"], 0) + 1
         steps[step] = {"stats": _stats(values), "withheld": withheld}
     reuse = None
-    pairs = [(r, f) for b in session["blocks"]
-             if (r := _value(b, role, "follow_up")) is not None and (f := _value(b, role, "follow_up_fresh")) is not None]
-    if pairs:
-        reuse = {"blocks": len(pairs), "reuse_sooner": sum(r < f for r, f in pairs),
-                 "reuse_median_s": round(statistics.median(r for r, _ in pairs), 4),
-                 "fresh_median_s": round(statistics.median(f for _, f in pairs), 4)}
+    if _gaps(session, [(role, "follow_up_fresh")]) is not None:  # the fresh follow-up exists only for this check
+        affected = _gaps(session, [(role, "follow_up"), (role, "follow_up_fresh")])
+        if affected:
+            reuse = {"status": "incomplete", "blocks": len(session["blocks"]), "affected": affected}
+        else:
+            pairs = [(_value(b, role, "follow_up"), _value(b, role, "follow_up_fresh")) for b in session["blocks"]]
+            reuse = {"status": "compared", "blocks": len(pairs), "reuse_sooner": sum(r < f for r, f in pairs),
+                     "reuse_median_s": round(statistics.median(r for r, _ in pairs), 4),
+                     "fresh_median_s": round(statistics.median(f for _, f in pairs), 4)}
     return {"steps": steps, "reuse_vs_fresh": reuse}
 
 
 def _compare_step(session: Dict[str, Any], step: str) -> Dict[str, Any]:
-    rows = [(b["block"], b["order"], a, bb) for b in session["blocks"]
-            if (a := _value(b, "A", step)) is not None and (bb := _value(b, "B", step)) is not None]
-    out: Dict[str, Any] = {"matched_blocks": len(rows), "orders": sorted({"".join(o) for _, o, _, _ in rows})}
-    if not rows:
+    blocks = session["blocks"]
+    rows = [(b["order"], _value(b, "A", step), _value(b, "B", step)) for b in blocks]
+    matched = [(o, a, bb) for o, a, bb in rows if a is not None and bb is not None]
+    out: Dict[str, Any] = {"blocks": len(blocks), "matched_blocks": len(matched),
+                           "orders": sorted({"".join(o) for o, _, _ in matched}),
+                           "valid_waits": {r: sum(v is not None for v in vs)
+                                           for r, vs in (("A", [a for _, a, _ in rows]), ("B", [x for _, _, x in rows]))}}
+    affected = _gaps(session, [("A", step), ("B", step)])
+    if affected is None:
         out["status"] = "not_measured"
         return out
-    diffs = [a - b for _, _, a, b in rows]  # negative: A sooner
+    if affected:  # attempted, but a wait is withheld or absent for a file or block: never compare the remainder
+        out.update(status="incomplete", affected=affected)
+        return out
+    diffs = [_exact(b, "A", step) - _exact(b, "B", step) for b in blocks]  # negative: A sooner
     out["a_sooner_blocks"] = sum(d < 0 for d in diffs)
     out["b_sooner_blocks"] = sum(d > 0 for d in diffs)
-    if len(rows) < MIN_BLOCKS:
+    if len(blocks) < MIN_BLOCKS:
         out["status"] = "too_few_blocks"
     elif len(out["orders"]) < 2:
         out["status"] = "one_order_only"
     elif all(d < 0 for d in diffs) or all(d > 0 for d in diffs):
-        out["status"] = "consistent"
-        out["faster"] = "A" if diffs[0] < 0 else "B"
-        out["median_difference_s"] = round(statistics.median(abs(d) for d in diffs), 4)
+        faster, slower = ("A", "B") if diffs[0] < 0 else ("B", "A")
+        saving = statistics.median(abs(d) for d in diffs)
+        slower_median = statistics.median(_exact(b, slower, step) for b in blocks)
+        threshold = max(DISPLAY_MIN_S, DISPLAY_FRACTION * slower_median)
+        out.update(median_difference_s=_round(saving), slower_median_s=_round(slower_median),
+                   display_threshold_s=_round(threshold))
+        if saving >= threshold:
+            out.update(status="consistent", faster=faster)
+        else:  # no directional advantage, and not evidence that the files are equally fast
+            out["status"] = "below_display_threshold"
     else:
         out["status"] = "inconsistent"
     return out
@@ -243,6 +307,25 @@ def _compare_step(session: Dict[str, Any], step: str) -> Dict[str, Any]:
 
 def _seconds(x: float) -> str:
     return ("%.1f" if abs(x) >= 0.1 else "%.2f") % x
+
+
+def _small(x: float) -> str:
+    return "%.3f" % x if x >= 0.001 else "under 0.001"
+
+
+def _describe(affected: List[Dict[str, Any]], blocks: int, name) -> str:
+    """One sentence per file lacking valid waits, with counts, e.g. 'A (x) had 1 of 4 follow-up waits withheld'."""
+    sentences = []
+    for a in affected:
+        step = STEP_WAITS[a["step"]]
+        count = sum(a["withheld"].values())
+        if count:
+            why = ", ".join(k.replace("_", " ") if len(a["withheld"]) == 1 else "%d %s" % (n, k.replace("_", " "))
+                            for k, n in sorted(a["withheld"].items()))
+            sentences.append("%s had %d of %d %s waits withheld (%s)." % (name(a["file"]), count, blocks, step, why))
+        if a["missing"]:
+            sentences.append("%s has no %s wait in %d of %d blocks." % (name(a["file"]), step, a["missing"], blocks))
+    return " ".join(sentences)
 
 
 def derive(session: Dict[str, Any]) -> Dict[str, Any]:
@@ -262,6 +345,7 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
         differences = [k for k in REQUIRED_CONDITIONS if ca[k] != cb[k]]
         result["condition_differences"] = differences
         result["disclosed_differences"] = [k for k in OPTIONAL_CONDITIONS if ca.get(k) != cb.get(k)]
+    what = " and ".join(differences).replace("_", " ")
 
     def name(role: str) -> str:
         return "%s (%s)" % (role, files[role]["label"])
@@ -273,37 +357,55 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
         if files[role]["status"] != "measured":
             result["next_action"] = _retry(files[role], name(role))
         return result
+    missing = [r for r in roles if r not in measured]
+    if missing:  # before the condition check: a file that did not run is never described as having run
+        role = missing[0]
+        has = "".join("%s has a result. " % name(r) for r in measured)
+        result.update(verdict="no_comparison", statement="%s%s has no result (%s). No comparison yet." % (
+            has, name(role), files[role]["reason"].replace("_", " ")), next_action=_retry(files[role], name(role), what))
+        if len(missing) == 2:
+            result["statement"] = "Neither file has a result. No comparison yet."
+        if differences:
+            result["statement"] += " The declared %s also differ%s between the files." % (
+                what, "" if len(differences) > 1 else "s")
+        return result
     if differences:
-        what = " and ".join(differences).replace("_", " ")
         result.update(verdict="not_comparable", statement="The files ran under different conditions (%s). Each file's "
                       "waits are shown on their own." % what,
                       next_action="Match the %s before comparing files." % what)
         return result
-    missing = [r for r in roles if r not in measured]
-    if missing:
-        role = missing[0]
-        has = "".join("%s has a result. " % name(r) for r in measured)
-        result.update(verdict="no_comparison", statement="%s%s has no result (%s). No comparison yet." % (
-            has, name(role), files[role]["reason"].replace("_", " ")), next_action=_retry(files[role], name(role)))
-        if len(missing) == 2:
-            result["statement"] = "Neither file has a result. No comparison yet."
-        return result
     comparison = {step: _compare_step(session, step) for step in COMPARED}
     result["comparison"] = {step: dict(c, **({"faster_sha256": files[c["faster"]]["sha256"]} if c.get("faster") else {}))
                             for step, c in comparison.items()}
+    result["display_threshold"] = {"min_s": float(DISPLAY_MIN_S), "fraction_of_slower_median": float(DISPLAY_FRACTION),
+                                   "basis": "provisional display choice, not measured perception"}
     first, follow = comparison["first_question"], comparison["follow_up"]
     decided = {s: c for s, c in comparison.items() if c["status"] == "consistent"}
-    undecided = {s: c for s, c in comparison.items() if c["status"] not in ("consistent", "not_measured")}
+    small = {s: c for s, c in comparison.items() if c["status"] == "below_display_threshold"}
+    undecided = {s: c for s, c in comparison.items()
+                 if c["status"] not in ("consistent", "below_display_threshold", "not_measured")}
+    absent = [STEP_WAITS[s] for s, c in comparison.items() if c["status"] == "not_measured"]
     if undecided:
         flagged = ", ".join("%s %s" % (STEP_NAMES[s].lower(), c["status"].replace("_", " ")) for s, c in undecided.items())
-        result.update(verdict="withheld", statement="Observed waits are shown. No overall speed verdict: %s." % flagged,
-                      next_action=_resolve(undecided))
-    elif not decided:
+        details = "".join(" " + _describe(c["affected"], c["blocks"], name)
+                          for c in undecided.values() if c["status"] == "incomplete")
+        result.update(verdict="withheld", statement="Observed waits are shown. No overall speed verdict: %s.%s" % (
+            flagged, details), next_action=_resolve(undecided))
+    elif not decided and not small:
         result.update(verdict="withheld", statement="Neither file has matched first-question or follow-up waits.",
                       next_action="Record first-question and follow-up waits for both files in the same blocks.")
+    elif not decided:
+        gaps = ", ".join("%s %s s" % (STEP_NAMES[s].lower(), _small(c["median_difference_s"])) for s, c in small.items())
+        result.update(verdict="below_display_threshold", statement="Neither file is called sooner: the median difference "
+                      "was below the display threshold (%s).%s This does not show that the files are equally fast." % (
+                          gaps, "".join(" The %s wait was not measured." % a for a in absent)),
+                      next_action="Check answer quality on your own documents before choosing. These waits did not "
+                                  "separate the files at the display threshold.")
     elif len(decided) == 2 and first["faster"] == follow["faster"]:
         result.update(verdict="sooner_for_both", statement="%s responded sooner for both questions on this machine in "
-                      "these tests." % name(first["faster"]))
+                      "these tests. Median paired savings: %s s on the first question, %s s on follow-ups." % (
+                          name(first["faster"]), _seconds(first["median_difference_s"]),
+                          _seconds(follow["median_difference_s"])))
     elif len(decided) == 2:
         result.update(verdict="split", statement="%s starts %s s sooner. %s responds %s s sooner on follow-ups. Which "
                       "matters more depends on how you work." % (
@@ -311,23 +413,32 @@ def derive(session: Dict[str, Any]) -> Dict[str, Any]:
                           name(follow["faster"]), _seconds(follow["median_difference_s"])))
     else:
         step, c = next(iter(decided.items()))
-        other = "follow-up" if step == "first_question" else "first-question"
-        result.update(verdict="one_step_only", statement="%s responded sooner on the %s in these tests. The %s wait was "
-                      "not measured." % (name(c["faster"]), STEP_NAMES[step].lower(), other))
+        other = STEP_WAITS["follow_up" if step == "first_question" else "first_question"]
+        if small:
+            tail = "The %s difference (%s s) was below the display threshold, so neither file is called sooner there." % (
+                other, _small(next(iter(small.values()))["median_difference_s"]))
+        else:
+            tail = "The %s wait was not measured." % other
+        result.update(verdict="one_step_only", statement="%s responded sooner on the %s in these tests. %s" % (
+            name(c["faster"]), STEP_NAMES[step].lower(), tail))
     result.setdefault("next_action", "Check answer quality on your own documents before choosing. A faster reply "
                                      "says nothing about which file answers better.")
     return result
 
 
-def _retry(f: Dict[str, Any], name: str) -> str:
+def _retry(f: Dict[str, Any], name: str, match: str = "") -> str:
+    matched = ", with the %s matched between the files" % match if match else ""
     if f.get("reason") == "memory_pressure":
-        return "Retry %s after memory pressure subsides." % name
-    return "Rerun %s; it did not complete (%s)." % (name, f.get("reason", "other").replace("_", " "))
+        return "Retry %s after memory pressure subsides%s." % (name, matched)
+    return "Rerun %s%s; it did not complete (%s)." % (name, matched, f.get("reason", "other").replace("_", " "))
 
 
 def _resolve(undecided: Dict[str, Dict[str, Any]]) -> str:
     step, c = next(iter(undecided.items()))
     label = STEP_NAMES[step].lower()
+    if c["status"] == "incomplete":
+        return "Repeat the session with both files; comparing the %s needs a valid wait from each file in every " \
+               "block." % label
     if c["status"] == "too_few_blocks":
         more = MIN_BLOCKS - c["matched_blocks"]
         return "Run %d more matched block%s with both files for the %s." % (more, "" if more == 1 else "s", label)
@@ -353,6 +464,22 @@ def _size(n: int) -> str:
     return "%.2f GiB" % (n / 2 ** 30) if n >= 2 ** 30 else "%.0f MiB" % (n / 2 ** 20)
 
 
+def _table(result: Dict[str, Any], measured: List[str]) -> List[str]:
+    """Columns sized to their widest cell with three spaces between them, so withheld counts never run together."""
+    rows = []
+    for step in ("first_question", "follow_up", "follow_up_fresh", "load"):
+        cells = [_cell(result["files"][r]["steps"][step]) for r in measured]
+        if step == "first_question" and all(cell == "-" for cell in cells):
+            rows.append((STEP_NAMES[step], ["Not measured"]))
+        elif any(cell != "-" for cell in cells):
+            rows.append((STEP_NAMES[step], cells))
+    heads = ["File " + r for r in measured]
+    widths = [max([len(h)] + [len(cells[i]) for _, cells in rows if len(cells) == len(heads)])
+              for i, h in enumerate(heads)]
+    return [("  %-17s" % label + "   ".join(c.ljust(w) for c, w in zip(cells, widths))).rstrip()
+            for label, cells in [("", heads)] + rows]
+
+
 def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
     lines = ["Document chat waits on one machine (experimental, offline)"]
     if result["synthetic"]:
@@ -376,26 +503,38 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
     if measured:
         lines.append("")
         lines.append("Seconds to first visible text, median (min-max) over valid blocks:")
-        lines.append("  %-17s" % "" + "".join("%-26s" % ("File " + r) for r in measured))
-        for step in ("first_question", "follow_up", "follow_up_fresh", "load"):
-            cells = [_cell(result["files"][r]["steps"][step]) for r in measured]
-            if step == "first_question" and all(cell == "-" for cell in cells):
-                lines.append("  First question   Not measured")
-            elif any(cell != "-" for cell in cells):
-                lines.append("  %-17s" % STEP_NAMES[step] + "".join("%-26s" % cell for cell in cells))
+        lines.extend(_table(result, measured))
         for r in measured:
             reuse = result["files"][r].get("reuse_vs_fresh")
-            if reuse:
+            if reuse and reuse["status"] == "compared":
                 lines.append("  File %s reusing the unchanged document: follow-up %.2f s vs %.2f s fresh (reuse sooner in %d of %d blocks)."
                              % (r, reuse["reuse_median_s"], reuse["fresh_median_s"],
                                 reuse["reuse_sooner"], reuse["blocks"]))
+            elif reuse:
+                lines.append("  File %s reuse vs fresh follow-up: not compared. %s" % (
+                    r, _describe(reuse["affected"], reuse["blocks"], lambda role: "File " + role)))
     lines.append("")
     lines.append("Result: " + result["statement"])
     for step, c in (result.get("comparison") or {}).items():
         if c["status"] == "not_measured":
             continue
-        lines.append("  %s: A sooner in %d, B sooner in %d of %d matched blocks (orders %s)." % (
-            STEP_NAMES[step], c["a_sooner_blocks"], c["b_sooner_blocks"], c["matched_blocks"], ", ".join(c["orders"])))
+        if c["status"] == "incomplete":
+            lines.append("  %s: not compared. Valid waits: A %d, B %d of %d blocks." % (
+                STEP_NAMES[step], c["valid_waits"]["A"], c["valid_waits"]["B"], c["blocks"]))
+            continue
+        if c["status"] == "below_display_threshold":  # no per-block tally: it would read as a direction
+            lines.append("  %s: median difference %s s over %d matched blocks (orders %s), below the %s s display "
+                         "threshold. No direction shown." % (STEP_NAMES[step], _small(c["median_difference_s"]),
+                                                             c["matched_blocks"], ", ".join(c["orders"]),
+                                                             _small(c["display_threshold_s"])))
+            continue
+        line = "  %s: A sooner in %d, B sooner in %d of %d matched blocks (orders %s)" % (
+            STEP_NAMES[step], c["a_sooner_blocks"], c["b_sooner_blocks"], c["matched_blocks"], ", ".join(c["orders"]))
+        if c["status"] == "consistent":
+            line += ", median saving %s s" % _seconds(c["median_difference_s"])
+        lines.append(line + ".")
+    if result.get("comparison"):
+        lines.extend(DISPLAY_RULE)
     lines.append(QUALITY)
     lines.append("Next: " + result["next_action"])
     return "\n".join(lines)

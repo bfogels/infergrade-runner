@@ -57,7 +57,8 @@ class ReaderExamples(Cli):
         self.assertIn("First question   1.20 (1.19-1.21)", out)
 
     def test_sooner_for_both(self):
-        self.assertIn("A (Example 4B Q4_K_M) responded sooner for both questions on this machine in these tests.",
+        self.assertIn("A (Example 4B Q4_K_M) responded sooner for both questions on this machine in these tests. "
+                      "Median paired savings: 1.0 s on the first question, 0.3 s on follow-ups.",
                       self.text(fixture("sooner_both.json")))
 
     def test_deferred_keeps_the_standalone_result(self):
@@ -129,16 +130,14 @@ class OrderAndIdentity(Cli):
         self.assertEqual(result["comparison"]["follow_up"]["status"], "one_order_only")
         self.assertEqual(result["next_action"], "Run a matched block in the opposite file order for the first question.")
 
-    def test_too_few_matched_blocks_and_withheld_waits(self):
+    def test_too_few_matched_blocks(self):
         data = fixture("sooner_both.json")
-        data["blocks"][2]["waits"][1] = {"file": "A", "step": "follow_up", "withheld": "timeout"}
+        data["blocks"] = data["blocks"][:2]
         result = self.result(data)
+        self.assertEqual(result["comparison"]["first_question"]["status"], "too_few_blocks")
         self.assertEqual(result["comparison"]["follow_up"]["status"], "too_few_blocks")
-        self.assertEqual(result["comparison"]["first_question"]["status"], "consistent")
         self.assertEqual(result["verdict"], "withheld")
-        self.assertEqual(result["next_action"], "Run 1 more matched block with both files for the follow-up.")
-        self.assertEqual(result["files"]["A"]["steps"]["follow_up"]["withheld"], {"timeout": 1})
-        self.assertIn("+1 withheld", self.text(data))
+        self.assertEqual(result["next_action"], "Run 1 more matched block with both files for the first question.")
 
     def test_missing_first_question_is_supported(self):
         data = fixture("sooner_both.json")
@@ -170,6 +169,213 @@ class OrderAndIdentity(Cli):
         result = self.result(data)
         self.assertEqual((result["verdict"], result["disclosed_differences"]), ("sooner_for_both", ["template"]))
         self.assertIn("Note        template differs between the files (disclosed, not matched).", self.text(data))
+
+
+    def test_deferred_file_with_a_declared_difference_keeps_its_retry(self):
+        data = fixture("deferred.json")
+        data["files"][1]["conditions"]["runtime"] = "llama.cpp b9050"
+        result, out = self.result(data), self.text(data)
+        self.assertEqual((result["verdict"], result["condition_differences"]), ("no_comparison", ["runtime"]))
+        self.assertIn("B (Example 4B Q8_0) has no result (memory pressure). No comparison yet. The declared runtime "
+                      "also differs between the files.", out)
+        self.assertIn("Next: Retry B (Example 4B Q8_0) after memory pressure subsides, with the runtime matched between "
+                      "the files.", out)
+        self.assertIn("Differs     runtime: A llama.cpp b10069, B llama.cpp b9050", out)
+        self.assertIn("First question   1.20 (1.19-1.21)", out)
+        self.assertNotIn("ran under", out)
+        data["files"][1].update(status="failed", reason="load_failed")
+        self.assertEqual(self.result(data)["next_action"], "Rerun B (Example 4B Q8_0), with the runtime matched between "
+                                                           "the files; it did not complete (load failed).")
+
+
+def build(a, b, blocks=4):
+    """SYNTHETIC session: (first_question, follow_up) waits per file, order alternating AB, BA, AB, ..."""
+    data = fixture("sooner_both.json")
+    data["blocks"] = []
+    for i in range(1, blocks + 1):
+        order = ["A", "B"] if i % 2 else ["B", "A"]
+        data["blocks"].append({"block": i, "order": order, "waits": [
+            {"file": r, "step": s, "first_visible_s": v}
+            for r in order for s, v in zip(("first_question", "follow_up"), {"A": a, "B": b}[r])]})
+    return data
+
+
+def withhold(data, block, role, step, why="timeout"):
+    for w in data["blocks"][block - 1]["waits"]:
+        if (w["file"], w["step"]) == (role, step):
+            del w["first_visible_s"]
+            w["withheld"] = why
+    return data
+
+
+def drop(data, block, role, step):
+    data["blocks"][block - 1]["waits"] = [w for w in data["blocks"][block - 1]["waits"]
+                                          if (w["file"], w["step"]) != (role, step)]
+    return data
+
+
+def result_line(out):
+    return out.split("Result: ")[1].split("\n")[0]
+
+
+class Withholding(Cli):
+    """V1 F1: an attempted step with a withheld or absent wait is never compared on the remaining blocks."""
+
+    def test_a_timeout_never_promotes_either_file(self):
+        for role, label in (("A", "A (Example 4B Q4_K_M)"), ("B", "B (Example 4B Q8_0)")):  # faster, then slower
+            with self.subTest(role):
+                data = withhold(build((1.2, 0.1), (2.2, 0.4)), 4, role, "follow_up")
+                result, out = self.result(data), self.text(data)
+                follow = result["comparison"]["follow_up"]
+                self.assertEqual((result["verdict"], follow["status"]), ("withheld", "incomplete"))
+                self.assertNotIn("faster", follow)
+                self.assertEqual(follow["affected"], [{"file": role, "step": "follow_up", "withheld": {"timeout": 1},
+                                                       "missing": 0}])
+                self.assertEqual(result_line(out), "Observed waits are shown. No overall speed verdict: follow-up "
+                                 "incomplete. %s had 1 of 4 follow-up waits withheld (timeout)." % label)
+                self.assertIn("Follow-up: not compared. Valid waits: A %d, B %d of 4 blocks." % (
+                    (3, 4) if role == "A" else (4, 3)), out)
+                self.assertNotIn("Follow-up: A sooner", out)
+                self.assertEqual(result["next_action"], "Repeat the session with both files; comparing the follow-up "
+                                                        "needs a valid wait from each file in every block.")
+                kept = result["files"][role]["steps"]["follow_up"]
+                self.assertEqual((kept["stats"]["n"], kept["withheld"]), (3, {"timeout": 1}))  # standalone values kept
+
+    def test_withheld_on_both_steps_in_later_blocks(self):
+        data = build((1.2, 0.1), (2.2, 0.4), blocks=6)
+        for block in (4, 5, 6):
+            withhold(withhold(data, block, "A", "first_question"), block, "A", "follow_up")
+        result = self.result(data)
+        self.assertEqual(result["verdict"], "withheld")
+        self.assertEqual({c["status"] for c in result["comparison"].values()}, {"incomplete"})
+        self.assertIn("No overall speed verdict: first question incomplete, follow-up incomplete. A (Example 4B Q4_K_M) "
+                      "had 3 of 6 first-question waits withheld (timeout). A (Example 4B Q4_K_M) had 3 of 6 follow-up "
+                      "waits withheld (timeout).", result["statement"])
+
+    def test_every_wait_withheld_is_not_reported_as_not_measured(self):
+        data = build((1.2, 0.1), (2.2, 0.4))
+        for block in (1, 2, 3, 4):
+            withhold(data, block, "A", "follow_up", "no_visible_text" if block == 2 else "timeout")
+        result = self.result(data)
+        self.assertEqual((result["verdict"], result["comparison"]["follow_up"]["status"]), ("withheld", "incomplete"))
+        self.assertIn("had 4 of 4 follow-up waits withheld (1 no visible text, 3 timeout).", result["statement"])
+        self.assertNotIn("not measured", result["statement"])
+
+    def test_a_missing_file_or_block_withholds(self):
+        data = build((1.2, 0.1), (2.2, 0.4))
+        for block in (1, 2, 3, 4):
+            drop(data, block, "B", "follow_up")
+        result = self.result(data)
+        self.assertEqual(result["comparison"]["follow_up"]["status"], "incomplete")
+        self.assertIn("B (Example 4B Q8_0) has no follow-up wait in 4 of 4 blocks.", result["statement"])
+        data = drop(drop(build((1.2, 0.1), (2.2, 0.4)), 4, "A", "first_question"), 4, "B", "first_question")
+        result = self.result(data)
+        self.assertEqual((result["verdict"], result["comparison"]["first_question"]["status"]), ("withheld", "incomplete"))
+        self.assertIn("A (Example 4B Q4_K_M) has no first-question wait in 1 of 4 blocks. B (Example 4B Q8_0) has no "
+                      "first-question wait in 1 of 4 blocks.", result["statement"])
+
+    def test_swapped_roles_name_the_same_physical_file(self):
+        data = withhold(build((1.2, 0.1), (2.2, 0.4)), 4, "A", "follow_up")
+        result = self.result(swap_roles(data))
+        self.assertIn("B (Example 4B Q4_K_M) had 1 of 4 follow-up waits withheld (timeout).", result["statement"])
+
+    def test_one_file_reuse_is_withheld_when_a_wait_is_withheld_or_absent(self):
+        data = fixture("one_file_reuse.json")
+        withhold(data, 5, "A", "follow_up_fresh")
+        drop(data, 4, "A", "follow_up")
+        result, out = self.result(data), self.text(data)
+        self.assertEqual(result["files"]["A"]["reuse_vs_fresh"]["status"], "incomplete")
+        self.assertIn("File A reuse vs fresh follow-up: not compared. File A has no follow-up wait in 1 of 5 blocks. "
+                      "File A had 1 of 5 fresh follow-up waits withheld (timeout).", out)
+        self.assertNotIn("reuse sooner in", out)
+        complete = self.result(fixture("one_file_reuse.json"))["files"]["A"]["reuse_vs_fresh"]
+        self.assertEqual((complete["status"], complete["reuse_sooner"], complete["blocks"]), ("compared", 5, 5))
+
+    def test_columns_never_run_together(self):
+        out = self.text(withhold(build((1.2, 0.1), (2.2, 0.4)), 4, "A", "follow_up"))
+        self.assertIn("  Follow-up        0.10 (0.10-0.10) +1 withheld   0.40 (0.40-0.40)", out)
+        table = out.split("over valid blocks:\n")[1].split("\n\n")[0].splitlines()
+        column = table[0].index("File B")
+        self.assertTrue(all(line[column - 3:column] == "   " and line[column] != " " for line in table))
+        for name in sorted(p.name for p in FIXTURES.glob("*.json")):
+            with self.subTest(name):
+                self.assertNotRegex(self.text(fixture(name)), r"(?m)withheld\d|\)\d|\S +$")
+
+
+class DisplayThreshold(Cli):
+    """V1 F2: provisional display threshold, max(0.1 s, 10% of the slower file's median), fixed before real data."""
+
+    def test_tiny_consistent_gaps_confer_no_direction_and_no_equivalence(self):
+        for a, b in (((1.2, 0.1), (1.203, 0.103)), ((1.2, 0.103), (1.203, 0.1))):  # same way, then the 0.00 s split
+            with self.subTest(a=a, b=b):
+                data = build(a, b)
+                result, out = self.result(data), self.text(data)
+                self.assertEqual(result["verdict"], "below_display_threshold")
+                for step in ("first_question", "follow_up"):
+                    self.assertEqual(result["comparison"][step]["status"], "below_display_threshold")
+                    self.assertNotIn("faster_sha256", result["comparison"][step])
+                self.assertEqual(result_line(out), "Neither file is called sooner: the median difference was below "
+                                 "the display threshold (first question 0.003 s, follow-up 0.003 s). This does not "
+                                 "show that the files are equally fast.")
+                self.assertIn("First question: median difference 0.003 s over 4 matched blocks (orders AB, BA), below "
+                              "the 0.120 s display threshold. No direction shown.", out)
+                self.assertNotIn("0.00 s", out)
+                self.assertNotRegex(out.split("Result: ")[1], r"[AB] sooner in [1-9]|same|equal speed")
+                swapped = self.result(swap_roles(data))
+                self.assertEqual((swapped["verdict"], swapped["statement"]), (result["verdict"], result["statement"]))
+
+    def test_exact_boundaries_meet_the_threshold(self):
+        # 0.7 - 0.6 and 1.7 - 1.53 fall just short in binary floating point; as recorded decimals they are exact.
+        cases = [((1.2, 0.6), (2.2, 0.7), "follow_up", "consistent", 0.1),
+                 ((1.2, 0.601), (2.2, 0.7), "follow_up", "below_display_threshold", 0.1),
+                 ((1.53, 0.1), (1.7, 0.4), "first_question", "consistent", 0.17),
+                 ((1.531, 0.1), (1.7, 0.4), "first_question", "below_display_threshold", 0.17)]
+        for a, b, step, status, threshold in cases:
+            with self.subTest(a=a, b=b):
+                c = self.result(build(a, b))["comparison"][step]
+                self.assertEqual((c["status"], c["display_threshold_s"]), (status, threshold))
+                self.assertEqual(c.get("faster"), "A" if status == "consistent" else None)
+
+    def test_threshold_uses_the_slower_files_median(self):
+        c = self.result(build((2.0, 0.1), (2.21, 0.4)))["comparison"]["first_question"]  # 0.21 < 10% of 2.21
+        self.assertEqual((c["status"], c["slower_median_s"], c["display_threshold_s"]),
+                         ("below_display_threshold", 2.21, 0.221))
+        c = self.result(build((2.21, 0.1), (2.0, 0.4)))["comparison"]["first_question"]
+        self.assertEqual((c["status"], c["slower_median_s"]), ("below_display_threshold", 2.21))
+
+    def test_one_step_clears_the_threshold_and_the_other_does_not(self):
+        result = self.result(build((1.2, 0.1), (2.2, 0.103)))
+        self.assertEqual(result["verdict"], "one_step_only")
+        self.assertEqual(result["statement"], "A (Example 4B Q4_K_M) responded sooner on the first question in these "
+                         "tests. The follow-up difference (0.003 s) was below the display threshold, so neither file is "
+                         "called sooner there.")
+
+    def test_below_threshold_with_an_absent_step(self):
+        data = build((1.2, 0.1), (1.203, 0.103))
+        for block in data["blocks"]:
+            block["waits"] = [w for w in block["waits"] if w["step"] != "first_question"]
+        result = self.result(data)
+        self.assertEqual((result["verdict"], result["comparison"]["first_question"]["status"]),
+                         ("below_display_threshold", "not_measured"))
+        self.assertEqual(result["statement"], "Neither file is called sooner: the median difference was below the "
+                         "display threshold (follow-up 0.003 s). The first-question wait was not measured. This does "
+                         "not show that the files are equally fast.")
+
+    def test_small_inconsistent_gaps_stay_unresolved(self):
+        data = build((1.2, 0.1), (1.203, 0.103))
+        data["blocks"][3]["waits"][2]["first_visible_s"] = 1.21  # block 4 runs B then A: A's first question, reversed
+        result = self.result(data)
+        self.assertEqual((result["verdict"], result["comparison"]["first_question"]["status"]), ("withheld", "inconsistent"))
+
+    def test_the_threshold_is_explained_as_provisional(self):
+        out = self.text(fixture("split.json"))
+        self.assertIn("Display threshold: sooner in every block, by a median of at least 0.1 s or 10% of the slower "
+                      "file's median.\nIt is a provisional display choice, not a measured limit of what people notice.",
+                      out)
+        self.assertEqual(self.result(fixture("split.json"))["display_threshold"],
+                         {"min_s": 0.1, "fraction_of_slower_median": 0.1,
+                          "basis": "provisional display choice, not measured perception"})
+        self.assertNotIn("Display threshold", self.text(fixture("deferred.json")))
 
 
 class InvalidInputs(Cli):
@@ -215,6 +421,9 @@ class InvalidInputs(Cli):
             (lambda d: d["blocks"][1].update(block=5), "blocks[1].block"),
             (lambda d: d["blocks"][0].update(order=["A"]), "blocks[0].order"),
             (lambda d: d["blocks"][0].update(order=["A", "A"]), "blocks[0].order"),
+            (lambda d: d["blocks"][0].update(order=["A", 1]), "blocks[0].order"),
+            (lambda d: d["blocks"][0].update(order=[{"x": 1}, {"y": 2}]), "blocks[0].order"),
+            (lambda d: d["blocks"][1].update(order=[None, "B"]), "blocks[1].order"),
             (lambda d: d["blocks"][0]["waits"].append(dict(d["blocks"][0]["waits"][0])), "at most one wait per step"),
             (lambda d: d["blocks"][0]["waits"][0].update(withheld="timeout"), "exactly one of first_visible_s or withheld"),
             (lambda d: d["blocks"][0]["waits"][0].update(step="answer"), "step: must be one of"),
@@ -229,6 +438,27 @@ class InvalidInputs(Cli):
         for change, where in cases:
             with self.subTest(where):
                 self.mutate(change, where)
+
+    def test_wrong_types_anywhere_exit_cleanly(self):
+        """V1 F3: every value replaced by a wrong type exits 0 or 2 with a message, never a traceback."""
+        def paths(node, at=()):
+            items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+            for key, child in items:
+                yield at + (key,)
+                yield from paths(child, at + (key,))
+
+        for name in ("split.json", "deferred.json"):
+            for at in paths(fixture(name)):
+                for bad in (None, True, 1.5, "", "A", [], ["A", 1], [{"x": 1}], {}):
+                    data = fixture(name)
+                    node = data
+                    for key in at[:-1]:
+                        node = node[key]
+                    node[at[-1]] = bad
+                    code, out, err = self.run_cli(data)
+                    if code != 0:
+                        self.assertEqual((code, out), (2, ""), (name, at, bad))
+                        self.assertTrue(err.startswith("Invalid session file: ") and err.endswith("Nothing was compared.\n"))
 
     def test_timings_for_an_unmeasured_file_are_rejected(self):
         data = fixture("split.json")
@@ -265,7 +495,7 @@ class Privacy(Cli):
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
                     for alias in node.names} | {node.module.split(".")[0] for node in ast.walk(tree)
                                                  if isinstance(node, ast.ImportFrom) and node.module}
-        self.assertLessEqual(imported, {"argparse", "json", "math", "re", "statistics", "sys", "typing"})
+        self.assertLessEqual(imported, {"argparse", "fractions", "json", "math", "re", "statistics", "sys", "typing"})
 
 
 if __name__ == "__main__":
