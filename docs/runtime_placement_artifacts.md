@@ -6,7 +6,11 @@ that reaches allocation observation. Receipts live under
 `artifacts/runtime-placement/<invocation_id>.json` in the run output directory.
 Capability predictions and deployment iteration artifacts contain the same
 receipt. A reused capability server shares one invocation ID; a context-growth
-restart receives a new one. Receipts may contain unknown evidence, including
+restart receives a new one. When the first capability session adopts the native
+compatibility probe, that single process has a `preflight` receipt and a
+`capability_server` receipt with different invocation IDs, both read from the
+same load log, so receipt files can outnumber server processes by one. Receipts
+may contain unknown evidence, including
 when a runtime does not emit supported markers. A server that fails before
 readiness may have no receipt.
 
