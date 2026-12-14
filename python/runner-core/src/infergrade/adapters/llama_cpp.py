@@ -2438,16 +2438,15 @@ def _stream_server_completion(
                     chunk_payload = json.loads(text[len("data:") :].strip())
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp streaming JSON: %s" % text) from exc
-                if (
-                    chunk_payload.get("tokens_predicted", 0) > 0
-                    and not chunk_payload.get("stop")
-                    and first_token_ms is None
-                ):
-                    first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                if first_content_ms is None and _is_answer_content(chunk_payload.get("content")):
-                    first_content_ms = round((time.perf_counter() - started) * 1000.0, 2)
-                if chunk_payload.get("content"):
-                    content_chunks.append(chunk_payload["content"])
+                content = chunk_payload.get("content")
+                if first_token_ms is None or first_content_ms is None:
+                    first_token_ms, first_content_ms = _observe_first_times(
+                        started, first_token_ms, first_content_ms,
+                        token=chunk_payload.get("tokens_predicted", 0) > 0 and not chunk_payload.get("stop"),
+                        content=content,
+                    )
+                if content:
+                    content_chunks.append(content)
                 if chunk_payload.get("stop"):
                     final_payload = chunk_payload
     except urllib_error.HTTPError as exc:
@@ -2465,8 +2464,24 @@ def _stream_server_completion(
     }
 
 
-def _is_answer_content(value: Any) -> bool:
-    return isinstance(value, str) and value != ""
+def _observe_first_times(
+    started: float,
+    first_token_ms: Optional[float],
+    first_content_ms: Optional[float],
+    *,
+    token: bool,
+    content: Any,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Keep the protocol token clock and deployment content clock distinct, sampling once per event."""
+    new_token = first_token_ms is None and token
+    new_content = first_content_ms is None and isinstance(content, str) and bool(content)
+    if new_token or new_content:
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        if new_token:
+            first_token_ms = elapsed_ms
+        if new_content:
+            first_content_ms = elapsed_ms
+    return first_token_ms, first_content_ms
 
 
 def _deployment_ttft_ms(completion: Dict[str, Any]) -> Optional[float]:
@@ -2565,11 +2580,11 @@ def _stream_server_chat_completion(
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
                 content = delta.get("content")
-                if first_content_ms is None and _is_answer_content(content):
-                    first_content_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 if content:
-                    if first_token_ms is None:
-                        first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                    if first_token_ms is None or first_content_ms is None:
+                        first_token_ms, first_content_ms = _observe_first_times(
+                            started, first_token_ms, first_content_ms, token=True, content=content,
+                        )
                     content_chunks.append(str(content))
                 if choice.get("finish_reason") is not None:
                     reason = str(choice["finish_reason"])

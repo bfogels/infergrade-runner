@@ -141,6 +141,20 @@ class DeploymentTtftAnswerContentTests(unittest.TestCase):
                 elapsed = sorted(round(sum(advance for advance, _ in events), 2) for events in streams)
                 self.assertEqual(deployment["latency_p50_ms"], elapsed[len(elapsed) // 2])
 
+    def test_same_chunk_uses_one_timestamp_for_both_measurements(self):
+        for parser, prompt, events in (
+            (ll._stream_server_completion, "prompt", RAW_COUNTED_TEXT),
+            (ll._stream_server_chat_completion, [{"role": "user", "content": "prompt"}],
+             [(120, chat({"content": "Hello"}))] + chat_end("stop")),
+        ):
+            with self.subTest(parser=parser.__name__), \
+                    mock.patch.object(ll, "_open_server_request", return_value=Stream(Clock(), events)), \
+                    mock.patch.object(ll.time, "perf_counter", side_effect=[1.0, 1.12, 1.20]):
+                completion = parser("http://x", prompt, 16)
+                self.assertEqual(completion["first_token_ms"], 120.0)
+                self.assertEqual(completion["first_content_ms"], 120.0)
+                self.assertEqual(completion["elapsed_ms"], 200.0)
+
     def test_control_counted_text_chunk(self):
         self.check([RAW_COUNTED_TEXT] * 3, 120.0)
         _, deployment = self.deploy([RAW_COUNTED_TEXT] * 3, "local_native")
