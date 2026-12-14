@@ -1,4 +1,4 @@
-"""How the reader treats the c5e01457 writer's v2 fallback (summary without scoring_policy). Test-only."""
+"""Reader handling of EvalPlus scorer labels: guarded writer refusals and archived pre-guard v2 fallbacks. Test-only."""
 import json
 import shutil
 import sys
@@ -20,25 +20,37 @@ class WriterFallbackTests(fixture.BundleCase):
         self.assertEqual((len(admitted), rejected), (1, []))
         self.assertFalse(admitted[0]["score_version"].endswith(fixture.V3))
 
-    def test_missing_policy_is_labelled_v2_by_writer_but_withheld_in_a_bundle(self):
-        bundle = self.bundle("fallback", policy=fixture.MISSING)
-        path = self.run_dir(bundle) / "capability_run.json"
-        if not path.exists():
-            self.skipTest("this writer refuses a missing scorer policy (evaluator guard present)")
-        artifact = json.loads(path.read_text())
-        summary = json.loads((self.run_dir(bundle) / "summary.json").read_text())
-        self.assertEqual(artifact["protocol"]["scoring_policy"], fixture.V2)  # the writer's fallback label
-        self.assertNotIn("scoring_policy", summary)  # the evaluator never named a scorer
+    def test_refused_missing_policy_never_reaches_calibration(self):
+        # Writer-side refusal (failed summary, no artifact) is asserted in test_capabilities_evalplus_policy.
+        # Here: what the reader sees. A fresh refused run adds nothing, scored or blocking.
+        fresh = self.bundle("refused", policy=fixture.MISSING)
+        self.assertFalse((self.run_dir(fresh) / "capability_run.json").exists())
+        loaded = self.load(fresh)
+        self.assertEqual((loaded.admitted, loaded.rejected, loaded.withheld), ([], [], []))
+        # A refused retry over an earlier v2 run leaves that stale artifact beside the failed summary:
+        # it is withheld, never scored and never relabelled.
+        retry = self.bundle("retry", policy=fixture.V2, retry=fixture.MISSING)
+        stale = json.loads((self.run_dir(retry) / "capability_run.json").read_text())
+        self.assertEqual(stale["protocol"]["scoring_policy"], fixture.V2)
+        loaded = self.load(retry)
+        self.assertEqual((loaded.admitted, loaded.rejected), ([], []))
+        self.assertEqual([w["withheld_reason"] for w in loaded.withheld], ["bundle_summary_failed"])
+
+    def test_archived_fallback_shape_is_rejected_in_bundle_and_counted_v2_standalone(self):
+        # Records written before the evaluator guard: the writer labelled a policy-less summary as v2.
+        # Rebuilt from a real v2 bundle by removing the summary's policy (the archived c5e01457 shape).
+        bundle = self.bundle("archived", policy=fixture.V2)
+        self._edit_summary(bundle, lambda summary: summary.pop("scoring_policy"))
         _, admitted, rejected = self.extract(bundle)
         self.assertEqual(admitted, [])
         self.assertIn("bundle summary scorer policy differs", rejected[0]["admission_errors"])
-        # Limit: the same artifact copied out of its bundle has no sibling to contradict the fallback.
+        # Limit retained: copied out of its bundle, nothing contradicts the archived v2 label.
         standalone = self.work / "standalone"
         standalone.mkdir()
         shutil.copy(self.run_dir(bundle) / "capability_run.json", standalone / "capability_run.json")
         _, admitted, rejected = self.extract(standalone)
         self.assertEqual((len(admitted), rejected), (1, []))
-        self.assertFalse(admitted[0]["score_version"].endswith(fixture.V3))  # counted as v2
+        self.assertFalse(admitted[0]["score_version"].endswith(fixture.V3))
 
     def test_synthetic_v3_summary_is_labelled_v3_not_v2(self):
         bundle = self.bundle("v3", policy=fixture.V3)  # synthetic v3 evaluator output
