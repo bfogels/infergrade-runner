@@ -2,27 +2,27 @@
 
 The recording half of ``infergrade.file_choice``. It makes the scheduling, timing and readiness decisions a future
 real driver will need:
-- balanced blocks in the order AB, BA, BA, AB, one fresh load per file per block;
+- balanced blocks in the order AB, BA, BA, AB, one fresh load per model per block;
 - a readiness check before hashing, before every load and before every request, with nothing more launched for
-  either file once memory pressure defers;
-- no session at all when a run stops after both files have results, so a shortened session can never show a
-  verdict; a file measured alone before the other's first turn completed still stands;
+  either model once memory pressure defers;
+- no session at all when a run stops after both models have results, so a shortened session can never show a
+  verdict; a model measured alone before the other's first turn completed still stands;
 - time from request dispatch to the first visible answer content, ignoring roles, reasoning and whitespace;
 - a withheld reason instead of a number when a reply never completes, shows no text, runs out of time or reports
   reuse counts that do not fit the plan.
 
 Everything around those decisions is injected and fake: the clock, the streamed replies, the machine-state samples
-and the two files, which are private fake bytes whose digests are derived on the spot. Every session it writes is
-synthetic and says so. There is no option to turn that off and no way to supply a server, subprocess, script or
-model file. It never loads a model, measures anything real or contacts a service.
+and the stand-ins for Model A and Model B, which are private fake files whose digests are derived on the spot.
+Every session it writes is synthetic and says so. There is no option to turn that off and no way to supply a
+server, subprocess, script or model file. It never loads a model, measures anything real or contacts a service.
 
     python -m infergrade.file_choice_recorder --list
     python -m infergrade.file_choice_recorder SCENARIO OUT.json [--swap]
     python -m infergrade.file_choice OUT.json
 
 Exit status: 0 session written (including deferred and withheld results), 2 usage error or refused output file,
-75 memory pressure before hashing, or after both files had results (nothing written), 1 a failed load after both
-files had results (nothing written).
+75 memory pressure before hashing, or after both models had results (nothing written), 1 a failed load after both
+models had results (nothing written).
 """
 import argparse
 import hashlib
@@ -40,7 +40,7 @@ ORDERS = (("A", "B"), ("B", "A"), ("B", "A"), ("A", "B"))
 REQUESTS = ("first_question", "follow_up")
 REQUEST_DEADLINE_S = 120.0
 LOAD_DEADLINE_S = 600.0
-EXIT_STOPPED = 1  # a failed load stopped the run after both files had results; nothing written
+EXIT_STOPPED = 1  # a failed load stopped the run after both models had results; nothing written
 # The synthetic workload: each request must account for exactly `tokens` prompt tokens. A first question starts from
 # an empty slot; a follow-up must reuse part, and at most all, of the shared document prefix.
 PLAN = {"first_question": {"tokens": 1200, "max_reuse": 0},
@@ -204,7 +204,7 @@ class Recorder:
         complete = [turns for turns in ran if measured and {role for role, _ in turns} == measured]
         report: Dict[str, Any] = {"session": None, "stop": self.stop, "checkpoints": self.checkpoints,
                                   "planned_blocks": len(ORDERS), "completed_blocks": len(complete),
-                                  "names": {role: "%s (%s)" % (role, self._label(files[role])) for role in files}}
+                                  "names": {role: "Model %s (%s)" % (role, self._label(files[role])) for role in files}}
         if self.stop and measured == set(files):
             # Both files already have results: a session cut short here could still show a verdict that the full
             # run would not. Write none; the stop and its reason are the result.
@@ -319,7 +319,7 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
                             ("q4", 2, "follow_up"): answer(0.4, "follow_up", {"prompt_n": 1240, "cache_n": 0}),
                             ("q8", 3, "follow_up"): [("wait", 0.3), ("content", " \n\t"), ("done", {})],
                             ("q4", 4, "first_question"): answer(130.0, "first_question")}},
-    "pressure_late": {"about": "memory pressure in block 3 after both files had results: no session", "times": SPLIT,
+    "pressure_late": {"about": "memory pressure in block 3 after both models had results: no session", "times": SPLIT,
                       "pressure_from": (3, "B", "before_measurement")},
 }
 
@@ -395,12 +395,12 @@ STAGE_WORDS = {"first_question": "first question", "follow_up": "follow-up"}
 def summary(report: Dict[str, Any]) -> str:
     session, stop, names = report["session"], report["stop"], report["names"]
     lines = ["SYNTHETIC session from a scripted fake: no model, no real measurement, labels cannot be turned off.",
-             "Scenario %s%s." % (report["scenario"], ", files swapped" if report["swap"] else "")]
+             "Scenario %s%s." % (report["scenario"], ", with Model A and Model B swapped" if report["swap"] else "")]
     if session is not None:
         lines.append("Blocks kept: %d of %d, orders %s." % (
             len(session["blocks"]), report["planned_blocks"],
             ", ".join("".join(b["order"]) for b in session["blocks"]) or "none"))
-        lines.append("Files: %s." % "; ".join(
+        lines.append("Models: %s." % "; ".join(
             "%s %s" % (names[f["role"]], f["status"] if f["status"] == "measured"
                        else "%s (%s)" % (f["status"], f["reason"].replace("_", " "))) for f in session["files"]))
         withheld = sum("withheld" in w for b in session["blocks"] for w in b["waits"])
@@ -419,7 +419,7 @@ def summary(report: Dict[str, Any]) -> str:
         lines.append("Stopped: %s. Nothing more was launched%s." % (
             what, "; nothing was hashed or written" if stop.get("stage") == "before_hashing" else ""))
     if report.get("withheld_session"):
-        lines.append("No session written, no verdict: both files already had results after %d of %d blocks, and a "
+        lines.append("No session written, no verdict: both models already had results after %d of %d blocks, and a "
                      "session cut short could still show a verdict the full run would not." % (
                          report["completed_blocks"], report["planned_blocks"]))
         lines.append("Next: rerun the whole session %s." % (
@@ -439,11 +439,13 @@ def _write_new(path: str, data: bytes) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m infergrade.file_choice_recorder",
-        description="Experimental, offline. Record a SYNTHETIC document-chat timing session from a built-in "
-                    "scripted fake, for python -m infergrade.file_choice. No model, server or real measurement.")
+        description="Experimental, offline. Record a SYNTHETIC session to compare models for document chat, "
+                    "from a built-in scripted fake, for python -m infergrade.file_choice. No model, server or real "
+                    "measurement.")
     parser.add_argument("scenario", nargs="?", help="a built-in scenario name (see --list)")
     parser.add_argument("output", nargs="?", help="a new JSON file to create (never overwritten)")
-    parser.add_argument("--swap", action="store_true", help="exchange which fake file plays A and B")
+    parser.add_argument("--swap", action="store_true",
+                        help="exchange which synthetic stand-in plays Model A and Model B")
     parser.add_argument("--list", action="store_true", help="list the built-in scenarios")
     args = parser.parse_args(argv)
     if args.list:

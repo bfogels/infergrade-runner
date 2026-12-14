@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tempfile
@@ -24,6 +25,14 @@ SOURCE = Path(rec.__file__)
 NO_SESSION = {"pressure_late"}  # stops after both files have results, so nothing is written
 LAST_BLOCK = [(4, role, stage, step) for role in "AB" for stage, step in (
     ("before_model_load", None), ("before_measurement", "first_question"), ("before_measurement", "follow_up"))]
+
+
+def file_words(text, allowed=("output file", "JSON file")):
+    """'file' wording a person sees, other than for the JSON output file itself."""
+    text = " ".join(text.split())
+    for phrase in allowed:
+        text = text.replace(phrase, "")
+    return re.findall(r"\bfiles?\b", text, re.IGNORECASE)
 
 
 def read(session):
@@ -60,13 +69,13 @@ class ReaderExamples(unittest.TestCase):
     def test_split(self):
         result = read(rec.run_scenario("split")["session"])
         self.assertEqual(result["verdict"], "split")
-        self.assertIn("A (Synthetic fake Q4) starts 1.0 s sooner. B (Synthetic fake Q8) responds 0.3 s sooner on "
+        self.assertIn("Model A (Synthetic fake Q4) starts 1.0 s sooner. Model B (Synthetic fake Q8) responds 0.3 s sooner on "
                       "follow-ups.", result["statement"])
 
     def test_sooner_for_both(self):
         result = read(rec.run_scenario("sooner_both")["session"])
         self.assertEqual(result["verdict"], "sooner_for_both")
-        self.assertTrue(result["statement"].startswith("A (Synthetic fake Q4) responded sooner for both"))
+        self.assertTrue(result["statement"].startswith("Model A (Synthetic fake Q4) responded sooner for both"))
 
     def test_deferred_keeps_the_measured_file(self):
         report = rec.run_scenario("deferred_b")
@@ -74,7 +83,7 @@ class ReaderExamples(unittest.TestCase):
         self.assertEqual([(f["role"], f["status"], f.get("reason")) for f in session["files"]],
                          [("A", "measured", None), ("B", "deferred", "memory_pressure")])
         self.assertEqual(result["verdict"], "no_comparison")
-        self.assertEqual(result["next_action"], "Retry B (Synthetic fake Q8) after memory pressure subsides.")
+        self.assertEqual(result["next_action"], "Retry Model B (Synthetic fake Q8) after memory pressure subsides.")
         self.assertEqual(result["files"]["A"]["steps"]["first_question"]["stats"]["median"], 1.2)
         self.assertEqual(result["files"]["A"]["steps"]["follow_up"]["stats"]["median"], 0.4)
         self.assertEqual([b["order"] for b in session["blocks"]], [["A"]])
@@ -82,7 +91,7 @@ class ReaderExamples(unittest.TestCase):
     def test_runtime_mismatch(self):
         result = read(rec.run_scenario("runtime_mismatch")["session"])
         self.assertEqual(result["verdict"], "not_comparable")
-        self.assertEqual(result["next_action"], "Match the runtime before comparing files.")
+        self.assertEqual(result["next_action"], "Match the runtime before comparing models.")
         self.assertIn("stats", result["files"]["B"]["steps"]["follow_up"])
 
     def test_inconsistent_follow_up(self):
@@ -132,7 +141,7 @@ class Swaps(unittest.TestCase):
         self.assertEqual(plain["verdict"], swapped["verdict"])
         self.assertEqual([f["sha256"] for f in plain_session["files"]],
                          [f["sha256"] for f in reversed(swapped_session["files"])])
-        self.assertIn("A (Synthetic fake Q8) responds 0.3 s sooner", swapped["statement"])
+        self.assertIn("Model A (Synthetic fake Q8) responds 0.3 s sooner", swapped["statement"])
 
     def test_reversed_block_withholds_in_both_assignments(self):
         for swap in (False, True):
@@ -236,10 +245,10 @@ class Timing(unittest.TestCase):
         self.assertEqual(result["verdict"], "withheld")
         self.assertEqual({step: c["status"] for step, c in result["comparison"].items()},
                          {"first_question": "incomplete", "follow_up": "incomplete"})
-        for text in ("A (Synthetic fake Q4) had 1 of 4 first-question waits withheld (timeout)",
-                     "B (Synthetic fake Q8) had 1 of 4 first-question waits withheld (failed)",
-                     "A (Synthetic fake Q4) had 1 of 4 follow-up waits withheld (count mismatch)",
-                     "B (Synthetic fake Q8) had 1 of 4 follow-up waits withheld (no visible text)"):
+        for text in ("Model A (Synthetic fake Q4) had 1 of 4 first-question waits withheld (timeout)",
+                     "Model B (Synthetic fake Q8) had 1 of 4 first-question waits withheld (failed)",
+                     "Model A (Synthetic fake Q4) had 1 of 4 follow-up waits withheld (count mismatch)",
+                     "Model B (Synthetic fake Q8) had 1 of 4 follow-up waits withheld (no visible text)"):
             self.assertIn(text, result["statement"])
 
 
@@ -259,9 +268,9 @@ class Readiness(unittest.TestCase):
         self.assertNotIn("q8", {call[1] for call in report["driver_calls"]})
         self.assertEqual(report["stop"]["reason"], "memory_pressure")
         self.assertEqual(report["checkpoints"][-1]["pressure"], "elevated")
-        self.assertIn("Stopped: fake memory pressure warning before loading B (Synthetic fake Q8) in block 1. Nothing "
+        self.assertIn("Stopped: fake memory pressure warning before loading Model B (Synthetic fake Q8) in block 1. Nothing "
                       "more was launched.", rec.summary(report))
-        self.assertIn("before the first question of B (Synthetic fake Q8) in block 3",
+        self.assertIn("before the first question of Model B (Synthetic fake Q8) in block 3",
                       rec.summary(rec.run_scenario("pressure_late")))
 
     def test_no_launch_even_when_pressure_subsides_after_a_deferral(self):
@@ -284,7 +293,7 @@ class Readiness(unittest.TestCase):
         self.assertEqual(report["completed_blocks"], 2)
         self.assertEqual(report["driver_calls"][-2:], [("load", "q8", 3), ("unload", "q8")])
         text = rec.summary(report)
-        self.assertIn("No session written, no verdict: both files already had results after 2 of 4 blocks", text)
+        self.assertIn("No session written, no verdict: both models already had results after 2 of 4 blocks", text)
         self.assertIn("Next: rerun the whole session after memory pressure subsides.", text)
         self.assertNotIn("Read it with", text)
 
@@ -328,7 +337,7 @@ class Readiness(unittest.TestCase):
         session = recorder.run(fake_files())["session"]
         self.assertEqual([f["status"] for f in session["files"]], ["deferred", "deferred"])
         self.assertEqual(session["blocks"], [])
-        self.assertEqual(read(session)["statement"], "Neither file has a result. No comparison yet.")
+        self.assertEqual(read(session)["statement"], "Neither model has a result. No comparison yet.")
         self.assertNotIn("q8", {call[1] for call in driver.calls})
 
     def test_unknown_or_unreadable_samples_do_not_defer_and_are_recorded(self):
@@ -357,7 +366,7 @@ class Readiness(unittest.TestCase):
         self.assertEqual([(f["status"], f["reason"]) for f in session["files"]],
                          [("failed", "load_failed"), ("deferred", "interrupted")])
         self.assertEqual(driver.calls, [("load", "q4", 1), ("unload", "q4")])
-        self.assertEqual(read(session)["next_action"], "Rerun A (Synthetic fake q4); it did not complete (load failed).")
+        self.assertEqual(read(session)["next_action"], "Rerun Model A (Synthetic fake q4); it did not complete (load failed).")
 
     def test_failed_load_after_both_files_have_results_writes_no_session(self):
         for key, block in (("q4", 4), ("q8", 4), ("q8", 2), ("q4", 3)):
@@ -368,6 +377,43 @@ class Readiness(unittest.TestCase):
             self.assertEqual(driver.calls[-2:], [("load", key, block), ("unload", key)])
             self.assertIn("Next: rerun the whole session after finding why", rec.summary(dict(
                 report, scenario="custom", swap=False)))
+
+
+class Wording(unittest.TestCase):
+    """The summary, help and scenario list say Model A and Model B; 'file' stays for the output file only."""
+
+    def test_summaries_name_models(self):
+        for name in rec.SCENARIOS:
+            for swap in (False, True):
+                text = rec.summary(rec.run_scenario(name, swap))
+                self.assertEqual(file_words(text), [], (name, swap, text))
+                self.assertRegex(text, r"Model [AB] \(Synthetic fake Q[48]\)")
+                self.assertEqual(", with Model A and Model B swapped." in text, swap)
+                self.assertTrue(text.startswith("SYNTHETIC session from a scripted fake: no model, no real measurement"))
+        self.assertIn("Models: Model A (Synthetic fake Q4) measured; Model B (Synthetic fake Q8) deferred (memory "
+                      "pressure).", rec.summary(rec.run_scenario("deferred_b")))
+        recorder, _, _ = recorder_for(split_script({("q8", 4, "load"): [("error",)]}))
+        text = rec.summary(dict(recorder.run(fake_files()), scenario="custom", swap=False))
+        self.assertIn("Stopped: Model B (Synthetic fake q8) failed to load in block 4.", text)
+        self.assertIn("No session written, no verdict: both models already had results after 3 of 4 blocks", text)
+        self.assertIn("Next: rerun the whole session after finding why Model B (Synthetic fake q8) failed to load.", text)
+        self.assertEqual(file_words(text), [])
+
+    def test_help_and_list_name_models(self):
+        for args in (["--help"], ["--list"]):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                try:
+                    rec.main(args)
+                except SystemExit:
+                    pass
+            self.assertEqual(file_words(out.getvalue()), [], args)
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit):
+            rec.main(["--help"])
+        help_text = " ".join(out.getvalue().split())
+        self.assertIn("exchange which synthetic stand-in plays Model A and Model B", help_text)
+        self.assertIn("Record a SYNTHETIC session to compare models", help_text)
 
 
 class FakeFiles(unittest.TestCase):
