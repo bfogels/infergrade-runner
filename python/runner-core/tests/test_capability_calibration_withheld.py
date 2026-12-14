@@ -57,6 +57,32 @@ class WithheldSiblingTests(unittest.TestCase):
         self.assertEqual(report["calibration_observation_count"], 0)
         self.assertEqual(sum(report["withheld_capability_run_reasons"].values()), 3)
 
+    def test_quarantine_with_generation_failures_respects_writer_precedence(self):
+        from infergrade.capabilities import _capability_artifact_state
+
+        for severity in ("partial", "dominant", "all_failed"):
+            with self.subTest(severity=severity):
+                bundle = self.bundle(severity)
+                directory = self.run_dir(bundle)
+                path = directory / "capability_run.json"
+                run = json.loads(path.read_text())
+                state = _capability_artifact_state("not_comparable", None, severity)
+                run["summary"].update(state=state, score=None)
+                path.write_text(json.dumps(run))
+                sibling = directory / "summary.json"
+                summary = json.loads(sibling.read_text())
+                summary.update(status="not_comparable", generation_failure_severity=severity,
+                               output_shape_gate={"status": "blocked"})
+                summary["primary_metric"]["value"] = None
+                sibling.write_text(json.dumps(summary))
+                _, _, accepted, rejected, withheld = self.classify(bundle)
+                self.assertEqual((accepted, rejected), ([], []))
+                self.assertEqual([row["withheld_reason"] for row in withheld], ["bundle_summary_not_comparable"])
+                summary["output_shape_gate"]["status"] = "passed"
+                sibling.write_text(json.dumps(summary))
+                _, _, accepted, rejected, withheld = self.classify(bundle)
+                self.assertEqual((accepted, withheld, len(rejected)), ([], [], 1))
+
     def test_other_cases_stay_fail_closed(self):
         def unlink_summary(bundle):
             (self.run_dir(bundle) / "summary.json").unlink()

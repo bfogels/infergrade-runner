@@ -146,8 +146,11 @@ def _withheld_sibling_reason(document: Dict[str, Any]) -> Optional[str]:
     if status == "not_comparable":
         # A quarantine is expected only when both records agree that there is no score.
         artifact = document.get("summary") or {}
-        if (artifact.get("state") != status or artifact.get("score") is not None
-                or _nested(summary, "primary_metric", "value") is not None):
+        # Generation failure severity takes precedence over the shape gate in the writer.
+        expected = _writer_artifact_state(summary, None)
+        if (artifact.get("state") != expected or artifact.get("score") is not None
+                or _nested(summary, "primary_metric", "value") is not None
+                or (expected != status and _nested(summary, "output_shape_gate", "status") != "blocked")):
             return None
     elif status not in WITHHELD_SIBLING_STATUSES:
         return None
@@ -161,8 +164,8 @@ IFEVAL_WRITER_SCORING_OUTPUTS = ["strict_results.jsonl", "loose_results.jsonl", 
 MISSING_IDENTITY_REASON = "missing_benchmark_identity"
 
 
-def _ifeval_expected_state(summary: Dict[str, Any], score: Any) -> str:
-    """The native IFEval writer's artifact state for a sibling (capabilities._capability_artifact_state)."""
+def _writer_artifact_state(summary: Dict[str, Any], score: Any) -> str:
+    """Expected writer state for this generation severity and status (capabilities._capability_artifact_state)."""
     severity, status = str(summary.get("generation_failure_severity") or ""), str(summary.get("status") or "")
     if severity == "all_failed":
         return "failed"
@@ -212,7 +215,7 @@ def _missing_identity_reason(document: Dict[str, Any]) -> Optional[str]:
     metric = summary.get("primary_metric") if isinstance(summary.get("primary_metric"), dict) else {}
     metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
     value = _number(metric.get("value"))
-    state = _ifeval_expected_state(summary, value)
+    state = _writer_artifact_state(summary, value)
     score = artifact_summary.get("score")
     consistent = (
         summary.get("benchmark_id") == "ifeval"
@@ -514,10 +517,9 @@ def extract_calibration_observations(
                     "surface_id": _nested(document, "evidence", "surface"),
                     "capability_run_id": _bounded_identifier(document.get("capability_run_id")),
                     "source_fingerprint": stable_hash(source) if source else None,
+                    **_run_copy_keys(document),
                 }
                 observations.append(withheld)
-                if withheld_capability_runs is not None:
-                    withheld_capability_runs.append(dict(withheld))
                 continue
             if not admission_errors:
                 admission_errors = _bundle_summary_errors(document)
@@ -565,10 +567,9 @@ def extract_calibration_observations(
                     "artifact_spec_version": artifact_spec_version,
                     "artifact_fingerprint": artifact_fingerprint,
                     "source_fingerprint": source_fingerprint,
+                    **_run_copy_keys(document),
                 }
                 observations.append(rejected)
-                if rejected_capability_runs is not None:
-                    rejected_capability_runs.append(dict(rejected))
                 continue
             protocol = dict(document.get("protocol") or {})
             observation = _component_observation(
@@ -643,12 +644,20 @@ def extract_calibration_observations(
             if not benchmark_evidence_exclusion_reason(component.get("benchmark_id"), payload)
         ]
         observations.append(generic_observation)
-    rejected_observations = [
-        item for item in observations if item.get("admission_status") in ("rejected", "withheld")
-    ]
-    admitted_observations = [
-        item for item in observations if item.get("admission_status") not in ("rejected", "withheld")
-    ]
+    # A later bundle may invalidate a standalone copy. Publish admission
+    # diagnostics only after reconciling the complete scan.
+    unadmitted = []
+    admitted_observations = []
+    sinks = {"rejected": rejected_capability_runs, "withheld": withheld_capability_runs}
+    for item in _reconcile_unadmitted_copies(observations):
+        status = item.get("admission_status")
+        if status not in sinks:
+            admitted_observations.append(item)
+            continue
+        record = _public(item)
+        unadmitted.append(record)
+        if sinks[status] is not None:
+            sinks[status].append(dict(record))
     deduplicated_by_key: Dict[Any, Dict[str, Any]] = {}
     key_order = []
     for item in admitted_observations:
@@ -671,7 +680,7 @@ def extract_calibration_observations(
         if conflicts:
             existing = dict(existing, integrity_conflicts=conflicts)
         deduplicated_by_key[key] = existing
-    deduplicated = _merge_same_run_copies([deduplicated_by_key[key] for key in key_order]) + rejected_observations
+    deduplicated = _merge_same_run_copies([deduplicated_by_key[key] for key in key_order]) + unadmitted
     if score_version:
         return [
             item
@@ -725,6 +734,69 @@ def _unadmitted_applies(item: Dict[str, Any], score_version: str) -> bool:
         return True
     target = _score_version_benchmark(score_version)
     return target is not None and item.get("benchmark_id") == target
+
+
+RUN_COPY_CONFLICT_ERROR = "capability run outcome conflicts with an unadmitted copy of the same run"
+
+
+def _run_copy_keys(document: Dict[str, Any]) -> Dict[str, Any]:
+    """Private same-run identity for an unadmitted capability_run (removed before anything is returned)."""
+    return {"_run_id": _bounded_identifier(document.get("capability_run_id")),
+            "_outcome_sha256": stable_hash(
+                {key: value for key, value in document.items() if key != "created_at"}, length=64)}
+
+
+def _public(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in item.items() if key not in ("_run_id", "_outcome_sha256")}
+
+
+def _reconcile_unadmitted_copies(observations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A run withheld or rejected anywhere in the scan is never scored through another copy.
+
+    Admitted capability_run observations are matched to unadmitted records by (capability_run_id,
+    benchmark_id); records lacking either never match, so unrelated rows are untouched. An admitted copy
+    with the same outcome (write time aside) is suppressed: it adds no score and is recorded on the
+    unadmitted record (``suppressed_copy_count``), which keeps its own withheld reason or rejection.
+    An admitted copy whose outcome differs is a real contradiction and becomes a rejection (fail closed).
+    Unadmitted records keep their existing one-record-per-file cardinality. Path order is irrelevant.
+    """
+    by_run: Dict[Any, List[Dict[str, Any]]] = {}
+    for item in observations:
+        if item.get("admission_status") in ("rejected", "withheld") and item.get("_run_id") and item.get("benchmark_id"):
+            by_run.setdefault((item["_run_id"], item["benchmark_id"]), []).append(item)
+    for records in by_run.values():
+        records.sort(key=lambda record: (str(record.get("observation_id")), str(record.get("source_fingerprint"))))
+    result: List[Dict[str, Any]] = []
+    for item in observations:
+        if item.get("admission_status") in ("rejected", "withheld"):
+            result.append(item)
+            continue
+        matches = by_run.get((item.get("observation_id"), item.get("benchmark_id"))) \
+            if item.get("_outcome_sha256") else None
+        if not matches:
+            result.append(item)
+            continue
+        source_fingerprint = stable_hash(str(item.get("source") or "")) if item.get("source") else None
+        same = [record for record in matches if record["_outcome_sha256"] == item["_outcome_sha256"]]
+        if same and len(same) == len(matches):
+            record = same[0]
+            record["suppressed_copy_count"] = int(record.get("suppressed_copy_count") or 0) + 1
+            record["suppressed_copy_source_fingerprints"] = sorted(
+                set(record.get("suppressed_copy_source_fingerprints") or []) | {source_fingerprint} - {None})
+            continue
+        result.append({
+            "observation_id": "rejected_%s" % stable_hash(
+                [item.get("observation_id"), item["_outcome_sha256"], source_fingerprint], length=16),
+            "score_version": item.get("score_version"),
+            "benchmark_id": item.get("benchmark_id"),
+            "surface_id": item.get("surface_id"),
+            "admission_status": "rejected",
+            **capability_run_admission_error_summary([RUN_COPY_CONFLICT_ERROR]),
+            "artifact_spec_version": None,
+            "artifact_fingerprint": item["_outcome_sha256"][:16],
+            "source_fingerprint": source_fingerprint,
+        })
+    return result
 
 
 def _merge_same_run_copies(observations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
