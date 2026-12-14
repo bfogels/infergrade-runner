@@ -14,7 +14,7 @@ for display allowlists only, and prints two separate sections:
 1. **Established benchmark observations** for IFEval, MMLU-Pro reference,
    EvalPlus HumanEval+ and EvalPlus MBPP+: name, scope, tier, evidence lane,
    state, the saved primary score, success/observation counts, case and failure
-   counts, the saved Wilson interval when consistent, protocol facts and
+   counts, the saved 95% Wilson interval when both bounds match Runner at six decimals, protocol facts and
    caveats.
 2. **Historical local composite**: the saved `capability_score` and component
    weights, copied unchanged, with label, method, version, state and component

@@ -36,6 +36,7 @@ from infergrade.benchmark_catalog import (
 )
 from infergrade.capabilities import CAPABILITY_REGISTRY_VERSION
 from infergrade.protocol_identity import validate_capability_protocol_identity
+from infergrade.statistical_bounds import wilson_score_interval
 
 
 PROFILE_VERSION = "established_benchmark_profile_experimental_v1"
@@ -420,9 +421,14 @@ def _check_case_results(spec, result, counts, reasons) -> None:
 def _check_generation_failures(result, reasons) -> None:
     severity = result.get("unscored_generation_failure_severity")
     unscored = result.get("unscored_generation_failure_count")
-    if severity is None or unscored is None:
+    if severity is None or not _is_count(unscored):
         reasons.append("generation_failure_accounting_missing")
-    elif severity != "none" or unscored != 0:
+        return
+    failed = result.get("generation_failure_count")
+    scored_wrong = result.get("model_output_failure_count")
+    if _is_count(failed) and _is_count(scored_wrong) and failed - scored_wrong != unscored:
+        reasons.append("generation_failure_accounting_mismatch")
+    if severity != "none" or unscored != 0:
         reasons.append("unscored_generation_failures")
 
 
@@ -522,11 +528,16 @@ def _check_uncertainty(spec, result, counts, value, reasons) -> Optional[Dict[st
         and interval.get("observation_count") == counts.get("observation_count")
         and _is_number(lower)
         and _is_number(upper)
-        and _is_number(level)
+        and level == 0.95
+        and counts.get("success_count") is not None
+        and counts.get("observation_count") is not None
         and value is not None
         and 0.0 <= lower <= value + _VALUE_TOLERANCE
         and value - _VALUE_TOLERANCE <= upper <= 1.0
     )
+    if consistent:
+        expected = wilson_score_interval(counts["success_count"], counts["observation_count"], level)
+        consistent = expected is not None and (lower, upper) == tuple(round(bound, 6) for bound in expected)
     if not consistent:
         reasons.append("uncertainty_contradicts_counts")
         return None

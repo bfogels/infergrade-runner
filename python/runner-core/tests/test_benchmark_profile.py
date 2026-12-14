@@ -424,6 +424,32 @@ class BenchmarkProfileTests(unittest.TestCase):
         row = _observation(benchmark_profile.build_profile(document), "ifeval")
         self.assertEqual((row["state"], row["protocol"]["scorer_path"]), ("observed", "native_evaluator"))
 
+    def test_unclassified_failures_are_unavailable(self):
+        for check in ("ifeval", "mmlu_pro_reference_v1", "evalplus_humaneval", "evalplus_mbpp"):
+            with self.subTest(check=check):
+                document = synthetic_result()
+                result = document["capability"]["benchmark_results"][check]
+                result.update(completed_cases=result["total_cases"] - 3, generation_failure_count=3)
+                _resign(document)
+                row = _observation(benchmark_profile.build_profile(document), check)
+                self.assertEqual(row["state"], "unavailable")
+                self.assertIn("generation_failure_accounting_mismatch", row["reason_codes"])
+
+    def test_saved_interval_must_match_runner_bounds_and_level(self):
+        check = "mmlu_pro_reference_v1"
+        for change in (
+            {"confidence_level": 95}, {"confidence_level": -3},
+            {"lower_bound": 0, "upper_bound": 1}, {"lower_bound": 0.30017},
+        ):
+            with self.subTest(change=change):
+                document = synthetic_result()
+                document["capability"]["benchmark_results"][check]["primary_metric_uncertainty"].update(change)
+                _resign(document)
+                row = _observation(benchmark_profile.build_profile(document), check)
+                self.assertEqual(row["state"], "unavailable")
+                self.assertIsNone(row["uncertainty"])
+                self.assertIn("uncertainty_contradicts_counts", row["reason_codes"])
+
     def test_model_output_failures_remain_observed_with_caveat(self):
         document = synthetic_result()
         ifeval = document["capability"]["benchmark_results"]["ifeval"]
