@@ -2511,6 +2511,7 @@ def _stream_server_chat_completion(
     final_payload: Dict[str, Any] = {}
     content_chunks: List[str] = []
     finish_reason: Optional[str] = None
+    conflicting_finish = False
     try:
         with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
             while True:
@@ -2542,7 +2543,10 @@ def _stream_server_chat_completion(
                         first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
                     content_chunks.append(str(content))
                 if choice.get("finish_reason") is not None:
-                    finish_reason = str(choice.get("finish_reason"))
+                    reason = str(choice["finish_reason"])
+                    if finish_reason is not None and finish_reason.lower() != reason.lower():
+                        conflicting_finish = True
+                    finish_reason = reason
     except urllib_error.HTTPError as exc:
         body = _decode_utf8_lossy(exc.read())
         raise RuntimeError("llama.cpp chat completion request failed: %s %s" % (exc.code, body))
@@ -2560,6 +2564,8 @@ def _stream_server_chat_completion(
             "protocol": "openai_chat_completions",
         }
     )
+    if conflicting_finish:
+        final_payload["conflicting_finish"] = True
     if policy is not None:
         final_payload["generation_policy_id"] = policy.policy_id
         final_payload["generation_policy_fingerprint"] = policy.fingerprint_sha256
@@ -2641,11 +2647,19 @@ def _metrics_from_server_completion(
         latency_ms = parsed_timings.get("total_time_ms")
         latency_measurement_source = "parsed_timing" if latency_ms is not None else None
     stop_type = str(final_payload.get("stop_type") or "").lower() or None
-    token_budget_exhausted = (
-        None
-        if stop_type is None
-        else stop_type in {"limit", "length", "max_tokens"}
-    )
+    # Only a recognized answer end qualifies for natural-completion timing.
+    # Keep the final budget signal for scoring and recovery even on a malformed stream.
+    chat = final_payload.get("protocol") == "openai_chat_completions"
+    if stop_type in {"limit", "length", "max_tokens"}:
+        natural_stop, token_budget_exhausted = False, True
+    elif chat and final_payload.get("conflicting_finish"):
+        natural_stop, token_budget_exhausted = None, None
+    elif stop_type == "stop" or (not chat and stop_type in {"eos", "word"}):
+        natural_stop, token_budget_exhausted = True, False
+    elif chat and stop_type in {"content_filter", "tool_calls", "function_call", "error", "cancelled"}:
+        natural_stop, token_budget_exhausted = False, False
+    else:
+        natural_stop, token_budget_exhausted = None, None
     return {
         "ttft_ms": round(ttft_ms, 2) if ttft_ms is not None else None,
         "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
@@ -2658,7 +2672,7 @@ def _metrics_from_server_completion(
         "eval_time_ms": round(predicted_ms, 4) if predicted_ms is not None else None,
         "output_tokens": int(predicted_n) if predicted_n is not None else None,
         "stop_type": stop_type,
-        "natural_stop": None if stop_type is None else not token_budget_exhausted,
+        "natural_stop": natural_stop,
         "token_budget_exhausted": token_budget_exhausted,
     }
 

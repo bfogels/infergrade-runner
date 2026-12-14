@@ -5,6 +5,11 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- Counts a llama.cpp response toward natural completion time only when the
+  server reports a recognized answer ending. Previously saved timings stay unchanged.
+
 ## 0.3.72 (contract 0.3.43)
 
 - Checks that Hub confirmed the same run and bundle before announcing success.
