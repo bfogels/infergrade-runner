@@ -551,11 +551,14 @@ class LlamaCppAdapter(BaseAdapter):
                 )
             )
 
+        ttft_values = [item.get("ttft_ms") for item in measurements]
+        # Do not summarize a subset of successful measurements when an observation is missing.
+        ttft_complete = all(value is not None for value in ttft_values)
         metrics = {
             "warmup_runs": warmup_runs,
             "measured_runs": measured_runs,
-            "ttft_p50_ms": _percentile([item["ttft_ms"] for item in measurements], 0.50),
-            "ttft_p95_ms": _percentile([item["ttft_ms"] for item in measurements], 0.95),
+            "ttft_p50_ms": _percentile(ttft_values, 0.50) if ttft_complete else None,
+            "ttft_p95_ms": _percentile(ttft_values, 0.95) if ttft_complete else None,
             "latency_p50_ms": _percentile([item["latency_ms"] for item in measurements], 0.50),
             "latency_p95_ms": _percentile([item["latency_ms"] for item in measurements], 0.95),
             "prompt_tokens_per_second_p50": _percentile(
@@ -1423,6 +1426,7 @@ class LlamaCppAdapter(BaseAdapter):
                 parsed_timings=parsed,
                 load_time_ms=load_time_ms,
                 peak_vram_mb=peak_vram_mb,
+                deployment=True,
             )
             metrics.update(memory_allocations)
             metrics["peak_memory_mb"] = peak_memory_mb if peak_memory_mb is not None else peak_vram_mb
@@ -1531,6 +1535,7 @@ class LlamaCppAdapter(BaseAdapter):
                 parsed_timings=parsed,
                 load_time_ms=load_time_ms,
                 peak_vram_mb=peak_vram_mb,
+                deployment=True,
             )
             metrics.update(memory_allocations)
             metrics["peak_memory_mb"] = peak_memory_mb
@@ -2417,6 +2422,7 @@ def _stream_server_completion(
     )
     started = time.perf_counter()
     first_token_ms: Optional[float] = None
+    first_content_ms: Optional[float] = None  # deployment TTFT clock; capabilities keep first_token_ms
     final_payload: Optional[Dict[str, Any]] = None
     content_chunks: List[str] = []
     try:
@@ -2438,6 +2444,8 @@ def _stream_server_completion(
                     and first_token_ms is None
                 ):
                     first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                if first_content_ms is None and _is_answer_content(chunk_payload.get("content")):
+                    first_content_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 if chunk_payload.get("content"):
                     content_chunks.append(chunk_payload["content"])
                 if chunk_payload.get("stop"):
@@ -2450,10 +2458,28 @@ def _stream_server_completion(
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
+        "first_content_ms": first_content_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
         **grammar_fields,
     }
+
+
+def _is_answer_content(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _deployment_ttft_ms(completion: Dict[str, Any]) -> Optional[float]:
+    """Deployment TTFT: first non-empty answer-channel content string, as observed on the stream.
+
+    Zero at reporting precision, negative, non-finite or missing times are unavailable (None),
+    never an instant response and never a compute-timing proxy. Capability TTFT is unaffected.
+    """
+    value = completion.get("first_content_ms")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    value = round(float(value), 2)
+    return value if value > 0 else None
 
 
 def _stream_server_chat_completion(
@@ -2508,6 +2534,7 @@ def _stream_server_chat_completion(
     )
     started = time.perf_counter()
     first_token_ms: Optional[float] = None
+    first_content_ms: Optional[float] = None
     final_payload: Dict[str, Any] = {}
     content_chunks: List[str] = []
     finish_reason: Optional[str] = None
@@ -2538,6 +2565,8 @@ def _stream_server_chat_completion(
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
                 content = delta.get("content")
+                if first_content_ms is None and _is_answer_content(content):
+                    first_content_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 if content:
                     if first_token_ms is None:
                         first_token_ms = round((time.perf_counter() - started) * 1000.0, 2)
@@ -2579,6 +2608,7 @@ def _stream_server_chat_completion(
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
+        "first_content_ms": first_content_ms,
         "text": "".join(content_chunks).strip(),
         "final_payload": final_payload,
         **grammar_fields,
@@ -2618,6 +2648,8 @@ def _metrics_from_server_completion(
     parsed_timings: Dict[str, float],
     load_time_ms: Optional[float],
     peak_vram_mb: Optional[float],
+    *,
+    deployment: bool = False,
 ) -> Dict[str, Any]:
     final_payload = completion["final_payload"]
     timings = final_payload.get("timings") or {}
@@ -2626,13 +2658,16 @@ def _metrics_from_server_completion(
     predicted_n = _coerce_float(timings.get("predicted_n")) or parsed_timings.get("eval_tokens")
     prompt_tps = _coerce_float(timings.get("prompt_per_second")) or parsed_timings.get("prompt_tokens_per_second")
     decode_tps = _coerce_float(timings.get("predicted_per_second")) or parsed_timings.get("eval_tokens_per_second")
-    ttft_ms = completion.get("first_token_ms") or _compute_ttft_ms(
-        {
-            "prompt_eval_time_ms": prompt_ms,
-            "eval_time_ms": predicted_ms,
-            "eval_tokens": predicted_n,
-        }
-    )
+    if deployment:
+        ttft_ms = _deployment_ttft_ms(completion)
+    else:
+        ttft_ms = completion.get("first_token_ms") or _compute_ttft_ms(
+            {
+                "prompt_eval_time_ms": prompt_ms,
+                "eval_time_ms": predicted_ms,
+                "eval_tokens": predicted_n,
+            }
+        )
     compute_total_ms = None
     if prompt_ms is not None and predicted_ms is not None:
         compute_total_ms = round(prompt_ms + predicted_ms, 2)
