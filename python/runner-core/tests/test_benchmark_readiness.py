@@ -793,6 +793,13 @@ def _calibrated_documents(catalog, saturated=False):
                             }
                             for check_id in headline_ids
                         ],
+                        # Real records carry each benchmark's summary; EvalPlus composite
+                        # cohorts now require its scorer policy (C23).
+                        "benchmark_results": {
+                            check_id: {"status": "completed", "scoring_policy": "evalplus_pass_at_1_normalized_v2"}
+                            for check_id in headline_ids
+                            if check_id in ("evalplus_humaneval", "evalplus_mbpp")
+                        },
                     },
                 }
             )

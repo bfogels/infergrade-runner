@@ -11,6 +11,7 @@ sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import __version__
 from infergrade.answer_constraints import constraint_fields, GPQA, raw_constraint
+from infergrade import capability_calibration
 from infergrade.capability_scoring import score_for_use_case
 from infergrade.capability_contract import (
     validate_capability_run_artifact,
@@ -3950,6 +3951,13 @@ class CapabilityTests(unittest.TestCase):
         self.assertIsNone(artifact["summary"]["score"])
         self.assertEqual(artifact["summary"]["not_comparable_count"], 4)
         self.assertTrue(all(task["state"] == "not_comparable" for task in artifact["tasks"]))
+        observations = capability_calibration.extract_calibration_observations(
+            capability_calibration.load_json_documents([artifact_path])
+        )
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0]["admission_status"], "withheld")
+        self.assertEqual(observations[0]["withheld_reason"], "bundle_summary_not_comparable")
+        self.assertNotIn("score", observations[0])
         with open(execution.artifacts["_summary"]["capability_summary_path"], "r", encoding="utf-8") as handle:
             capability_summary = json.load(handle)
         reasoning = next(

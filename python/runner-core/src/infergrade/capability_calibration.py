@@ -38,6 +38,25 @@ DEFAULT_POLICY = {
     "maximum_largest_family_fraction": 0.4,
 }
 TRUSTED_EVIDENCE_GROUP_PROVENANCE = "trusted_corpus_operator_v1"
+# Artifacts validated against a closed schema: the loader never adds keys to them.
+STRICT_ARTIFACT_KINDS = frozenset({"capability_run"})
+# EvalPlus item outcomes differ by scorer policy; v2 keeps its historical score version.
+EVALPLUS_BENCHMARK_IDS = frozenset({"evalplus_humaneval", "evalplus_mbpp"})
+EVALPLUS_LEGACY_SCORING_POLICY = "evalplus_pass_at_1_normalized_v2"
+EVALPLUS_PRIMARY_METRIC = "pass_at_1_plus"
+_BUNDLE_SUMMARY_MISSING = "missing"
+_BUNDLE_SUMMARY_UNREADABLE = "unreadable"
+
+
+class LoadedDocument(dict):
+    """A loaded JSON object. Its origin is loader-held state, never part of the payload.
+
+    ``source_path`` is the trusted file path. ``bundle_summary`` is None for a
+    standalone file, else the parsed sibling ``summary.json`` of a bundle-layout
+    capability run, or "missing"/"unreadable".
+    """
+
+    __slots__ = ("source_path", "bundle_summary")
 
 
 def load_json_documents(paths: Iterable[str]) -> List[Dict[str, Any]]:
@@ -62,13 +81,397 @@ def load_json_documents(paths: Iterable[str]) -> List[Dict[str, Any]]:
 
 def _document_items(payload: Any, source: str) -> List[Dict[str, Any]]:
     if isinstance(payload, list):
-        return [dict(item, _source=source) for item in payload if isinstance(item, dict)]
+        return [_loaded(item, source) for item in payload if isinstance(item, dict)]
     if not isinstance(payload, dict):
         return []
     for key in ("results", "items"):
         if isinstance(payload.get(key), list):
-            return [dict(item, _source=source) for item in payload[key] if isinstance(item, dict)]
-    return [dict(payload, _source=source)]
+            return [_loaded(item, source) for item in payload[key] if isinstance(item, dict)]
+    return [_loaded(payload, source)]
+
+
+def _is_strict(document: Dict[str, Any]) -> bool:
+    kind = document.get("artifact_kind")
+    return isinstance(kind, str) and kind in STRICT_ARTIFACT_KINDS
+
+
+def _loaded(item: Dict[str, Any], source: str) -> "LoadedDocument":
+    strict = _is_strict(item)
+    # Legacy generic documents keep the historical ``_source`` key; strict artifacts are
+    # left byte-for-byte as written, so a user-supplied ``_source`` still fails the schema.
+    document = LoadedDocument(item) if strict else LoadedDocument(item, _source=source)
+    document.source_path = source
+    document.bundle_summary = _bundle_summary(source) if strict else None
+    return document
+
+
+def _bundle_summary(source: str) -> Any:
+    """Sibling summary for any capability run in ``.../artifacts/capability/<benchmark>/``; None otherwise.
+
+    The directory decides, not the file name, so a renamed copy beside the run gets the same checks."""
+    parts = os.path.normpath(source).split(os.sep)
+    if len(parts) < 4 or parts[-4:-2] != ["artifacts", "capability"]:
+        return None
+    try:
+        with open(os.path.join(os.path.dirname(source), "summary.json"), "r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+    except FileNotFoundError:
+        return _BUNDLE_SUMMARY_MISSING
+    except (OSError, ValueError, TypeError):
+        return _BUNDLE_SUMMARY_UNREADABLE
+    return summary if isinstance(summary, dict) else _BUNDLE_SUMMARY_UNREADABLE
+
+
+def _document_source(document: Dict[str, Any]) -> str:
+    trusted = getattr(document, "source_path", None)
+    if isinstance(trusted, str):
+        return trusted
+    if _is_strict(document):
+        return ""  # an in-payload origin is never trusted for a strict artifact
+    return str(document.get("_source") or "")
+
+
+# Explicit noncompleted states the runner writes for a benchmark that did not finish. A valid run
+# artifact beside one of these is withheld without a score (historical failure), not rejected.
+WITHHELD_SIBLING_STATUSES = ("failed", "partial", "degraded")
+
+
+def _withheld_sibling_reason(document: Dict[str, Any]) -> Optional[str]:
+    """``bundle_summary_<status>`` for a sibling in an explicit noncompleted state naming this benchmark."""
+    summary = getattr(document, "bundle_summary", None)
+    protocol = document.get("protocol") if isinstance(document.get("protocol"), dict) else {}
+    if not isinstance(summary, dict):
+        return None
+    status = summary.get("status")
+    if status == "not_comparable":
+        # A quarantine is expected only when both records agree that there is no score.
+        artifact = document.get("summary") or {}
+        # Generation failure severity takes precedence over the shape gate in the writer.
+        expected = _writer_artifact_state(summary, None)
+        if (artifact.get("state") != expected or artifact.get("score") is not None
+                or _nested(summary, "primary_metric", "value") is not None
+                or (expected != status and _nested(summary, "output_shape_gate", "status") != "blocked")):
+            return None
+    elif status not in WITHHELD_SIBLING_STATUSES:
+        return None
+    if not protocol.get("task_version") or summary.get("benchmark_id") != protocol["task_version"]:
+        return None  # a noncompleted summary for another benchmark is contradictory: stays rejected
+    return "bundle_summary_%s" % status
+
+
+IFEVAL_WRITER_SCORING_POLICY = "ifeval_native_packaged_v1"
+IFEVAL_WRITER_SCORING_OUTPUTS = ["strict_results.jsonl", "loose_results.jsonl", "summary.json"]
+MISSING_IDENTITY_REASON = "missing_benchmark_identity"
+
+
+def _writer_artifact_state(summary: Dict[str, Any], score: Any) -> str:
+    """Expected writer state for this generation severity and status (capabilities._capability_artifact_state)."""
+    severity, status = str(summary.get("generation_failure_severity") or ""), str(summary.get("status") or "")
+    if severity == "all_failed":
+        return "failed"
+    if severity in ("partial", "dominant"):
+        return "partial"
+    if status == "failed":
+        return "failed"
+    if status == "not_comparable":
+        return "not_comparable"
+    if status in ("degraded", "partial"):
+        return "partial"
+    return "scored" if score is not None else "not_yet_benchmarked"
+
+
+def _missing_identity_reason(document: Dict[str, Any]) -> Optional[str]:
+    """``missing_benchmark_identity`` for the native IFEval writer's own shape beside its own summary.
+
+    That writer (capabilities._write_ifeval_capability_run_artifact) omits ``protocol.task_version``.
+    Such a run is withheld and counted, never scored, and its benchmark is not inferred (from a path,
+    the sibling or the shape). Only the exact writer shape with a fully consistent sibling qualifies:
+    a contradictory sibling ID, policy, score or count, an invalid record, or any other protocol stripped
+    of its identity stays rejected. A standalone copy has no sibling and gets no exemption.
+    """
+    protocol = document.get("protocol") if isinstance(document.get("protocol"), dict) else {}
+    summary = getattr(document, "bundle_summary", None)
+    artifact_summary = document.get("summary") if isinstance(document.get("summary"), dict) else {}
+    tasks = document.get("tasks") if isinstance(document.get("tasks"), list) else []
+    if "task_version" in protocol or not isinstance(summary, dict) or not tasks:
+        return None
+    selection = protocol.get("selection_sha256")
+    evaluator = protocol.get("native_evaluator")
+    writer_shape = (
+        protocol.get("scoring_policy") == IFEVAL_WRITER_SCORING_POLICY
+        and protocol.get("scorer_type") == "metric_only"
+        and protocol.get("task_family") == "instruction_following"
+        and isinstance(selection, str) and protocol.get("fixture_revision") == "ifeval_google_ceea2f13_" + selection
+        and isinstance(evaluator, dict) and evaluator
+        and str(document.get("capability_run_id") or "").startswith("caprun_ifeval_")
+        and _nested(document, "artifacts", "scoring_outputs") == IFEVAL_WRITER_SCORING_OUTPUTS
+        and type(protocol.get("case_count")) is int and protocol["case_count"] == len(tasks)
+        and artifact_summary.get("strict_raw_total_count") == len(tasks)
+        and all(isinstance(task, dict) and task.get("task_family") == "instruction_following"
+                and task.get("scoring_policy") in (IFEVAL_WRITER_SCORING_POLICY, None) for task in tasks)
+    )
+    if not writer_shape:
+        return None
+    metric = summary.get("primary_metric") if isinstance(summary.get("primary_metric"), dict) else {}
+    metrics = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
+    value = _number(metric.get("value"))
+    state = _writer_artifact_state(summary, value)
+    score = artifact_summary.get("score")
+    consistent = (
+        summary.get("benchmark_id") == "ifeval"
+        and summary.get("status") in ("completed", "failed", "partial", "degraded", "not_comparable")
+        and metric.get("name") == "prompt_strict_accuracy"
+        and (metric.get("value") is None or type(metric.get("value")) in (int, float))
+        and summary.get("scoring_policy") == IFEVAL_WRITER_SCORING_POLICY
+        and summary.get("native_evaluator") == evaluator
+        and artifact_summary.get("state") == state
+        and (_number(score) is not None and value is not None and math.isclose(_number(score), round(value, 6), abs_tol=1e-9)
+             if state in ("scored", "partial") else score is None)
+        and metrics == artifact_summary.get("strict_loose_metrics")
+        and metrics.get("prompt_strict_correct_count") == artifact_summary.get("strict_raw_correct_count")
+        and metrics.get("total_count") == len(tasks)
+        and (summary.get("output_shape_gate") or {}) == artifact_summary.get("output_shape_gate")
+    )
+    return MISSING_IDENTITY_REASON if consistent else None
+
+
+PERPLEXITY_BENCHMARK_ID = "perplexity_reference_v1"
+SEPARATE_METRIC_PERPLEXITY_REASON = "separate_metric_perplexity"
+_PERPLEXITY_STATES = ("scored", "skipped", "not_comparable", "failed")
+
+
+def _separate_metric_reason(document: Dict[str, Any]) -> Optional[str]:
+    """``separate_metric_perplexity`` for a validated quant-fidelity perplexity record, in or out of a bundle.
+
+    Perplexity (lower is better, unbounded) is never an attainment score, including a value of 1.0. Only the
+    real writer's identity (capabilities._write_quant_fidelity_capability_run_artifact) qualifies, after schema
+    admission: its benchmark, family, scorer, policy, surface, run-id prefix and output layout, one internally
+    consistent task, and, when a sibling summary.json exists, the same benchmark id, state and measured value.
+    Anything else keeps the existing fail-closed path.
+    """
+    protocol = document.get("protocol") if isinstance(document.get("protocol"), dict) else {}
+    summary = document.get("summary") if isinstance(document.get("summary"), dict) else {}
+    tasks = document.get("tasks") if isinstance(document.get("tasks"), list) else []
+    if protocol.get("task_version") != PERPLEXITY_BENCHMARK_ID or len(tasks) != 1 or not isinstance(tasks[0], dict):
+        return None
+    task, state, score = tasks[0], summary.get("state"), summary.get("score")
+    measured = state == "scored"
+    value_ok = (type(score) in (int, float) and math.isfinite(score) and score > 0) if measured else score is None
+    metric = summary.get("primary_metric") if isinstance(summary.get("primary_metric"), dict) else {}
+    writer = (
+        protocol.get("task_family") == "quant_fidelity" and protocol.get("scorer_type") == "perplexity"
+        and protocol.get("scoring_policy") == "quant_fidelity_perplexity_v1" and protocol.get("case_count") == 1
+        and str(document.get("capability_run_id") or "").startswith("caprun_perplexity_reference_v1_")
+        and _nested(document, "evidence", "surface") == "quant_fidelity"
+        and _nested(document, "evidence", "lane") == "reference"
+        and _nested(document, "artifacts", "scoring_outputs") == ["summary.json"]
+        and _nested(document, "artifacts", "raw_outputs") == ["fidelity_raw.json"]
+        and summary.get("score_dimension") == "quant_fidelity_perplexity" and summary.get("lower_is_better") is True
+        and state in _PERPLEXITY_STATES and value_ok
+        and metric.get("name") == "perplexity" and metric.get("value") == score
+        and task.get("task_id") == PERPLEXITY_BENCHMARK_ID and task.get("state") == state and task.get("score") == score
+        and task.get("scoring_policy") == ("quant_fidelity_perplexity_v1" if measured else None)
+    )
+    if not writer:
+        return None
+    sibling = getattr(document, "bundle_summary", None)
+    if sibling is not None:
+        sibling_metric = sibling.get("primary_metric") if isinstance(sibling, dict) else None
+        if not (isinstance(sibling, dict) and sibling.get("benchmark_id") == PERPLEXITY_BENCHMARK_ID
+                and sibling.get("state") == state and isinstance(sibling_metric, dict)
+                and sibling_metric == metric and sibling.get("metrics") == summary.get("metrics")
+                and (sibling.get("status") == "completed") is measured):
+            return None
+    return SEPARATE_METRIC_PERPLEXITY_REASON
+
+
+def _bundle_summary_errors(document: Dict[str, Any]) -> List[str]:
+    """Why a bundle-layout run is withheld: its sibling summary is absent, failed or contradictory."""
+    summary = getattr(document, "bundle_summary", None)
+    if summary is None:
+        return []
+    if not isinstance(summary, dict):
+        return ["bundle summary %s" % summary]
+    protocol = document.get("protocol") if isinstance(document.get("protocol"), dict) else {}
+    artifact_summary = document.get("summary") if isinstance(document.get("summary"), dict) else {}
+    errors = []
+    if not protocol.get("task_version"):
+        errors.append("bundle artifact benchmark identity missing")
+    if summary.get("status") != "completed":
+        errors.append("bundle summary status is not completed")
+    if summary.get("benchmark_id") not in (None, protocol.get("task_version")):
+        errors.append("bundle summary benchmark differs")
+    metric = summary.get("primary_metric") if isinstance(summary.get("primary_metric"), dict) else {}
+    left, right = _number(metric.get("value")), _number(artifact_summary.get("score"))
+    if left is None or right is None or not math.isclose(left, right, rel_tol=0.0, abs_tol=1e-9):
+        errors.append("bundle summary score differs")
+    if "scoring_policy" in summary and summary.get("scoring_policy") != protocol.get("scoring_policy"):
+        errors.append("bundle summary scorer policy differs")
+    if protocol.get("task_version") in EVALPLUS_BENCHMARK_IDS:
+        errors.extend(_evalplus_bundle_errors(document, summary, protocol))
+    return sorted(set(errors), key=errors.index)
+
+
+def _evalplus_pass_rule(policy: Any, base: Any, plus: Any, passed: Any) -> Optional[str]:
+    """None when one item's flags follow the producer rule for ``policy``; else "malformed"/"inconsistent".
+
+    v3 (``evalplus_pass_at_1_plus_conjunction_v3``): boolean flags, passed == base and plus.
+    v2 (``evalplus_pass_at_1_normalized_v2``): flags may be null; passed follows plus, else base.
+    """
+    v3 = policy == "evalplus_pass_at_1_plus_conjunction_v3"
+    allowed = (True, False) if v3 else (True, False, None)
+    if type(passed) is not bool or any(not any(flag is value for value in allowed) for flag in (base, plus)):
+        return "malformed"
+    expected = (base and plus) if v3 else bool(plus if plus is not None else base)
+    return None if passed is expected else "inconsistent"
+
+
+def _evalplus_artifact_errors(document: Dict[str, Any]) -> List[str]:
+    """Sibling-independent EvalPlus checks on the artifact itself (standalone or in a bundle).
+
+    The protocol policy must be supported, every scored task must carry that same policy, and each
+    scored task's score must follow the policy's pass rule with strict flag types. Unscored tasks
+    (generation failed or blank output) carry no evidence and are not checked or counted.
+    """
+    protocol = document.get("protocol") if isinstance(document.get("protocol"), dict) else {}
+    if protocol.get("task_version") not in EVALPLUS_BENCHMARK_IDS:
+        return []
+    policy = protocol.get("scoring_policy")
+    if not isinstance(policy, str) or policy not in EVALPLUS_KNOWN_SCORING_POLICIES:
+        return ["artifact scorer policy is not a supported EvalPlus policy"]
+    errors = []
+    for task in document.get("tasks") or []:
+        if not isinstance(task, dict) or task.get("state") != "scored":
+            continue
+        if task.get("scoring_policy") != policy:
+            errors.append("artifact task scorer policy differs from protocol")
+            continue
+        score = task.get("score")
+        if type(score) not in (int, float) or isinstance(score, bool) or score not in (0, 1):
+            errors.append("artifact task score is not a pass/fail value")
+            continue
+        verdict = _evalplus_pass_rule(policy, task.get("base_passed"), task.get("plus_passed"), score == 1)
+        if verdict:
+            errors.append("artifact task flags are %s" % verdict)
+    return sorted(set(errors + _evalplus_aggregate_errors(document, policy)))
+
+
+def _evalplus_fraction(value: Any, total: int) -> bool:
+    """True when ``value`` is round(k / total, 6) for an integer 0 <= k <= total (one sample per task)."""
+    number = _number(value)
+    if type(value) not in (int, float) or number is None:
+        return False
+    return math.isclose(number, round(round(number * total) / float(total), 6), abs_tol=1e-9)
+
+
+def _evalplus_aggregate_errors(document: Dict[str, Any], policy: str) -> List[str]:
+    """Bind the artifact aggregate to its own tasks where the producers make that recoverable.
+
+    Both producers count every evaluated task in passed_count/failed_count (container ``case_results``,
+    one row per selected task), and the writer copies those counts plus ``pass_at_1_base``/``pass_at_1_plus``
+    and the primary metric (``score``) verbatim. Scored tasks carry the container verdict (score 1 iff
+    ``passed``); unscored tasks (generation failed, blank output, timeout) were still counted by the
+    container but their verdict is not evidence, so they only widen the allowed range, never fill it.
+    v3 pass@1 values are validated by its producer against per-task outcomes, so score equals
+    passed_count / total. v2 pass@1 values come from the upstream aggregate and are not recomputed.
+    """
+    summary = document.get("summary") if isinstance(document.get("summary"), dict) else {}
+    if summary.get("score") is None:
+        return []
+    tasks = [task for task in document.get("tasks") or [] if isinstance(task, dict)]
+    total = len(tasks)
+    counts = [summary.get("passed_count"), summary.get("failed_count")]
+    if not total or any(type(count) is not int or count < 0 for count in counts) or sum(counts) != total:
+        return ["artifact summary counts differ from task membership"]
+    scored = [task for task in tasks if task.get("state") == "scored"]
+    scored_passed = sum(1 for task in scored if task.get("score") == 1)
+    unscored = total - len(scored)
+    if not scored_passed <= counts[0] <= scored_passed + unscored:
+        return ["artifact summary counts differ from scored tasks"]
+    score, base, plus = (summary.get(key) for key in ("score", "pass_at_1_base", "pass_at_1_plus"))
+    if not all(_evalplus_fraction(value, total) for value in (score, base, plus)):
+        return ["artifact summary pass rates are not per-task fractions"]
+
+    def close(left, right):
+        return math.isclose(left, right, abs_tol=1e-9)
+
+    if policy == "evalplus_pass_at_1_plus_conjunction_v3":
+        if not (close(score, plus) and close(score, round(counts[0] / float(total), 6))):
+            return ["artifact summary score differs from passed_count"]
+        # Every passing v3 task must also pass base, including any unscored rows
+        # the evaluator counted as passes. Do not impute which individual rows.
+        scored_base = sum(task.get("base_passed") is True for task in scored)
+        extra_passes = counts[0] - scored_passed
+        if not scored_base + extra_passes <= round(base * total) <= scored_base + unscored:
+            return ["artifact summary base rate differs from task outcomes"]
+    elif not (close(score, plus) or (close(plus, 0) and close(score, base))):
+        return ["artifact summary score differs from its pass@1 metrics"]
+    return []
+
+
+def _evalplus_bundle_errors(document: Dict[str, Any], summary: Dict[str, Any], protocol: Dict[str, Any]) -> List[str]:
+    """Check a bundle summary against what the known EvalPlus producer writes, not just the aggregate.
+
+    Both producers (containers/capability-evalplus: v2 ``evalplus_pass_at_1_normalized_v2`` and v3
+    ``evalplus_pass_at_1_plus_conjunction_v3``) evaluate every prediction, so ``case_results`` holds one
+    row per task, scored or not, and ``metrics`` counts those rows. v3 rows have boolean flags with
+    ``passed == base_passed and plus_passed`` and its pass@1 values equal the row fractions. v2 rows may
+    carry null flags, ``passed`` follows plus (falling back to base), and its pass@1 values come from the
+    upstream aggregate, so they are not recomputed here.
+    """
+    errors = []
+    policy = protocol.get("scoring_policy")
+    if summary.get("benchmark_id") != protocol.get("task_version"):
+        errors.append("bundle summary benchmark differs")
+    if summary.get("scoring_policy") != policy:
+        errors.append("bundle summary scorer policy differs")
+    metric = summary.get("primary_metric") if isinstance(summary.get("primary_metric"), dict) else {}
+    if metric.get("name") != EVALPLUS_PRIMARY_METRIC:
+        errors.append("bundle summary primary metric differs")
+    rows = summary.get("case_results")
+    if not isinstance(rows, list) or not rows:
+        return errors + ["bundle summary has no per-task results"]
+    v3 = policy == "evalplus_pass_at_1_plus_conjunction_v3"
+    results = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("task_id"), str):
+            errors.append("bundle summary has a malformed per-task row")
+            continue
+        if row["task_id"] in results:
+            errors.append("bundle summary repeats a task")
+        results[row["task_id"]] = row
+        verdict = _evalplus_pass_rule(policy, row.get("base_passed"), row.get("plus_passed"), row.get("passed"))
+        if verdict:
+            errors.append("bundle summary per-task flags are %s" % verdict)
+    tasks = [task for task in document.get("tasks") or [] if isinstance(task, dict)]
+    if set(results) != {task.get("task_id") for task in tasks}:
+        errors.append("bundle summary task membership differs")
+    for task in tasks:
+        row = results.get(task.get("task_id"))
+        if task.get("state") != "scored" or row is None:
+            continue  # unscored tasks: the artifact ignores the container outcome (generation failed or blank)
+        if row.get("passed") is not (task.get("score") == 1.0) or any(
+                row.get(key) is not task.get(key) for key in ("base_passed", "plus_passed")):
+            errors.append("bundle summary per-task outcome differs")
+    counts = summary.get("metrics") if isinstance(summary.get("metrics"), dict) else {}
+    artifact_summary = document.get("summary") if isinstance(document.get("summary"), dict) else {}
+    for key in ("passed_count", "failed_count", "pass_at_1_base", "pass_at_1_plus"):
+        if artifact_summary.get(key) != counts.get(key) or type(artifact_summary.get(key)) is not type(counts.get(key)):
+            errors.append("bundle summary %s differs from artifact" % key)
+    passed = sum(1 for row in results.values() if row.get("passed") is True)
+    expected_counts = {"total_count": len(rows), "passed_count": passed, "failed_count": len(rows) - passed}
+    if any(type(counts.get(key)) is not int or counts.get(key) != value for key, value in expected_counts.items()):
+        errors.append("bundle summary counts differ from per-task results")
+    if v3:
+        base = sum(1 for row in results.values() if row.get("base_passed") is True)
+        for key, value in (("pass_at_1_plus", passed), ("pass_at_1_base", base)):
+            observed = _number(counts.get(key))
+            if observed is None or not math.isclose(observed, round(value / float(len(rows)), 6), abs_tol=1e-9):
+                errors.append("bundle summary %s differs from per-task results" % key)
+        if _number(metric.get("value")) is None or not math.isclose(
+                _number(metric.get("value")), round(passed / float(len(rows)), 6), abs_tol=1e-9):
+            errors.append("bundle summary primary metric value differs from per-task results")
+    return errors
 
 
 def extract_calibration_observations(
@@ -77,12 +480,13 @@ def extract_calibration_observations(
     benchmark_id: Optional[str] = None,
     catalog: Optional[Dict[str, Any]] = None,
     rejected_capability_runs: Optional[List[Dict[str, Any]]] = None,
+    withheld_capability_runs: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     observations: List[Dict[str, Any]] = []
     payload = catalog or load_capability_catalog()
     checks = check_index(payload)
     for document in documents:
-        source = str(document.get("_source") or "")
+        source = _document_source(document)
         if document.get("artifact_kind") == "capability_run":
             raw_protocol = document.get("protocol")
             raw_benchmark_id = (
@@ -92,7 +496,33 @@ def extract_calibration_observations(
             )
             if benchmark_evidence_exclusion_reason(raw_benchmark_id, payload):
                 continue
-            admission_errors = validate_current_capability_run_artifact(document)
+            admission_errors = validate_current_capability_run_artifact(document) or _evalplus_artifact_errors(document)
+            withheld_reason = None
+            if not admission_errors:
+                if raw_benchmark_id == PERPLEXITY_BENCHMARK_ID:
+                    withheld_reason = _separate_metric_reason(document)
+                    if not withheld_reason:
+                        admission_errors = ["perplexity record does not match the quant-fidelity writer"]
+                else:
+                    withheld_reason = _withheld_sibling_reason(document) or _missing_identity_reason(document)
+            if withheld_reason:
+                protocol = dict(document.get("protocol") or {})
+                withheld = {
+                    "observation_id": "withheld_%s" % stable_hash(document, length=16),
+                    "admission_status": "withheld",
+                    "withheld_reason": withheld_reason,
+                    "score_version": _component_score_version(str(protocol.get("task_version") or ""), protocol)
+                    if protocol.get("task_version") else None,
+                    "benchmark_id": _bounded_identifier(protocol.get("task_version")),
+                    "surface_id": _nested(document, "evidence", "surface"),
+                    "capability_run_id": _bounded_identifier(document.get("capability_run_id")),
+                    "source_fingerprint": stable_hash(source) if source else None,
+                    **_run_copy_keys(document),
+                }
+                observations.append(withheld)
+                continue
+            if not admission_errors:
+                admission_errors = _bundle_summary_errors(document)
             if admission_errors:
                 protocol = document.get("protocol")
                 protocol = protocol if isinstance(protocol, dict) else {}
@@ -137,10 +567,9 @@ def extract_calibration_observations(
                     "artifact_spec_version": artifact_spec_version,
                     "artifact_fingerprint": artifact_fingerprint,
                     "source_fingerprint": source_fingerprint,
+                    **_run_copy_keys(document),
                 }
                 observations.append(rejected)
-                if rejected_capability_runs is not None:
-                    rejected_capability_runs.append(dict(rejected))
                 continue
             protocol = dict(document.get("protocol") or {})
             observation = _component_observation(
@@ -149,6 +578,10 @@ def extract_calibration_observations(
                 checks.get(str(protocol.get("task_version") or "")),
             )
             if observation:
+                # Identity of the outcome, excluding the write time, for same-ID copies.
+                observation["_outcome_sha256"] = stable_hash(
+                    {key: value for key, value in document.items() if key != "created_at"}, length=64
+                )
                 observation["components"] = [
                     component
                     for component in list(observation.get("components") or [])
@@ -211,12 +644,20 @@ def extract_calibration_observations(
             if not benchmark_evidence_exclusion_reason(component.get("benchmark_id"), payload)
         ]
         observations.append(generic_observation)
-    rejected_observations = [
-        item for item in observations if item.get("admission_status") == "rejected"
-    ]
-    admitted_observations = [
-        item for item in observations if item.get("admission_status") != "rejected"
-    ]
+    # A later bundle may invalidate a standalone copy. Publish admission
+    # diagnostics only after reconciling the complete scan.
+    unadmitted = []
+    admitted_observations = []
+    sinks = {"rejected": rejected_capability_runs, "withheld": withheld_capability_runs}
+    for item in _reconcile_unadmitted_copies(observations):
+        status = item.get("admission_status")
+        if status not in sinks:
+            admitted_observations.append(item)
+            continue
+        record = _public(item)
+        unadmitted.append(record)
+        if sinks[status] is not None:
+            sinks[status].append(dict(record))
     deduplicated_by_key: Dict[Any, Dict[str, Any]] = {}
     key_order = []
     for item in admitted_observations:
@@ -239,15 +680,15 @@ def extract_calibration_observations(
         if conflicts:
             existing = dict(existing, integrity_conflicts=conflicts)
         deduplicated_by_key[key] = existing
-    deduplicated = [deduplicated_by_key[key] for key in key_order] + rejected_observations
+    deduplicated = _merge_same_run_copies([deduplicated_by_key[key] for key in key_order]) + unadmitted
     if score_version:
         return [
             item
             for item in deduplicated
             if item.get("score_version") == score_version
             or (
-                item.get("admission_status") == "rejected"
-                and item.get("score_version") is None
+                item.get("admission_status") in ("rejected", "withheld")
+                and _unadmitted_applies(item, score_version)
             )
         ]
     if benchmark_id:
@@ -274,6 +715,123 @@ def _bounded_identifier(value: Any, maximum_length: int = 128) -> Optional[str]:
     ):
         return None
     return normalized
+
+
+def _score_version_benchmark(score_version: Any) -> Optional[str]:
+    """Benchmark id named by a ``benchmark:<id>:...`` score version (read only, never rewritten)."""
+    if isinstance(score_version, str) and score_version.startswith("benchmark:"):
+        return score_version.split(":", 2)[1] or None
+    return None
+
+
+def _unadmitted_applies(item: Dict[str, Any], score_version: str) -> bool:
+    """Whether a rejected or withheld record bears on ``score_version``.
+
+    Matches the exact version, a record with no version, or any record naming the same benchmark,
+    so an invalid strict artifact cannot block one scorer policy's version and vanish from another's.
+    """
+    if item.get("score_version") in (None, score_version):
+        return True
+    target = _score_version_benchmark(score_version)
+    return target is not None and item.get("benchmark_id") == target
+
+
+RUN_COPY_CONFLICT_ERROR = "capability run outcome conflicts with an unadmitted copy of the same run"
+
+
+def _run_copy_keys(document: Dict[str, Any]) -> Dict[str, Any]:
+    """Private same-run identity for an unadmitted capability_run (removed before anything is returned)."""
+    return {"_run_id": _bounded_identifier(document.get("capability_run_id")),
+            "_outcome_sha256": stable_hash(
+                {key: value for key, value in document.items() if key != "created_at"}, length=64)}
+
+
+def _public(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in item.items() if key not in ("_run_id", "_outcome_sha256")}
+
+
+def _reconcile_unadmitted_copies(observations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A run withheld or rejected anywhere in the scan is never scored through another copy.
+
+    Admitted capability_run observations are matched to unadmitted records by (capability_run_id,
+    benchmark_id); records lacking either never match, so unrelated rows are untouched. An admitted copy
+    with the same outcome (write time aside) is suppressed: it adds no score and is recorded on the
+    unadmitted record (``suppressed_copy_count``), which keeps its own withheld reason or rejection.
+    An admitted copy whose outcome differs is a real contradiction and becomes a rejection (fail closed).
+    Unadmitted records keep their existing one-record-per-file cardinality. Path order is irrelevant.
+    """
+    by_run: Dict[Any, List[Dict[str, Any]]] = {}
+    for item in observations:
+        if item.get("admission_status") in ("rejected", "withheld") and item.get("_run_id") and item.get("benchmark_id"):
+            by_run.setdefault((item["_run_id"], item["benchmark_id"]), []).append(item)
+    for records in by_run.values():
+        records.sort(key=lambda record: (str(record.get("observation_id")), str(record.get("source_fingerprint"))))
+    result: List[Dict[str, Any]] = []
+    for item in observations:
+        if item.get("admission_status") in ("rejected", "withheld"):
+            result.append(item)
+            continue
+        matches = by_run.get((item.get("observation_id"), item.get("benchmark_id"))) \
+            if item.get("_outcome_sha256") else None
+        if not matches:
+            result.append(item)
+            continue
+        source_fingerprint = stable_hash(str(item.get("source") or "")) if item.get("source") else None
+        same = [record for record in matches if record["_outcome_sha256"] == item["_outcome_sha256"]]
+        if same and len(same) == len(matches):
+            record = same[0]
+            record["suppressed_copy_count"] = int(record.get("suppressed_copy_count") or 0) + 1
+            record["suppressed_copy_source_fingerprints"] = sorted(
+                set(record.get("suppressed_copy_source_fingerprints") or []) | {source_fingerprint} - {None})
+            continue
+        result.append({
+            "observation_id": "rejected_%s" % stable_hash(
+                [item.get("observation_id"), item["_outcome_sha256"], source_fingerprint], length=16),
+            "score_version": item.get("score_version"),
+            "benchmark_id": item.get("benchmark_id"),
+            "surface_id": item.get("surface_id"),
+            "admission_status": "rejected",
+            **capability_run_admission_error_summary([RUN_COPY_CONFLICT_ERROR]),
+            "artifact_spec_version": None,
+            "artifact_fingerprint": item["_outcome_sha256"][:16],
+            "source_fingerprint": source_fingerprint,
+        })
+    return result
+
+
+def _merge_same_run_copies(observations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Count one capability run once, wherever its directory was copied.
+
+    Copies with the same capability_run_id and the same outcome (write time
+    aside) collapse to one observation. Different outcomes under one ID are
+    collapsed too, flagged ``duplicate_run_outcome_conflict``, and so excluded
+    by the audit. No copy is preferred by path: the kept view is chosen by
+    outcome digest, and every copy's source fingerprint is recorded.
+    """
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    order = []
+    for item in observations:
+        digest = item.get("_outcome_sha256")
+        key = (item.get("score_version"), item.get("observation_id")) if digest else ("unique", len(order))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(item)
+    merged = []
+    for key in order:
+        copies = groups[key]
+        kept = dict(min(copies, key=lambda item: (item["_outcome_sha256"], stable_hash(item, length=64)))
+                    if copies[0].get("_outcome_sha256") else copies[0])
+        if len(copies) > 1:
+            kept["duplicate_copy_count"] = len(copies)
+            kept["duplicate_source_fingerprints"] = sorted(
+                stable_hash(str(item.get("source") or "")) for item in copies)
+            if len({item["_outcome_sha256"] for item in copies}) > 1:
+                kept["integrity_conflicts"] = sorted(
+                    set(kept.get("integrity_conflicts") or []) | {"duplicate_run_outcome_conflict"})
+        kept.pop("_outcome_sha256", None)
+        merged.append(kept)
+    return merged
 
 
 def _observation_detail_rank(observation: Dict[str, Any]) -> tuple:
@@ -384,6 +942,15 @@ def _surface_observation(
     }
 
 
+def _component_score_version(benchmark_id: str, protocol: Dict[str, Any]) -> str:
+    """Score version for one capability run; incompatible EvalPlus scorer policies never share one."""
+    version = "benchmark:%s:%s" % (benchmark_id, protocol.get("fixture_revision") or "unknown")
+    policy = protocol.get("scoring_policy")
+    if benchmark_id in EVALPLUS_BENCHMARK_IDS and policy != EVALPLUS_LEGACY_SCORING_POLICY:
+        version += ":%s" % (_bounded_identifier(policy) or "unknown_scoring_policy")
+    return version
+
+
 def _component_observation(
     document: Dict[str, Any],
     source: str,
@@ -409,7 +976,7 @@ def _component_observation(
     return {
         "observation_id": str(document.get("capability_run_id") or source),
         "admission_status": "current_verified",
-        "score_version": "benchmark:%s:%s" % (benchmark_id, protocol.get("fixture_revision") or "unknown"),
+        "score_version": _component_score_version(benchmark_id, protocol),
         "benchmark_id": benchmark_id,
         "surface_id": _nested(document, "evidence", "surface"),
         "score": score,
@@ -507,7 +1074,7 @@ def audit_capability_observations(
         item
         for item in observations
         if item.get("admission_status") == "rejected"
-        and item.get("score_version") in (None, score_version)
+        and _unadmitted_applies(item, score_version)
         and not _observation_contains_quarantined_evidence(item, payload)
     ]
     matching = [
@@ -515,6 +1082,10 @@ def audit_capability_observations(
         for item in relevant
         if item.get("admission_status") != "rejected"
         and _number(item.get("score")) is not None
+    ]
+    withheld = [
+        item for item in observations
+        if item.get("admission_status") == "withheld" and _unadmitted_applies(item, score_version)
     ]
     integrity_conflicts = [item for item in matching if item.get("integrity_conflicts")]
     eligible = [item for item in matching if not item.get("integrity_conflicts")]
@@ -615,6 +1186,8 @@ def audit_capability_observations(
         "observation_count": count,
         "integrity_conflict_count": len(integrity_conflicts),
         "rejected_capability_run_count": len(rejected),
+        "withheld_capability_run_count": len(withheld),
+        "withheld_capability_run_reasons": dict(sorted(Counter(item["withheld_reason"] for item in withheld).items())),
         "excluded_below_minimum_task_count": len(eligible) - len(selected),
         "model_family_count": len([name for name in families if name != "unknown"]),
         "parameter_band_count": len([name for name in bands if name != "unknown"]),
@@ -828,6 +1401,38 @@ def policy_for_benchmark_id(benchmark_id: str, catalog: Optional[Dict[str, Any]]
     return dict(check.get("calibration_policy") or {})
 
 
+EVALPLUS_KNOWN_SCORING_POLICIES = frozenset({
+    "evalplus_pass_at_1_normalized_v2", "evalplus_pass_at_1_plus_conjunction_v3"})
+
+
+def _component_scoring_policy(report: Dict[str, Any], benchmark_result: Any,
+                              benchmark_id: str = "") -> Dict[str, Any]:
+    """The EvalPlus component's scorer policy from the same record's benchmark_results.
+
+    State is "known" only for one recognized policy that no other field in the record contradicts.
+    Inner benchmark ids (the summary's and its protocol_identity's) may be absent, as in historical
+    records, but when present they must name this component; a present status must be "completed".
+    protocol_identity carries the scorer only as a digest, so no plain scorer field exists to compare.
+    """
+    if isinstance(benchmark_result, dict):
+        identity = benchmark_result.get("protocol_identity")
+        claimed = [benchmark_result["benchmark_id"]] if "benchmark_id" in benchmark_result else []
+        if isinstance(identity, dict) and "benchmark_id" in identity:
+            claimed.append(identity["benchmark_id"])
+        if any(value != benchmark_id for value in claimed):
+            return {"scoring_policy": None, "scoring_policy_state": "contradictory_id"}
+        if "status" in benchmark_result and benchmark_result["status"] != "completed":
+            return {"scoring_policy": None, "scoring_policy_state": "unsuccessful"}
+    stated = benchmark_result.get("scoring_policy") if isinstance(benchmark_result, dict) else None
+    if "scoring_policy" in report and report.get("scoring_policy") != stated:
+        return {"scoring_policy": None, "scoring_policy_state": "conflicting"}
+    if stated is None:
+        return {"scoring_policy": None, "scoring_policy_state": "missing"}
+    if not isinstance(stated, str) or stated not in EVALPLUS_KNOWN_SCORING_POLICIES:
+        return {"scoring_policy": None, "scoring_policy_state": "unrecognized"}
+    return {"scoring_policy": stated, "scoring_policy_state": "known"}
+
+
 def _component_score_observations(document: Dict[str, Any], capability: Dict[str, Any]) -> List[Dict[str, Any]]:
     reports = document.get("capability_component_reports")
     if not isinstance(reports, list):
@@ -836,6 +1441,7 @@ def _component_score_observations(document: Dict[str, Any], capability: Dict[str
         return []
     observations = {}
     duplicate_ids = set()
+    benchmark_results = capability.get("benchmark_results") if isinstance(capability.get("benchmark_results"), dict) else {}
     for report in reports:
         if not isinstance(report, dict):
             continue
@@ -849,6 +1455,9 @@ def _component_score_observations(document: Dict[str, Any], capability: Dict[str
             duplicate_ids.add(benchmark_id)
             continue
         observations[benchmark_id] = {"benchmark_id": benchmark_id, "score": score}
+        if benchmark_id in EVALPLUS_BENCHMARK_IDS:
+            observations[benchmark_id].update(
+                _component_scoring_policy(report, benchmark_results.get(benchmark_id), benchmark_id))
     return [
         observations[benchmark_id]
         for benchmark_id in sorted(observations)
