@@ -115,7 +115,10 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual({c["pressure"] for c in checkpoints}, {"normal"})
         self.assertEqual(checkpoints[1]["free_percent_change"], -2)
         self.assertNotIn("free_percent_change", checkpoints[0])
-        strip = lambda r: {k: v for k, v in r.items() if k not in VOLATILE}
+
+        def strip(record):
+            return {k: v for k, v in record.items() if k not in VOLATILE}
+
         self.assertEqual(strip(healthy), strip(legacy))  # every measured field is identical
         self.assertEqual(self.labels(runner), self.labels(legacy_runner))  # same children, same order
         self.assertEqual(healthy["machine_state"]["start"]["memory_pressure_level"], 1)
@@ -159,7 +162,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(machine.children(), ["version"])
         self.assertEqual((exc.stage, exc.checkpoints[-1]["run"], exc.checkpoints[-1]["n_gpu_layers"]),
                          ("before_load_probe", 1, 999))
-        self.assertIn("before the run 1 load probe (999 GPU layers)", str(exc))
+        self.assertIn("before the run 1 load probe (all GPU layers)", str(exc))
         self.assertIn("Nothing more was launched. No result was recorded", str(exc))
 
     def test_rise_during_probe_defers_before_its_measurement(self):
@@ -219,7 +222,7 @@ class ReadinessTests(unittest.TestCase):
                 record, _ = self.bench(Sequence(state(level=value)))
                 self.assertEqual(record["status"], "complete")
                 self.assertEqual({c["pressure"] for c in record["readiness"]["checkpoints"]}, {"unknown"})
-                line = [l for l in sb.render_summary(record).splitlines() if l.startswith("Readiness")]
+                line = [text for text in sb.render_summary(record).splitlines() if text.startswith("Readiness")]
                 self.assertEqual(len(line), 1)
                 self.assertIn("unknown at 4 of 4 checks", line[0])
 
@@ -319,14 +322,14 @@ class ReadinessTests(unittest.TestCase):
     def test_summary_line_and_legacy_record(self):
         record, _ = self.bench(Sequence(state()), repeat=2)
         lines = sb.render_summary(record).splitlines()
-        readiness = [l for l in lines if l.startswith("Readiness")]
+        readiness = [text for text in lines if text.startswith("Readiness")]
         self.assertEqual(len(readiness), 1)
         self.assertIn("macOS memory pressure normal at 6 checks", readiness[0])
         self.assertIn("before each of 4 model launches", readiness[0])
         self.assertIn("not a guarantee", readiness[0])
         legacy = copy.deepcopy(record)
         del legacy["readiness"]
-        self.assertEqual(sb.render_summary(legacy).splitlines(), [l for l in lines if not l.startswith("Readiness")])
+        self.assertEqual(sb.render_summary(legacy).splitlines(), [text for text in lines if not text.startswith("Readiness")])
 
     def test_readiness_block_is_sanitized_and_documents_scope(self):
         record, _ = self.bench(Sequence(state()))

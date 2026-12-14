@@ -1009,6 +1009,8 @@ READINESS_NOT_MONITORED = ("pressure while a model child is running",
 def _stage_phrase(stage: str, checkpoint: Optional[Dict[str, Any]] = None) -> str:
     if stage in ("before_load_probe", "before_measurement") and checkpoint:
         layers = checkpoint.get("n_gpu_layers")
+        if layers is not None and layers >= FULL_OFFLOAD_LAYERS:
+            layers = "all"
         what = "load probe" if stage == "before_load_probe" else "measurement"
         return "before the run %s %s%s" % (checkpoint.get("run"), what,
                                            " (%s GPU layers)" % layers if stage == "before_load_probe" else "")
