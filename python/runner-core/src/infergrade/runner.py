@@ -1344,3 +1344,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
         mark_failed(output_dir, progress, current_stage, current_detail, str(exc))
         write_failure_report(output_dir, request, progress, str(exc), stage=current_stage, detail=current_detail)
         raise
+    finally:
+        # A compatibility probe kept for capability handover must not outlive a
+        # failed or interrupted run (the adapter releases it on normal paths).
+        release_preflight_server = getattr(adapter, "release_preflight_server", None)
+        if callable(release_preflight_server):
+            release_preflight_server()

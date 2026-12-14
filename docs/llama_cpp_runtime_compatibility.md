@@ -20,6 +20,8 @@ Custom native paths are explicit user runtime choices. The selector requires a r
 
 Runner records the selected runtime before deployment and capability phases. It uses ontology hints when present and can read `general.architecture` from local GGUF metadata when practical. Known incompatibilities on the release-default stable container fail before model loading. Explicit native runtimes and custom images remain candidate lanes, where a real load failure preserves the exact runtime version and error instead of being reclassified as compatible.
 
+For real `local_native` runs, Runner also proves the exact GGUF loads with the selected `llama-server` before any capability case or deployment profile runs; a load, readiness or required-offload failure ends the run at `backend_resolution`. Without a capability suite the probe uses a 512-token context and stops immediately. With one, the probe uses the smallest capability-server context (4096) and stays loaded only until the first capability case needs a server. The capability session adopts it only if the binary, model, context, flags, placement arguments and child environment equal what it would launch, and the process is still alive and healthy. Otherwise the probe is stopped and reaped before a replacement starts, so the two loads never overlap. The probe never serves fidelity or deployment (speed) runs: those stages, a skipped or resumed suite, a failure and an interrupt all stop it first.
+
 This compatibility check does not install or upgrade `llama.cpp`. Managed installation remains explicit and inspectable. Managed release assets are SHA-256 verified; independent signature verification is not yet available.
 
 ## Upstream Intake and Freshness

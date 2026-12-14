@@ -16,7 +16,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from infergrade import __version__, native_cuda_devices
-from infergrade.adapters.base import BaseAdapter
+from infergrade.adapters.base import BaseAdapter, capability_requested
 from infergrade.answer_constraints import (
     RAW_CONSTRAINT_PROTOCOL,
     constraint_fields,
@@ -66,7 +66,7 @@ def _capability_context_size(prompt: str) -> int:
     match = _INFERGRADE_CONTEXT_BUCKET_RE.search(str(prompt or ""))
     if match:
         return int(match.group(1))
-    return max(4096, min(16384, len(prompt) * 2))
+    return max(_CAPABILITY_MIN_CONTEXT, min(16384, len(prompt) * 2))
 _TOTAL_TIME_RE = re.compile(r"total time\s*=\s*([0-9.]+)\s*ms", re.IGNORECASE)
 _TOTAL_TIME_TOKENS_RE = re.compile(r"total time\s*=\s*[0-9.]+\s*ms\s*/\s*([0-9.]+)\s*tokens?", re.IGNORECASE)
 _SUMMARY_TPS_RE = re.compile(
@@ -92,6 +92,11 @@ _REASONING_THINKING_POLICY_IDS = frozenset(
     )
 )
 _SERVER_READY_TIMEOUT_SECONDS = 180.0
+# The smallest reusable capability-server context bucket. A compatibility probe
+# for a run with a capability suite loads at exactly this size so the first
+# capability session can adopt it; other probes keep the small context.
+_CAPABILITY_MIN_CONTEXT = 4096
+_PREFLIGHT_PROBE_CONTEXT = 512
 _SERVER_REQUEST_TIMEOUT_SECONDS = 300.0
 _CONTAINER_MEMORY_SAMPLE_INTERVAL_SECONDS = 0.25
 _PINNED_LLAMA_CPP_REF = "9f102a1407ed5d73b8c954f32edab50f8dfa3f58"
@@ -292,6 +297,9 @@ class LlamaCppAdapter(BaseAdapter):
         self._reasoning_context_floor = 0
         self._capability_server_session = None
         self._capability_child_environment = None
+        # A passing compatibility probe kept alive only until the first
+        # capability session adopts or rejects it; never beyond that stage.
+        self._retained_preflight_server = None
 
     def default_backend_flags(self):
         return ["--n-gpu-layers", "99"] if shutil.which("nvidia-smi") is not None else []
@@ -393,22 +401,31 @@ class LlamaCppAdapter(BaseAdapter):
         architecture can waste an entire suite repeating the same startup failure
         before deployment finally aborts. A short server health check makes that
         incompatibility fatal before any benchmark case runs.
+
+        When a capability suite follows, the probe uses the first capability
+        server's exact configuration and stays loaded so that session can adopt
+        it instead of loading the same weights a second time. Adoption is
+        checked in ``_adopt_preflight_server``; every other path stops the probe
+        before any new server, fidelity or deployment process starts.
         """
         if request.simulate or request.execution_mode != "local_native":
             return None
         self._ensure_backend_model_compatibility(request)
+        self.release_preflight_server()
         model_path = self._require_local_gguf_artifact(request)
+        retain = capability_requested(request)
         published_port = _find_free_local_port()
         command = [self._native_server_path(request)]
         command.extend(
             self._build_llama_server_command(
                 model_path=model_path,
-                ctx_size=512,
+                ctx_size=_CAPABILITY_MIN_CONTEXT if retain else _PREFLIGHT_PROBE_CONTEXT,
                 request=request,
                 host="127.0.0.1",
                 port=published_port,
             )
         )
+        environment = native_cuda_devices.environment_kwargs(request)
         log_handle = tempfile.NamedTemporaryFile(
             prefix="infergrade-llama-preflight-",
             suffix=".log",
@@ -417,13 +434,26 @@ class LlamaCppAdapter(BaseAdapter):
         log_path = log_handle.name
         log_handle.close()
         process = None
+        retained = False
         started = time.perf_counter()
         try:
             with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
-            _wait_for_native_server_ready(process, published_port, started, log_path)
+                process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **environment)
+            ready = _wait_for_native_server_ready(process, published_port, started, log_path)
             record_runtime_placement(request, command, _read_log_file(log_path), "preflight")
             _require_native_cuda_offload(request, _read_log_file(log_path))
+            if retain:
+                base_url, load_time_ms = ready
+                self._retained_preflight_server = {
+                    "base_url": base_url,
+                    "command": command,
+                    "environment": environment,
+                    "load_time_ms": load_time_ms,
+                    "log_path": log_path,
+                    "port": published_port,
+                    "process": process,
+                }
+                retained = True
         except Exception as exc:
             logs = _read_log_file(log_path)
             tail = "\n".join(logs.splitlines()[-40:]).strip()
@@ -433,12 +463,76 @@ class LlamaCppAdapter(BaseAdapter):
                 % detail
             ) from exc
         finally:
-            _stop_process(process)
-            try:
-                os.unlink(log_path)
-            except OSError:
-                pass
+            if not retained:
+                _stop_server_record({"process": process, "log_path": log_path})
         return None
+
+    def release_preflight_server(self) -> None:
+        """Stop a retained compatibility probe and wait for it to exit. Idempotent."""
+        probe = self._retained_preflight_server
+        self._retained_preflight_server = None
+        if probe:
+            _stop_server_record(probe)
+
+    def _adopt_preflight_server(
+        self,
+        request: RunRequest,
+        model_path: str,
+        ctx_size: int,
+        request_key: Tuple[Any, ...],
+    ) -> Optional[Dict[str, object]]:
+        """Use the retained probe as this capability session only if it is that exact server.
+
+        The probe was started with ``--no-warmup`` and has answered only
+        ``/health``, so adopting it shares no prompt, slot or cache state. The
+        argv (binary, model, context, flags, placement) and child environment
+        must equal what this session would launch, apart from the port, and the
+        process must still be alive and healthy. Otherwise the probe is stopped
+        here, before the caller launches a replacement, so loads never overlap.
+        """
+        probe = self._retained_preflight_server
+        self._retained_preflight_server = None
+        if not probe:
+            return None
+        try:
+            command = [request_key[1]]
+            command.extend(
+                self._build_llama_server_command(
+                    model_path=model_path,
+                    ctx_size=ctx_size,
+                    request=request,
+                    host="127.0.0.1",
+                    port=probe["port"],
+                )
+            )
+            environment = native_cuda_devices.environment_kwargs(request)
+            if self._capability_child_environment is not None:
+                environment = {"env": self._capability_child_environment}
+            process = probe["process"]
+            if (
+                command != probe["command"]
+                or environment != probe["environment"]
+                or process.poll() is not None
+                or not _native_server_healthy(str(probe["base_url"]))
+            ):
+                _stop_server_record(probe)
+                return None
+            logs = _read_log_file(str(probe["log_path"]))
+            placement = record_runtime_placement(request, command, logs, "capability_server")
+            _require_native_cuda_offload(request, logs)
+        except BaseException:
+            _stop_server_record(probe)
+            raise
+        return {
+            "base_url": probe["base_url"],
+            "ctx_size": ctx_size,
+            "load_time_ms": probe["load_time_ms"],
+            "load_time_reported": False,
+            "log_path": probe["log_path"],
+            "process": process,
+            "request_key": request_key,
+            "runtime_placement": placement,
+        }
 
     def run_deployment_profile(
         self,
@@ -446,6 +540,8 @@ class LlamaCppAdapter(BaseAdapter):
         profile_id: str,
         progress_callback: Optional[Callable[[Dict[str, object]], None]] = None,
     ) -> DeploymentExecution:
+        # Measured speed runs start from their own fresh process only.
+        self.release_preflight_server()
         if request.simulate:
             return super().run_deployment_profile(request, profile_id, progress_callback=progress_callback)
         if request.execution_mode not in ("local_container", "local_native", "cloud_container"):
@@ -631,6 +727,8 @@ class LlamaCppAdapter(BaseAdapter):
             else:
                 reuse_native_server = True
         if not reuse_native_server:
+            # One-shot generation never shares a process; do not leave the probe loaded beside it.
+            self.release_preflight_server()
             return super().run_capability(request, progress_callback=progress_callback)
         with self.capability_server_session():
             return super().run_capability(request, progress_callback=progress_callback)
@@ -645,7 +743,11 @@ class LlamaCppAdapter(BaseAdapter):
             self._capability_server_reuse_enabled = False
             self._capability_child_environment = None
             self._reasoning_context_floor = 0
-            self._stop_capability_server_session()
+            try:
+                self._stop_capability_server_session()
+            finally:
+                # A probe the suite never needed (resumed or empty) ends with the session.
+                self.release_preflight_server()
 
     @property
     def reasoning_context_planner(self):
@@ -943,7 +1045,10 @@ class LlamaCppAdapter(BaseAdapter):
         # must retain their declared size, including buckets above 16K.
         if not exact:
             ctx_size = max(ctx_size, self._reasoning_context_floor)
-            ctx_size = 4096 if ctx_size <= 4096 else 8192 if ctx_size <= 8192 else 16384
+            ctx_size = (
+                _CAPABILITY_MIN_CONTEXT if ctx_size <= _CAPABILITY_MIN_CONTEXT
+                else 8192 if ctx_size <= 8192 else 16384
+            )
         session = self._capability_server_session
         request_key = (
             os.path.abspath(model_path),
@@ -961,6 +1066,11 @@ class LlamaCppAdapter(BaseAdapter):
             return session
 
         self._stop_capability_server_session()
+        # Adopts the compatibility probe, or stops it before launching below.
+        adopted = self._adopt_preflight_server(request, model_path, ctx_size, request_key)
+        if adopted is not None:
+            self._capability_server_session = adopted
+            return adopted
         published_port = _find_free_local_port()
         command = [request_key[1]]
         command.extend(
@@ -1180,13 +1290,10 @@ class LlamaCppAdapter(BaseAdapter):
         self._capability_server_session = None
         if not session:
             return
-        _stop_process(session.get("process"))
-        try:
-            os.unlink(str(session.get("log_path") or ""))
-        except OSError:
-            pass
+        _stop_server_record(session)
 
     def run_fidelity(self, request: RunRequest) -> FidelityExecution:
+        self.release_preflight_server()
         if request.simulate:
             return FidelityExecution(
                 state="not_yet_measured",
@@ -2140,6 +2247,15 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
     )
 
 
+def _native_server_healthy(base_url: str) -> bool:
+    """One bounded readiness check for a server that already passed startup."""
+    try:
+        with _open_server_request("%s/health" % base_url, timeout=1.0) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
 class _RejectServerRedirects(urllib_request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -2379,6 +2495,17 @@ def _stop_process(process: Optional[subprocess.Popen]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=2.0)
+
+
+def _stop_server_record(record: Dict[str, object]) -> None:
+    """Stop and reap a native server, then remove its private log file."""
+    try:
+        _stop_process(record.get("process"))
+    finally:
+        try:
+            os.unlink(str(record.get("log_path") or ""))
+        except OSError:
+            pass
 
 
 def _find_free_local_port() -> int:
