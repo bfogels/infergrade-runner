@@ -4,6 +4,7 @@ import argparse
 import getpass
 import json
 import os
+import shlex
 import socket
 import sys
 import subprocess
@@ -41,6 +42,7 @@ from infergrade.pairing import (
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
 from infergrade.run_configs import request_from_run_config_document
+from infergrade.measurement_readiness import MeasurementDeferred
 from infergrade.runner import run_infergrade
 from infergrade.runtimes import NativeRuntimeCommandError, install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
 from infergrade.support import build_support_export, write_support_export
@@ -158,6 +160,14 @@ def _add_run_request_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+READINESS_HELP = (
+    "On macOS with native llama.cpp, this command checks the kernel memory pressure level before resolving and "
+    "loading the model and before each speed profile. If the host is not ready it launches nothing more, scores "
+    "nothing and exits 75; rerun with --resume and the same --output to continue. Listener jobs (start, worker, "
+    "run-job) and benchmark-local do not take these readings."
+)
+
+
 def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     """Build the top-level InferGrade CLI parser."""
     parser = argparse.ArgumentParser(
@@ -170,7 +180,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     metavar = None if show_advanced else "{%s}" % ",".join(DEFAULT_COMMANDS)
     subparsers = parser.add_subparsers(dest="command", required=True, metavar=metavar)
 
-    run_parser = subparsers.add_parser("run", help=_command_help("run", "Run or simulate an InferGrade bundle.", show_advanced))
+    run_parser = subparsers.add_parser("run", help=_command_help("run", "Run or simulate an InferGrade bundle.", show_advanced), epilog=READINESS_HELP)
     _add_run_request_arguments(run_parser)
 
     history_parser = subparsers.add_parser("private-history", help=_command_help("private-history", "Read local private benchmark metadata.", show_advanced))
@@ -339,7 +349,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     publish_config_parser.add_argument("--created-by")
     _add_api_token_argument(publish_config_parser)
 
-    run_config_parser = subparsers.add_parser("run-config", help=_command_help("run-config", "Fetch a run config from the API and execute it.", show_advanced))
+    run_config_parser = subparsers.add_parser("run-config", help=_command_help("run-config", "Fetch a run config from the API and execute it.", show_advanced), epilog=READINESS_HELP)
     run_config_parser.add_argument("--api-url", required=True)
     run_config_parser.add_argument("--run-config-id", required=True)
     run_config_parser.add_argument("--output")
@@ -1256,9 +1266,7 @@ def main(argv: Optional[list] = None) -> int:
             request.output_dir = args.output
         request.resume = bool(args.resume)
         _reject_unavailable_standalone_upload(request)
-        result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
-        print(json.dumps(result, indent=2, sort_keys=True))
-        return 0
+        return _run_local_request(request)
 
     if args.command == "run-job":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
@@ -1416,7 +1424,27 @@ def main(argv: Optional[list] = None) -> int:
 
     request = _request_from_args(args)
     _reject_unavailable_standalone_upload(request)
-    result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
+    return _run_local_request(request)
+
+
+def _run_local_request(request) -> int:
+    """Run one direct `run` or `run-config` request with host readiness checkpoints.
+
+    These are the only callers that opt in, because the user can continue the same output with --resume. A deferral
+    prints its reason and the resume command, then exits 75 (EX_TEMPFAIL). Other failures are unchanged.
+    """
+    try:
+        result = run_infergrade(
+            request,
+            emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+            measurement_readiness=True,
+        )
+    except MeasurementDeferred as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        if request.output_dir:
+            print("To continue, rerun the same command with --resume --output %s" % shlex.quote(str(request.output_dir)),
+                  file=sys.stderr, flush=True)
+        return exc.exit_code
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

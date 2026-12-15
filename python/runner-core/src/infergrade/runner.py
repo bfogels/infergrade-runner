@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional
 
 from infergrade import __version__
 from infergrade.adapters import get_adapter
-from infergrade.adapters.llama_cpp import native_cuda_required
+from infergrade.adapters.llama_cpp import LlamaCppAdapter, native_cuda_required
 from infergrade.answer_constraints import RAW_CONSTRAINED_CHECKS
 from infergrade.atomic_json import write_json_atomic
 from infergrade.artifacts import resolve_quant_artifact
@@ -34,6 +34,7 @@ from infergrade.capabilities import (
 from infergrade.cache_control import cache_read_lease
 from infergrade.models import CapabilityExecution, FidelityExecution, RunRequest
 from infergrade.memory_fit import estimate_memory_fit, standard_context_estimates
+from infergrade import measurement_readiness as readiness_policy
 from infergrade.ontology import build_ontology, resolve_artifact_sha256, resolve_quant_format
 from infergrade.progress import (
     initialize_progress,
@@ -55,6 +56,7 @@ from infergrade.progress import (
 from infergrade.profiles import resolve_capability_behavior, resolve_deployment_profiles, resolve_generation_preset
 from infergrade.reports import write_bundle_report, write_failure_report
 from infergrade.request import request_to_dict
+from infergrade.speed_bench import capture_machine_state
 from infergrade.runtime_locks import (
     finalize_runtime_receipt,
     mark_runtime_lock_failed,
@@ -803,13 +805,40 @@ def _accept_capability_attempt(
                     paths[key] = os.path.join(request.output_dir, os.path.relpath(path, attempt.output_dir))
 
 
+def _host_readiness(request: RunRequest, adapter: Any, progress: Dict[str, Any]) -> readiness_policy.RunReadiness:
+    """Readiness checkpoints for an opted-in run that loads a model on this host with native llama.cpp.
+
+    Other opted-in runs are recorded as not monitored with the reason, never as passed. The sampler is looked up here
+    at call time so tests can inject machine states.
+    """
+    prior = progress.get("host_readiness")
+    if request.simulate:
+        return readiness_policy.RunReadiness(None, "simulated_run", prior)
+    if request.execution_mode != "local_native":
+        return readiness_policy.RunReadiness(None, "execution_mode_%s" % request.execution_mode, prior)
+    if not isinstance(adapter, LlamaCppAdapter):
+        return readiness_policy.RunReadiness(None, "adapter_not_native_llama_cpp", prior)
+    return readiness_policy.RunReadiness(capture_machine_state, None, prior)
+
+
 @cache_read_lease
-def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def run_infergrade(
+    request: RunRequest,
+    emit_progress: Optional[Callable[[str], None]] = None,
+    *,
+    measurement_readiness: bool = False,
+) -> Dict[str, Any]:
     """Execute an InferGrade request and write a reproducible bundle to disk.
 
     The runner owns default resolution, artifact handling, progress tracking, and
     final bundle normalization so callers do not need to assemble result records
     by hand.
+
+    measurement_readiness: explicit opt-in to the host readiness checkpoints in
+    ``measurement_readiness.py``. Only a caller that can continue a deferral on the
+    same output with ``--resume`` opts in (``infergrade run`` and ``run-config``).
+    The default keeps the prior behavior: no host reading, no deferral and no
+    ``host_readiness`` record. Listener jobs and ``benchmark-local`` use the default.
     """
     request.generation_preset = resolve_generation_preset(request.generation_preset)
     normalize_request_selection(request)
@@ -882,6 +911,19 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
     current_stage = "initializing"
     current_detail = None
     runtime_lock = None
+    # None unless the caller opted in: then no reading is taken, nothing defers and nothing is recorded.
+    readiness = _host_readiness(request, adapter, progress) if measurement_readiness else None
+    first_purpose = readiness_policy.CAPABILITY if request.capability != "none" else readiness_policy.SPEED
+
+    def readiness_gate(stage: str, purpose: str, when: str = readiness_policy.BEFORE, **where: Any) -> None:
+        # A deferral raises before anything more is launched; every checkpoint is saved either way.
+        try:
+            checkpoint = readiness.gate(stage, purpose, when, speed_follows=bool(request.deployment_profiles), **where)
+        finally:
+            progress["host_readiness"] = readiness.to_dict()
+            save_progress(output_dir, progress)
+        if checkpoint.get("message"):
+            _emit_progress(emit_progress, checkpoint["message"])
 
     try:
         current_stage = "environment_capture"
@@ -898,6 +940,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                 mark_stage_started(output_dir, progress, current_stage)
                 evaluator = preflight()
                 mark_stage_completed(output_dir, progress, current_stage, metadata=evaluator)
+
+        if readiness is not None:
+            current_stage, current_detail = "host_readiness", "before_artifact_resolution"
+            readiness_gate("before_artifact_resolution", first_purpose)
+            current_detail = None
 
         resolved_artifact = None
         current_stage = "artifact_resolution"
@@ -958,6 +1005,11 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                 "runtime_lock_id": (request.runtime_lock or {}).get("runtime_lock_id"),
             },
         )
+
+        if readiness is not None:
+            current_stage, current_detail = "host_readiness", "before_model_load"
+            readiness_gate("before_model_load", first_purpose)
+            current_detail = None
 
         current_stage = "backend_resolution"
         mark_stage_started(output_dir, progress, current_stage)
@@ -1078,6 +1130,10 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                     deployment_artifacts[profile_id] = _deployment_metrics_from_record(existing_record)
                 continue
 
+            if readiness is not None:
+                # A speed deferral leaves this profile pending, never failed, and launches nothing more.
+                current_stage, current_detail = "host_readiness", profile_id
+                readiness_gate("before_measurement", readiness_policy.SPEED, profile=profile_id)
             current_stage = "deployment"
             current_detail = profile_id
             mark_profile_started(output_dir, progress, profile_id)
@@ -1108,6 +1164,9 @@ def run_infergrade(request: RunRequest, emit_progress: Optional[Callable[[str], 
                     _emit_progress(emit_progress, str(payload["message"]))
 
             execution = adapter.run_deployment_profile(request, profile_id, progress_callback=_on_deployment_progress)
+            if readiness is not None:
+                # Recorded only: may mark this timing unverified in progress.json, never changes the result record.
+                readiness_gate("after_measurement", readiness_policy.SPEED, readiness_policy.AFTER, profile=profile_id)
             record = _build_result_record(
                 bundle_id=bundle_id,
                 request=request,
