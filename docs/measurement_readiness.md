@@ -1,6 +1,26 @@
 # Measurement readiness: capability versus speed
 
-Policy `measurement_readiness_checkpoints_v1` in `python/runner-core/src/infergrade/measurement_readiness.py`. Applies to `run_infergrade`, which backs `infergrade run`, `run-config` and Hub jobs claimed by the listener.
+Policy `measurement_readiness_checkpoints_v1` in `python/runner-core/src/infergrade/measurement_readiness.py`.
+
+## Where it applies
+
+Callers opt in explicitly with `run_infergrade(..., measurement_readiness=True)`. The default is off.
+
+| Entry point | Readiness checkpoints |
+| --- | --- |
+| `infergrade run` | yes |
+| `infergrade run-config` | yes |
+| Listener jobs: `start`, `worker`, `run-job` | no, prior behavior |
+| `infergrade benchmark-local` | no, prior behavior |
+| Any other `run_infergrade` call without the opt-in | no, prior behavior |
+| `infergrade bench` (`speed_bench.py`) | its own v1 checkpoints, unchanged |
+
+Only `run` and `run-config` opt in, because there a deferral can be continued on the same output with `--resume`.
+
+- A listener job has no deferred outcome in Hub. A deferral there would fail the claimed job after its capability work had finished.
+- `benchmark-local` makes a fresh private directory on every invocation and never resumes. A deferral there would discard the finished capability run.
+
+Without the opt-in a run takes no reading, never defers, writes no `host_readiness` record and prints no readiness message. Existing guards are unchanged: listener doctor preflight, memory-fit estimates, runtime locks and the cache lease. Nothing reports a host as ready or passed for a run that took no reading.
 
 ## Why capability and speed differ
 
@@ -33,7 +53,7 @@ Only a normal reading is `ready`. `unknown` never proceeds on macOS, and `not_mo
 - It raises `MeasurementDeferred` before anything more is launched. The retained preflight server is released by the existing cleanup.
 - The run is recorded as failed at stage `host_readiness`. The profile that was about to run stays pending, never marked failed.
 - No result record is written for that profile and nothing is scored.
-- `infergrade run` and `run-config` print the reason and exit 75 (`EX_TEMPFAIL`), the speed bench's existing deferral code. Other failures are unchanged.
+- `infergrade run` and `run-config` print the reason, then `To continue, rerun the same command with --resume --output <dir>` with the actual output directory, and exit 75 (`EX_TEMPFAIL`), the speed bench's existing deferral code. Without `--output` the default directory is time-stamped, so the explicit `--output` is required to resume. Other failures are unchanged.
 - `--resume` with the same output keeps completed profiles and reuses checkpointed capability answers when their inputs match. A completed bundle being reused is not re-checked.
 - Every checkpoint, across resume attempts, is saved under `host_readiness` in `progress.json`.
 
@@ -41,11 +61,13 @@ Only a normal reading is `ready`. `unknown` never proceeds on macOS, and `not_mo
 
 - These are checkpoints, not monitoring. Nothing watches the host while a model runs, and nothing is stopped mid-run.
 - The after-measurement reading can mark a speed result's timing as not verified in `progress.json` and on the console. It never changes, withholds or rescores the result record.
-- Out of scope, recorded as `not_monitored` with a reason and never sampled:
+- That note stays on this machine. `progress.json` is not part of an uploaded bundle, standalone `run --upload` is already refused, and a later `upload-bundle` does not carry it either. A result uploaded later looks like any other.
+- A reading cannot tell whether other apps or this run's own model caused the pressure. The reading before the first speed profile is taken right after the capability server stops, and the one before each later profile right after the previous measurement, so either may still reflect this model. The deferral message says so. Closing other apps may not help, and repeated deferrals for one model on one Mac are not established as a host problem or as a model property. No settle time or re-read was added.
+- Out of scope even in an opted-in run, recorded as `not_monitored` with a reason and never sampled:
   - simulated runs
   - container and cloud execution
   - adapters other than native llama.cpp
   - Linux and Windows, which have no pressure reading
 - GPU memory, thermal state, swap growth and other processes are not checked.
-- `infergrade speed` (`speed_bench.py`) keeps its v1 checkpoints unchanged. It still proceeds on an unreadable level. `speed_policy_agrees_with_speed_bench` documents that this is the only difference.
-- Hub listener failures from a deferral still arrive as `worker_execution_failed`, with the reason in the message. No new Hub error code was added.
+- `infergrade bench` (`speed_bench.py`) keeps its v1 checkpoints unchanged. It still proceeds on an unreadable level. `speed_policy_agrees_with_speed_bench` documents that this is the only difference.
+- Listener jobs and `benchmark-local` are not covered. Covering them first needs a first-class deferred outcome: a Hub state and retry for listener jobs, and resume for `benchmark-local`. No Hub contract was changed.

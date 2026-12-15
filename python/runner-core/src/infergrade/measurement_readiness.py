@@ -12,6 +12,10 @@ Capability and speed need different things from the host.
 
 Scope, stated plainly so nothing is over-claimed:
 
+- Callers opt in explicitly (``run_infergrade(..., measurement_readiness=True)``). Only ``infergrade run`` and
+  ``run-config`` do, because a deferral there can be continued on the same output with ``--resume``. Listener jobs
+  (``start``, ``worker``, ``run-job``), ``benchmark-local`` and any other default caller keep the prior behavior: no
+  reading, no deferral and no ``host_readiness`` record.
 - Readings are checkpoints taken before work starts, plus one after each speed measurement. Nothing watches the host
   while a model runs and nothing is ever stopped mid-run.
 - The only gating signal is the macOS kernel memory pressure level, read by ``speed_bench.capture_machine_state`` and
@@ -19,6 +23,9 @@ Scope, stated plainly so nothing is over-claimed:
   never gated. There are no numeric thresholds here.
 - A deferral launches nothing further and records no result. It is a host state, not a model outcome, and nothing is
   scored for it. Completed work stays on disk for resume.
+- A reading cannot tell whether other apps or this run's own model caused the pressure. A reading taken just after
+  the capability server stops may still reflect that model.
+- A timing marked unverified stays local: ``progress.json`` is not part of an uploaded bundle.
 - Non-macOS hosts give ``not_monitored``: recorded, never reported as passed. Simulated runs, container and cloud
   execution, and adapters other than native llama.cpp are outside this slice and are recorded as ``not_monitored``
   with the reason. ``unknown`` never proceeds on a monitored host.
@@ -129,8 +136,9 @@ def _where(checkpoint: Dict[str, Any]) -> str:
     return phrase % checkpoint.get("profile") if "%s" in phrase else phrase
 
 
-_RETRY = ("Close memory-heavy apps and retry when pressure is normal. Resuming the same output reuses completed "
-          "stages and checkpointed capability answers when their inputs match.")
+_RETRY = ("This reading cannot tell whether other apps or this run's own model caused the pressure. Close "
+          "memory-heavy apps and retry when pressure is normal. Resuming the same output reuses completed stages and "
+          "checkpointed capability answers when their inputs match.")
 
 
 def explain(checkpoint: Dict[str, Any], speed_follows: bool = False) -> Optional[str]:
