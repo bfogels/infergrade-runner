@@ -41,6 +41,7 @@ from infergrade.pairing import (
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
 from infergrade.run_configs import request_from_run_config_document
+from infergrade.measurement_readiness import MeasurementDeferred
 from infergrade.runner import run_infergrade
 from infergrade.runtimes import NativeRuntimeCommandError, install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
 from infergrade.support import build_support_export, write_support_export
@@ -1256,9 +1257,7 @@ def main(argv: Optional[list] = None) -> int:
             request.output_dir = args.output
         request.resume = bool(args.resume)
         _reject_unavailable_standalone_upload(request)
-        result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
-        print(json.dumps(result, indent=2, sort_keys=True))
-        return 0
+        return _run_local_request(request)
 
     if args.command == "run-job":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
@@ -1416,7 +1415,16 @@ def main(argv: Optional[list] = None) -> int:
 
     request = _request_from_args(args)
     _reject_unavailable_standalone_upload(request)
-    result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
+    return _run_local_request(request)
+
+
+def _run_local_request(request) -> int:
+    """Run one local request. A readiness deferral prints its reason and exits 75 (EX_TEMPFAIL), safe to retry."""
+    try:
+        result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
+    except MeasurementDeferred as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return exc.exit_code
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

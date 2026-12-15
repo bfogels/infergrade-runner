@@ -305,6 +305,9 @@ class RunnerReleasesRetainedProbeTests(unittest.TestCase):
         ), mock.patch("infergrade.runner.capture_environment", return_value={"accelerator_type": "metal"}), mock.patch(
             "infergrade.runner.resolve_quant_artifact", return_value=artifact
         ), mock.patch("infergrade.runner.resolve_runtime_lock", return_value=None), mock.patch(
+            # Popen is patched process-wide below, so the host reading is injected: one normal macOS sample.
+            "infergrade.runner.capture_machine_state", return_value={"memory_pressure_level": 1}
+        ), mock.patch(
             "infergrade.native_ifeval.preflight", return_value={"protocol_id": "ifeval_native_packaged_v1"}
         ), mock.patch("infergrade.runner.build_ontology", side_effect=failure), mock.patch.object(
             adapter, "resolve_version", return_value="version: 1"
