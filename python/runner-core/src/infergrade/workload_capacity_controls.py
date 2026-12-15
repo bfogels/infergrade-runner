@@ -5,8 +5,9 @@ fixed number of slots. The stand-in is invented and its behaviour is known, so e
 - positive controls with a known boundary, separately per prompt size and for cold prompts and verified reuse, and
   one with no limit in the tested range;
 - negative controls the reader must not pass: requests that never overlapped, a client that fell behind the
-  intended send time, a different served model, prompt reuse the runtime did not confirm, one timeout hidden under
-  good medians, a truncated level, an extra wave, instant rejections and a lower level that fails while a higher one
+  intended send time, a different served model, prompt reuse the runtime did not confirm, one-token reuse in one
+  request per wave, more requests receiving output at once than the declared slots, one timeout hidden under good
+  medians, a truncated level, an extra wave, instant rejections and a lower level that fails while a higher one
   passes.
 
 Every session it writes says "synthetic": true. There is no option to change that and no way to supply a server,
@@ -130,6 +131,15 @@ def _no_reuse(level: int) -> Perturb:
     return perturb
 
 
+def _token_reuse(level: int) -> Perturb:
+    """Counts only: the runtime reported reusing 1 token, not the whole shared prefix, for the first request of each
+    wave at the level. The simulated timings are left unchanged; the reader must not count the level either way."""
+    def perturb(wave, series, at, rnd, server):
+        if at == level:
+            wave["requests"][0].update(prompt_reused=1, prompt_processed=series["context_tokens"] - 1)
+    return perturb
+
+
 def _timeout(level: int, round_no: int, request: int) -> Perturb:
     def perturb(wave, series, at, rnd, server):
         if (at, rnd) == (level, round_no):
@@ -170,6 +180,14 @@ CONTROLS: Dict[str, Dict[str, Any]] = {
         "about": "negative: reuse declared, but at level 2 the runtime reused nothing",
         "series": [dict(REUSE_4K, concurrency=[1, 2, 4])], "perturb": _no_reuse(2),
         "expected": {(4096, "reuse"): ("unresolved", 1, None)}},
+    "partial_reuse": {
+        "about": "negative: reuse declared, but at level 4 one request per wave reused 1 token, not the whole prefix",
+        "series": [REUSE_4K], "perturb": _token_reuse(4),
+        "expected": {(4096, "reuse"): ("unresolved", 2, None)}},
+    "oversubscribed": {
+        "about": "negative: the session declares 4 server slots, but at level 8 all 8 requests receive output at once",
+        "series": [dict(COLD_1K, concurrency=[1, 2, 4, 8])], "server": {"slots": 8}, "declared_slots": 4,
+        "expected": {(1024, "cold"): ("unresolved", 4, None)}},
     "hidden_timeout": {
         "about": "negative: one timeout at level 4 under good medians still misses the limits",
         "series": [COLD_1K], "perturb": _timeout(4, 1, 2),
@@ -224,7 +242,8 @@ def build(name: str) -> Dict[str, Any]:
     return {"format": wc.FORMAT, "synthetic": True,
             "model": {"label": "Synthetic control", "sha256": sha, "size_bytes": len(MODEL_BYTES)},
             "conditions": {"machine": "synthetic-machine", "runtime": RUNTIME, "backend": "synthetic",
-                           "generation": "fixed-%d" % OUTPUT_TOKENS, "server_slots": server["slots"],
+                           "generation": "fixed-%d" % OUTPUT_TOKENS,
+                           "server_slots": control.get("declared_slots", server["slots"]),
                            "observed_context_per_sequence_tokens": server["context_per_sequence"]},
             "limits": dict(LIMITS),
             "plan": {"waves_per_level": WAVES_PER_LEVEL, "output_tokens": OUTPUT_TOKENS,

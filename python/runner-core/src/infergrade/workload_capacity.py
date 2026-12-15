@@ -4,11 +4,14 @@ Reads one local session file of timestamped request waves for one exact model fi
 and cache condition, which tested numbers of simultaneous requests met the limits declared in that session file. A
 wave is a group of identical requests meant to be sent at one instant; each request's time to first visible answer
 text is measured from that intended send time, so client lag and queueing count against it. Overlap is proven from
-the recorded timestamps. Cold prompts and verified prompt reuse are separate series and are never pooled.
+the recorded timestamps, in the client's view; the timings never show which requests held a server slot. Cold prompts
+and verified prompt reuse are separate series and are never pooled, and a reuse level counts only when every
+completed request reused the whole shared prefix.
 
 It reports the highest tested level that met the limits and, only when the next tested level missed them, that the
-boundary lies between the two. It never extrapolates beyond or between tested levels, never states a capacity or a
-hardware fit, and never drops a failed request or an extra wave from a level. It never loads a model, measures
+boundary lies between the two. A level where more requests were receiving output at one instant than the declared
+server slots contradicts that declaration and is withheld. It never extrapolates beyond or between tested levels,
+never states a capacity or a hardware fit, and never drops a failed request or an extra wave from a level. It never loads a model, measures
 anything, reads prompts or answers, or contacts a service. Answer quality is always reported as unknown.
 
     python -m infergrade.workload_capacity SESSION.json [--json]
@@ -52,7 +55,8 @@ TEXT_CONDITIONS = ("machine", "runtime", "backend", "generation")
 COMPLETED_FIELDS = ("first_visible_at_s", "done_at_s", "prompt_processed", "prompt_reused", "output_tokens")
 STATUS_TEXT = {"pass": "met limits", "fail": "missed limits", "insufficient": "too few waves",
                "invalid": "invalid", "unverified": "cache unverified", "not_run": "not run"}
-WAVE_PROBLEMS = ("request_count", "identity_mismatch", "dispatch_skew", "no_overlap", "request_mismatch")
+WAVE_PROBLEMS = ("request_count", "identity_mismatch", "dispatch_skew", "no_overlap", "request_mismatch",
+                 "slot_contradiction")
 SYNTHETIC_MARK = "Synthetic accounting check, not a measurement"
 QUALITY = "Answer quality unknown: these are waits and failure counts only, not a judgment of the answers."
 PROVENANCE = "Read from one local session file. Not independently verified."
@@ -61,8 +65,14 @@ SCOPE = (
     "moment with this prompt size. Real users arrive at different times, with different histories and reply lengths.",
     "The highest level that met the limits is the highest tested level, not a maximum. Levels between and above the "
     "tested ones were not measured, and nothing is extrapolated to them.",
-    "Cold prompts and verified prompt reuse are separate series and are never pooled. Wave output tok/s is "
-    "throughput across the whole wave: it can rise while each person waits longer.",
+    "Cold prompts and verified prompt reuse are separate series and are never pooled. A reuse level counts only when "
+    "the runtime reported reusing the whole shared prefix in every completed request; partial or one-token reuse is a "
+    "different workload and leaves the level unverified. Wave output tok/s is throughput across the whole wave: it "
+    "can rise while each person waits longer.",
+    "In flight and receiving are the client's view: in flight runs from sending a request until the client saw it "
+    "end, receiving from its first visible text until then. Neither is the server's slot use: a request in flight may "
+    "still be waiting for a slot, and the client sees text and ends only after the server sent them. More requests "
+    "receiving at once than the declared server slots contradicts that setting, so such a level is withheld.",
     "One request at a time says nothing about simultaneous users. An agent calling the model step by step is one "
     "serial user. Several agents at once are simultaneous users with different histories, not measured here.",
     "Waits and failures only: nothing about memory headroom or other work on this machine.",
@@ -277,23 +287,50 @@ def _f(x: Fraction) -> float:
     return float(round(x, 4))
 
 
+MAX_DECIMALS = 10  # at most 14 significant digits below MAX_SECONDS, so the float keeps the decimal exactly
+
+
+def _over(value: Fraction, limit: Fraction) -> Tuple[float, float]:
+    """A value over its limit, and the limit, rounded to the fewest decimals (4 to 10) at which they differ, so a miss
+    is never recorded as equal to its limit. Closer than that, the nearest floats, never rounded together."""
+    for d in range(4, MAX_DECIMALS + 1):
+        if round(value, d) != round(limit, d):
+            return float(round(value, d)), float(round(limit, d))
+    return float(value), float(limit)
+
+
 def cache_confirmed(series: Dict[str, Any], request: Dict[str, Any]) -> bool:
-    """Runtime counts confirm the declared cache condition: nothing reused when cold; when reusing, part and at most
-    all of the shared prefix (the rule the document-chat recorder applies to follow-ups)."""
+    """Runtime counts confirm the declared cache condition: nothing reused when cold; when reusing, exactly the whole
+    shared prefix. Stricter than the document-chat recorder's follow-up rule (part of the prefix): every request at a
+    level must be the same workload, so partial, one-token or varied reuse never stands for full prefix reuse."""
     if series["cache"] == "cold":
         return request["reused"] == 0
-    return 0 < request["reused"] <= series["shared_prefix_tokens"]
+    return request["reused"] == series["shared_prefix_tokens"]
 
 
-def peak_in_flight(requests: List[Dict[str, Any]]) -> int:
-    """Most requests open at one instant, replaying dispatch and end times. Ending exactly at a dispatch is not
-    overlap."""
-    events = sorted([(r["dispatch"], 1) for r in requests] + [(r["end"], -1) for r in requests])
+def _peak(intervals: List[Tuple[Fraction, Fraction]]) -> int:
+    """Most intervals open at one instant. An interval ending exactly where another starts does not overlap it."""
+    events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals])
     peak = current = 0
     for _, step in events:
         current += step
         peak = max(peak, current)
     return peak
+
+
+def peak_in_flight(requests: List[Dict[str, Any]]) -> int:
+    """Most requests open at one instant in the client's view, replaying dispatch and end times. Ending exactly at a
+    dispatch is not overlap. This is not server slot use: a request in flight may be waiting for a slot."""
+    return _peak([(r["dispatch"], r["end"]) for r in requests])
+
+
+def peak_receiving(requests: List[Dict[str, Any]]) -> int:
+    """Most completed requests receiving output at one instant in the client's view: from first visible text until
+    the client saw the end. Failed requests have no recorded first visible text and are not counted. A constant
+    delivery delay shifts every interval alike and leaves this count unchanged; uneven delays (output reaching the
+    client in late bursts) can raise it, so a count above the declared slots is a contradiction, not proof of more
+    slots."""
+    return _peak([(r["first_visible"], r["done"]) for r in requests if r["outcome"] == "completed"])
 
 
 def _wave(session: Dict[str, Any], series: Dict[str, Any], wave: Dict[str, Any]) -> Dict[str, Any]:
@@ -313,10 +350,17 @@ def _wave(session: Dict[str, Any], series: Dict[str, Any], wave: Dict[str, Any])
     output = session["plan"]["output_tokens"]
     if any(r["processed"] + r["reused"] != series["context_tokens"] or r["output"] != output for r in completed):
         problems.append("request_mismatch")
+    receiving = peak_receiving(requests)
+    if receiving > session["conditions"]["server_slots"]:
+        # More requests were receiving output at one instant than the declared slots allow: either the server ran more
+        # requests at once than declared (so its per-sequence context may differ too) or output reached the client
+        # late. The timestamps cannot tell which, so the wave does not measure what the session declares.
+        problems.append("slot_contradiction")
     duration = max(r["end"] for r in requests) - send
     tokens = sum(r["output"] for r in completed)
     return {"wave": wave["wave"], "problems": problems, "recorded": len(requests), "skew": last - send,
-            "peak": peak_in_flight(requests), "unconfirmed": sum(not cache_confirmed(series, r) for r in completed),
+            "peak": peak_in_flight(requests), "receiving": receiving,
+            "unconfirmed": sum(not cache_confirmed(series, r) for r in completed),
             "throughput": Fraction(tokens) / duration if duration > 0 else Fraction(0)}
 
 
@@ -363,12 +407,19 @@ def _level(session: Dict[str, Any], series: Dict[str, Any], level: int) -> Dict[
                wave_output_tokens_per_s={"median": _f(statistics.median(throughput)), "min": _f(min(throughput)),
                                          "max": _f(max(throughput))},
                peak_in_flight={"min": min(i["peak"] for i in info), "max": max(i["peak"] for i in info)},
+               peak_receiving={"min": min(i["receiving"] for i in info), "max": max(i["receiving"] for i in info)},
                dispatch_skew_s=_f(max(i["skew"] for i in info)))
     if completed:
         reused = [r["reused"] for r in completed]
         out["prompt_reused_tokens"] = {"min": min(reused), "max": max(reused)}
-    invalid = [{"wave": i["wave"], "problems": i["problems"], "recorded": i["recorded"], "skew_s": _f(i["skew"])}
-               for i in info if i["problems"]]
+    invalid = []
+    for i in info:
+        if i["problems"]:
+            entry = {"wave": i["wave"], "problems": i["problems"], "recorded": i["recorded"], "skew_s": _f(i["skew"]),
+                     "receiving": i["receiving"]}
+            if "dispatch_skew" in i["problems"]:
+                entry["skew_s"], entry["allowed_s"] = _over(i["skew"], limits["max_dispatch_skew_s"])
+            invalid.append(entry)
     if invalid:
         out["invalid_waves"] = invalid
     unconfirmed = sum(i["unconfirmed"] for i in info)
@@ -396,7 +447,8 @@ def _level(session: Dict[str, Any], series: Dict[str, Any], level: int) -> Dict[
                 continue
             _, value = _nearest_rank(values, n, q)  # exact; a value equal to the limit meets it
             if value is None or value > limit:
-                reasons.append({"code": code, "value": None if value is None else _f(value), "limit": _f(limit),
+                shown, limit_shown = (None, float(limit)) if value is None else _over(value, limit)
+                reasons.append({"code": code, "value": shown, "limit": limit_shown,
                                 "rank": math.ceil(q * n) if n else 0, "of": n})
         status = "fail" if reasons else "pass"
     out.update(status=status, reasons=reasons)
@@ -407,6 +459,17 @@ def _requests(n: int) -> str:
     return "1 request at a time" if n == 1 else "%d simultaneous requests" % n
 
 
+def _tested(lv: Dict[str, Any]) -> str:
+    """A passing level as tested. When requests that failed early left fewer in flight at once than were sent, say
+    so with the achieved number and the failure count rather than naming the level alone."""
+    c, low = lv["concurrency"], lv["peak_in_flight"]["min"]
+    if low >= c:
+        return _requests(c)
+    sent = "1 request at a time" if c == 1 else "%d requests sent together" % c
+    return "%s, with as few as %d in flight at once after early failures (%d of %d requests failed)" % (
+        sent, low, sum(lv["failed"].values()), lv["requests"])
+
+
 def _up_to(n: int) -> str:
     return "with 1 request at a time" if n == 1 else "up to %d simultaneous requests" % n
 
@@ -415,8 +478,40 @@ def _plural(n: int, word: str) -> str:
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
-def _seconds(x: float) -> str:
-    return "%.2f s" % x
+def _decimal(x: Fraction, d: int) -> str:
+    scaled = round(x * 10 ** d)  # half-even on the exact value
+    digits = str(abs(scaled)).rjust(d + 1, "0")
+    return "%s%s.%s" % ("-" if scaled < 0 else "", digits[:-d], digits[-d:])
+
+
+def _exact_seconds(x: Fraction) -> str:
+    """A declared limit as written, with at least 2 decimals, so a value that meets it never looks over it."""
+    for d in range(2, MAX_DECIMALS + 1):
+        if round(x, d) == x:
+            break
+    return _decimal(x, d) + " s"
+
+
+def _pair(value: float, limit: float) -> Optional[Tuple[str, str]]:
+    """A value over its limit, and the limit, with the fewest decimals (at least 2) at which they print differently;
+    None when they are closer than the finest decimal shown."""
+    a, b = Fraction(repr(value)), Fraction(repr(limit))
+    for d in range(2, MAX_DECIMALS + 1):
+        if round(a, d) != round(b, d):
+            return _decimal(a, d) + " s", _decimal(b, d) + " s"
+    return None
+
+
+def _against(what: str, value: float, limit: float) -> str:
+    pair = _pair(value, limit)
+    if pair is None:
+        return "%s just over the %s limit (by less than 1e-%d s)" % (what, _exact_seconds(Fraction(repr(limit))),
+                                                                     MAX_DECIMALS)
+    return "%s %s against a %s limit" % (what, pair[0], pair[1])
+
+
+def _span(d: Dict[str, int]) -> str:
+    return "%d" % d["min"] if d["min"] == d["max"] else "%d-%d" % (d["min"], d["max"])
 
 
 def _smallest_tail_sample(q: Fraction) -> Optional[int]:
@@ -448,8 +543,10 @@ def reason_text(level: Dict[str, Any], session: Dict[str, Any], series: Dict[str
             texts.append(_invalid_text(level, session))
         elif code == "cache_unconfirmed":
             what = ("the runtime reported reused prompt tokens" if series["cache"] == "cold"
-                    else "runtime counts did not confirm prompt reuse")
-            texts.append("%s in %d of %d completed requests" % (what, r["requests"], r["completed"]))
+                    else "runtime counts did not confirm reuse of the whole %d-token shared prefix"
+                    % series["shared_prefix_tokens"])
+            texts.append("%s in %d of %d completed requests (tokens reused per request at this level: %s)" % (
+                what, r["requests"], r["completed"], _span(level["prompt_reused_tokens"]).replace("-", " to ")))
         elif code == "failed_requests":
             detail = ", ".join("%d %s" % (count, OUTCOME_TEXT[outcome]) for outcome, count in level["failed"].items())
             texts.append("%d of %d requests failed (%s); %d allowed" % (r["failed"], r["requests"], detail,
@@ -461,10 +558,10 @@ def reason_text(level: Dict[str, Any], session: Dict[str, Any], series: Dict[str
             slowest = r["rank"] == r["of"]  # too few requests for a tail quantile: report the maximum
             name = "slowest of %d requests" % r["of"] if slowest else "%s of %d requests" % (qname, r["of"])
             if r["value"] is None:
-                texts.append("the %s failed, so its %s is over the %s limit" % (name, what, _seconds(r["limit"])))
+                texts.append("the %s failed, so its %s is over the %s limit" % (
+                    name, what, _exact_seconds(Fraction(repr(r["limit"])))))
             else:
-                texts.append("%s: %s %s against a %s limit" % (name, what, _seconds(r["value"]),
-                                                               _seconds(r["limit"])))
+                texts.append("%s: %s" % (name, _against(what, r["value"], r["limit"])))
     return "; ".join(texts)
 
 
@@ -478,12 +575,23 @@ def _invalid_text(level: Dict[str, Any], session: Dict[str, Any]) -> str:
         elif p == "identity_mismatch":
             problems.append("served a different model file or runtime than the session declares")
         elif p == "dispatch_skew":
-            problems.append("the last request was sent %s after the intended send time, more than the %s allowed" % (
-                _seconds(w["skew_s"]), _seconds(_f(session["limits"]["max_dispatch_skew_s"]))))
+            pair = _pair(w["skew_s"], w["allowed_s"])
+            if pair is None:
+                problems.append("the last request was sent just over the %s allowed after the intended send time"
+                                % _exact_seconds(Fraction(repr(w["allowed_s"]))))
+            else:
+                problems.append("the last request was sent %s after the intended send time, more than the %s allowed"
+                                % pair)
         elif p == "no_overlap":
             problems.append("a request completed before the last one was dispatched, so they did not overlap")
         elif p == "request_mismatch":
             problems.append("runtime token counts do not match the planned prompt or output size")
+        elif p == "slot_contradiction":
+            problems.append(
+                "%d requests were receiving output at one instant, more than the declared %s: either the server ran "
+                "more requests at once than declared, so its per-sequence context may differ too, or output reached "
+                "the client late; the timings cannot tell which, so this level is withheld" % (
+                    w["receiving"], _plural(session["conditions"]["server_slots"], "server slot")))
     others = [str(x["wave"]) for x in waves[1:]]
     also = ""
     if others:
@@ -515,7 +623,7 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
     if fails and passes and max(passes) > min(fails):
         out.update(verdict="inconsistent", highest_passing=None, first_failing=min(fails),
                    statement="Inconsistent with %s: %s missed the limits but %s met them. No highest passing level "
-                             "is stated." % (workload, _requests(min(fails)), _requests(max(passes))),
+                             "is stated." % (workload, _requests(min(fails)), _tested(by_c[max(passes)])),
                    next_action="Repeat the whole session with the same plan; a lower level missed the limits while a "
                                "higher one met them.")
         return out
@@ -523,10 +631,10 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
         top = levels[-1]["concurrency"]
         if len(levels) == 1:
             statement = "Met the limits at the only tested level with %s: %s. No other level was tested." % (
-                workload, _requests(top))
+                workload, _tested(levels[-1]))
         else:
             statement = ("Highest tested level that met the limits with %s: %s, the top of the tested range. No "
-                         "boundary was found; nothing above %d was tested." % (workload, _requests(top), top))
+                         "boundary was found; nothing above %d was tested." % (workload, _tested(levels[-1]), top))
         out.update(verdict="no_limit_in_range", highest_passing=top, first_failing=None, statement=statement,
                    next_action="To look for a boundary, plan higher levels in a new session before running it.")
         return out
@@ -546,7 +654,7 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
             out.update(verdict="limit_bracketed", highest_passing=highest, first_failing=c,
                        statement="Highest tested level that met the limits with %s: %s. The next tested level, %d, "
                                  "missed them: %s. In these tests the boundary is between %d and %d%s." % (
-                                     workload, _requests(highest), c, why(c), highest, c, between),
+                                     workload, _tested(by_c[highest]), c, why(c), highest, c, between),
                        next_action=("To narrow it, plan levels between %d and %d in a new session before running it."
                                     % (highest, c)) if between else
                        "Repeat the session to check that this boundary holds.")
@@ -555,7 +663,7 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
     if highest is not None:
         statement = ("Highest tested level that met the limits with %s: %s. The next tested level, %d, is unresolved "
                      "(%s). This is not a boundary; nothing above it is summarized." % (
-                         workload, _requests(highest), c, kind))
+                         workload, _tested(by_c[highest]), c, kind))
     else:
         statement = ("No level is resolved with %s. The lowest tested level, %d, is unresolved (%s). This is not a "
                      "boundary; nothing above it is summarized." % (workload, c, kind))
@@ -568,6 +676,9 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
               "insufficient": "Complete the planned waves at level %d.",
               "unverified": "Check the prompt-cache settings and runtime counts at level %d, then rerun that level.",
               "invalid": "Rerun level %d so that every wave measures what the plan declares."}[nxt["status"]] % c
+    if any("slot_contradiction" in w["problems"] for w in nxt.get("invalid_waves", [])):
+        action = ("Check the server's actual slot count and per-sequence context, and that the client stamps output "
+                  "as it arrives, then rerun level %d." % c)
     out.update(verdict="unresolved", highest_passing=highest, first_failing=None, unresolved_level=c,
                statement=statement, next_action=action)
     return out
@@ -576,8 +687,8 @@ def _series(session: Dict[str, Any], series: Dict[str, Any]) -> Dict[str, Any]:
 def _workload(series: Dict[str, Any]) -> str:
     if series["cache"] == "cold":
         return "cold %d-token prompts" % series["context_tokens"]
-    return "%d-token prompts reusing up to %d shared tokens" % (series["context_tokens"],
-                                                                series["shared_prefix_tokens"])
+    return "%d-token prompts planned to reuse their whole %d-token shared prefix" % (
+        series["context_tokens"], series["shared_prefix_tokens"])
 
 
 def derive(session: Dict[str, Any]) -> Dict[str, Any]:
@@ -626,23 +737,22 @@ def _num(x: Optional[float]) -> str:
 
 def _table(s: Dict[str, Any], qname: str) -> List[str]:
     """One row per tested level; columns sized to their widest cell so counts never run together."""
-    rows = [("Level", "In flight", "Waves", "Failed", "First visible s (median/%s/max)" % qname,
-             "Done s (median/max)", "Wave output tok/s", "Status")]
+    rows = [("Level", "In flight", "Receiving", "Waves", "Failed", "First visible s (median/%s/max)" % qname,
+             "Done s (median/max)", "Wave output tok/s", "Reused tokens", "Status")]
     for lv in s["levels"]:
         fv, done, tp = lv.get("first_visible_s") or {}, lv.get("completion_s") or {}, lv.get("wave_output_tokens_per_s")
         if fv.get("quantile_on_failed_request"):
             tail = "failed"
         else:  # with too few requests the tail is the slowest one: say so rather than print a percentile
             tail = "=max" if fv.get("quantile_is_slowest") else _num(fv.get("quantile"))
-        peak = lv.get("peak_in_flight")
-        rows.append((str(lv["concurrency"]),
-                     ("%d" % peak["min"] if peak["min"] == peak["max"] else "%d-%d" % (peak["min"], peak["max"]))
-                     if peak else "-",
+        peak, receiving, reused = lv.get("peak_in_flight"), lv.get("peak_receiving"), lv.get("prompt_reused_tokens")
+        rows.append((str(lv["concurrency"]), _span(peak) if peak else "-", _span(receiving) if receiving else "-",
                      "%d/%d" % (lv["waves"], lv["waves_planned"]),
                      "%d/%d" % (sum(lv["failed"].values()), lv["requests"]) if lv["requests"] else "-",
                      "%s / %s / %s" % (_num(fv.get("median")), tail, _num(fv.get("max"))) if fv else "-",
                      "%s / %s" % (_num(done.get("median")), _num(done.get("max"))) if done else "-",
                      "%.1f (%.1f-%.1f)" % (tp["median"], tp["min"], tp["max"]) if tp else "-",
+                     _span(reused) if reused else "-",
                      STATUS_TEXT[lv["status"]]))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return [("  " + "   ".join(c.ljust(w) for c, w in zip(r, widths))).rstrip() for r in rows]
@@ -662,11 +772,12 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
     lines.append("Workload    %d output tokens per request · %d planned waves per level" % (
         result["plan"]["output_tokens"], result["plan"]["waves_per_level"]))
     qname = _quantile_name(session["limits"]["quantile"])
-    limit = "Limits      %s time to first visible text at most %s" % (qname, _seconds(lim["first_visible_s"]))
-    if "completion_s" in lim:
-        limit += " · %s time to complete at most %s" % (qname, _seconds(lim["completion_s"]))
+    exact = session["limits"]
+    limit = "Limits      %s time to first visible text at most %s" % (qname, _exact_seconds(exact["first_visible_s"]))
+    if exact["completion_s"] is not None:
+        limit += " · %s time to complete at most %s" % (qname, _exact_seconds(exact["completion_s"]))
     lines.append(limit + " · at most %s per level · every request sent within %s of the intended send time" % (
-        _plural(lim["max_failed_requests"], "failed request"), _seconds(lim["max_dispatch_skew_s"])))
+        _plural(lim["max_failed_requests"], "failed request"), _exact_seconds(exact["max_dispatch_skew_s"])))
     lines.append("            Limits come from the session file, not from this reader. Waits run from the intended "
                  "send time. Failed requests count as slower than any wait.")
     smallest = _smallest_tail_sample(session["limits"]["quantile"])
@@ -684,8 +795,10 @@ def render(result: Dict[str, Any], session: Dict[str, Any]) -> str:
                 lines.append("  Level %d: %s." % (lv["concurrency"], reason_text(lv, session, planned)))
         slots = c["server_slots"]
         if any(lv["concurrency"] > slots for lv in s["levels"]):
-            lines.append("  Levels above %d exceed the declared %s, so some requests wait for a free slot." % (
-                slots, _plural(slots, "server slot")))
+            lines.append("  Levels above %d send more requests than the declared %s. In flight and receiving are the "
+                         "client's view, not slot use; a level where more than %d were receiving output at once "
+                         "contradicts the declared setting and is withheld." % (slots, _plural(slots, "server slot"),
+                                                                               slots))
         lines.append("  Result: " + s["statement"])
         lines.append("  Next: " + s["next_action"])
     lines.append("")

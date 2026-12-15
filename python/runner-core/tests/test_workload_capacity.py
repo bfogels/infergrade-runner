@@ -126,9 +126,9 @@ class SyntheticControls(Cli):
     def test_check_command_passes_and_reports_synthetic(self):
         code, out, err = self.run_controls("--check")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("SYNTHETIC CONTROLS: 14 of 14 series read as expected.", out)
+        self.assertIn("SYNTHETIC CONTROLS: 16 of 16 series read as expected.", out)
         rows = [line for line in out.splitlines() if line.startswith(("ok ", "FAIL "))]
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 16)
         self.assertTrue(all(line.endswith("[synthetic]") for line in rows))
         self.assertTrue(out.startswith("Synthetic accounting check"))
 
@@ -286,7 +286,9 @@ class Failures(unittest.TestCase):
         big = [wave(8, 0.2) for _ in range(3)]
         big[0]["requests"][0] = request(1, 0.0, outcome="failed", end=0.0)
         series = [{"context_tokens": CONTEXT, "cache": "cold", "concurrency": [8]}]
-        level = only_series(session(big, limits={"max_failed_requests": 1}, series=series))["levels"][0]
+        data = session(big, limits={"max_failed_requests": 1}, series=series)
+        data["conditions"]["server_slots"] = 8  # all 8 stream together, which 4 declared slots would contradict
+        level = only_series(data)["levels"][0]
         self.assertEqual((level["status"], level["failed"], level["requests"]), ("pass", {"failed": 1}, 24))
 
     def test_failures_over_budget_decide_a_short_level(self):
@@ -440,7 +442,9 @@ class Rendering(Cli):
                       "slowest one.", out)
         self.assertIn("One request at a time says nothing about simultaneous users.", out)
         self.assertIn("An agent calling the model step by step is one serial user.", out)
-        self.assertIn("Levels above 4 exceed the declared 4 server slots", out)
+        self.assertIn("Levels above 4 send more requests than the declared 4 server slots. In flight and receiving "
+                      "are the client's view, not slot use", out)
+        self.assertNotIn("wait for a free slot", out)  # the timings never show slot use
         self.assertIn(wc.QUALITY, out)
         lowered = out.lower()
         for phrase in ("capacity", "can serve", "supports", "recommend", "fits", "users supported"):
@@ -693,6 +697,179 @@ class ReviewCriteria(Cli):
         self.assertTrue(all(wc.SYNTHETIC_MARK in line for line in results))
         headings = [line for line in out.splitlines() if line.startswith(("Cold prompt", "Prompt reuse"))]
         self.assertTrue(headings and all(line.endswith("[synthetic]") for line in headings))
+
+
+class ReviewCorrections(Cli):
+    """DR findings F1 to F4, reproduced exactly as reported against e22fa856, plus the valid cases they must not
+    disturb."""
+
+    @staticmethod
+    def complete(r, first, done, processed, reused=0, output=128):
+        r.pop("end_at_s", None)
+        r.update(outcome="completed", first_visible_at_s=first, done_at_s=done, prompt_processed=processed,
+                 prompt_reused=reused, output_tokens=output)
+
+    @staticmethod
+    def reject(r):
+        for key in wc.COMPLETED_FIELDS:
+            r.pop(key, None)
+        r.update(outcome="failed", end_at_s=r["dispatch_at_s"])
+
+    # F1 --------------------------------------------------------------------------------------------------------------
+
+    def f1_session(self):
+        """DR repro: the `rejected` control (4 declared slots) with all 8 level-8 requests completed together."""
+        data = controls.build("rejected")
+        for w in data["waves"]:
+            if w["concurrency"] == 8:
+                for r in w["requests"]:
+                    self.complete(r, 0.5, 4.0, 1024)
+        return data
+
+    def test_f1_more_receiving_than_declared_slots_is_withheld(self):
+        s = only_series(self.f1_session())
+        level8 = s["levels"][3]
+        self.assertEqual(level8["status"], "invalid")
+        self.assertEqual([w["problems"] for w in level8["invalid_waves"]], [["slot_contradiction"]] * 3)
+        self.assertEqual((level8["peak_in_flight"], level8["peak_receiving"]), ({"min": 8, "max": 8},) * 2)
+        self.assertEqual((s["verdict"], s["highest_passing"], s["unresolved_level"]), ("unresolved", 4, 8))
+        self.assertIn("This is not a boundary", s["statement"])
+        self.assertNotIn("8 simultaneous", s["statement"])
+        out = self.text(self.f1_session())
+        self.assertIn("8 requests were receiving output at one instant, more than the declared 4 server slots: either "
+                      "the server ran more requests at once than declared, so its per-sequence context may differ "
+                      "too, or output reached the client late; the timings cannot tell which", out)
+        self.assertIn("Next: Check the server's actual slot count and per-sequence context", out)
+        self.assertNotIn("wait for a free slot", out)
+
+    def test_f1_queued_requests_beyond_the_slots_are_not_a_contradiction(self):
+        # Valid control: 8 in flight from the client's view, at most 4 receiving output at once.
+        level8 = next(s for s in controls.read("boundary")["series"]
+                      if (s["context_tokens"], s["cache"]) == (4096, "cold"))["levels"][3]
+        self.assertEqual((level8["status"], level8["peak_in_flight"], level8["peak_receiving"]),
+                         ("fail", {"min": 8, "max": 8}, {"min": 4, "max": 4}))
+        self.assertNotIn("invalid_waves", level8)
+        # A later request whose first text arrives exactly when an earlier one ends does not overlap it.
+        w = wave(2, 0.2)
+        w["requests"][0].update(first_visible_at_s=0.2, done_at_s=1.0)
+        w["requests"][1].update(first_visible_at_s=1.0, done_at_s=1.5)
+        data = session([w] * 3, series=[{"context_tokens": CONTEXT, "cache": "cold", "concurrency": [2]}])
+        data["conditions"]["server_slots"] = 1
+        level = only_series(data)["levels"][0]
+        self.assertEqual((level["status"], level["peak_receiving"]), ("pass", {"min": 1, "max": 1}))
+
+    def test_f1_receiving_is_unchanged_by_a_constant_delivery_delay_and_ignores_failures(self):
+        def req(first, done, outcome="completed"):
+            return {"outcome": outcome, "dispatch": Fraction(0), "first_visible": Fraction(first),
+                    "done": Fraction(done), "end": Fraction(done)}
+        timeline = [req("0.2", "1.0"), req("0.5", "1.2"), req("1.0", "1.4")]
+        delayed = [dict(r, first_visible=r["first_visible"] + Fraction("0.3"), done=r["done"] + Fraction("0.3"))
+                   for r in timeline]
+        self.assertEqual(wc.peak_receiving(timeline), 2)
+        self.assertEqual(wc.peak_receiving(delayed), 2)
+        self.assertEqual(wc.peak_receiving(timeline + [req("0.1", "2.0", outcome="timeout")]), 2)
+
+    def test_f1_oversubscribed_control_would_have_read_no_limit(self):
+        s = controls.read("oversubscribed")["series"][0]
+        self.assertEqual(statuses(s), [(1, "pass"), (2, "pass"), (4, "pass"), (8, "invalid")])
+        self.assertEqual(s["levels"][3]["peak_receiving"], {"min": 8, "max": 8})
+
+    # F2 --------------------------------------------------------------------------------------------------------------
+
+    def test_f2_token_only_reuse_never_stands_for_the_prefix(self):
+        # DR repro A: every request reports 1 reused token and 4095 processed.
+        data = controls.build("no_limit")
+        for w in data["waves"]:
+            for r in w["requests"]:
+                r.update(prompt_reused=1, prompt_processed=4095)
+        s = only_series(data)
+        self.assertEqual(statuses(s), [(1, "unverified"), (2, "unverified"), (4, "unverified")])
+        self.assertEqual((s["verdict"], s["highest_passing"]), ("unresolved", None))
+        self.assertIn("No level is resolved", s["statement"])
+        out = self.text(data)
+        self.assertIn("runtime counts did not confirm reuse of the whole 3584-token shared prefix in 12 of 12 "
+                      "completed requests (tokens reused per request at this level: 1)", out)
+
+    def test_f2_varied_reuse_depths_are_never_pooled(self):
+        # DR repro B: the first request of each wave reports 1 reused token, the rest the whole prefix.
+        data = controls.build("no_limit")
+        for w in data["waves"]:
+            w["requests"][0].update(prompt_reused=1, prompt_processed=4095)
+        s = only_series(data)
+        self.assertEqual(statuses(s), [(1, "unverified"), (2, "unverified"), (4, "unverified")])
+        self.assertEqual(s["levels"][2]["prompt_reused_tokens"], {"min": 1, "max": 3584})
+        row = next(line for line in self.text(data).splitlines() if line.strip().startswith("4 "))
+        self.assertIn("1-3584", row)  # the text table shows the achieved reuse, not only the declared prefix
+
+    def test_f2_partial_reuse_is_unverified_and_whole_prefix_counts(self):
+        for reused, status in ((1, "unverified"), (899, "unverified"), (900, "pass")):
+            with self.subTest(reused=reused):
+                waves = CacheConditions.reuse_waves(None, 900)
+                waves[1]["requests"][1].update(prompt_reused=reused, prompt_processed=CONTEXT - reused)
+                s = only_series(session(waves, series=CacheConditions.REUSE))
+                self.assertEqual(statuses(s)[1], (2, status))
+        s = controls.read("partial_reuse")["series"][0]
+        self.assertEqual(statuses(s), [(1, "pass"), (2, "pass"), (4, "unverified"), (8, "fail")])
+        self.assertIn("planned to reuse their whole 3584-token shared prefix", s["statement"])
+
+    # F3 --------------------------------------------------------------------------------------------------------------
+
+    def test_f3_a_pass_with_fewer_in_flight_names_the_achieved_count(self):
+        # DR repro: budget 2, quantile 0.5, 2 of 4 requests instantly rejected in one level-4 wave.
+        data = controls.build("no_limit")
+        data["limits"].update(max_failed_requests=2, quantile=0.5)
+        w = next(w for w in data["waves"] if w["concurrency"] == 4)
+        for r in w["requests"][2:]:
+            self.reject(r)
+        s = only_series(data)
+        level4 = s["levels"][2]
+        self.assertEqual((level4["status"], level4["peak_in_flight"]), ("pass", {"min": 2, "max": 4}))
+        self.assertIn(": 4 requests sent together, with as few as 2 in flight at once after early failures (2 of 12 "
+                      "requests failed), the top of the tested range.", s["statement"])
+        self.assertNotIn("4 simultaneous requests", s["statement"])
+        # Without early failures the level is named as before.
+        self.assertIn(": 4 simultaneous requests, the top", controls.read("no_limit")["series"][0]["statement"])
+
+    # F4 --------------------------------------------------------------------------------------------------------------
+
+    def f4_session(self, first, limit=0.2):
+        data = controls.build("serial_only")
+        data["limits"]["first_visible_s"] = limit
+        for w in data["waves"]:
+            w["requests"][0]["first_visible_at_s"] = first
+        return data
+
+    def test_f4_a_miss_never_prints_equal_to_its_limit(self):
+        # DR repro: limit 0.2 s, first visible text at 0.2004 s.
+        out = self.text(self.f4_session(0.2004))
+        self.assertIn("time to first visible text 0.2004 s against a 0.2000 s limit", out)
+        self.assertNotIn("0.20 s against a 0.20 s limit", out)
+        reason = only_series(self.f4_session(0.2004))["levels"][0]["reasons"][0]
+        self.assertEqual((reason["value"], reason["limit"]), (0.2004, 0.2))
+        reason = only_series(self.f4_session(0.20004))["levels"][0]["reasons"][0]
+        self.assertGreater(reason["value"], reason["limit"])  # below 4 decimals the JSON keeps them apart too
+        self.assertIn("0.20004 s against a 0.20000 s limit", self.text(self.f4_session(0.20004)))
+        self.assertIn("slowest of 3 requests: time to first visible text 2.16 s against a 2.00 s limit",
+                      self.text(controls.build("boundary")).replace("12 requests", "3 requests"))
+
+    def test_f4_a_miss_closer_than_any_shown_decimal_still_reads_as_over(self):
+        data = self.f4_session(0.20000000000001)
+        reason = only_series(data)["levels"][0]["reasons"][0]
+        self.assertGreater(reason["value"], reason["limit"])
+        self.assertIn("time to first visible text just over the 0.20 s limit (by less than 1e-10 s)", self.text(data))
+
+    def test_f4_limits_print_as_declared_and_equal_values_meet_them(self):
+        out = self.text(self.f4_session(0.2004, limit=0.2004))
+        self.assertIn("first visible text at most 0.2004 s", out)
+        self.assertEqual(only_series(self.f4_session(0.2004, limit=0.2004))["levels"][0]["status"], "pass")
+
+    def test_f4_dispatch_skew_never_prints_equal_to_the_allowance(self):
+        data = session(levels((1, 0.2), (2, 0.2), (4, 0.2)))
+        last = data["waves"][-1]["requests"][3]
+        last.update(dispatch_at_s=0.0504, first_visible_at_s=0.2504, done_at_s=1.2504)
+        out = self.text(data)
+        self.assertIn("the last request was sent 0.0504 s after the intended send time, more than the 0.0500 s "
+                      "allowed", out)
 
 
 if __name__ == "__main__":
