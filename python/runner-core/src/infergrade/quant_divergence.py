@@ -224,13 +224,15 @@ def _resolve_tool(explicit: Optional[str]) -> str:
 
 
 def _tool_environment() -> Dict[str, str]:
-    """The caller's environment without llama.cpp's own variables.
+    """The caller's environment without llama.cpp's and ggml's own variables.
 
-    llama.cpp tools read about 130 LLAMA_* variables (log verbosity, GPU layers, device, batch, threads...). One of
-    them could silence the mismatch lines this module turns into refusals, or change a setting the record does not
-    carry, so none is passed on.
+    llama.cpp tools read about 130 LLAMA_* variables (log verbosity, GPU layers, device, batch, threads...) and the
+    ggml backends read GGML_* ones (Metal fusion, devices, backend path...). One of them could silence the mismatch
+    lines this module turns into refusals, or change arithmetic or a setting the record does not carry, so none is
+    passed on.
     """
-    return {key: value for key, value in os.environ.items() if not key.upper().startswith("LLAMA_")}
+    return {key: value for key, value in os.environ.items()
+            if not key.upper().startswith(("LLAMA_", "GGML_"))}
 
 
 def _tool_build(tool: str) -> Optional[str]:
@@ -357,12 +359,12 @@ def save_reference(model: str, corpus: str, out: str, context_tokens: int = DEFA
         raise DivergenceError("output_unwritable", "Cannot write the reference (%s)" % exc.__class__.__name__)
     finally:
         if not finished:
-            # Never leave probabilities without their identity (a refusal, an interrupt or a full disk).
-            for leftover in (out, out + ".json"):
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
+            # Never leave probabilities without their identity (a refusal, an interrupt or a full disk). The
+            # identity file is removed only by the write that created it.
+            try:
+                os.remove(out)
+            except OSError:
+                pass
     return identity
 
 
@@ -384,9 +386,21 @@ def _load_json(path: str, what: str) -> Dict[str, Any]:
 
 
 def _write_json(path: str, value: Dict[str, Any]) -> None:
-    with open(path, "x", encoding="ascii") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
+    """Create ``path`` and write to it. A file that already exists is never touched or removed."""
+    try:
+        handle = open(path, "x", encoding="ascii")
+    except FileExistsError:
+        raise DivergenceError("output_exists", "The output appeared while the tool was running; it was left alone")
+    try:
+        with handle:
+            json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
+            handle.write("\n")
+    except BaseException:
+        try:
+            os.remove(path)  # created by this call, so a partial file is this call's to remove
+        except OSError:
+            pass
+        raise
 
 
 def load_reference(logits_path: str) -> Dict[str, Any]:
@@ -449,10 +463,6 @@ def compare(reference_logits: str, model: str, out: str, perplexity_path: Option
     try:
         _write_json(out, record)
     except OSError as exc:
-        try:
-            os.remove(out)
-        except OSError:
-            pass
         raise DivergenceError("output_unwritable", "Cannot write the record (%s)" % exc.__class__.__name__)
     return record
 
@@ -592,6 +602,8 @@ def render(result: Dict[str, Any]) -> str:
         lines.append("Reference: %s (sha256 %s), %d scored tokens in %d chunks of %d%s"
                      % (group["reference"]["label"], group["reference"]["sha256"][:16], group["scored_tokens"],
                         settings["chunks"], settings["context_tokens"], tag))
+        lines.append("  Tool: %s, %s" % (TOOL, "build %s" % group["runtime"]["build"] if group["runtime"]["build"]
+                                         else "build not reported by the tool"))
         lines.append("  %-40s %9s %14s %20s %10s %10s %10s" % ("File", "Size GiB", "Same top token", "Mean KLD",
                                                                "Median", "99%", "Max"))
         for row in group["rows"]:

@@ -45,7 +45,7 @@ The reference is whatever file you chose. If it is itself a quant, every number 
 
 ## What must match, and what is refused
 
-`reference` writes `OUT.json` beside the probabilities file. It records the SHA-256 and size of the reference model, the text, the `llama-perplexity` binary and the probabilities file, the settings (`--context`, `--chunks`, `--gpu-layers`), and the vocabulary size, chunk count and a digest of the exact token ids read back from the probabilities file. A `reference_key` digests all of it.
+`reference` writes `OUT.json` beside the probabilities file. It records the SHA-256 and size of the reference model, the text and the probabilities file, the SHA-256 of the `llama-perplexity` executable and the build it reports, the settings (`--context`, `--chunks`, `--gpu-layers`), and the vocabulary size, chunk count and a digest of the exact token ids read back from the probabilities file. A `reference_key` digests all of it.
 
 `compare` refuses, before or after running the tool, when:
 
@@ -58,11 +58,12 @@ The reference is whatever file you chose. If it is itself a quant, every number 
 | `context_mismatch`, `decode_failed` | the tool could not evaluate the saved chunks |
 | `summary_missing`, `summary_not_finite`, `summary_out_of_range` | the tool printed no usable statistics |
 | `tool_missing`, `tool_failed`, `tool_timeout` | the tool could not be run to completion |
+| `record_invalid` | a reference identity file or a record is not what this module writes (also from `read`) |
 | `output_exists`, `output_unwritable`, `label_invalid`, `settings_invalid`, `text_too_short`, `input_unreadable` | the request itself (the output directory is checked before the tool runs) |
 
 `llama-perplexity` only logs a vocabulary or context mismatch and keeps computing. This module treats those log lines as refusals, so a number produced after one is never recorded. Two things keep that from depending on the caller's shell:
 
-- The tool is run without any `LLAMA_*` environment variable. llama.cpp tools read about 130 of them, including one that lowers log verbosity and others that change offload, device, batch and threads.
+- The tool is run without any `LLAMA_*` or `GGML_*` environment variable. llama.cpp tools read about 130 of the first kind, including one that lowers log verbosity and others that change offload, device, batch and threads; the ggml backends read the second kind (Metal fusion, devices, backend path).
 - Before the tool runs, the number of tokens the candidate GGUF declares is compared with the reference's vocabulary size, and a difference is refused without consulting the log.
 
 Only the tool's statistics section is parsed, each statistic must appear exactly once, and values that cannot be a divergence summary are refused (`summary_out_of_range`): a negative divergence beyond rounding, a negative uncertainty, or percentiles out of order.
@@ -107,7 +108,7 @@ One model family on one machine, measured on 2026-12-17: an observation, not evi
 - **Machine and tool:** 16 GiB M1 Pro, Metal. `llama-perplexity` from Homebrew, reporting build `b9960-a935fbffe`. This is **not** the Runner's pinned llama.cpp revision or its managed runtime.
 - **Text:** a 648,600-byte slice of the WikiText-2 raw test split, kept outside the repository (its licence is not reviewed for bundling). Defaults: 4,080 scored tokens.
 - **Reference:** a Qwen3-4B F16 GGUF (sha256 `086aef7ff71d`…) whose own provenance is unverified. Saving it took 33 s and 1.15 GiB; each comparison took 18 to 23 s.
-- **Files:** "published" means the file the Runner fetched from `Qwen/Qwen3-4B-GGUF`; "local" means made on this machine from the F16 with `llama-quantize` and no importance matrix. Every number below was reproduced exactly on a second run after the review fixes.
+- **Files:** "published" means the file the Runner fetched from `Qwen/Qwen3-4B-GGUF`; "local" means made on this machine from the F16 with `llama-quantize` and no importance matrix. Every statistic in the table was reproduced exactly on a second run after the review fixes; the timings above are from the first run (the second took 23 s for the reference and 17 to 22 s per comparison).
 
 | File | sha256 | Same top token | Mean KLD | 99% KLD |
 |---|---|---|---|---|

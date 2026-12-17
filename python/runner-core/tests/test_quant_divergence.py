@@ -251,7 +251,12 @@ class QuantDivergenceTests(unittest.TestCase):
         other = self.model("other-model.gguf", vocab=VOCAB + 2)
         os.environ["LLAMA_ARG_LOG_VERBOSITY"] = "0"
         self.addCleanup(os.environ.pop, "LLAMA_ARG_LOG_VERBOSITY", None)
-        self.assertNotIn("LLAMA_ARG_LOG_VERBOSITY", qd._tool_environment())
+        os.environ["GGML_METAL_FUSION_DISABLE"] = "1"
+        self.addCleanup(os.environ.pop, "GGML_METAL_FUSION_DISABLE", None)
+        scrubbed = qd._tool_environment()
+        self.assertNotIn("LLAMA_ARG_LOG_VERBOSITY", scrubbed)
+        self.assertNotIn("GGML_METAL_FUSION_DISABLE", scrubbed)
+        self.assertEqual(scrubbed.get("PATH"), os.environ.get("PATH"))
         self.refused("vocabulary_mismatch", self.compare, other, "x.json")
 
     def test_a_gguf_declaring_another_vocabulary_is_refused_without_the_tool_saying_so(self):
@@ -317,6 +322,28 @@ class QuantDivergenceTests(unittest.TestCase):
             self.reference()
         self.assertFalse(os.path.exists(self.logits))
         self.assertFalse(os.path.exists(self.logits + ".json"))
+
+    def test_a_file_that_appears_during_the_run_is_left_alone(self):
+        self.reference()
+        target = self.dir / "late.json"
+        original = qd._run_tool
+
+        def racing(command, timeout_s):
+            result = original(command, timeout_s)
+            target.write_text("someone else's file")
+            return result
+        qd._run_tool = racing
+        self.addCleanup(setattr, qd, "_run_tool", original)
+        self.refused("output_exists", self.compare, self.quant, "late.json")
+        self.assertEqual(target.read_text(), "someone else's file")
+
+    def test_the_table_names_the_build_or_says_none_was_reported(self):
+        self.reference()
+        record = self.compare(self.quant, "a.json")
+        self.assertIn("build b1-fake0", qd.render(qd.derive([record])))
+        silent = json.loads(json.dumps(record))
+        silent["runtime"]["build"] = None
+        self.assertIn("build not reported by the tool", qd.render(qd.derive([silent])))
 
     def test_missing_or_non_finite_summary_is_refused(self):
         self.reference()
