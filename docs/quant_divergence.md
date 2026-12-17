@@ -92,6 +92,28 @@ Defaults are `--context 512 --chunks 16`: 4,080 scored tokens. Only the second h
 
 The uncertainties are the tool's own and treat tokens as independent; neighbouring tokens are not. They describe this text, not text in general.
 
+## What one real family showed
+
+Qwen3-4B on a 16 GiB M1 Pro, Metal, Homebrew `llama-perplexity` from llama.cpp `b9960-a935fbffe`, defaults (4,080 scored tokens), text: a slice of the WikiText-2 raw test split kept outside the repository. The reference was an F16 file. Saving it took 33 s and 1.15 GiB; each comparison took 18 to 23 s.
+
+| File | Same top token | Mean KLD | 99% KLD |
+|---|---|---|---|
+| F16 (reference itself) | 100.00% | 0.000000 | 0.00004 |
+| Q8_0, made locally from the F16 | 98.95% | 0.000495 +/- 0.000019 | 0.0053 |
+| Q8_0, published | 98.95% | 0.000495 +/- 0.000019 | 0.0053 |
+| Q5_K_M, published | 94.58% | 0.0165 +/- 0.0011 | 0.168 |
+| Q4_K_M, made locally from the F16 | 90.20% | 0.0645 +/- 0.0066 | 0.569 |
+| Q4_K_M, published | 85.96% | 0.1425 +/- 0.0063 | 1.546 |
+| Q3_K_M, made locally from the F16 | 81.15% | 0.2334 +/- 0.0097 | 2.506 |
+| Q2_K, made locally from the F16 | 63.51% | 0.9949 +/- 0.0239 | 7.508 |
+
+- Neighbouring quants were separated by far more than the tool's uncertainty, and the control sat at the floor.
+- Two files with the same quant label differed: the published Q4_K_M moved about twice as far as the one made from this F16. A label does not identify a file.
+- A file of a different vocabulary was refused (`vocabulary_mismatch`).
+- **A different model with the same tokenizer was not caught, and did not look wrong.** Qwen3-0.6B Q8_0 against the Qwen3-4B reference gave 62.33% and a mean KLD of 0.894, slightly *closer* than the real Q2_K. Nothing in the numbers shows the mistake; only the recorded SHA-256 values do.
+- For the three published files, saved MMLU-Pro runs (300 items) on the same files scored 106, 105 and 111 for Q8_0, Q5_K_M and Q4_K_M. The score did not follow divergence. The number of items whose outcome differed from Q8_0 did: 17 for Q5_K_M and 39 for Q4_K_M, against 0 for a repeat of Q8_0. One family and one benchmark: an anecdote.
+- The control's mean prints as `-0.000000`. That is the tool's own output, copied.
+
 ## What would have to be true before this informs a recommendation
 
 - A reviewed text with a recorded licence, pinned by digest, so results from different machines share a `reference_key` input.
