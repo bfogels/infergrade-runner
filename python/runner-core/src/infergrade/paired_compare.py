@@ -11,8 +11,8 @@ as a fail.
 A benchmark is refused, with a reason, unless both runs scored it as a whole (``summary.state`` is
 ``scored`` and, in a bundle, the sibling summary does not mark it failed, partial, degraded or not
 comparable), and both carry the same benchmark id, the same protocol block (fixture revision, item
-selection, dataset and sampling identity), the same recorded generation preset and output token budgets,
-the same scorer and the same items. Records that fail the calibration reader's schema, EvalPlus or
+selection, dataset and sampling identity), the same recorded generation preset and base output token
+budget, the same scorer and the same items. Records that fail the calibration reader's schema, EvalPlus or
 sibling-summary checks are refused as well.
 
 The default output is counts only. It runs no test, gives no interval and no label, and never says that
@@ -28,6 +28,7 @@ See docs/paired_compare.md.
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -63,11 +64,12 @@ READER_REASONS = (
     "no_scored_items",
 )
 REFUSAL_REASONS = READER_REASONS + paired_analysis.REFUSAL_REASONS
-RELATIONS = ("same_model_same_file", "same_file_different_reference", "same_model_different_quant",
-             "same_model_quant_unconfirmed", "cross_model", "model_unrecorded")
+RELATIONS = ("same_model_same_file", "same_file_different_reference", "same_file_reference_unrecorded",
+             "same_model_different_quant", "same_model_quant_unconfirmed", "cross_model", "model_unrecorded")
 RELATION_TEXT = {
     "same_model_same_file": "same model reference and the same file hash",
     "same_file_different_reference": "same file hash; the model references differ as recorded",
+    "same_file_reference_unrecorded": "same file hash; no model reference recorded in either run",
     "same_model_different_quant": "same model reference, different quantization labels",
     "same_model_quant_unconfirmed": "same model reference; quantization labels not distinguishable",
     "cross_model": "DIFFERENT MODEL REFERENCES: the runs record different model references (not verified "
@@ -82,6 +84,8 @@ UNRELATED_NOTE = "Describe any difference as between these two files."
 _RUN_STATES = ("scored", "failed", "partial", "degraded", "not_comparable", "skipped", "not_yet_benchmarked")
 _UNSCORED_SIBLING_STATUSES = ("failed", "partial", "degraded", "not_comparable")
 _BUDGET_FIELD = "tasks.output_token_budget"
+_SUMMARY_BUDGET_KEYS = ("output_token_budget", "output_token_budget_min", "output_token_budget_max")
+_SIBLING_UNREADABLE = "unreadable"
 _PUBLIC_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}$")
 _SCORER_KEYS = ("scorer_type", "scoring_policy")
 
@@ -104,19 +108,30 @@ def _mapping(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def load_run(path: str) -> Dict[str, Any]:
+def load_run(path: str, label: str = "") -> Dict[str, Any]:
     """Read every ``capability_run`` record under one run directory, grouped by benchmark id.
 
     ``path`` is a run bundle directory or a single capability artifact directory. Records without a
     printable ``protocol.task_version`` are counted as unidentified; their benchmark is never guessed.
+    ``label`` (``A`` or ``B``) only names the run in an :class:`InputError` message.
+
+    A ``summary.json`` beside a record is attached to it as its sibling summary whatever the directory is
+    called, so a moved or renamed artifact directory gets the same sibling checks as one inside a bundle.
     """
+    name = "run %s" % label if label else "a run"
     if not os.path.isdir(path):
-        raise InputError("a run must be a directory holding saved capability run records")
-    records = [doc for doc in load_json_documents([path]) if doc.get("artifact_kind") == "capability_run"]
-    unreadable = _unreadable_json_files(path)
+        raise InputError("%s must be a directory holding saved capability run records" % name)
+    readable, unreadable = _json_files(path)
+    try:
+        records = [doc for doc in load_json_documents(readable) if doc.get("artifact_kind") == "capability_run"]
+    except RecursionError:
+        # Only a sibling summary.json can still get here: the files passed in were all parsed above.
+        raise InputError("%s holds a summary file nested too deeply to read" % name) from None
+    for record in records:
+        _attach_sibling_summary(record)
     if not records:
-        raise InputError("no capability run records were found in a run directory%s"
-                         % (" (%d JSON file(s) could not be read)" % unreadable if unreadable else ""))
+        raise InputError("no capability run records were found in %s%s"
+                         % (name, " (%d JSON file(s) could not be read)" % unreadable if unreadable else ""))
     by_id: Dict[str, List[Dict[str, Any]]] = {}
     unidentified = 0
     for record in records:
@@ -129,23 +144,49 @@ def load_run(path: str) -> Dict[str, Any]:
             "unreadable_json_files": unreadable}
 
 
-def _unreadable_json_files(path: str) -> int:
-    """How many ``*.json`` files under ``path`` ``load_json_documents`` skipped because they do not parse.
+def _json_files(path: str) -> Tuple[List[str], int]:
+    """The ``*.json`` files under ``path`` that parse, and how many do not.
 
-    That loader drops such a file without a trace, so a corrupt ``capability_run.json`` would otherwise
-    only show up as a benchmark the other run alone holds. Only the count is kept, never a path.
+    ``load_json_documents`` drops a file that does not parse without a trace, so a corrupt
+    ``capability_run.json`` would otherwise only show up as a benchmark the other run alone holds; and it
+    does not survive a file nested too deeply to parse. So the files are parsed once here, only the ones
+    that parse are handed on, and the rest are counted. Only the count is kept, never a path.
     """
-    count = 0
+    readable, unreadable = [], 0
     for root, _, filenames in os.walk(os.path.abspath(os.path.expanduser(path))):
         for name in filenames:
             if not name.endswith(".json"):
                 continue
+            candidate = os.path.join(root, name)
             try:
-                with open(os.path.join(root, name), "r", encoding="utf-8") as handle:
+                with open(candidate, "r", encoding="utf-8") as handle:
                     json.load(handle)
-            except (OSError, ValueError, TypeError):
-                count += 1
-    return count
+            except (OSError, ValueError, TypeError, RecursionError):
+                unreadable += 1
+            else:
+                readable.append(candidate)
+    return sorted(readable), unreadable
+
+
+def _attach_sibling_summary(record: Any) -> None:
+    """Give a record outside the bundle layout the ``summary.json`` beside it as its sibling summary.
+
+    ``load_json_documents`` only looks for a sibling inside ``artifacts/capability/<benchmark>/``. Here any
+    ``summary.json`` in the record's own directory counts, and it then gets the same checks. Outside the
+    bundle layout a missing summary is not an error; one that is present but unreadable is.
+    """
+    source = getattr(record, "source_path", None)
+    if getattr(record, "bundle_summary", None) is not None or not isinstance(source, str):
+        return
+    sibling = os.path.join(os.path.dirname(source), "summary.json")
+    if os.path.basename(source) == "summary.json" or not os.path.isfile(sibling):
+        return
+    try:
+        with open(sibling, "r", encoding="utf-8") as handle:
+            summary = json.load(handle)
+    except (OSError, ValueError, TypeError, RecursionError):
+        summary = None
+    record.bundle_summary = summary if isinstance(summary, dict) else _SIBLING_UNREADABLE
 
 
 def _artifact_errors(record: Dict[str, Any]) -> List[str]:
@@ -155,9 +196,10 @@ def _artifact_errors(record: Dict[str, Any]) -> List[str]:
 def admission_errors(record: Dict[str, Any]) -> List[str]:
     """Errors from the calibration reader's schema, EvalPlus and sibling-summary checks; empty when none.
 
-    The sibling ``summary.json`` check always runs for a record loaded from a bundle. It needs the
-    ``bundle_summary`` attribute that ``load_json_documents`` attaches, so a plain dictionary gets the
-    schema and EvalPlus checks only.
+    The sibling ``summary.json`` check always runs for a record loaded by :func:`load_run` that has a
+    ``summary.json`` beside it (and, inside the bundle layout, also when that file is missing). It needs
+    the ``bundle_summary`` attribute set at load time, so a plain dictionary gets the schema and EvalPlus
+    checks only.
     """
     return _artifact_errors(record) or list(_bundle_summary_errors(record))
 
@@ -165,8 +207,8 @@ def admission_errors(record: Dict[str, Any]) -> List[str]:
 def run_not_scored(record: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """Why this run did not score the benchmark as a whole, or None when it did.
 
-    The record's own ``summary.state`` must be ``scored``. For a record loaded from a bundle, the sibling
-    ``summary.json`` must also not mark the benchmark failed, partial, degraded or not comparable. Returns
+    The record's own ``summary.state`` must be ``scored``. For a record loaded with a ``summary.json``
+    beside it, in a bundle or in any other directory, that summary must also not mark the benchmark failed, partial, degraded or not comparable. Returns
     the state word and which of the two said so. Item-level states are not looked at here.
     """
     state = _mapping(record.get("summary")).get("state")
@@ -178,21 +220,62 @@ def run_not_scored(record: Dict[str, Any]) -> Optional[Dict[str, str]]:
     return None
 
 
-def protocol_identity(record: Dict[str, Any]) -> Dict[str, Any]:
+def output_token_budget_profile(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The base per-item output token budget of one run, and how many items ran at another budget.
+
+    The Runner retries single items at a larger budget (direct-answer recovery), so two runs of one
+    protocol can differ in which items carry which budget. The protocol is the base budget: the value
+    carried by more than half of the items that carry one. ``clear`` is false, and the run is refused,
+    when there is no such value, when a budget is not a non-negative integer, or when only some of the
+    scored items carry a budget. ``base`` is None with ``clear`` true when no item carries a budget.
+    """
+    tasks = [_mapping(task) for task in record.get("tasks") or []]
+    raw = [task.get("output_token_budget") for task in tasks if task.get("output_token_budget") is not None]
+    if not raw:
+        return {"base": None, "other": 0, "clear": True}
+    unclear = {"base": None, "other": 0, "clear": False}
+    if any(type(value) is not int or value < 0 for value in raw):
+        return unclear
+    if any(task.get("state") == "scored" and task.get("output_token_budget") is None for task in tasks):
+        return unclear
+    base, count = collections.Counter(raw).most_common(1)[0]
+    if 2 * count <= len(raw):
+        return unclear
+    return {"base": base, "other": len(raw) - count, "clear": True}
+
+
+def shared_summary_budget_keys(record_a: Dict[str, Any], record_b: Dict[str, Any]) -> List[str]:
+    """The ``summary`` output token budget fields compared for this pair: those both records carry.
+
+    ``summary.output_token_budget`` is compared whenever both records give a value (the Runner leaves it
+    null when items ran at more than one budget). The ``_min`` and ``_max`` fields are compared only when
+    neither run has per-item budgets: with per-item budgets they just restate a single retried item, which
+    is reported as a count and is not a protocol difference.
+    """
+    keys = list(_SUMMARY_BUDGET_KEYS)
+    if any(output_token_budget_profile(record)["base"] is not None for record in (record_a, record_b)):
+        keys = keys[:1]
+    summaries = [_mapping(record.get("summary")) for record in (record_a, record_b)]
+    return [key for key in keys if all(summary.get(key) is not None for summary in summaries)]
+
+
+def protocol_identity(record: Dict[str, Any], summary_budget_keys: Tuple[str, ...] = ()) -> Dict[str, Any]:
     """Everything that must match besides the scorer: the protocol block and the recorded generation fields.
 
     The generation fields are ``subject.generation_preset`` (today a preset id and ``max_tokens``),
-    ``subject.generation_policy`` when a record has one, and the set of per-item ``output_token_budget``
-    values when items carry one. Backend flags, the runtime build and the runner version are not included.
+    ``subject.generation_policy`` when a record has one, the base per-item ``output_token_budget`` (see
+    :func:`output_token_budget_profile`; null when no item carries one) and the ``summary`` budget fields
+    named in ``summary_budget_keys`` (see :func:`shared_summary_budget_keys`). Backend flags, the runtime
+    build and the runner version are not included.
     """
     protocol = _mapping(record.get("protocol"))
     subject = _mapping(record.get("subject"))
     identity = {"protocol.%s" % key: value for key, value in protocol.items() if key not in _SCORER_KEYS}
     identity["subject.generation_preset"] = subject.get("generation_preset")
     identity["subject.generation_policy"] = subject.get("generation_policy")
-    budgets = {json.dumps(_mapping(task).get("output_token_budget"), sort_keys=True, default=str)
-               for task in record.get("tasks") or [] if _mapping(task).get("output_token_budget") is not None}
-    identity[_BUDGET_FIELD] = sorted(budgets)
+    identity[_BUDGET_FIELD] = output_token_budget_profile(record)["base"]
+    for key in summary_budget_keys:
+        identity["summary.%s" % key] = _mapping(record.get("summary")).get(key)
     return identity
 
 
@@ -277,9 +360,13 @@ def model_relation(record_a: Dict[str, Any], record_b: Dict[str, Any]) -> Dict[s
         })
     a, b = sides
     if a["sha256"] and a["sha256"] == b["sha256"]:
-        # A reference recorded in one run only is also a difference as recorded.
-        same_reference = a["model"] is not None and a["model"] == b["model"]
-        relation = "same_model_same_file" if same_reference else "same_file_different_reference"
+        if a["model"] is None and b["model"] is None:
+            relation = "same_file_reference_unrecorded"
+        elif a["model"] == b["model"]:
+            relation = "same_model_same_file"
+        else:
+            # A reference recorded in one run only is also a difference as recorded.
+            relation = "same_file_different_reference"
     elif a["model"] is None or b["model"] is None:
         relation = "model_unrecorded"
     elif a["model"] != b["model"]:
@@ -331,6 +418,10 @@ def _arms(benchmark_id: str, record_a: Dict[str, Any], record_b: Dict[str, Any])
             return _refusal(benchmark_id, "artifact_not_admissible", run=side, error_count=len(errors)), None
         if _missing_identity(record):
             return _refusal(benchmark_id, "missing_identity", run=side), None
+        if not output_token_budget_profile(record)["clear"]:
+            # Not a difference between the runs: this run has no single base budget to compare at all.
+            return _refusal(benchmark_id, "protocol_mismatch", run=side, differs=[_BUDGET_FIELD]), None
+    summary_keys = tuple(shared_summary_budget_keys(record_a, record_b))
     arms = []
     for side, record in (("a", record_a), ("b", record_b)):
         observations = item_observations(record)
@@ -340,7 +431,7 @@ def _arms(benchmark_id: str, record_a: Dict[str, Any], record_b: Dict[str, Any])
             return _refusal(benchmark_id, "no_scored_items", run=side), None
         arms.append(paired_analysis.build_arm(
             observations,
-            protocol_fingerprint=_fingerprint(protocol_identity(record)),
+            protocol_fingerprint=_fingerprint(protocol_identity(record, summary_keys)),
             scorer_version=_fingerprint(scorer_identity(record)),
             run_id=record.get("capability_run_id"),
         ))
@@ -370,9 +461,14 @@ def compare_benchmark(benchmark_id: str, record_a: Dict[str, Any], record_b: Dic
     except paired_analysis.PairedInputError as exc:
         extra = {}
         if exc.reason == "protocol_mismatch":
-            extra["differs"] = differing_fields(protocol_identity(record_a), protocol_identity(record_b))
+            keys = tuple(shared_summary_budget_keys(record_a, record_b))
+            extra["differs"] = differing_fields(protocol_identity(record_a, keys), protocol_identity(record_b, keys))
         return _refusal(benchmark_id, exc.reason, **extra)
     protocol = _mapping(record_a.get("protocol"))
+    budget_a, budget_b = output_token_budget_profile(record_a), output_token_budget_profile(record_b)
+    counts = _counts(described)
+    # Items that ran at another budget than the base (a retried item, say) are paired like any other item.
+    counts.update(items_at_other_budget_a=budget_a["other"], items_at_other_budget_b=budget_b["other"])
     return {
         "benchmark_id": benchmark_id,
         "status": "compared",
@@ -382,8 +478,12 @@ def compare_benchmark(benchmark_id: str, record_a: Dict[str, Any], record_b: Dic
             "scoring_policy": _public_id(protocol.get("scoring_policy")),
             "generation_preset_id": _public_id(
                 _mapping(_mapping(record_a.get("subject")).get("generation_preset")).get("generation_preset_id")),
+            # The base budgets are equal here. False below: neither a per-item nor a shared summary budget.
+            "output_token_budget_base": budget_a["base"],
+            "output_token_budget_compared": bool(
+                budget_a["base"] is not None or shared_summary_budget_keys(record_a, record_b)),
         },
-        "counts": _counts(described),
+        "counts": counts,
         # A whitelist, not the describe_paired record: its rate difference, direction, net change and
         # accuracies are left out, and its reference/candidate keys are named run_a/run_b here.
         "paired_counts": {
@@ -405,7 +505,7 @@ def compare_runs(run_a: str, run_b: str, *, benchmarks: Optional[List[str]] = No
     directory cannot be read or holds no capability run record. A benchmark that cannot be paired is
     listed with ``status: refused`` and a ``reason``; it never raises.
     """
-    side_a, side_b = load_run(run_a), load_run(run_b)
+    side_a, side_b = load_run(run_a, "A"), load_run(run_b, "B")
     held_a, held_b = side_a["benchmarks"], side_b["benchmarks"]
     wanted = sorted(set(benchmarks)) if benchmarks else sorted(set(held_a) | set(held_b))
     results = {}
@@ -439,7 +539,7 @@ def _relation_line(item: Dict[str, Any]) -> str:
     quants = item["quantization"]
     if item["relation"] == "same_model_different_quant":
         text += " (A %s, B %s)" % (quants["a"], quants["b"])
-    if item["relation"] == "same_file_different_reference":
+    if item["relation"].startswith("same_file"):
         note = SAME_FILE_NOTE
     elif item["relation"].startswith("same_model"):
         note = SAME_MODEL_NOTE
@@ -467,6 +567,12 @@ def render(result: Dict[str, Any]) -> str:
             ("B passed, of those scored in both", counts["b_passed_of_compared"]),
         ]
         lines += ["  %-34s %d" % row for row in rows]
+        if counts["items_at_other_budget_a"] or counts["items_at_other_budget_b"]:
+            lines.append("  Items that ran at an output-token budget other than the base budget: %d in A, %d in B. "
+                         "They are paired like every other item."
+                         % (counts["items_at_other_budget_a"], counts["items_at_other_budget_b"]))
+        if not item["identity"]["output_token_budget_compared"]:
+            lines.append("  No output-token budget was recorded in both runs, so none was compared.")
         if counts["partial"]:
             lines.append("  Partial: %d items were not scored in both runs (unscored in A: %d, in B: %d). They are "
                          "missing evidence, not fails, and the counts above are not a result for the whole panel."
