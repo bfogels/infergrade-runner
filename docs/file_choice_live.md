@@ -86,7 +86,21 @@ Prompts are lists of token ids, never text, sent to the raw `/completion` endpoi
 
 ## What a real run showed
 
-TO BE FILLED BY THE IMPLEMENTER
+Measured on 2026-12-17 on a 16 GiB M1 Pro, Metal, Homebrew `llama-server` `b9960-a935fbffe` (not the Runner's pinned llama.cpp revision or managed runtime). Defaults: 4,096 context tokens, 99 offloaded layers.
+
+**A small pair completed.** Qwen3.5-0.8B Q4_K_M (Model A, sha256 `fb044e93939a`…, 553 MiB) against Qwen3-0.6B Q8_0 (Model B, sha256 `e150ed544dfe`…, 610 MiB): 8 servers started and stopped, 4 of 4 blocks kept, all 16 waits valid, memory pressure normal at 25 of 25 checks, about 17 s for the whole session. The same pair was recorded twice (before and after the fixes that came with this driver's tests) with the same direction and nearly the same numbers.
+
+| Seconds to first visible text, median (min-max) | Model A | Model B |
+|---|---|---|
+| First question (1,200 tokens, empty slot) | 0.53 (0.53-0.53) | 0.38 (0.38-0.38) |
+| Follow-up (1,240 tokens, document unchanged) | 0.26 (0.26-0.26) | 0.03 (0.03-0.03) |
+| Load (separate, never compared) | 0.81 (0.78-0.91) | 0.55 (0.52-0.57) |
+
+These are two different small models, chosen only because they fit in memory at the time; the pair says nothing about a quant choice. One thing in it is worth a follow-up: Model A's follow-up took about half its first question while Model B's took under a tenth. Both reported a reuse count the plan accepts, which is any reuse up to the whole document, so the session does not show how much of the document each one reused. The qwen35 architecture carries recurrent state, which may limit how much of a prefix it can reuse. That is a guess, not a finding.
+
+**The pair this was built for did not run.** Qwen3-4B Q4_K_M against Q8_0 was attempted three times that day. Each time the driver loaded the first model, read memory pressure as "warning" before the first question, stopped that server, launched nothing more and wrote a session with both models `deferred (memory_pressure)` and no waits. Other applications on the machine were holding several gigabytes. That is the readiness rule working as intended, and it means there is still no real two-file comparison of two quants.
+
+**A refusal seen for real.** tinyllama-1.1B (trained context 2,048) asked for 4,096 tokens: the server reported one slot of 2,048, the load was refused with "the server reports 1 slot(s) of 2048 tokens, not 1 of 4096", and the other model was never started.
 
 ## Limits
 

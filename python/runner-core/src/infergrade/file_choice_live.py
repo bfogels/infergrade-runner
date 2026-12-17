@@ -176,7 +176,8 @@ class LiveDriver:
         try:
             self._verify(key)
         except wave.Stop as stop:
-            self.failure = stop.reason
+            # The shared checks word their refusals for the wave recorder's --model-file option.
+            self.failure = stop.reason.replace("--model-file", "the model file given for this model")
             yield ("error",)
             return
         yield ("ready",)
