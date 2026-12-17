@@ -43,7 +43,7 @@ The estimator's KV formula is `layers x 2 x KV heads x (embedding_length / head_
 
 When a file declares both lengths and they are equal, the planner hands the estimator `head_count x declared length` as its embedding input, so the unchanged formula uses the declared head dimension. The output shows the real embedding length, `attention_head_dimension` and `head_dimension_source` (`declared_key_and_value_length` or `embedding_length_over_head_count`). The policy's geometry checks still run on the real values.
 
-One real check, not a calibration: on a 16 GiB M1 Pro with llama.cpp b9960 and Metal, a Qwen3-4B Q4_K_M server's memory footprint grew by 1,155 MB between 8,192 and 16,384 total context tokens. The declared dimension predicts 1,152 MiB for those 8,192 tokens; the quotient predicts 720 MiB.
+One real check, not a calibration: on a 16 GiB M1 Pro with llama.cpp b9960 and Metal, a Qwen3-4B Q4_K_M server's memory footprint grew by 1,155 MiB (as `footprint` reports it) between 8,192 and 16,384 total context tokens. The declared dimension predicts 1,152 MiB for those 8,192 tokens; the quotient predicts 720 MiB.
 
 With a 6 GiB budget the planner gave 4 sequences of 4,864 tokens for that file, with an estimated allocation of 5.25 to 6.0 GiB. Started that way (`-c 19456 -np 4`), the server reported 4,864 tokens per slot, all four slots were filled at once, and its resident memory was 5.01 GiB: inside the budget and below the low end of the range. A tinyllama check at a 1.75 GiB budget (4 x 1,280 tokens) measured 0.81 GiB against an estimated 1.0 to 1.73 GiB. Two files on one machine; the overhead range remains uncalibrated.
 
@@ -66,13 +66,13 @@ The reader fails closed. A refusal prints the reasons, lists no contexts and exi
 |---|---|
 | `architecture_missing` | `general.architecture` is absent or not a string. |
 | `missing_key` | One of `<arch>.block_count`, `.embedding_length`, `.attention.head_count`, `.attention.head_count_kv`, `.context_length` is absent. |
-| `per_layer_array` | One of those keys is an array (a value per layer). The formula takes one value for every layer; nothing is averaged or guessed. |
-| `invalid_value` | One of those keys is not a positive integer. |
+| `per_layer_array` | One of those keys, or a declared `.attention.key_length` / `.attention.value_length`, is an array (a value per layer). The formula takes one value for every layer; nothing is averaged or guessed. |
+| `invalid_value` | One of those keys, or a declared key or value length, is not a positive integer. |
 | `excluded_architecture` | The architecture name is on the Runner's list of recurrent, hybrid, MLA, encoder-only or non-language architectures, which version 1 of the policy does not cover. |
 | `sliding_window_attention`, `mla_attention`, `recurrent_or_hybrid_state` | A marker key is present (`.attention.sliding_window`, `.attention.kv_lora_rank`, `.ssm.*`, `.rwkv.*`), whatever the architecture is called. |
 | `head_dimension_differs_from_formula` | `.attention.key_length` and `.attention.value_length` are not the same number, after an absent one is taken as `embedding_length / head_count`. The formula takes one head dimension for both. |
 | `split_gguf_file` | The file is one part of a split GGUF, so its size is not the model size. |
-| `architecture_rejected_by_policy` | The policy's geometry checks failed (for example more KV heads than heads). |
+| `architecture_rejected_by_policy` | The policy's geometry checks failed on the file's real values (for example more KV heads than heads, or an embedding length the head count does not divide, even when key and value lengths are declared). |
 | `artifact_size_exceeds_memory_budget` | The file alone is at least as large as the budget. |
 
 ## Scope and limits

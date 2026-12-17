@@ -54,6 +54,8 @@ ESTIMATOR_KEYS = (
     ("attention_head_count_kv", "attention.head_count_kv"),
 )
 TRAINED_CONTEXT_KEY = "context_length"
+DECLARED_HEAD_DIMENSION = "declared_key_and_value_length"
+QUOTIENT_HEAD_DIMENSION = "embedding_length_over_head_count"
 
 # Architectures the v1 policy text excludes (recurrent, hybrid, MLA) or that keep no causal KV cache at all.
 # Names are compared after infergrade.gguf.normalize_architecture. The list is deliberately conservative: an
@@ -175,7 +177,7 @@ def read_gguf_context_metadata(path: str) -> Dict[str, Any]:
         reasons.append(_reason("split_gguf_file", "the file is one part of a split GGUF, so its size is not the "
                                                   "model size"))
 
-    metadata: Dict[str, int] = {}
+    metadata: Dict[str, Any] = {}
     for name, suffix in ESTIMATOR_KEYS + (("trained_context_length", TRAINED_CONTEXT_KEY),):
         value = values.get(prefix + suffix)
         if value is None:
@@ -216,10 +218,10 @@ def read_gguf_context_metadata(path: str) -> Dict[str, Any]:
                                        % (prefix, key_length, prefix, value_length)))
             else:
                 metadata["attention_head_dimension"] = key_length
-                head_dimension_source = ("declared_key_and_value_length" if len(declared) == 2
-                                         else "embedding_length_over_head_count")
+                metadata["head_dimension_source"] = (DECLARED_HEAD_DIMENSION if len(declared) == 2
+                                                     else QUOTIENT_HEAD_DIMENSION)
     return {"architecture": raw_architecture, "metadata": None if reasons else metadata,
-            "head_dimension_source": None if reasons else head_dimension_source, "refusal_reasons": reasons}
+            "refusal_reasons": reasons}
 
 
 def _ratio(value: Any) -> Fraction:
@@ -305,10 +307,19 @@ def plan_context_capacity(gguf: Dict[str, Any], artifact_size_bytes: int, memory
             # The estimator's formula is unchanged: layers x 2 x KV heads x (embedding / heads) x element bytes.
             # It is handed heads x head dimension as its embedding input, which is the true embedding length
             # unless the file declares its own key and value length.
-            head_dimension = metadata.get("attention_head_dimension",
-                                          fields["embedding_length"] // fields["attention_head_count"])
-            architecture = dict(fields, embedding_length=fields["attention_head_count"] * head_dimension,
-                                kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
+            quotient = fields["embedding_length"] // fields["attention_head_count"]
+            head_dimension = metadata.get("attention_head_dimension", quotient)
+            source = metadata.get("head_dimension_source", QUOTIENT_HEAD_DIMENSION)
+            if (isinstance(head_dimension, bool) or not isinstance(head_dimension, int) or head_dimension <= 0
+                    or source not in (DECLARED_HEAD_DIMENSION, QUOTIENT_HEAD_DIMENSION)
+                    or (source == QUOTIENT_HEAD_DIMENSION and head_dimension != quotient)
+                    or (source == DECLARED_HEAD_DIMENSION and "attention_head_dimension" not in metadata)):
+                reasons.append(_reason("invalid_value", "the head dimension and its source do not describe one "
+                                                        "positive value read from the file"))
+            else:
+                metadata = dict(metadata, attention_head_dimension=head_dimension, head_dimension_source=source)
+                architecture = dict(fields, embedding_length=fields["attention_head_count"] * head_dimension,
+                                    kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
     if architecture is not None and artifact_size_bytes >= memory_budget_bytes:
         reasons.append(_reason("artifact_size_exceeds_memory_budget",
                                "the model file alone is at least as large as the memory budget"))
@@ -342,8 +353,6 @@ def plan_context_capacity(gguf: Dict[str, Any], artifact_size_bytes: int, memory
             "context_step_tokens": CONTEXT_STEP_TOKENS,
         },
         "model_metadata": dict(metadata, architecture=gguf.get("architecture"), source="gguf_metadata",
-                               head_dimension_source=gguf.get("head_dimension_source")
-                               or "embedding_length_over_head_count",
                                kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
         if metadata is not None else {"architecture": gguf.get("architecture"), "source": "gguf_metadata"},
         "budget_ratios": {
@@ -388,8 +397,8 @@ def render(result: Dict[str, Any]) -> str:
     lines.append("Architecture %s: %d layers, embedding %d, %d heads, %d KV heads, trained context %d."
                  % (meta["architecture"], meta["layer_count"], meta["embedding_length"],
                     meta["attention_head_count"], meta["attention_head_count_kv"], meta["trained_context_length"]))
-    head_dimension = meta.get("attention_head_dimension", meta["embedding_length"] // meta["attention_head_count"])
-    if meta.get("head_dimension_source") == "declared_key_and_value_length":
+    head_dimension = meta["attention_head_dimension"]
+    if meta["head_dimension_source"] == DECLARED_HEAD_DIMENSION:
         lines.append("Head dimension %d, from the key and value length the file declares (embedding / heads is %d)."
                      % (head_dimension, meta["embedding_length"] // meta["attention_head_count"]))
     else:

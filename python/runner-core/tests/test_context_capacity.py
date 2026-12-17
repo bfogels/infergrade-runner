@@ -97,8 +97,8 @@ class ReaderTests(ContextCapacityCase):
         self.assertEqual(result["metadata"], {"layer_count": 32, "embedding_length": 4096,
                                               "attention_head_count": 32, "attention_head_count_kv": 8,
                                               "attention_head_dimension": 128,
+                                              "head_dimension_source": "embedding_length_over_head_count",
                                               "trained_context_length": 32768})
-        self.assertEqual(result["head_dimension_source"], "embedding_length_over_head_count")
 
     def test_missing_keys_are_named_and_no_metadata_is_returned(self):
         result = self.read(changed(llama__attention__head_count_kv=None, llama__context_length=None))
@@ -128,6 +128,12 @@ class ReaderTests(ContextCapacityCase):
                          ["head_dimension_differs_from_formula"])
         self.assertEqual(self.codes(changed(llama__attention__key_length=[128] * 32)), ["per_layer_array"])
         self.assertEqual(self.codes(changed(llama__attention__value_length=1.5)), ["invalid_value"])
+        self.assertEqual(self.codes(changed(llama__attention__value_length=256)),
+                         ["head_dimension_differs_from_formula"])
+        self.assertEqual(self.codes(changed(llama__attention__key_length=0)), ["invalid_value"])
+        # One length declared and equal to the quotient is not a declared head dimension.
+        alone = self.read(changed(llama__attention__key_length=128))
+        self.assertEqual(alone["metadata"]["head_dimension_source"], "embedding_length_over_head_count")
         self.assertEqual(self.codes(changed(split__count=3)), ["split_gguf_file"])
         self.assertEqual(self.codes(changed(llama__attention__key_length=128)), [])
 
@@ -154,7 +160,7 @@ class DeclaredHeadDimensionTests(ContextCapacityCase):
         self.assertEqual(result["refusal_reasons"], [])
         self.assertEqual(result["metadata"]["attention_head_dimension"], 128)
         self.assertEqual(result["metadata"]["embedding_length"], 2560)
-        self.assertEqual(result["head_dimension_source"], "declared_key_and_value_length")
+        self.assertEqual(result["metadata"]["head_dimension_source"], "declared_key_and_value_length")
 
     def test_estimate_uses_the_declared_dimension_not_the_quotient(self):
         # 36 layers * 2 * 8 KV heads * 128 * 2 bytes = 147456 bytes per token; with 80 it would be 92160.
@@ -169,6 +175,37 @@ class DeclaredHeadDimensionTests(ContextCapacityCase):
         self.assertEqual(entry["estimated_allocation_bytes"], size + GIB + 7168 * 147456)
         # The quotient would have allowed 11651 tokens (11520 on the step) for the same budget.
         self.assertLess(entry["max_context_per_sequence_tokens"], 11520)
+
+    def test_policy_still_checks_the_real_embedding_length(self):
+        # 2561 is not divisible by 32 heads. Declared lengths must not hide that from the policy's own check.
+        entries = dict(QWEN3_4B, **{"qwen3.embedding_length": 2561})
+        result = self.plan(4, [1], entries=entries, size=2 * GIB)
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual([item["code"] for item in result["refusal_reasons"]], ["architecture_rejected_by_policy"])
+
+    def test_planner_refuses_a_head_dimension_that_does_not_match_its_source(self):
+        gguf = self.read(QWEN3_4B)
+        for patch in ({"head_dimension_source": "embedding_length_over_head_count"},  # 128 is not the quotient
+                      {"attention_head_dimension": 0}, {"attention_head_dimension": True},
+                      {"attention_head_dimension": 1.5}, {"head_dimension_source": "guessed"}):
+            broken = dict(gguf, metadata=dict(gguf["metadata"], **patch))
+            result = cc.plan_context_capacity(broken, 2 * GIB, 4 * GIB, [1])
+            self.assertEqual(result["status"], "refused", patch)
+            self.assertEqual([item["code"] for item in result["refusal_reasons"]], ["invalid_value"], patch)
+        missing = dict(gguf["metadata"])
+        del missing["attention_head_dimension"]
+        result = cc.plan_context_capacity(dict(gguf, metadata=missing), 2 * GIB, 4 * GIB, [1])
+        self.assertEqual(result["status"], "refused")
+
+    def test_json_output_names_the_declared_dimension(self):
+        path = write_gguf(self.tempdir.name, QWEN3_4B, name="qwen.gguf")
+        with open(path, "ab") as handle:
+            handle.truncate(2 * GIB)
+        code, out, _ = self.cli(path, "--memory-gb", "4", "--json")
+        self.assertEqual(code, 0)
+        meta = json.loads(out)["model_metadata"]
+        self.assertEqual((meta["embedding_length"], meta["attention_head_dimension"], meta["head_dimension_source"]),
+                         (2560, 128, "declared_key_and_value_length"))
 
     def test_text_output_says_where_the_head_dimension_came_from(self):
         path = write_gguf(self.tempdir.name, QWEN3_4B, name="qwen.gguf")
