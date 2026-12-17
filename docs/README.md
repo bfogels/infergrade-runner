@@ -36,6 +36,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Performance Estimation](performance_estimation.md)
 - [Performance Estimation API](performance_estimation_api.md)
 - [Artifact Memory-Fit Policy](artifact_memory_fit_policy.md)
+- [Quant Divergence (experimental)](quant_divergence.md)
 - [Context Capacity Estimate (experimental)](context_capacity.md)
 - [Local Evidence Dogfood](local_evidence_dogfood.md)
 - [Demo Evidence Fixtures](demo_evidence.md)
