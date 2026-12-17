@@ -17,7 +17,7 @@ from infergrade.selection_identity import SORTED_JSON_STRING_ARRAY_SHA256_V1, se
 
 BENCH = "reasoning_exact_answer_v1"
 OTHER = "coding_static_repair_v1"
-SECRET = "SECRET-ANSWER-TEXT"
+ANSWER_MARKER = "ANSWER_MARKER-ANSWER-TEXT"
 
 
 def capability_run(outcomes, benchmark_id=BENCH, run_id="caprun-a", model="Qwen/Qwen3.5-9B",
@@ -90,7 +90,7 @@ def write_run(root, name, records):
         with open(os.path.join(directory, "capability_run.json"), "w", encoding="utf-8") as handle:
             json.dump(record, handle)
         with open(os.path.join(directory, "predictions.jsonl"), "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"case_id": "case_000", "completion": SECRET, "prompt": SECRET}) + "\n")
+            handle.write(json.dumps({"case_id": "case_000", "completion": ANSWER_MARKER, "prompt": ANSWER_MARKER}) + "\n")
     return run
 
 
@@ -313,7 +313,7 @@ class PairedCompareTests(unittest.TestCase):
         text = pc.render(result)
         encoded = json.dumps(result)
         for output in (text, encoded):
-            self.assertNotIn(SECRET, output)
+            self.assertNotIn(ANSWER_MARKER, output)
             self.assertNotIn(self.root, output)
             self.assertNotIn("/private/models", output)
             self.assertNotIn(".gguf", output)
