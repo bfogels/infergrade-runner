@@ -208,8 +208,9 @@ def run_not_scored(record: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """Why this run did not score the benchmark as a whole, or None when it did.
 
     The record's own ``summary.state`` must be ``scored``. For a record loaded with a ``summary.json``
-    beside it, in a bundle or in any other directory, that summary must also not mark the benchmark failed, partial, degraded or not comparable. Returns
-    the state word and which of the two said so. Item-level states are not looked at here.
+    beside it, in a bundle or in any other directory, that summary must also not mark the benchmark failed,
+    partial, degraded or not comparable. Returns the state word and which of the two said so. Item-level
+    states are not looked at here.
     """
     state = _mapping(record.get("summary")).get("state")
     if state != "scored":
@@ -221,27 +222,22 @@ def run_not_scored(record: Dict[str, Any]) -> Optional[Dict[str, str]]:
 
 
 def output_token_budget_profile(record: Dict[str, Any]) -> Dict[str, Any]:
-    """The base per-item output token budget of one run, and how many items ran at another budget.
+    """The one output token budget every scored item of a run was generated with.
 
-    The Runner retries single items at a larger budget (direct-answer recovery), so two runs of one
-    protocol can differ in which items carry which budget. The protocol is the base budget: the value
-    carried by more than half of the items that carry one. ``clear`` is false, and the run is refused,
-    when there is no such value, when a budget is not a non-negative integer, or when only some of the
-    scored items carry a budget. ``base`` is None with ``clear`` true when no item carries a budget.
+    Only scored items are paired, so only they are looked at. In Runner-written records they all carry the
+    same budget: direct-answer recovery raises the budget before the first scored answer and keeps it for
+    every later item, and items that failed earlier are not scored. ``clear`` is false, and the run is
+    refused, when scored items carry more than one budget, when only some of them carry one, or when a
+    budget is not a non-negative integer. ``base`` is None with ``clear`` true when no scored item carries a
+    budget.
     """
-    tasks = [_mapping(task) for task in record.get("tasks") or []]
-    raw = [task.get("output_token_budget") for task in tasks if task.get("output_token_budget") is not None]
+    scored = [_mapping(task) for task in record.get("tasks") or [] if _mapping(task).get("state") == "scored"]
+    raw = [task.get("output_token_budget") for task in scored if task.get("output_token_budget") is not None]
     if not raw:
-        return {"base": None, "other": 0, "clear": True}
-    unclear = {"base": None, "other": 0, "clear": False}
-    if any(type(value) is not int or value < 0 for value in raw):
-        return unclear
-    if any(task.get("state") == "scored" and task.get("output_token_budget") is None for task in tasks):
-        return unclear
-    base, count = collections.Counter(raw).most_common(1)[0]
-    if 2 * count <= len(raw):
-        return unclear
-    return {"base": base, "other": len(raw) - count, "clear": True}
+        return {"base": None, "clear": True}
+    if len(raw) != len(scored) or any(type(value) is not int or value < 0 for value in raw) or len(set(raw)) != 1:
+        return {"base": None, "clear": False}
+    return {"base": raw[0], "clear": True}
 
 
 def shared_summary_budget_keys(record_a: Dict[str, Any], record_b: Dict[str, Any]) -> List[str]:
@@ -249,8 +245,8 @@ def shared_summary_budget_keys(record_a: Dict[str, Any], record_b: Dict[str, Any
 
     ``summary.output_token_budget`` is compared whenever both records give a value (the Runner leaves it
     null when items ran at more than one budget). The ``_min`` and ``_max`` fields are compared only when
-    neither run has per-item budgets: with per-item budgets they just restate a single retried item, which
-    is reported as a count and is not a protocol difference.
+    neither run has per-item budgets on its scored items: with them, the scored items' own budget is the
+    evidence, and the range can include items that were never scored.
     """
     keys = list(_SUMMARY_BUDGET_KEYS)
     if any(output_token_budget_profile(record)["base"] is not None for record in (record_a, record_b)):
@@ -465,10 +461,8 @@ def compare_benchmark(benchmark_id: str, record_a: Dict[str, Any], record_b: Dic
             extra["differs"] = differing_fields(protocol_identity(record_a, keys), protocol_identity(record_b, keys))
         return _refusal(benchmark_id, exc.reason, **extra)
     protocol = _mapping(record_a.get("protocol"))
-    budget_a, budget_b = output_token_budget_profile(record_a), output_token_budget_profile(record_b)
+    budget_a = output_token_budget_profile(record_a)
     counts = _counts(described)
-    # Items that ran at another budget than the base (a retried item, say) are paired like any other item.
-    counts.update(items_at_other_budget_a=budget_a["other"], items_at_other_budget_b=budget_b["other"])
     return {
         "benchmark_id": benchmark_id,
         "status": "compared",
@@ -567,10 +561,6 @@ def render(result: Dict[str, Any]) -> str:
             ("B passed, of those scored in both", counts["b_passed_of_compared"]),
         ]
         lines += ["  %-34s %d" % row for row in rows]
-        if counts["items_at_other_budget_a"] or counts["items_at_other_budget_b"]:
-            lines.append("  Items that ran at an output-token budget other than the base budget: %d in A, %d in B. "
-                         "They are paired like every other item."
-                         % (counts["items_at_other_budget_a"], counts["items_at_other_budget_b"]))
         if not item["identity"]["output_token_budget_compared"]:
             lines.append("  No output-token budget was recorded in both runs, so none was compared.")
         if counts["partial"]:

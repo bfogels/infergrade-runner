@@ -161,7 +161,7 @@ class PairedCompareTests(unittest.TestCase):
             "items_in_panel": 8, "items_compared": 8, "items_not_compared": 0, "unscored_in_a": 0,
             "unscored_in_b": 0, "both_passed": 5, "both_failed": 3, "passed_in_a_only": 0,
             "passed_in_b_only": 0, "a_passed_of_compared": 5, "b_passed_of_compared": 5, "partial": False,
-            "items_at_other_budget_a": 0, "items_at_other_budget_b": 0})
+            })
 
     def test_losses_and_gains(self):
         counts = self.only(self.pair([capability_run(A_OUTCOMES)], [candidate(B_OUTCOMES)]))["counts"]
@@ -346,7 +346,6 @@ class PairedCompareTests(unittest.TestCase):
         self.assertEqual(same["status"], "compared")
         self.assertEqual((same["identity"]["output_token_budget_base"],
                           same["identity"]["output_token_budget_compared"]), (64, True))
-        self.assertEqual((same["counts"]["items_at_other_budget_a"], same["counts"]["items_at_other_budget_b"]), (0, 0))
         text = pc.render(self.pair_again())
         self.assertNotIn("output-token budget", text)
         different = self.budget_pair(candidate(B_OUTCOMES, budget=96))
@@ -355,33 +354,30 @@ class PairedCompareTests(unittest.TestCase):
         one_sided = self.budget_pair(candidate(B_OUTCOMES))
         self.assertEqual((one_sided["reason"], one_sided["differs"]), ("protocol_mismatch", [pc._BUDGET_FIELD]))
 
-    def test_one_retried_item_still_pairs_and_is_counted(self):
+    def test_scored_items_at_more_than_one_budget_are_refused(self):
         retried = candidate(B_OUTCOMES, budget=64)
         retried["tasks"][3]["output_token_budget"] = 256
-        for left, right, expected in ((None, retried, (0, 1)), (retried, capability_run(A_OUTCOMES, budget=64), (1, 0))):
+        for left, right, run in ((None, retried, "b"), (retried, capability_run(A_OUTCOMES, budget=64), "a")):
             item = self.budget_pair(right, left)
-            counts = item["counts"]
-            self.assertEqual(item["status"], "compared")
-            self.assertEqual((counts["items_at_other_budget_a"], counts["items_at_other_budget_b"]), expected)
-            # The retried item is paired like the others, not dropped as missing.
-            self.assertEqual((counts["items_compared"], counts["partial"]), (8, False))
-            self.assertEqual(item["identity"]["output_token_budget_base"], 64)
+            self.assertEqual((item["status"], item["reason"], item["run"], item["differs"]),
+                             ("refused", "protocol_mismatch", run, [pc._BUDGET_FIELD]))
 
-    def test_different_retried_items_pair_and_both_counts_are_reported(self):
-        left, right = capability_run(A_OUTCOMES, budget=64), candidate(B_OUTCOMES, budget=64)
-        left["tasks"][1]["output_token_budget"] = 256
-        right["tasks"][5]["output_token_budget"] = 256
-        right["tasks"][6]["output_token_budget"] = 256
-        # The summary fields the Runner writes for such runs: no single budget, a minimum and a maximum.
-        for record in (left, right):
-            record["summary"].update(output_token_budget=None, output_token_budget_min=64, output_token_budget_max=256)
-        result = self.pair([left], [right])
-        counts = self.only(result)["counts"]
-        self.assertEqual((counts["items_at_other_budget_a"], counts["items_at_other_budget_b"]), (1, 2))
-        self.assertEqual((counts["items_compared"], counts["passed_in_a_only"], counts["passed_in_b_only"]), (8, 2, 1))
-        text = pc.render(result)
-        self.assertIn("other than the base budget: 1 in A, 2 in B", text)
-        self.assertNotIn("case_00", text + json.dumps(result))
+    def test_the_budget_is_read_from_scored_items_only(self):
+        # Five items failed at the first budget; the three scored ones all ran at 512. Against a run whose
+        # items all ran at 64 that is a different budget, whatever the unscored majority carries.
+        recovered = candidate([None] * 5 + [True, False, True], budget=64)
+        for task in recovered["tasks"][5:]:
+            task["output_token_budget"] = 512
+        self.assertEqual(pc.output_token_budget_profile(recovered), {"base": 512, "clear": True})
+        item = self.budget_pair(recovered)
+        self.assertEqual((item["status"], item["reason"], item["differs"]),
+                         ("refused", "protocol_mismatch", [pc._BUDGET_FIELD]))
+        # Two runs recovered the same way pair, on the items both scored.
+        other = capability_run([None] * 5 + [True, True, False], budget=64)
+        for task in other["tasks"][5:]:
+            task["output_token_budget"] = 512
+        paired = self.budget_pair(recovered, other)
+        self.assertEqual((paired["status"], paired["identity"]["output_token_budget_base"]), ("compared", 512))
 
     def test_a_run_without_one_clear_base_budget_is_refused(self):
         some_only = candidate(B_OUTCOMES, budget=64)
