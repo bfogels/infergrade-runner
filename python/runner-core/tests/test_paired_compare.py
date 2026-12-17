@@ -22,7 +22,7 @@ ANSWER_MARKER = "ANSWER_MARKER-ANSWER-TEXT"
 
 def capability_run(outcomes, benchmark_id=BENCH, run_id="caprun-a", model="Qwen/Qwen3.5-9B",
                    filename="qwen3.5-9b-Q8_0.gguf", sha256="a" * 64, fixture="fixture-2026-07",
-                   policy="exact_answer_accuracy_v1", preset="direct_answer_v1"):
+                   policy="exact_answer_accuracy_v1", preset="direct_answer_v1", budget=None):
     """A schema-valid capability run. ``outcomes``: True pass, False fail, None generation failed, or a score."""
     tasks = []
     for index, outcome in enumerate(outcomes):
@@ -37,6 +37,8 @@ def capability_run(outcomes, benchmark_id=BENCH, run_id="caprun-a", model="Qwen/
             "output_artifact": "predictions.jsonl#case_%03d" % index,
             "error_class": None if scored else "generation_failed",
         })
+        if budget is not None:
+            tasks[-1]["output_token_budget"] = budget
     task_ids = [task["task_id"] for task in tasks]
     return {
         "artifact_spec_version": "0.1.1",
@@ -94,6 +96,35 @@ def write_run(root, name, records):
     return run
 
 
+SUMMARY = {"status": "completed", "benchmark_id": BENCH, "primary_metric": {"name": "accuracy", "value": 0.5},
+           "scoring_policy": "exact_answer_accuracy_v1"}
+FORBIDDEN_JSON_KEYS = ("delta_points", "direction", "net", "accuracy", "accuracy_points", "reference", "candidate",
+                       "answer_churn", "absolute", "correctness_changes", "gains", "losses")
+
+
+def write_bundle(root, name, record, summary):
+    """A run bundle directory: the record under artifacts/capability/<benchmark>/ with its sibling summary."""
+    directory = os.path.join(root, name, "artifacts", "capability", BENCH)
+    os.makedirs(directory)
+    with open(os.path.join(directory, "capability_run.json"), "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+    if summary is not None:
+        with open(os.path.join(directory, "summary.json"), "w", encoding="utf-8") as handle:
+            json.dump(summary, handle)
+    return os.path.join(root, name)
+
+
+def all_keys(value):
+    """Every dictionary key anywhere inside a JSON value."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from all_keys(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from all_keys(inner)
+
+
 def run_cli(*argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -147,10 +178,14 @@ class PairedCompareTests(unittest.TestCase):
 
         direct = pa.describe_paired(arm(A_OUTCOMES, "caprun-a"), arm(B_OUTCOMES, "caprun-b"), lineage="claimed")
         saved = item["paired_counts"]
+        self.assertEqual(sorted(saved), ["complete", "lineage", "panel_fingerprint", "protocol_fingerprint",
+                                         "record_type", "run_ids", "scorer_fingerprint"])
         self.assertEqual(saved["record_type"], pa.COUNTS_TYPE)
-        for key in ("correctness_changes", "absolute", "panel", "complete", "delta_points", "run_ids", "lineage"):
-            self.assertEqual(saved[key], direct[key], key)
-        self.assertNotIn("answer_churn", saved)
+        self.assertEqual(saved["run_ids"], {"run_a": "caprun-a", "run_b": "caprun-b"})
+        self.assertEqual(saved["panel_fingerprint"], direct["panel"]["panel_fingerprint"])
+        self.assertEqual((saved["complete"], saved["lineage"]), (direct["complete"], direct["lineage"]))
+        self.assertEqual(item["counts"]["items_in_panel"], direct["panel"]["items"])
+        self.assertEqual(item["counts"]["unscored_in_a"], direct["absolute"]["reference"]["missing"])
         changes = direct["correctness_changes"]
         self.assertEqual(item["counts"]["passed_in_b_only"], changes["gains"])
         self.assertEqual(item["counts"]["passed_in_a_only"], changes["losses"])
@@ -187,7 +222,7 @@ class PairedCompareTests(unittest.TestCase):
         self.assertEqual(counts["both_passed"] + counts["both_failed"] + counts["passed_in_a_only"]
                          + counts["passed_in_b_only"], 6)
         self.assertEqual((counts["a_passed_of_compared"], counts["b_passed_of_compared"]), (4, 3))
-        self.assertIsNone(item["paired_counts"]["delta_points"])
+        self.assertFalse(item["paired_counts"]["complete"])
         text = pc.render(self.pair_again())
         self.assertIn("missing evidence, not fails", text)
 
@@ -233,22 +268,15 @@ class PairedCompareTests(unittest.TestCase):
         nameless = candidate(B_OUTCOMES)
         del nameless["protocol"]["task_version"]
         result = pc.compare_runs(os.path.join(self.root, "a"), write_run(self.root, "d", [nameless]))
-        self.assertEqual(result["runs"]["b"], {"capability_runs": 1, "unidentified_records": 1})
+        self.assertEqual(result["runs"]["b"], {"capability_runs": 1, "unidentified_records": 1,
+                                               "unreadable_json_files": 0})
         self.assertEqual(self.only(result)["reason"], "only_in_run_a")
 
     def test_run_bundle_layout_checks_the_sibling_summary(self):
         def bundle(name, record, summary):
-            directory = os.path.join(self.root, name, "artifacts", "capability", BENCH)
-            os.makedirs(directory)
-            with open(os.path.join(directory, "capability_run.json"), "w", encoding="utf-8") as handle:
-                json.dump(record, handle)
-            if summary is not None:
-                with open(os.path.join(directory, "summary.json"), "w", encoding="utf-8") as handle:
-                    json.dump(summary, handle)
-            return os.path.join(self.root, name)
+            return write_bundle(self.root, name, record, summary)
 
-        summary = {"status": "completed", "benchmark_id": BENCH, "primary_metric": {"name": "accuracy", "value": 0.5},
-                   "scoring_policy": "exact_answer_accuracy_v1"}
+        summary = SUMMARY
         run_a = bundle("bundle_a", capability_run(A_OUTCOMES), summary)
         run_b = bundle("bundle_b", candidate(B_OUTCOMES), summary)
         self.assertEqual(self.only(pc.compare_runs(run_a, run_b))["counts"]["passed_in_a_only"], 2)
@@ -260,9 +288,122 @@ class PairedCompareTests(unittest.TestCase):
         self.assertEqual((item["reason"], item["run"]), ("artifact_not_admissible", "b"))
         contradicted = bundle("bundle_d", candidate(B_OUTCOMES), dict(summary, primary_metric={"value": 0.9}))
         self.assertEqual(self.only(pc.compare_runs(run_a, contradicted))["reason"], "artifact_not_admissible")
-        degraded = bundle("bundle_e", candidate([True, None] + B_OUTCOMES[2:]), dict(summary, status="degraded"))
-        partial = self.only(pc.compare_runs(run_a, degraded))
+        # Item-level generation failures in a run that is scored as a whole still pair, marked partial.
+        with_failure = bundle("bundle_e", candidate([True, None] + B_OUTCOMES[2:]), summary)
+        partial = self.only(pc.compare_runs(run_a, with_failure))
         self.assertEqual((partial["status"], partial["counts"]["partial"]), ("compared", True))
+
+    def test_run_not_scored_by_its_own_record_is_refused(self):
+        run_a = write_run(self.root, "a", [capability_run(A_OUTCOMES)])
+        for index, state in enumerate(("not_comparable", "failed", "skipped", "not_yet_benchmarked", "partial")):
+            record = candidate(B_OUTCOMES)  # every item is still ``scored``
+            record["summary"] = {"score": 0.5 if state == "partial" else None, "state": state}
+            self.assertEqual(validate_current_capability_run_artifact(record), [], state)
+            item = self.only(pc.compare_runs(run_a, write_run(self.root, "standalone_%d" % index, [record])))
+            self.assertEqual((item["status"], item["reason"], item["run"], item["state"], item["stated_by"]),
+                             ("refused", "run_not_scored", "b", state, "capability_run"), state)
+            self.assertNotIn("counts", item)
+            in_bundle = write_bundle(self.root, "bundled_%d" % index, record, dict(SUMMARY, status="completed"))
+            self.assertEqual(self.only(pc.compare_runs(in_bundle, run_a))["reason"], "run_not_scored", state)
+        odd = candidate(B_OUTCOMES)
+        odd["summary"]["state"] = "scored "
+        plain = pc.compare_benchmark(BENCH, capability_run(A_OUTCOMES), odd)
+        self.assertIn(plain["reason"], ("run_not_scored", "artifact_not_admissible"))
+        self.assertNotEqual(plain.get("state"), "scored ")
+        text = pc.render(pc.compare_runs(run_a, os.path.join(self.root, "standalone_0")))
+        self.assertIn("%s: run_not_scored (run B: not_comparable)" % BENCH, text)
+        self.assertIn("No benchmark could be paired", text)
+
+    def test_run_not_scored_by_its_sibling_summary_is_refused(self):
+        run_a = write_bundle(self.root, "bundle_a", capability_run(A_OUTCOMES), SUMMARY)
+        for status in ("not_comparable", "failed", "degraded", "partial"):
+            # The record itself says scored and every item is scored; only the sibling summary disagrees.
+            run_b = write_bundle(self.root, "bundle_%s" % status, candidate(B_OUTCOMES), dict(SUMMARY, status=status))
+            for first, second, side in ((run_a, run_b, "b"), (run_b, run_a, "a")):
+                item = self.only(pc.compare_runs(first, second))
+                self.assertEqual((item["status"], item["reason"], item["run"], item["state"], item["stated_by"]),
+                                 ("refused", "run_not_scored", side, status, "bundle_summary"), status)
+                self.assertNotIn("counts", item)
+        # Any other non-completed sibling status is still not admissible.
+        other = write_bundle(self.root, "bundle_other", candidate(B_OUTCOMES), dict(SUMMARY, status="running"))
+        self.assertEqual(self.only(pc.compare_runs(run_a, other))["reason"], "artifact_not_admissible")
+
+    def test_perplexity_reference_is_refused_by_id_even_with_a_score_of_one(self):
+        perplexity = "perplexity_reference_v1"
+        left = capability_run([1.0], benchmark_id=perplexity)
+        right = candidate([1.0], benchmark_id=perplexity)
+        self.assertEqual(pc.item_observations(right)[0]["status"], "scored")  # the score alone would pair
+        item = self.only(self.pair([left], [right]))
+        self.assertEqual((item["status"], item["reason"]), ("refused", "benchmark_excluded"))
+        self.assertNotIn("counts", item)
+
+    def test_per_item_output_token_budget_is_part_of_the_identity(self):
+        same = self.only(self.pair([capability_run(A_OUTCOMES, budget=64)], [candidate(B_OUTCOMES, budget=64)]))
+        self.assertEqual(same["status"], "compared")
+        different = pc.compare_benchmark(BENCH, capability_run(A_OUTCOMES, budget=64), candidate(B_OUTCOMES, budget=96))
+        self.assertEqual((different["reason"], different["differs"]), ("protocol_mismatch", ["tasks.output_token_budget"]))
+        one_retried = candidate(B_OUTCOMES, budget=64)
+        one_retried["tasks"][3]["output_token_budget"] = 256
+        mixed = pc.compare_benchmark(BENCH, capability_run(A_OUTCOMES, budget=64), one_retried)
+        self.assertEqual((mixed["reason"], mixed["differs"]), ("protocol_mismatch", ["tasks.output_token_budget"]))
+        one_sided = pc.compare_benchmark(BENCH, capability_run(A_OUTCOMES, budget=64), candidate(B_OUTCOMES))
+        self.assertEqual(one_sided["differs"], ["tasks.output_token_budget"])
+
+    def test_a_protocol_mismatch_always_names_a_field(self):
+        left, right = capability_run(A_OUTCOMES), candidate(B_OUTCOMES)
+        right["subject"]["generation_preset"]["max_tokens"] = 64.0  # 64 == 64.0 in Python, not in the fingerprint
+        item = pc.compare_benchmark(BENCH, left, right)
+        self.assertEqual((item["reason"], item["differs"]), ("protocol_mismatch", ["subject.generation_preset"]))
+        right = candidate(B_OUTCOMES)
+        right["protocol"]["dataset_revision"] = None  # present-but-null against absent
+        item = pc.compare_benchmark(BENCH, left, right)
+        self.assertEqual((item["reason"], item["differs"]), ("protocol_mismatch", ["protocol.dataset_revision"]))
+        self.assertEqual(pc.differing_fields({"a b": 1}, {"a b": 2}), ["other"])
+
+    def test_unreadable_json_files_are_reported(self):
+        run_a = write_run(self.root, "a", [capability_run(A_OUTCOMES), capability_run(A_OUTCOMES, benchmark_id=OTHER,
+                                                                                      run_id="x")])
+        run_b = write_run(self.root, "b", [candidate(B_OUTCOMES), candidate(B_OUTCOMES, benchmark_id=OTHER, run_id="y")])
+        with open(os.path.join(run_b, "capability_1", "capability_run.json"), "w", encoding="utf-8") as handle:
+            handle.write('{"artifact_kind": "capability_run", "tasks": [')
+        result = pc.compare_runs(run_a, run_b)
+        self.assertEqual(result["runs"]["a"]["unreadable_json_files"], 0)
+        self.assertEqual(result["runs"]["b"]["unreadable_json_files"], 1)
+        by_id = {item["benchmark_id"]: item for item in result["benchmarks"]}
+        self.assertEqual(by_id[OTHER]["reason"], "only_in_run_a")
+        text = pc.render(result)
+        self.assertIn("Run B holds 1 JSON file(s) that could not be read", text)
+        self.assertNotIn(self.root, text + json.dumps(result))
+        only_corrupt = os.path.join(self.root, "c")
+        os.makedirs(only_corrupt)
+        with open(os.path.join(only_corrupt, "capability_run.json"), "w", encoding="utf-8") as handle:
+            handle.write("{")
+        code, out, err = run_cli(run_a, only_corrupt)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("1 JSON file(s) could not be read", err)
+        self.assertNotIn(self.root, err)
+
+    def test_json_carries_no_rate_difference_or_ordering_claim(self):
+        cases = [
+            ([capability_run(A_OUTCOMES)], [candidate(B_OUTCOMES)]),
+            ([capability_run(A_OUTCOMES)], [candidate([True, None] + B_OUTCOMES[2:])]),
+            ([capability_run(A_OUTCOMES)], [candidate(B_OUTCOMES, fixture="fixture-2026-09")]),
+        ]
+        for index, (records_a, records_b) in enumerate(cases):
+            run_a = write_run(self.root, "a%d" % index, records_a)
+            run_b = write_run(self.root, "b%d" % index, records_b)
+            code, out, _ = run_cli(run_a, run_b, "--json")
+            self.assertEqual(code, 0)
+            keys = set(all_keys(json.loads(out)))
+            for key in FORBIDDEN_JSON_KEYS:
+                self.assertNotIn(key, keys)
+            for key in keys:
+                for fragment in ("delta", "accuracy", "rate", "points", "reference", "candidate", "minus"):
+                    self.assertNotIn(fragment, key)
+            self.assertNotIn("candidate_minus_reference", out)
+        compared = json.loads(run_cli(os.path.join(self.root, "a0"), os.path.join(self.root, "b0"), "--json")[1])
+        numbers = [value for value in compared["benchmarks"][0]["counts"].values()]
+        self.assertTrue(all(type(value) in (int, bool) for value in numbers))
 
     def test_quarantined_benchmark_is_refused(self):
         quarantined = "reasoning_constraint_stress_v1"
@@ -293,9 +434,32 @@ class PairedCompareTests(unittest.TestCase):
         self.assertEqual(item["paired_counts"]["lineage"], "unknown")
         self.assertEqual(item["counts"]["passed_in_a_only"], 2)
         text = pc.render(self.pair_again())
-        self.assertIn("CROSS-MODEL", text)
-        self.assertIn("not a comparison of two quantizations of one model", text)
+        self.assertIn("the runs record different model references (not verified against the files)", text)
+        self.assertNotIn("CROSS-MODEL", text)
+        self.assertNotIn("different models", text)
+        self.assertNotIn("not a comparison", text)
         self.assertNotIn("quantization labels (A", text)
+
+    def test_same_file_hash_with_different_references_is_not_called_cross_model(self):
+        for other_reference in ("Qwen3.5-9B", "mirror/renamed-upload"):
+            left = capability_run(A_OUTCOMES)
+            right = capability_run(B_OUTCOMES, run_id="caprun-b", model=other_reference, filename="renamed-Q8_0.gguf")
+            item = pc.compare_benchmark(BENCH, left, right)
+            self.assertEqual((item["status"], item["relation"]), ("compared", "same_file_different_reference"))
+            self.assertEqual(item["paired_counts"]["lineage"], "claimed")
+            text = pc.render({"statement": pc.STATEMENT, "benchmarks": [item],
+                              "runs": {side: {"unidentified_records": 0, "unreadable_json_files": 0} for side in "ab"}})
+            self.assertIn("same file hash; the model references differ as recorded", text)
+            self.assertNotIn("DIFFERENT MODEL REFERENCES", text)
+            self.assertNotIn(other_reference, text)
+        # Without an equal hash, ``org/name`` against ``name`` is only a difference in what was recorded.
+        short = pc.model_relation(capability_run(A_OUTCOMES), candidate(B_OUTCOMES, model="Qwen3.5-9B"))
+        self.assertEqual(short["relation"], "cross_model")
+        unrecorded = capability_run(B_OUTCOMES, run_id="caprun-b")
+        del unrecorded["subject"]["model"]["model"]
+        self.assertEqual(pc.model_relation(capability_run(A_OUTCOMES), unrecorded)["relation"],
+                         "same_file_different_reference")
+        self.assertEqual(set(pc.RELATION_TEXT), set(pc.RELATIONS))
 
     def test_other_model_relations(self):
         same_file = self.only(self.pair([capability_run(A_OUTCOMES)],
