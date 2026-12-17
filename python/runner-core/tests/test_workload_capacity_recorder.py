@@ -12,11 +12,13 @@ import json
 import os
 from pathlib import Path
 import random
+import socket
 import stat
 import struct
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from infergrade import workload_capacity as wc
 from infergrade import workload_capacity_recorder as rec
@@ -191,6 +193,12 @@ class FakeServer:
             handler.event({"content": MARKER, "stop": False})
         if mode == "cut":
             return
+        if mode == "deep":  # one line nested far deeper than a JSON parser will follow
+            handler.wfile.write(b"data: " + b"[" * 200000 + b"\n\n")
+            handler.wfile.flush()
+            return
+        if mode == "late":  # the final chunk only after the deadline
+            self.release.wait(act["wait"])
         if mode == "error":
             handler.event({"error": {"code": 500, "message": MARKER, "type": "server_error"}})
             return
@@ -388,6 +396,64 @@ class Outcomes(Case):
                 self.assertEqual(self.outcome(mode)["outcome"], "failed")
                 os.unlink(self.out)
 
+    def test_a_final_chunk_after_the_deadline_is_a_timeout(self):
+        fake = self.fake()
+        fake.act = lambda n, body: {"mode": "late", "wait": 0.8} if n == 2 else {}
+        plan = plan_doc(series=(dict(COLD, concurrency=[1, 2]),), deadline=0.4)
+        self.assertEqual(self.record(fake, plan)[0], 0)
+        late = [r for w in self.session()["waves"] for r in w["requests"] if r["outcome"] != "completed"]
+        self.assertEqual([r["outcome"] for r in late], ["timeout"])
+        self.assertGreaterEqual(late[0]["end_at_s"], 0.4)
+
+    def test_a_final_chunk_stamped_after_the_deadline_is_a_timeout_even_when_it_is_read(self):
+        lines = [b'data: {"content": "text", "stop": false}\n',
+                 b'data: {"content": "", "stop": true, "timings": {"prompt_n": 1, "cache_n": 0, "predicted_n": 1}}\n']
+
+        class Response:
+            status = 200
+
+            def readline(self, limit):
+                return lines.pop(0)
+
+        class Conn:
+            def getresponse(self):
+                return Response()
+
+        for final, expected in ((1.0, "completed"), (1.000001, "timeout")):
+            with self.subTest(final=final):
+                request = rec.TimedRequest.__new__(rec.TimedRequest)
+                request.deadline, request.conn = 1.0, Conn()
+                saved = list(lines)
+                stamps = iter([0.5, final, final + 0.1])
+                result = request._read(lambda: next(stamps))
+                lines[:] = saved
+                self.assertEqual(result["outcome"], expected)
+                if expected == "timeout":
+                    self.assertEqual(set(result), {"outcome", "end"})
+                    self.assertGreaterEqual(result["end"], 1.0)
+
+    def test_a_line_nested_too_deeply_to_parse_is_a_failure_not_a_crash(self):
+        self.assertEqual(rec._event(b"data: " + b"[" * 200000), {"error": True})
+        self.assertEqual(self.outcome("deep")["outcome"], "failed")
+
+    def test_an_unexpected_error_in_a_request_thread_is_a_failed_request(self):
+        fake = self.fake()
+        real = rec._event
+        seen = []
+
+        def event(line):
+            if line.startswith(b"data:"):
+                seen.append(line)
+                if len(seen) == 1:
+                    raise RuntimeError("unexpected")
+            return real(line)
+        with mock.patch.object(rec, "_event", event):
+            code, _, err = self.record(fake, plan_doc(series=(dict(COLD, concurrency=[1]),)))
+        self.assertEqual((code, err), (0, ""))
+        requests = [w["requests"][0] for w in self.session()["waves"]]
+        self.assertEqual([r["outcome"] for r in requests], ["failed", "completed", "completed"])
+        self.assertEqual(set(requests[0]), {"id", "dispatch_at_s", "outcome", "end_at_s"})
+
     def test_a_completion_without_counts_is_not_completed(self):
         fake = self.fake()
         fake.act = lambda n, body: {"timings": {"cache_n": None}} if n == 1 else {}
@@ -406,6 +472,61 @@ class Refusals(Case):
         self.assertIn("not a loopback address",
                       self.refused(self.record(fake, plan_doc(), endpoint="http://192.0.2.10:8080"), 2))
         self.assertEqual((fake.paths, self.samples), ([], []))
+
+    def test_endpoint_forms(self):
+        self.assertEqual(rec.parse_endpoint("http://127.0.0.1:8080"), ("127.0.0.1", 8080, ["127.0.0.1"]))
+        self.assertEqual(rec.parse_endpoint("http://[::1]:8080"), ("::1", 8080, ["::1"]))
+        host, port, addresses = rec.parse_endpoint("http://localhost:8080")
+        self.assertEqual((host, port), ("localhost", 8080))
+        self.assertTrue(addresses)
+        self.assertLessEqual(set(addresses), {"127.0.0.1", "::1"})
+        for endpoint in ("http://127.1:8080", "http://2130706433:8080", "http://0x7f.0.0.1:8080",
+                         "http://0.0.0.0:8080", "http://[::]:8080", "http://[::ffff:127.0.0.1]:8080",
+                         "http://user@127.0.0.1:8080", "http://user:pass@localhost:8080",
+                         "http://127.0.0.1@example.com:8080", "http://localhost@192.0.2.10:8080",
+                         "http://localhost.example.com:8080", "https://localhost:8080", "https://[::1]:8080",
+                         "http://127.0.0.1:8080?x=1", "ftp://127.0.0.1:8080", "127.0.0.1:8080"):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(rec.Stop) as caught:
+                    rec.parse_endpoint(endpoint)
+                self.assertEqual(caught.exception.status, 2)
+                self.assertIn("Refused", caught.exception.reason)
+
+    def test_localhost_resolving_to_another_machine_is_refused(self):
+        def lookup(host, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 0))]
+        with mock.patch.object(socket, "getaddrinfo", lookup):
+            with self.assertRaises(rec.Stop) as caught:
+                rec.loopback_addresses("localhost")
+        self.assertEqual(caught.exception.status, 2)
+
+    def test_localhost_is_resolved_before_the_run_and_never_again(self):
+        fake = self.fake()
+        real = socket.getaddrinfo
+        names = []
+
+        def lookup(host, *args, **kwargs):
+            if host == "localhost":
+                names.append(host)
+                if len(names) > 2:  # the shared endpoint check and the recorder's own lookup; anything later
+                    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 0))]  # is another machine
+            return real(host, *args, **kwargs)
+        with mock.patch.object(socket, "getaddrinfo", lookup):
+            code, _, err = self.record(fake, plan_doc(series=(dict(COLD, concurrency=[1, 2]),)),
+                                       endpoint="http://localhost:%d" % fake.port)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(names), 2)
+        self.assertEqual(len(fake.timed), 9)
+
+    def test_the_host_header_keeps_the_name_given(self):
+        server = rec.Server("localhost", 8080, ["127.0.0.1"])
+        conn = server.connection(1.0)
+        sent = []
+        conn.connect = lambda: None
+        conn.send = sent.append
+        conn.request("GET", "/props")
+        self.assertIn(b"Host: localhost:8080\r\n", sent[0])
 
     def test_nothing_listening(self):
         fake = self.fake()
@@ -495,6 +616,154 @@ class Refusals(Case):
             return {}
         fake.act = act
         self.refused(self.record(fake, plan_doc(series=(dict(COLD, concurrency=[1, 2]),))), 1, "stopped answering")
+
+
+class Output(Case):
+    def test_an_unusable_output_directory_is_refused_before_anything_is_sent(self):
+        blocker = os.path.join(self.dir, "a-file")
+        Path(blocker).write_text("x")
+        locked = os.path.join(self.dir, "locked")
+        os.mkdir(locked, 0o500)
+        self.addCleanup(os.chmod, locked, 0o700)
+        cases = [(os.path.join(self.dir, "missing", "session.json"), "does not exist"),
+                 (os.path.join(blocker, "session.json"), "not a directory")]
+        if os.access(locked, os.W_OK):  # a superuser may write anywhere
+            os.chmod(locked, 0o700)
+        else:
+            cases.append((os.path.join(locked, "session.json"), "not writable"))
+        fake = self.fake()
+        for out, words in cases:
+            with self.subTest(words=words):
+                self.out = out
+                self.refused(self.record(fake, plan_doc()), 2, "Refused", words, "Nothing was recorded")
+                self.assertEqual((fake.paths, fake.timed, self.samples), ([], [], []))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["a-file", "locked", "model.gguf", "plan.json"])
+        self.assertEqual(os.listdir(locked), [])
+
+    def test_a_bare_file_name_is_written_to_the_current_directory(self):
+        self.assertIsNone(rec._output_directory_refusal("session.json"))
+
+    def test_a_write_that_fails_part_way_leaves_no_file_and_does_not_block_a_retry(self):
+        fake = self.fake()
+        plan = plan_doc(series=(dict(COLD, concurrency=[1]),))
+        real = os.fdopen
+        written = []
+
+        def fdopen(fd, *args, **kwargs):
+            handle = real(fd, *args, **kwargs)
+
+            class Full:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    handle.close()
+
+                def write(self, data):
+                    handle.write(data[:5])
+                    handle.flush()
+                    written.append(os.path.getsize(path))
+                    raise OSError(28, "No space left on device")
+            return Full()
+        path = self.out
+        with mock.patch.object(rec.os, "fdopen", fdopen):
+            self.refused(self.record(fake, plan), 2, "could not be written", "Nothing was written")
+        self.assertEqual(written, [5])  # the partial file did exist
+        self.assertEqual(len(fake.timed), 3)  # after a whole session
+        self.assertEqual(self.record(fake, plan)[0], 0)  # the same output path can be used again
+        wc.validate(wc.load(Path(self.out).read_bytes()))
+
+    def test_write_new_never_removes_a_file_it_did_not_create(self):
+        Path(self.out).write_text("mine")
+        with self.assertRaises(FileExistsError):
+            rec._write_new(self.out, b"other")
+        self.assertEqual(Path(self.out).read_text(), "mine")
+
+
+class AbandonedWave(Case):
+    def settled(self, before):
+        """The request threads are gone (the fake's own handler threads end a moment after their connections)."""
+        until = rec.time.monotonic() + 5
+        while threading.active_count() > before and rec.time.monotonic() < until:
+            rec.time.sleep(0.01)
+        self.assertLessEqual(threading.active_count(), before)
+
+    def abandoned(self, fake, expected, **patches):
+        made = []
+        real = rec.TimedRequest
+
+        def timed(*args):
+            made.append(real(*args))
+            return made[-1]
+        before = threading.active_count()
+        server = rec.Server("127.0.0.1", fake.port)
+        with mock.patch.object(rec, "TimedRequest", timed), mock.patch.object(rec, "ABANDON_JOIN_S", 5.0):
+            with self.assertRaises(expected):
+                rec.run_wave(server, [rec.request_body([11, 12], 1, False)] * 3, 30.0, **patches)
+        self.assertEqual(len(made), 3)
+        self.assertTrue(all(r.sock is not None for r in made))  # every one had connected
+        self.assertEqual([r.conn.sock for r in made], [None] * 3)  # and every connection is closed
+        self.assertEqual([r.result for r in made], [{}] * 3)
+        self.assertEqual(fake.timed, [])  # nothing was sent
+        self.settled(before)
+
+    def test_an_interrupt_during_a_wave_lets_every_request_go(self):
+        def clock():
+            raise KeyboardInterrupt
+        self.abandoned(self.fake(), KeyboardInterrupt, clock=clock)
+
+    def test_a_thread_that_cannot_start_lets_every_request_go(self):
+        real, timed = threading.Thread, rec.TimedRequest
+        count = []
+
+        class Thread(real):
+            def start(self):
+                if isinstance(getattr(self._target, "__self__", None), timed):  # not the fake's threads
+                    count.append(1)
+                    if len(count) == 2:
+                        raise RuntimeError("can't start new thread")
+                super().start()
+        with mock.patch.object(rec.threading, "Thread", Thread):
+            self.abandoned(self.fake(), RuntimeError, clock=rec.time.monotonic)
+
+    def test_an_interrupt_after_the_release_cuts_open_requests(self):
+        fake = self.fake()
+        fake.sizes = [2]
+        fake.act = lambda n, body: {"mode": "stall"}
+        calls = []
+
+        def clock():
+            if threading.current_thread() is threading.main_thread():
+                calls.append(1)
+                if len(calls) > 1:  # after the release: once both requests are with the server, interrupt
+                    with fake.lock:
+                        fake.lock.wait_for(lambda: len(fake.timed) == 2, timeout=5)
+                    raise KeyboardInterrupt
+            return rec.time.monotonic()
+        before = threading.active_count()
+        server = rec.Server("127.0.0.1", fake.port)
+        with self.assertRaises(KeyboardInterrupt):
+            rec.run_wave(server, [rec.request_body([11, 12], 1, False)] * 2, 30.0, clock)
+        fake.release.set()
+        self.assertEqual(len(fake.timed), 2)
+        self.settled(before)
+
+
+class Proxies(Case):
+    def test_proxy_settings_are_never_used(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        dead = "http://127.0.0.1:%d" % probe.getsockname()[1]
+        probe.close()  # nothing listens there: a request sent to the proxy would fail
+        names = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+        fake = self.fake()
+        with mock.patch.dict(os.environ, {name: dead for name in names}):
+            os.environ.pop("NO_PROXY", None)
+            os.environ.pop("no_proxy", None)
+            code, out, err = self.record(fake, plan_doc(series=(dict(COLD, concurrency=[1, 2]),)))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(fake.timed), 9)
+        self.assertEqual(set(self.statuses().values()), {"pass"})
 
 
 class Readiness(Case):

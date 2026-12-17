@@ -12,15 +12,15 @@ PYTHONPATH=python/runner-core/src python3 -m infergrade.workload_capacity_record
 PYTHONPATH=python/runner-core/src python3 -m infergrade.workload_capacity SESSION.json
 ```
 
-It never starts, stops or configures a server, never chooses or adjusts a limit, and never stores or prints prompt or answer text. The managed Runner path starts servers with one slot; this recorder does not use it. The output file must not exist yet and is created with mode 0600.
+It never starts, stops or configures a server, never chooses or adjusts a limit, and never stores or prints prompt or answer text. The managed Runner path starts servers with one slot; this recorder does not use it. The output file must not exist yet and is created with mode 0600. Its directory must already exist and be writable; that is checked before the model file is hashed or anything is sent, without creating the file.
 
 **Exit status:**
 - `0`: a session was written. That includes failed requests and levels the reader will call invalid or unverified.
-- `2`: usage error, an endpoint that is not plain-HTTP loopback, an invalid plan, a plan that does not fit this server, a model file that is not GGUF, or a refused output file. Nothing written.
+- `2`: usage error, an endpoint that is not plain-HTTP loopback, an invalid plan, a plan that does not fit this server, a model file that is not GGUF, or a refused output file: one that already exists, one whose directory is missing, not a directory or not writable (refused before anything is sent to the server), or one that could not be written after the session. Nothing written.
 - `75`: warning or critical memory pressure before hashing or before a wave. Nothing written.
 - `1`: the server could not be reached or gave no usable report, reported a different model or runtime, changed or stopped answering during the session, a slot could not be primed, or the reader would reject the recorded session. Nothing written.
 
-A file exists only after status `0`. There is no partial session.
+A file exists only after status `0`. There is no partial session: if writing the file fails part-way (for example a full disk), the partial file is removed again, so the same output path can be used for the next attempt. Should that removal itself fail, the message says so.
 
 ## The plan file
 
@@ -51,7 +51,7 @@ Everything that shapes the result is declared before measuring and copied verbat
 - **Counts are copied.** `prompt_processed`, `prompt_reused` and `output_tokens` are the final chunk's `timings.prompt_n`, `cache_n` and `predicted_n`. Nothing is estimated. A reply that ends without all three counts is recorded as `failed`, never as completed.
 - **Cold series.** Each request is a new random prompt sent with `cache_prompt` off. Whatever `cache_n` the server reports is recorded; the reader calls a level `cache unverified` if it is not 0.
 - **Reuse series.** Before each reuse wave every slot is primed by id with the shared prefix plus one extra token, and must confirm it. Priming is not timed and not part of a wave. Each request of the wave is the shared prefix plus a continuation whose first token differs from the priming token and from every other request of the wave, so no slot can hold more than the prefix in common with it. The reused count the server reports is recorded as it is. A reuse level needs as many distinct word tokens as it has requests; a plan asking for more is refused.
-- **Outcomes.** No final chunk by the deadline: `timeout`. A final chunk with no visible text before it: `no_visible_text`. A connection that fails, a non-200 reply, an error event, a stream that ends early or a final chunk without counts: `failed`. These carry `end_at_s` and no counts.
+- **Outcomes.** No final chunk by the deadline: `timeout`. A final chunk with no visible text before it: `no_visible_text`. A connection that fails, a non-200 reply, an error event, a line that cannot be parsed (including one nested too deeply), a stream that ends early, a final chunk without counts or any unexpected error while reading one reply: `failed`. The wave still completes and is recorded. These carry `end_at_s` and no counts.
 - **Between waves.** The recorder waits until `/slots` shows no slot at work, and before and after every wave it checks that the server still reports the same build, model path, slot count and context.
 - **Readiness.** Before hashing and before every wave a machine-state sample goes through `speed_bench.assess_readiness`. Warning or critical pressure stops the run and nothing is written. Unknown or unmonitored samples are counted in the summary and do not stop it (memory pressure is only monitored on macOS).
 - **Output.** `"synthetic": false`. The session is run through the reader's `validate` before it is written.
@@ -91,7 +91,7 @@ The random-weight run proves the recorder's mechanics only. Its timings come fro
 
 ## Limits
 
-- **llama-server only**, over plain HTTP on a loopback address. `http.client` connections are direct and do not consult proxy settings. Any other host is refused before a socket is opened.
+- **llama-server only**, over plain HTTP on a loopback address. `http.client` connections are direct and do not consult proxy settings. Any other host is refused before a socket is opened. `localhost` is resolved once at the start, every address it gives must be loopback, and every connection of the run goes to those addresses; the name is not resolved again.
 - **Not independently verified.** The session says what this recorder saw. The reader cannot check that timings were measured, that the digest matches the served bytes, or that limits were chosen before measuring.
 - **Client view.** Times are when chunks reached this process. Python threads stamp them; with many requests, thread scheduling adds delay that counts against the waits and the dispatch skew, as the reader intends.
 - **Stopped runs write nothing.** Pressure, a server that stops answering, or a changed report end the run with no file, because requests that failed with a dying server would read as a missed limit. A server that dies because of the load is not told apart from one that was stopped. Completed waves are not kept.

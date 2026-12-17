@@ -21,14 +21,16 @@ accepts unchanged. It never starts, stops or configures a server, and it never c
     python -m infergrade.workload_capacity SESSION.json
 
 Exit status: 0 session written (including failed requests and levels the reader will not resolve), 2 usage error,
-refused endpoint, plan or output file, 75 memory pressure, 1 the server could not be used, did not match the model
-file, changed or stopped answering during the session. Nothing is written unless the status is 0.
+refused endpoint, plan, output file or output directory (checked before anything is sent), 75 memory pressure, 1 the
+server could not be used, did not match the model file, changed or stopped answering during the session. Nothing is
+written unless the status is 0; a write that fails part-way removes the partial file.
 The plan file and every check are documented in docs/workload_capacity_recorder.md.
 """
 from __future__ import annotations
 
 import argparse
 import http.client
+import ipaddress
 import json
 import os
 import random
@@ -53,6 +55,7 @@ CONTROL_TIMEOUT_S = 30.0  # one /props, /slots, /tokenize or /v1/models call
 PRIME_TIMEOUT_S = 600.0   # one untimed priming request
 DRAIN_TIMEOUT_S = 60.0
 DRAIN_POLL_S = 0.05
+ABANDON_JOIN_S = 1.0      # how long an abandoned wave waits for each request thread to let go
 MAX_CONTROL_BYTES = 8 << 20
 MAX_LINE_BYTES = 1 << 20
 MIN_POOL = 8
@@ -120,8 +123,9 @@ def wave_order(plan: Dict[str, Any]) -> List[Tuple[Dict[str, Any], int]]:
 # Talking to the server
 
 
-def parse_endpoint(endpoint: str) -> Tuple[str, int]:
-    """Host and port of a plain-HTTP loopback endpoint. Any other host is refused before a socket is opened."""
+def parse_endpoint(endpoint: str) -> Tuple[str, int, List[str]]:
+    """Host, port and the loopback addresses to connect to, for a plain-HTTP loopback endpoint. Any other host is
+    refused before a socket is opened."""
     try:
         parsed = parse_local_endpoint(endpoint)
     except ObservedRuntimeError as exc:
@@ -131,18 +135,63 @@ def parse_endpoint(endpoint: str) -> Tuple[str, int]:
         raise Stop(EXIT_USAGE, "Refused: the endpoint must look like http://127.0.0.1:PORT.") from None
     if parsed.scheme != "http" or parsed.base_path:
         raise Stop(EXIT_USAGE, "Refused: the endpoint must be plain http with no path, like http://127.0.0.1:PORT.")
-    return parsed.host, parsed.port
+    return parsed.host, parsed.port, loopback_addresses(parsed.host)
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return ip.packed[0] == 127 if ip.version == 4 else ip == ipaddress.IPv6Address("::1")
+
+
+def loopback_addresses(host: str) -> List[str]:
+    """The literal addresses every connection of the run goes to. A name (localhost) is resolved here, once; every
+    address it gives must be loopback, and the name is never resolved again."""
+    if _is_loopback(host):
+        return [host]
+    try:
+        found = [info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+    except OSError:
+        found = []
+    addresses = list(dict.fromkeys(found))
+    if not addresses or not all(_is_loopback(address) for address in addresses):
+        raise Stop(EXIT_USAGE, "Refused: the endpoint is not a loopback address. This recorder only drives a "
+                               "server on this machine (127.0.0.1, localhost or ::1).")
+    return addresses
+
+
+class _Pinned(http.client.HTTPConnection):
+    """A connection that goes to fixed literal addresses. The host is used for the Host header only."""
+
+    def __init__(self, host: str, port: int, addresses: List[str], timeout: float):
+        super().__init__(host, port, timeout=timeout)
+        self.addresses = addresses
+
+    def connect(self) -> None:
+        error: OSError = OSError("no address")
+        for address in self.addresses:
+            try:
+                self.sock = socket.create_connection((address, self.port), self.timeout)
+            except OSError as exc:
+                error = exc
+                continue
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # as http.client does
+            return
+        raise error
 
 
 class Server:
     """Direct connections to one loopback host and port. http.client never consults proxy settings."""
 
-    def __init__(self, host: str, port: int):
+    def __init__(self, host: str, port: int, addresses: Optional[List[str]] = None):
         self.host, self.port = host, port
+        self.addresses = loopback_addresses(host) if addresses is None else addresses
 
     def connection(self, timeout: float) -> http.client.HTTPConnection:
-        """A new, not yet connected connection."""
-        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        """A new, not yet connected connection to the addresses validated at the start."""
+        return _Pinned(self.host, self.port, self.addresses, timeout)
 
     def call(self, method: str, path: str, body: Any = None, timeout: float = CONTROL_TIMEOUT_S) -> Any:
         """One JSON exchange outside the timed waves. Raises OSError or ValueError when it cannot be used."""
@@ -328,12 +377,13 @@ def _counts(timings: Any) -> Optional[Tuple[int, int, int]]:
 
 
 def _event(line: bytes) -> Optional[Dict[str, Any]]:
-    """The JSON object of one `data:` line of the stream; None for blank lines and anything else."""
+    """The JSON object of one `data:` line of the stream; None for blank lines and anything else. A line that cannot
+    be parsed, for whatever reason (not JSON, not UTF-8, nested too deeply), is a malformed event."""
     if not line.startswith(b"data:"):
         return None
     try:
         event = json.loads(line[5:].decode("utf-8"))
-    except ValueError:
+    except Exception:  # noqa: BLE001 - ValueError, RecursionError, MemoryError: all the same malformed event
         return {"error": True}
     return event if isinstance(event, dict) else {"error": True}
 
@@ -364,7 +414,8 @@ class TimedRequest:
         """Wait for the release, send, and read the stream. Times are seconds since the wave's intended send."""
         try:
             release.wait()
-        except threading.BrokenBarrierError:
+        except threading.BrokenBarrierError:  # the wave was abandoned before its release: nothing was sent
+            self.conn.close()
             return
 
         def now() -> float:
@@ -378,8 +429,8 @@ class TimedRequest:
                               {"Content-Type": "application/json", "Connection": "close"})
             self.result = {"dispatch": now()}
             self.result.update(self._read(now))
-        except (OSError, http.client.HTTPException):
-            self.result = {"dispatch": attempt, "outcome": "failed", "end": now()}
+        except Exception:  # noqa: BLE001 - whatever went wrong, the request failed and the wave still completes
+            self.result = {"dispatch": self.result.get("dispatch", attempt), "outcome": "failed", "end": now()}
         finally:
             self.conn.close()
 
@@ -435,23 +486,42 @@ def run_wave(server: Server, bodies: List[bytes], deadline: float, clock: Clock)
     """Send one wave as an open-loop burst and return its requests in dispatch order.
 
     Every request is connected and encoded first. All of them are then released at one instant, which is second 0
-    of the wave's clock and its intended send time. The deadline also runs from that instant."""
-    requests = [TimedRequest(server, body, deadline) for body in bodies]
-    release = threading.Barrier(len(requests) + 1)
+    of the wave's clock and its intended send time. The deadline also runs from that instant.
+
+    If the wave is abandoned (an interrupt, a thread that cannot start), parked requests are let go unsent and every
+    socket is cut before the exception goes on."""
+    requests: List[TimedRequest] = []
+    release = threading.Barrier(len(bodies) + 1)
     origin = [0.0]
-    threads = [threading.Thread(target=r.run, args=(release, clock, origin), daemon=True) for r in requests]
-    for thread in threads:
-        thread.start()
-    while release.n_waiting < len(requests):
-        time.sleep(0.0005)  # until every request is parked at the release
-    origin[0] = clock()
-    release.wait()
-    for thread in threads:
-        thread.join(max(0.0, origin[0] + deadline - clock()))
-    for request in requests:
-        request.cut()  # only requests still open are affected
-    for thread in threads:
-        thread.join()
+    started: List[threading.Thread] = []
+    finished = False
+    try:
+        for body in bodies:
+            requests.append(TimedRequest(server, body, deadline))
+        for request in requests:
+            thread = threading.Thread(target=request.run, args=(release, clock, origin), daemon=True)
+            thread.start()
+            started.append(thread)
+        while release.n_waiting < len(requests):
+            time.sleep(0.0005)  # until every request is parked at the release
+        origin[0] = clock()
+        release.wait()
+        for thread in started:
+            thread.join(max(0.0, origin[0] + deadline - clock()))
+        for request in requests:
+            request.cut()  # only requests still open are affected
+        for thread in started:
+            thread.join()
+        finished = True
+    finally:
+        if not finished:
+            release.abort()
+            for request in requests:
+                request.cut()
+            for thread in started:
+                thread.join(ABANDON_JOIN_S)
+            for request in requests[len(started):]:
+                request.conn.close()  # no thread was started to close it
     ordered = sorted((r.result for r in requests), key=lambda result: result["dispatch"])
     return [_entry(number, result) for number, result in enumerate(ordered, 1)]
 
@@ -596,10 +666,34 @@ def summary(session: Dict[str, Any], recorder: Recorder) -> str:
     return "\n".join(lines)
 
 
+def _output_directory_refusal(out: str) -> Optional[str]:
+    """Why the output file could not be created in its directory, or None. Creates nothing."""
+    parent = os.path.dirname(out) or os.curdir
+    if not os.path.exists(parent):
+        return "Refused: the output file's directory does not exist."
+    if not os.path.isdir(parent):
+        return "Refused: the output file's parent is not a directory."
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return "Refused: the output file's directory is not writable."
+    return None
+
+
 def _write_new(path: str, data: bytes) -> None:
+    """Create the file, which must not exist, and write all of it. A file this call created is removed again when
+    the write fails, so a failure leaves nothing behind and does not block a retry."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise Stop(EXIT_USAGE, "The output file could not be written, and the partial file could not be removed. "
+                                   "Remove it before recording again.") from None
+        raise
 
 
 def record(endpoint: str, model_file: str, plan_file: str, out: str, clock: Clock = time.monotonic,
@@ -607,18 +701,21 @@ def record(endpoint: str, model_file: str, plan_file: str, out: str, clock: Cloc
     """Record one session and write it to a new file. Returns the summary; raises Stop when nothing was written."""
     if os.path.lexists(out):
         raise Stop(EXIT_USAGE, "Refused: the output file already exists. Nothing was recorded or written.")
-    host, port = parse_endpoint(endpoint)
+    refusal = _output_directory_refusal(out)
+    if refusal:
+        raise Stop(EXIT_USAGE, refusal + " Nothing was recorded or written.")
+    host, port, addresses = parse_endpoint(endpoint)
     try:
         with open(plan_file, "rb") as handle:
             raw = handle.read(wc.MAX_BYTES + 1)
     except OSError:
         raise Stop(EXIT_USAGE, "The plan file could not be read.") from None
-    recorder = Recorder(Server(host, port), read_plan(raw), clock, sample, rng)
+    recorder = Recorder(Server(host, port, addresses), read_plan(raw), clock, sample, rng)
     session = recorder.run(model_file)
     try:
         _write_new(out, encode(session))
     except OSError:
-        raise Stop(EXIT_USAGE, "The output file could not be created. Nothing was written.") from None
+        raise Stop(EXIT_USAGE, "The output file could not be written. Nothing was written.") from None
     return summary(session, recorder)
 
 
