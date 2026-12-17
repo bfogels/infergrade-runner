@@ -17,12 +17,14 @@ import os
 from pathlib import Path
 import random
 import shutil
+import signal
 import socket
 import stat
 import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -82,13 +84,25 @@ class TickClock:
         return self.now
 
 
+class ManualClock:
+    """Injected clock that only moves when something moves it, and counts how often it was read."""
+
+    def __init__(self):
+        self.now, self.readings = 0.0, 0
+
+    def __call__(self):
+        self.readings += 1
+        return self.now
+
+
 class FakeLlama:
     """Stand-in for one llama-server with one slot, on a given loopback port. `act(n, body)` may change the n-th
     completion request it receives."""
 
-    def __init__(self, port, model_path, context, act, slots=1, build="fake-1", trained=4096):
+    def __init__(self, port, model_path, context, act, slots=1, build="fake-1", trained=4096, token_offset=10,
+                 reuse_cap=None, chunked=True):
         self.model_path, self.context, self.slots, self.build, self.trained = model_path, context, slots, build, trained
-        self.act = act
+        self.act, self.token_offset, self.reuse_cap, self.chunked = act, token_offset, reuse_cap, chunked
         self.lock = threading.Lock()
         self.held = []          # the one slot: the last prompt and its reply
         self.requests = []      # completion request bodies, in order
@@ -98,6 +112,8 @@ class FakeLlama:
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # as llama-server: a stream is sent with chunked transfer encoding
+
             def log_message(self, *args):
                 pass
 
@@ -109,7 +125,7 @@ class FakeLlama:
                 fake.paths.append(self.path)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/tokenize":
-                    self._json({"tokens": [10 + ord(c) % 40 for c in body["content"]]})
+                    self._json({"tokens": [fake.token_offset + ord(c) % 40 for c in body["content"]]})
                 else:
                     fake.stream(self, body)
 
@@ -120,9 +136,25 @@ class FakeLlama:
                 self.end_headers()
                 self.wfile.write(raw)
 
-            def event(self, payload):
-                self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
+            def start_stream(self):
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding" if fake.chunked else "Connection",
+                                 "chunked" if fake.chunked else "close")
+                self.end_headers()
+
+            def raw(self, data):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if fake.chunked else data)
                 self.wfile.flush()
+
+            def event(self, payload):
+                self.raw(b"data: " + json.dumps(payload).encode() + b"\n\n")
+
+            def end_stream(self):
+                if fake.chunked:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.httpd.daemon_threads = True
@@ -159,10 +191,25 @@ class FakeLlama:
         prompt = body["prompt"]
         with self.lock:
             reused = min(common_prefix(self.held, prompt), len(prompt) - 1) if body["cache_prompt"] else 0
+            if self.reuse_cap is not None:
+                reused = min(reused, self.reuse_cap)  # a server that keeps less of the slot than it could
             self.held = list(prompt) + [0] * body["n_predict"]
-        handler.send_response(200)
-        handler.send_header("Content-Type", "text/event-stream")
-        handler.end_headers()
+        timings = {"prompt_n": len(prompt) - reused, "cache_n": reused, "predicted_n": body["n_predict"]}
+        timings.update(act.get("timings", {}))
+        final = {"content": "", "stop": True, "timings": timings, "prompt": MARKER}
+        handler.start_stream()
+        if mode == "paced":
+            self._paced(handler, act["clock"], final)
+            return
+        if mode == "trickle":  # never a chunk with text, never a final chunk, never silent
+            try:
+                while not self.release.is_set():
+                    handler.raw(b": keep-alive\n\n")
+                    handler.event({"content": "", "stop": False})
+                    self.release.wait(0.001)
+            except OSError:
+                pass
+            return
         handler.event({"content": " \n", "stop": False})
         if mode == "stall":
             self.release.wait(30)
@@ -170,17 +217,34 @@ class FakeLlama:
         if mode != "no_text":
             handler.event({"content": MARKER, "stop": False})
         if mode == "cut":
-            return
-        if mode == "error":
+            return  # the connection closes with the stream unfinished
+        if mode == "malformed":
+            handler.raw(b"data: not json\n\n")
+        elif mode == "error":
             handler.event({"error": {"code": 500, "message": MARKER, "type": "server_error"}})
-            return
-        timings = {"prompt_n": len(prompt) - reused, "cache_n": reused, "predicted_n": body["n_predict"]}
-        timings.update(act.get("timings", {}))
-        final = {"content": "", "stop": True, "timings": timings, "prompt": MARKER}
-        if mode == "no_counts":
-            del final["timings"]
-        self.reported.append(timings)
-        handler.event(final)
+        else:
+            if mode == "no_counts":
+                del final["timings"]
+            self.reported.append(timings)
+            handler.event(final)
+        handler.end_stream()
+
+    def _paced(self, handler, clock, final):
+        """Move the injected clock by a known step before each chunk, and send the next chunk only after the client
+        has read the clock for this one, so the second at which each chunk arrived is exact: whitespace at 1,
+        a zero-width space at 3, the first visible text at 7, more text at 15 and the final chunk at 31."""
+        steps = [(1.0, {"content": " \n\t", "stop": False}), (2.0, {"content": "\u200b", "stop": False}),
+                 (4.0, {"content": MARKER, "stop": False}), (8.0, {"content": " more " + MARKER, "stop": False}),
+                 (16.0, final)]
+        for advance, payload in steps:
+            clock.now += advance
+            mark = clock.readings
+            handler.event(payload)
+            waited = time.monotonic()
+            while clock.readings < mark + 2 and time.monotonic() - waited < 5:
+                time.sleep(0.0002)
+        self.reported.append(final["timings"])
+        handler.end_stream()
 
 
 class FakeProcess:
@@ -193,7 +257,7 @@ class FakeProcess:
         self.model = os.path.basename(self.path)
         self.block = 1 + sum(p.model == self.model for p in farm.started)  # the n-th load of this model
         self.returncode = None
-        self.terminated = self.killed = self.waits = 0
+        self.terminated = self.killed = self.waits = self.polls = 0
         self.server = None
         self.settings = settings = farm.setup(self)
         self.stubborn = settings.get("stubborn", False)       # ignores terminate; only kill stops it
@@ -204,7 +268,8 @@ class FakeProcess:
             self.server = FakeLlama(self.port, settings.get("model_path", self.path),
                                     settings.get("context", int(option(command, "-c"))),
                                     lambda n, body: farm.act(self, n, body), settings.get("slots", 1),
-                                    settings.get("build", "fake-1"), settings.get("trained", 4096))
+                                    settings.get("build", "fake-1"), settings.get("trained", 4096),
+                                    settings.get("token_offset", 10), settings.get("reuse_cap"), farm.chunked)
         self.listener = self.server  # kept for inspection after the server is stopped
 
     def _stop(self, code):
@@ -215,6 +280,9 @@ class FakeProcess:
             self.server = None
 
     def poll(self):
+        self.polls += 1
+        if self.returncode is None and self.polls > self.settings.get("dies_after_polls", float("inf")):
+            self.returncode = 1  # the process is gone; whatever still answers on the port is not it
         return self.returncode
 
     def terminate(self):
@@ -243,6 +311,7 @@ class Farm:
     def __init__(self):
         self.started = []
         self.refuse = None
+        self.chunked = True
         self.setup = lambda process: {}
         self.act = lambda process, n, body: {}
 
@@ -272,7 +341,7 @@ class Case(unittest.TestCase):
         self.farm = Farm()
         self.clock = TickClock()
         self.samples = []
-        self.pressure_at = self.interrupt_at = None
+        self.pressure_at = self.interrupt_at = self.on_sample = None
         self.raised = False
         self.foreign_ports = set()
         self.addCleanup(self._stop_everything)
@@ -284,6 +353,8 @@ class Case(unittest.TestCase):
     def sample(self, stage, where):
         here = dict(where, stage=stage)
         self.samples.append(here)
+        if self.on_sample is not None:
+            self.on_sample(here)
         if self.interrupt_at is not None and all(here.get(k) == v for k, v in self.interrupt_at.items()):
             raise KeyboardInterrupt
         if self.pressure_at is not None and all(here.get(k) == v for k, v in self.pressure_at.items()):
@@ -328,6 +399,23 @@ class Case(unittest.TestCase):
         self.assertNotIn("prompt", written)
         self.assertNotIn("content", written)
 
+    def driver(self, port=None, clock=None, **settings):
+        """A driver for Model A and Model B as `record` builds it, for tests of one load or one request."""
+        models = {role: {"path": path, "gguf": read_gguf_bench_metadata(path), "stamp": live.file_stamp(path)}
+                  for role, path in (("A", self.a), ("B", self.b))}
+        shared = {"machine": "m", "runtime": live.RUNTIME_UNKNOWN, "backend": "b", "context_tokens": 4096,
+                  "workload": live.WORKLOAD, "generation": live.generation(99), "template": live.TEMPLATE_UNREAD}
+        driver = live.LiveDriver(self.binary, models, port or live.free_loopback_port(), 4096, 99,
+                                 {"A": dict(shared), "B": dict(shared)}, clock or self.clock, lambda s: None,
+                                 self.farm.popen, **settings)
+        self.addCleanup(driver.unload)
+        return driver
+
+    def loaded(self, **settings):
+        driver = self.driver(**settings)
+        self.assertEqual(list(driver.load("A", 1)), [("ready",)])
+        return driver
+
     def session(self):
         return json.loads(Path(self.out).read_text())
 
@@ -369,8 +457,9 @@ class HappyPath(Case):
             self.assertEqual(entry["conditions"], {
                 "machine": "test machine", "runtime": RUNTIME, "backend": "fake", "context_tokens": 4096,
                 "workload": "synthetic document 1196 tokens of random word tokens",
-                "generation": "fixed 32 tokens server default sampling",
-                "template": "none (token ids on completion endpoint)"})
+                "generation": "fixed 32 tokens temperature 0 seed 1 gpu-layers 99",
+                "template": session["files"][0]["conditions"]["template"]})
+            self.assertRegex(entry["conditions"]["template"], r"\Araw token ids pool [0-9a-f]{8}\Z")
         self.assertEqual([b["order"] for b in session["blocks"]], ORDERS)
         self.assertEqual([b["block"] for b in session["blocks"]], [1, 2, 3, 4])
         self.assertEqual(len(self.farm.started), 8)
@@ -384,7 +473,14 @@ class HappyPath(Case):
             self.assertGreater(value, 0, key)
         self.assertEqual({key[2] for key in waits}, {"load", "first_question", "follow_up"})
         for words in ("Measured locally with llama-server (%s)" % RUNTIME, "Servers started: 8.",
-                      "file name, same file on disk, trained context", "were not verified",
+                      "Compared with its model file on every server that loaded: file name, same file on disk, "
+                      "trained context.", "were not verified",
+                      "Settings, the same for both models: context 4096 tokens, gpu-layers 99, temperature 0, "
+                      "seed 1, 32 reply tokens.",
+                      "Server counts, Model A (alpha.gguf), first question: 1200 processed / 0 reused in 4 blocks.",
+                      "Server counts, Model A (alpha.gguf), follow-up: 44 processed / 1196 reused in 4 blocks.",
+                      "Server counts, Model B (beta.gguf), first question: 1200 processed / 0 reused in 4 blocks.",
+                      "Server counts, Model B (beta.gguf), follow-up: 44 processed / 1196 reused in 4 blocks.",
                       "Blocks kept: 4 of 4, orders AB, BA, BA, AB.",
                       "Models: Model A (alpha.gguf) measured; Model B (beta.gguf) measured.", "Withheld waits: 0.",
                       "memory pressure normal at 25 of 25 checks", "Answer quality unknown",
@@ -417,6 +513,8 @@ class HappyPath(Case):
             for body in (first, follow):
                 self.assertEqual((body["n_predict"], body["ignore_eos"], body["cache_prompt"], body["stream"]),
                                  (32, True, True, True))
+                self.assertEqual((body["temperature"], body["seed"]), (0, 1))  # sampling is pinned
+                self.assertIs(type(body["temperature"]), int)
                 self.assertLessEqual(set(body["prompt"]), pool)
                 self.assertTrue(all(type(token) is int for token in body["prompt"]))
             self.assertEqual((len(first["prompt"]), len(follow["prompt"])), (1200, 1240))
@@ -452,6 +550,8 @@ class HappyPath(Case):
                 self.assertEqual(process.kwargs[stream], subprocess.DEVNULL)
             self.assertNotIn("shell", process.kwargs)
         self.assertEqual({f["conditions"]["context_tokens"] for f in self.session()["files"]}, {2048})
+        self.assertEqual({f["conditions"]["generation"] for f in self.session()["files"]},
+                         {"fixed 32 tokens temperature 0 seed 1 gpu-layers 7"})
 
     def test_labels_are_display_names_only(self):
         code, text, _ = self.record(label_a="Qwen3 4B Q4_K_M", label_b="Qwen3 4B Q8_0")
@@ -693,15 +793,9 @@ class StaleListener(Case):
         self.assertEqual((code, self.farm.started, other.requests), (0, [], []))
         self.assertEqual(self.files()[0], ("A", "failed", "load_failed"))
 
-    def driver(self, port):
-        models = {"A": {"path": self.a, "gguf": read_gguf_bench_metadata(self.a)}}
-        conditions = {"runtime": live.RUNTIME_UNKNOWN}
-        return live.LiveDriver(self.binary, models, port, 4096, 99, conditions, self.clock, lambda s: None,
-                               self.farm.popen)
-
     def test_the_verify_step_refuses_a_server_that_names_another_model(self):
         other = self.foreign()
-        driver = self.driver(other.port)
+        driver = self.driver(port=other.port)
         with self.assertRaises(wave.Stop) as caught:
             driver._verify("A")
         self.assertIn("a model file with a different name", caught.exception.reason)
@@ -925,17 +1019,9 @@ class AdverseStreams(Case):
             self.assertEqual(waits[(block, "A", step)], "count_mismatch", block)
         self.assertEqual(sum(isinstance(v, str) for v in waits.values()), 4)
 
-    def driver_with_a_loaded_server(self):
-        models = {"A": {"path": self.a, "gguf": read_gguf_bench_metadata(self.a)}}
-        driver = live.LiveDriver(self.binary, models, live.free_loopback_port(), 4096, 99,
-                                 {"runtime": live.RUNTIME_UNKNOWN}, self.clock, lambda s: None, self.farm.popen)
-        self.addCleanup(driver.unload)
-        self.assertEqual(list(driver.load("A", 1)), [("ready",)])
-        return driver
-
     def test_a_socket_that_times_out_ends_the_stream_without_a_completion(self):
         self.farm.act = lambda process, n, body: {"mode": "stall"}
-        driver = self.driver_with_a_loaded_server()
+        driver = self.loaded()
         connection = driver.server.connection
         driver.server.connection = lambda timeout: connection(0.2)
         events = list(driver.request("A", 1, "first_question"))
@@ -946,19 +1032,386 @@ class AdverseStreams(Case):
         self.nothing_left()
 
     def test_a_server_that_is_gone_ends_the_request_without_a_completion(self):
-        driver = self.driver_with_a_loaded_server()
+        driver = self.loaded()
         self.farm.started[0].kill()
         self.assertEqual(list(driver.request("A", 1, "first_question")), [])
         wait = fcr.time_request(self.clock, lambda: driver.request("A", 1, "follow_up"), "follow_up")
         self.assertEqual(wait, {"step": "follow_up", "withheld": "failed"})
 
     def test_a_malformed_line_ends_the_stream_without_a_completion(self):
-        driver = self.driver_with_a_loaded_server()
-        with mock.patch.object(FakeLlama, "stream", lambda fake, handler, body: (
-                handler.send_response(200), handler.end_headers(),
-                handler.wfile.write(b"data: {\"content\": \"x\"}\n\ndata: not json\n\n"))):
-            events = list(driver.request("A", 1, "first_question"))
-        self.assertEqual(events, [("content", "x"), ("error",)])
+        self.farm.act = lambda process, n, body: {"mode": "malformed"}
+        driver = self.loaded()
+        events = list(driver.request("A", 1, "first_question"))
+        self.assertEqual(events, [("content", " \n"), ("content", MARKER), ("error",)])
+        self.assertEqual(driver.counts, [])
+
+
+class ExactCounts(Case):
+    """Reuse is verified, not assumed: only the exact planned counts give a number."""
+
+    def follow_up_line(self, text, role="A"):
+        name = {"A": "Model A (alpha.gguf)", "B": "Model B (beta.gguf)"}[role]
+        return next(line for line in text.splitlines() if line.startswith("Server counts, %s, follow-up" % name))
+
+    def test_a_server_that_reuses_only_part_of_the_document_is_withheld_and_shown(self):
+        self.farm.setup = lambda process: {"reuse_cap": 600} if process.model == "alpha.gguf" else {}
+        code, text, _ = self.record()
+        self.assertEqual(code, 0)
+        for process in self.farm.started:
+            if process.model == "alpha.gguf":  # the fake really kept 600 of the 1,196
+                self.assertEqual(process.listener.reported[1], {"prompt_n": 640, "cache_n": 600, "predicted_n": 32})
+        waits = self.waits()
+        for block in (1, 2, 3, 4):
+            self.assertEqual(waits[(block, "A", "follow_up")], "count_mismatch")
+            self.assertIs(type(waits[(block, "A", "first_question")]), float)
+            self.assertIs(type(waits[(block, "B", "follow_up")]), float)
+        self.assertEqual(self.follow_up_line(text), "Server counts, Model A (alpha.gguf), follow-up: 640 processed / "
+                                                    "600 reused in 4 blocks (withheld: the plan is 44 / 1196).")
+        self.assertEqual(self.follow_up_line(text, "B"), "Server counts, Model B (beta.gguf), follow-up: 44 processed "
+                                                         "/ 1196 reused in 4 blocks.")
+        self.assertIn("Withheld waits: 4.", text)
+        written = Path(self.out).read_text()  # the counts are printed, never written: the format is the reader's
+        for absent in ("640", "600", "cache_n", "reused", "accepted"):
+            self.assertNotIn(absent, written)
+        self.assertEqual(self.read()["comparison"]["follow_up"]["status"], "incomplete")
+
+    def test_a_server_that_reports_one_token_more_reuse_than_the_document(self):
+        self.farm.act = lambda process, n, body: (
+            {"timings": {"prompt_n": 43, "cache_n": 1197}} if (process.model, process.block, n) == ("beta.gguf", 2, 2)
+            else {})
+        code, text, _ = self.record()
+        self.assertEqual(code, 0)
+        waits = self.waits()
+        self.assertEqual(waits[(2, "B", "follow_up")], "count_mismatch")
+        self.assertEqual(sum(isinstance(v, str) for v in waits.values()), 1)
+        self.assertEqual(self.follow_up_line(text, "B"),
+                         "Server counts, Model B (beta.gguf), follow-up: 44 processed / 1196 reused in 3 blocks; "
+                         "43 processed / 1197 reused in 1 block (withheld: the plan is 44 / 1196).")
+
+    def test_a_first_question_that_did_not_process_the_whole_prompt(self):
+        cases = {1: {"prompt_n": 1199, "cache_n": 0}, 2: {"prompt_n": 1199, "cache_n": 1},
+                 3: {"prompt_n": 1201, "cache_n": 0}}
+        self.farm.act = lambda process, n, body: (
+            {"timings": cases[process.block]} if process.model == "alpha.gguf" and n == 1 and process.block in cases
+            else {})
+        code, text, _ = self.record()
+        self.assertEqual(code, 0)
+        waits = self.waits()
+        for block in cases:
+            self.assertEqual(waits[(block, "A", "first_question")], "count_mismatch", block)
+        self.assertIs(type(waits[(4, "A", "first_question")]), float)
+        self.assertIn("1199 processed / 0 reused in 1 block (withheld: the plan is 1200 / 0)", text)
+        self.assertIn("; 1200 processed / 0 reused in 1 block.\n", text)
+
+    def test_the_raw_counts_of_every_completed_request_are_kept_in_the_driver(self):
+        self.farm.act = lambda process, n, body: {"timings": {"predicted_n": 31}} if n == 2 else {}
+        driver = self.loaded()
+        first = list(driver.request("A", 1, "first_question"))
+        follow = list(driver.request("A", 1, "follow_up"))
+        self.assertEqual(first[-1], ("done", {"prompt_n": 1200, "cache_n": 0}))
+        self.assertEqual(follow[-1], ("done", None))
+        self.assertEqual(driver.counts, [
+            {"role": "A", "block": 1, "step": "first_question", "prompt_n": 1200, "cache_n": 0, "predicted_n": 32,
+             "accepted": True},
+            {"role": "A", "block": 1, "step": "follow_up", "prompt_n": 44, "cache_n": 1196, "predicted_n": 31,
+             "accepted": False}])
+        lines = live.count_lines(driver.counts, {"A": "Model A (x)", "B": "Model B (y)"})
+        self.assertEqual(lines, ["Server counts, Model A (x), first question: 1200 processed / 0 reused in 1 block.",
+                                 "Server counts, Model A (x), follow-up: 44 processed / 1196 reused in 1 block "
+                                 "(withheld: reply of 31 tokens, not 32)."])
+
+    def test_a_final_chunk_without_counts_is_shown_as_such(self):
+        self.farm.act = lambda process, n, body: {"mode": "no_counts"} if n == 1 else {}
+        driver = self.loaded()
+        self.assertEqual(list(driver.request("A", 1, "first_question"))[-1], ("done", None))
+        self.assertEqual(live.count_lines(driver.counts, {"A": "Model A (x)"}),
+                         ["Server counts, Model A (x), first question: no usable counts in 1 block (withheld)."])
+
+
+class WaitValues(Case):
+    """The fake moves the injected clock itself, so the second each chunk arrived at is exact."""
+
+    def test_the_wait_is_stamped_at_the_first_visible_text(self):
+        clock = ManualClock()
+        self.farm.act = lambda process, n, body: {"mode": "paced", "clock": clock}
+        code, text, _ = self.record(clock=clock)
+        self.assertEqual(code, 0)
+        waits = self.waits()
+        # Not 1.0 (whitespace), not 3.0 (a zero-width space), not 15.0 (later text), not 31.0 (the final chunk).
+        self.assertEqual(waits, {(block, role, step): 7.0 for block in (1, 2, 3, 4) for role in "AB"
+                                 for step in ("first_question", "follow_up")})
+        self.assertIn("Withheld waits: 0.", text)
+
+    def test_the_same_reply_without_chunked_encoding_reads_the_same(self):
+        clock = ManualClock()
+        self.farm.chunked = False
+        self.farm.act = lambda process, n, body: {"mode": "paced", "clock": clock}
+        self.assertEqual(self.record(clock=clock)[0], 0)
+        self.assertEqual(set(self.waits().values()), {7.0})
+
+    def test_the_fake_streams_with_chunked_transfer_encoding(self):
+        driver = self.loaded()
+        conn = driver.server.connection(5)
+        conn.request("POST", "/completion", json.dumps({"prompt": [1, 2], "n_predict": 1, "cache_prompt": True}),
+                     {"Connection": "close"})
+        response = conn.getresponse()
+        self.assertEqual(response.getheader("Transfer-Encoding"), "chunked")
+        self.assertTrue(response.chunked)
+        self.assertIn(b'"stop": true', response.read())
+        conn.close()
+
+
+class Deadline(Case):
+    def test_a_server_that_trickles_lines_without_text_cannot_hang_the_run(self):
+        self.farm.act = lambda process, n, body: {"mode": "trickle"}
+        self.clock.tick = 1.0
+        driver = self.loaded(request_deadline_s=5.0)
+        before = self.clock.now
+        self.assertEqual(list(driver.request("A", 1, "first_question")), [])
+        self.assertLess(self.clock.now - before, 10.0)  # it stopped at the deadline, not when the server did
+        wait = fcr.time_request(self.clock, lambda: driver.request("A", 1, "first_question"), "first_question", 5.0)
+        self.assertEqual(wait, {"step": "first_question", "withheld": "timeout"})
+        self.assertEqual(driver.counts, [])
+
+    def test_the_default_deadline_is_the_recorders(self):
+        self.assertEqual(self.driver().request_deadline_s, fcr.REQUEST_DEADLINE_S)
+
+    def test_a_final_chunk_after_the_deadline_is_no_completion(self):
+        def act(process, n, body):
+            self.clock.now += 6.0
+            return {}
+        self.farm.act = act
+        driver = self.loaded(request_deadline_s=5.0)
+        self.assertEqual(list(driver.request("A", 1, "first_question")), [])
+        self.assertEqual(driver.counts, [])
+
+
+class OwnProcess(Case):
+    """Only replies from the process this driver started are recorded."""
+
+    def test_a_process_that_exits_right_after_the_checks_is_a_failed_load(self):
+        self.farm.setup = lambda process: {"dies_after_polls": 1}  # alive when it answered, gone after the checks
+        driver = self.driver()
+        self.assertEqual(list(driver.load("A", 1)), [("error",)])
+        self.assertEqual(driver.failure, "the server exited while loading (status 1)")
+        self.assertTrue(listening(driver.port))  # something still answers there, and it is not timed
+
+    def test_a_reply_that_completes_after_the_process_exited_is_not_recorded(self):
+        driver = self.loaded()
+        self.farm.started[0].returncode = 1  # the process is gone; the listener stands in for a stranger
+        events = list(driver.request("A", 1, "first_question"))
+        self.assertEqual(events[-1], ("error",))
+        self.assertNotIn("done", [event[0] for event in events])
+        self.assertEqual(driver.counts, [])
+        wait = fcr.time_request(self.clock, lambda: driver.request("A", 1, "follow_up"), "follow_up")
+        self.assertEqual(wait, {"step": "follow_up", "withheld": "failed"})
+
+
+class ModelFileChanged(Case):
+    def test_a_file_rewritten_before_its_first_load_fails_that_load(self):
+        def rewrite(here):
+            if (here["stage"], here.get("file")) == ("before_model_load", "B"):
+                Path(self.b).write_bytes(gguf_bytes(pad=b"C" * 96))  # the same size, other bytes
+                os.utime(self.b, ns=(1, 1))
+        self.on_sample = rewrite
+        code, text, _ = self.record()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.farm.started), 1)  # no server was started for the changed file
+        self.assertEqual(self.files(), [("A", "measured", None), ("B", "failed", "load_failed")])
+        self.assertIn("Model B (beta.gguf) failed to load in block 1 (the model file changed after it was hashed",
+                      text)
+
+    def test_a_file_replaced_between_blocks_writes_no_session(self):
+        def setup(process):
+            if (process.model, process.block) == ("beta.gguf", 2):  # during block 2, before A's second load
+                copy = os.path.join(self.dir, "copy")
+                shutil.copy2(self.a, copy)  # the same bytes, size and time: only the inode differs
+                os.replace(copy, self.a)
+            return {}
+        before = live.file_stamp(self.a)
+        self.farm.setup = setup
+        code, text, _ = self.record()
+        after = live.file_stamp(self.a)
+        self.assertEqual((before[:2], before[2] == after[2]), (after[:2], False))
+        self.assertEqual(code, 1)
+        self.assertFalse(os.path.lexists(self.out))
+        self.assertEqual(len(self.farm.started), 3)
+        self.assertIn("Model A (alpha.gguf) failed to load in block 2 (the model file changed after it was hashed",
+                      text)
+
+    def test_a_file_removed_after_hashing_fails_the_load(self):
+        self.on_sample = lambda here: os.path.exists(self.a) and here["stage"] == "before_model_load" \
+            and os.unlink(self.a)
+        code, text, _ = self.record()
+        self.assertEqual((code, self.farm.started), (0, []))
+        self.assertEqual(self.files()[0], ("A", "failed", "load_failed"))
+        self.assertIn("the model file changed after it was hashed", text)
+
+    def test_a_file_that_changes_while_it_is_hashed_is_refused(self):
+        real = live.sha256_file
+
+        def hashing(path):
+            result = real(path)
+            os.utime(path, ns=(5, 5))
+            return result
+        with mock.patch.object(live, "sha256_file", hashing):
+            self.refused(self.record(), "model A changed while it was being hashed")
+        self.assertFalse(os.path.lexists(self.out))
+
+
+class Conditions(Case):
+    def test_the_same_token_pool_is_no_disclosed_difference(self):
+        self.assertEqual(self.record()[0], 0)
+        a, b = (f["conditions"] for f in self.session()["files"])
+        self.assertEqual(a, b)
+        result = self.read()
+        self.assertEqual((result["condition_differences"], result["disclosed_differences"]), ([], []))
+        self.assertNotIn("differs", file_choice.render(result, file_choice.validate(self.session())))
+
+    def test_different_tokenizers_are_disclosed_by_the_reader(self):
+        self.farm.setup = lambda process: {"token_offset": 500} if process.model == "beta.gguf" else {}
+        self.assertEqual(self.record()[0], 0)
+        a, b = (f["conditions"] for f in self.session()["files"])
+        self.assertNotEqual(a["template"], b["template"])
+        for conditions in (a, b):
+            self.assertRegex(conditions["template"], r"\Araw token ids pool [0-9a-f]{8}\Z")
+            self.assertTrue(file_choice.SAFE.fullmatch(conditions["template"]))
+        self.assertEqual({k: v for k, v in a.items() if k != "template"},
+                         {k: v for k, v in b.items() if k != "template"})
+        result = self.read()
+        self.assertEqual((result["condition_differences"], result["disclosed_differences"]), ([], ["template"]))
+        self.assertIn("comparison", result)  # disclosed, and still compared
+        shown = file_choice.render(result, file_choice.validate(self.session()))
+        self.assertIn("template differs between the models (disclosed, not matched)", shown)
+        pools = [set(p.listener.requests[0]["prompt"]) for p in self.farm.started[:2]]
+        self.assertFalse(pools[0] & pools[1])
+
+    def test_a_model_that_never_loaded_says_its_pool_was_not_read(self):
+        self.pressure_at = {"stage": "before_model_load", "block": 1, "file": "B"}
+        self.assertEqual(self.record()[0], 0)
+        a, b = (f["conditions"] for f in self.session()["files"])
+        self.assertRegex(a["template"], r"pool [0-9a-f]{8}\Z")
+        self.assertEqual(b["template"], "raw token ids pool not read")
+        self.assertEqual(a["runtime"], b["runtime"])  # the one build that was reported is filled into both
+
+    def test_each_model_has_its_own_conditions(self):
+        driver = self.loaded()
+        self.assertIsNot(driver.conditions["A"], driver.conditions["B"])
+        self.assertEqual(driver.conditions["B"]["template"], live.TEMPLATE_UNREAD)
+        self.assertEqual({c["runtime"] for c in driver.conditions.values()}, {RUNTIME})
+
+    def test_the_generation_condition_names_every_pinned_setting_and_fits_the_format(self):
+        for layers in (0, 7, 99, 10 ** 6):
+            text = live.generation(layers)
+            self.assertTrue(file_choice.SAFE.fullmatch(text), text)
+            self.assertLessEqual(len(text), 64)
+            self.assertIn("gpu-layers %d" % layers, text)
+        self.assertEqual(live.generation(99), "fixed 32 tokens temperature 0 seed 1 gpu-layers 99")
+        self.assertTrue(file_choice.SAFE.fullmatch(live.TEMPLATE_UNREAD))
+        self.assertEqual(live.pool_template([1, 2, 3]), live.pool_template([1, 2, 3]))
+        self.assertNotEqual(live.pool_template([1, 2, 3]), live.pool_template([1, 2, 4]))
+
+    def test_only_what_every_load_could_check_is_reported_as_checked(self):
+        # One server in the middle of the session names its model by a relative path: no same-file check there.
+        self.farm.setup = lambda process: ({"model_path": "alpha.gguf"}
+                                           if (process.model, process.block) == ("alpha.gguf", 2) else {})
+        code, text, _ = self.record()
+        self.assertEqual((code, len(self.farm.started)), (0, 8))
+        self.assertIn("on every server that loaded: file name, trained context. The server", text)
+        self.assertNotIn("same file on disk", text)
+
+    def test_a_session_the_reader_would_reject_is_a_plain_stop(self):
+        with mock.patch.object(file_choice, "validate", side_effect=file_choice.InputError("files: not acceptable")):
+            code, text, err = self.record()
+        self.assertEqual((code, text), (1, ""))
+        self.assertEqual(err, "The recorded session would be rejected by the reader (files: not acceptable). Nothing "
+                              "was written.")
+        self.assertEqual(len(self.farm.started), 8)
+        self.assertFalse(os.path.lexists(self.out))
+
+
+class Signals(Case):
+    """Through the command line: a signal or an interrupt stops the running server and exits plainly."""
+
+    def main(self):
+        real = live.record
+        argv = ["--model-a", self.a, "--model-b", self.b, "--out", self.out, "--machine", "test machine",
+                "--backend", "fake", "--server-path", self.binary]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(live, "record", lambda *args: real(*args, sample=self.sample, popen=self.farm.popen)), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = live.main(argv)
+        self.nothing_left()
+        self.nothing_private(out.getvalue() + err.getvalue())
+        self.assertFalse(os.path.lexists(self.out))
+        return code, out.getvalue(), err.getvalue()
+
+    def signalled(self, number):
+        handlers = {n: signal.getsignal(n) for n in (signal.SIGTERM, getattr(signal, "SIGHUP", signal.SIGTERM))}
+        code, out, err = self.main()
+        self.assertEqual((code, out), (128 + number, ""))
+        self.assertEqual(err, "Stopped by signal %d. The server this run started was stopped. Nothing was written.\n"
+                         % number)
+        self.assertNotIn("Traceback", err)
+        for n, handler in handlers.items():
+            self.assertIs(signal.getsignal(n), handler)  # the previous handlers are back
+
+    def test_sigterm_between_requests_stops_the_server(self):
+        def kill(here):
+            if (here["stage"], here.get("block"), here.get("step")) == ("before_measurement", 2, "follow_up"):
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(5)  # the handler interrupts this
+        self.on_sample = kill
+        self.signalled(signal.SIGTERM)
+        self.assertEqual(len(self.farm.started), 3)
+        running = self.farm.started[-1]
+        self.assertEqual((running.terminated, running.returncode, len(running.listener.requests)), (1, -15, 1))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP on this platform")
+    def test_sighup_while_a_reply_is_being_read_stops_the_server(self):
+        def act(process, n, body):
+            if (process.model, process.block, n) == ("alpha.gguf", 1, 2):
+                os.kill(os.getpid(), signal.SIGHUP)  # sent from the server's thread; handled in the main thread
+                return {"mode": "stall"}
+            return {}
+        self.farm.act = act
+        self.signalled(signal.SIGHUP)
+        self.assertEqual(len(self.farm.started), 1)
+        self.assertEqual(self.farm.started[0].terminated, 1)
+
+    def test_a_signal_while_the_server_is_being_stopped_still_leaves_none(self):
+        def setup(process):
+            if process.block == 1:
+                real = process.wait
+
+                def wait(timeout=None):
+                    process.wait = real
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(5)
+                process.wait = wait
+            return {"stubborn": True}
+        self.farm.setup = setup
+        self.signalled(signal.SIGTERM)
+        self.assertEqual(len(self.farm.started), 1)
+        self.assertGreaterEqual(self.farm.started[0].killed, 1)
+
+    def test_an_interrupt_exits_130_with_one_plain_line(self):
+        self.interrupt_at = {"stage": "before_measurement", "block": 1, "file": "B", "step": "first_question"}
+        code, out, err = self.main()
+        self.assertEqual((code, out), (130, ""))
+        self.assertEqual(err, "Interrupted. The server this run started was stopped. Nothing was written.\n")
+        self.assertEqual(self.farm.started[-1].terminated, 1)
+
+    def test_the_handlers_are_restored_after_an_ordinary_run_and_after_a_refusal(self):
+        before = signal.getsignal(signal.SIGTERM)
+        Path(self.out).write_text("mine")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = live.main(["--model-a", self.a, "--model-b", self.b, "--out", self.out, "--machine", "m",
+                              "--backend", "b", "--server-path", self.binary])
+        self.assertEqual(code, 2)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        os.unlink(self.out)
 
 
 class Privacy(Case):
@@ -1000,14 +1453,10 @@ class ScriptedRecorderUnchanged(Case):
     """The scripted recorder still cannot write a measured session, even when handed the real driver."""
 
     def test_the_plain_recorder_with_the_live_driver_still_writes_a_synthetic_session(self):
-        conditions = {"machine": "m", "runtime": live.RUNTIME_UNKNOWN, "backend": "b", "context_tokens": 4096,
-                      "workload": live.WORKLOAD, "generation": live.GENERATION, "template": live.TEMPLATE}
-        models = {role: {"path": path, "gguf": read_gguf_bench_metadata(path)}
-                  for role, path in (("A", self.a), ("B", self.b))}
-        driver = live.LiveDriver(self.binary, models, live.free_loopback_port(), 4096, 99, conditions, self.clock,
-                                 lambda s: None, self.farm.popen)
+        driver = self.driver()
         files = {role: {"key": role, "label": "Real looking label " + role,
-                        "sha256": hashlib.sha256(role.encode()).hexdigest(), "size_bytes": 1, "conditions": conditions}
+                        "sha256": hashlib.sha256(role.encode()).hexdigest(), "size_bytes": 1,
+                        "conditions": driver.conditions[role]}
                  for role in ("A", "B")}
         session = fcr.Recorder(driver, self.clock, self.sample).run(files)["session"]
         self.nothing_left()

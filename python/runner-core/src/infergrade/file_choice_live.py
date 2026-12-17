@@ -9,7 +9,8 @@ what the scripted fake stood in for:
   after the follow-up;
 - it checks what each server reports (build, model file, slot count, context) before any request is timed;
 - it sends exact token-id prompts: a first question from an empty slot, then a follow-up that keeps the document
-  prefix unchanged, and copies the server's own processed and reused token counts.
+  prefix unchanged, and requires the server's own counts to be exactly the planned ones (nothing reused, then the
+  whole document reused). The raw counts are kept and printed in the summary, never written to the session.
 
     python -m infergrade.file_choice_live --model-a A.gguf --model-b B.gguf --machine "MacBook Pro M1 Pro 16GB" \\
         --backend metal --out SESSION.json
@@ -22,16 +23,19 @@ contract or schema, and no Hub or upload path.
 
 Exit status: 0 session written (including deferred and withheld results), 2 usage error or refused output file,
 75 memory pressure before hashing or after both models had results (nothing written), 1 a failed load after both
-models had results (nothing written).
+models had results (nothing written), 130 interrupted, 128 + N stopped by signal N (SIGTERM, SIGHUP); in both the
+running server is stopped first and nothing is written.
 Every check and limit is documented in docs/file_choice_live.md.
 """
 import argparse
+import hashlib
 import http.client
 import json
 import os
 import random
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -55,8 +59,14 @@ EXIT_USAGE = 2
 RUNTIME_UNKNOWN = "not reported"
 DOCUMENT_TOKENS = fcr.PLAN["follow_up"]["max_reuse"]
 WORKLOAD = "synthetic document %d tokens of random word tokens" % DOCUMENT_TOKENS
-GENERATION = "fixed %d tokens server default sampling" % OUTPUT_TOKENS
-TEMPLATE = "none (token ids on completion endpoint)"
+SAMPLING_SEED = 1
+TEMPLATE_PREFIX = "raw token ids pool "
+TEMPLATE_UNREAD = TEMPLATE_PREFIX + "not read"
+# What the server must report for each request, exactly: (prompt tokens processed, prompt tokens reused). The prompts
+# are built so the follow-up has the whole document, and nothing more, in common with what the slot holds.
+EXPECTED_COUNTS = {"first_question": (fcr.PLAN["first_question"]["tokens"], 0),
+                   "follow_up": (fcr.PLAN["follow_up"]["tokens"] - DOCUMENT_TOKENS, DOCUMENT_TOKENS)}
+EXIT_INTERRUPTED = 130
 
 Event = Tuple[Any, ...]
 
@@ -65,6 +75,23 @@ def tool_environment() -> Dict[str, str]:
     """The caller's environment without llama.cpp's and ggml's own variables, which could change an unrecorded
     setting (offload, device, threads, context) between the two models."""
     return {key: value for key, value in os.environ.items() if not key.upper().startswith(("LLAMA_", "GGML_"))}
+
+
+def generation(gpu_layers: int) -> str:
+    """The generation condition: everything about a request and its server that the other conditions do not say."""
+    return "fixed %d tokens temperature 0 seed %d gpu-layers %d" % (OUTPUT_TOKENS, SAMPLING_SEED, gpu_layers)
+
+
+def pool_template(pool: List[int]) -> str:
+    """The template condition of one model: a short name for the exact token pool its prompts were drawn from, so
+    two models whose tokenizers gave different pools are disclosed as differing."""
+    return TEMPLATE_PREFIX + hashlib.sha256(",".join(str(token) for token in pool).encode()).hexdigest()[:8]
+
+
+def file_stamp(path: str) -> Tuple[int, int, int]:
+    """Size, modification time and inode: what must stay the same from hashing to the last load."""
+    status = os.stat(path)
+    return status.st_size, status.st_mtime_ns, status.st_ino
 
 
 def free_loopback_port() -> int:
@@ -90,22 +117,26 @@ def build_prompts(pool: List[int], rng: random.Random) -> Dict[str, List[int]]:
 class LiveDriver:
     """load / request / unload for ``file_choice_recorder.Recorder``, against real llama-server processes.
 
-    One server runs at a time, on 127.0.0.1 only. ``conditions`` is the dict both models' sessions entries share;
-    the driver fills in the runtime the first server reports and refuses a later server that reports another.
+    One server runs at a time, on 127.0.0.1 only. ``models`` maps each key to its path, GGUF header values and
+    the file stamp taken when it was hashed. ``conditions`` maps each key to that model's own conditions dict: the
+    driver fills the runtime the first server reports into all of them, refuses a later server that reports
+    another, and fills each model's template with the name of its own token pool.
     """
 
     def __init__(self, server_path: str, models: Dict[str, Dict[str, Any]], port: int, context_tokens: int,
-                 gpu_layers: int, conditions: Dict[str, Any], clock: Callable[[], float] = time.monotonic,
+                 gpu_layers: int, conditions: Dict[str, Dict[str, Any]], clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep, popen: Callable[..., Any] = subprocess.Popen,
-                 seed: int = 20261217):
+                 seed: int = 20261217, request_deadline_s: float = fcr.REQUEST_DEADLINE_S):
         self.server_path, self.models, self.port = server_path, models, port
         self.context_tokens, self.gpu_layers, self.conditions = context_tokens, gpu_layers, conditions
         self.clock, self.sleep, self.popen, self.seed = clock, sleep, popen, seed
+        self.request_deadline_s = request_deadline_s
         self.server = wave.Server("127.0.0.1", port, ["127.0.0.1"])
         self.process: Any = None
         self.prompts: Dict[str, List[int]] = {}
         self.failure: Optional[str] = None
-        self.checked: List[str] = []
+        self.checked: Optional[List[str]] = None  # what was compared on every load so far; None before the first
+        self.counts: List[Dict[str, Any]] = []    # the server's raw counts for every request that completed
         self.loads = 0
 
     def command(self, path: str) -> List[str]:
@@ -134,18 +165,35 @@ class LiveDriver:
         if report["slots"] != 1 or report["context"] != self.context_tokens:
             raise wave.Stop(wave.EXIT_SERVER, "the server reports %d slot(s) of %d tokens, not 1 of %d"
                             % (report["slots"], report["context"], self.context_tokens))
-        self.checked = wave.check_served_model(report, wave.trained_context(self.server), model["path"],
-                                               model["gguf"])
-        known = self.conditions["runtime"]
+        checked = wave.check_served_model(report, wave.trained_context(self.server), model["path"], model["gguf"])
+        known = self.conditions[key]["runtime"]
         if known != RUNTIME_UNKNOWN and known != report["runtime"]:
             raise wave.Stop(wave.EXIT_SERVER, "the server reports a different build than the first load did")
-        self.conditions["runtime"] = report["runtime"]
-        self.prompts = build_prompts(wave.token_pool(self.server), random.Random(self.seed))
+        pool = wave.token_pool(self.server)
+        self.prompts = build_prompts(pool, random.Random(self.seed))
+        for conditions in self.conditions.values():
+            conditions["runtime"] = report["runtime"]
+        self.conditions[key]["template"] = pool_template(pool)
+        # Only a check that every load could make is reported as made.
+        self.checked = checked if self.checked is None else [name for name in self.checked if name in checked]
+
+    def _own_server_running(self) -> bool:
+        """Whether the process this driver started is still running. An answer on the port after it exited comes
+        from something else."""
+        return self.process is not None and self.process.poll() is None
 
     def load(self, key: str, block: int) -> Iterator[Event]:
         """Start a server for this model and yield ("ready",) once it answers and reports what was asked for."""
         self.unload(key)
         start = self.clock()
+        try:
+            unchanged = file_stamp(self.models[key]["path"]) == self.models[key]["stamp"]
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            self.failure = "the model file changed after it was hashed, so no server was started"
+            yield ("error",)
+            return
         if self._listening():
             # Whatever answers there was not started by this turn: its replies would be timed as this model's.
             self.failure = "something else is already listening on the port, so no server was started"
@@ -180,13 +228,23 @@ class LiveDriver:
             self.failure = stop.reason.replace("--model-file", "the model file given for this model")
             yield ("error",)
             return
+        if not self._own_server_running():
+            self.failure = "the server exited while loading (status %s)" % self.process.returncode
+            yield ("error",)
+            return
         yield ("ready",)
 
     def request(self, key: str, block: int, step: str) -> Iterator[Event]:
-        """Send one streamed request and yield its events as they arrive: content, then done with the counts."""
+        """Send one streamed request and yield its events as they arrive: content, then done with the counts.
+
+        The counts are passed on only when they are exactly the planned ones; otherwise done carries None and the
+        recorder withholds the wait as a count mismatch. Either way the raw counts are kept in ``self.counts``.
+        Reading stops, with no completion, once the request deadline has passed on the driver's clock.
+        """
+        start = self.clock()
         body = json.dumps({"prompt": self.prompts[step], "n_predict": OUTPUT_TOKENS, "ignore_eos": True,
-                           "cache_prompt": True, "stream": True}).encode()
-        conn = self.server.connection(fcr.REQUEST_DEADLINE_S + 5.0)
+                           "cache_prompt": True, "stream": True, "temperature": 0, "seed": SAMPLING_SEED}).encode()
+        conn = self.server.connection(self.request_deadline_s + 5.0)
         try:
             conn.request("POST", "/completion", body, {"Content-Type": "application/json", "Connection": "close"})
             response = conn.getresponse()
@@ -197,6 +255,8 @@ class LiveDriver:
                 line = response.readline(wave.MAX_LINE_BYTES)
                 if not line:
                     return  # the stream ended without a final chunk: no completion
+                if self.clock() - start > self.request_deadline_s:
+                    return  # whatever the server is still sending, it is too late to be a completion
                 event = wave._event(line)
                 if event is None:
                     continue
@@ -207,10 +267,18 @@ class LiveDriver:
                 if isinstance(content, str) and content:
                     yield ("content", content)
                 if event.get("stop") is True:
+                    if not self._own_server_running():
+                        yield ("error",)  # our server is gone: this reply came from something else on the port
+                        return
                     counts = wave._counts(event.get("timings"))
-                    # A reply of another length than asked is not the planned request: no counts, so withheld.
-                    yield ("done", {"prompt_n": counts[0], "cache_n": counts[1]}
-                           if counts is not None and counts[2] == OUTPUT_TOKENS else None)
+                    # Exactly the planned request and nothing else: all of the prompt accounted for, the reuse the
+                    # prompts were built to produce, and the reply length asked for. Otherwise no counts: withheld.
+                    accepted = counts is not None and counts[:2] == EXPECTED_COUNTS[step] \
+                        and counts[2] == OUTPUT_TOKENS
+                    reported = counts if counts is not None else (None, None, None)
+                    self.counts.append({"role": key, "block": block, "step": step, "prompt_n": reported[0],
+                                        "cache_n": reported[1], "predicted_n": reported[2], "accepted": accepted})
+                    yield ("done", {"prompt_n": counts[0], "cache_n": counts[1]} if accepted else None)
                     return
         except (OSError, http.client.HTTPException):
             return
@@ -251,10 +319,14 @@ class MeasuredRecorder(fcr.Recorder):
         return spec["label"][:60]
 
     def run(self, files: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-        report = super().run(files)
-        if report["session"] is not None:
-            report["session"]["synthetic"] = False
-            file_choice.validate(file_choice.load(json.dumps(report["session"]).encode()))
+        try:
+            report = super().run(files)
+            if report["session"] is not None:
+                report["session"]["synthetic"] = False
+                file_choice.validate(file_choice.load(json.dumps(report["session"]).encode()))
+        except file_choice.InputError as exc:
+            raise wave.Stop(fcr.EXIT_STOPPED, "The recorded session would be rejected by the reader (%s). Nothing "
+                                              "was written." % exc) from None
         return report
 
 
@@ -299,9 +371,10 @@ def record(model_a: str, model_b: str, out: str, machine: str, backend: str,
     binary = server_path or shutil.which(SERVER)
     if not binary or not os.path.isfile(binary):
         raise wave.Stop(EXIT_USAGE, "Refused: cannot find %s; pass --server-path." % SERVER)
-    conditions = {"machine": _condition(machine, "machine"), "runtime": RUNTIME_UNKNOWN,
-                  "backend": _condition(backend, "backend"), "context_tokens": context_tokens,
-                  "workload": WORKLOAD, "generation": GENERATION, "template": TEMPLATE}
+    shared = {"machine": _condition(machine, "machine"), "runtime": RUNTIME_UNKNOWN,
+              "backend": _condition(backend, "backend"), "context_tokens": context_tokens,
+              "workload": WORKLOAD, "generation": generation(gpu_layers), "template": TEMPLATE_UNREAD}
+    conditions = {"A": dict(shared), "B": dict(shared)}  # one dict per model: each discloses its own token pool
     labels = {"A": _label(label_a, model_a), "B": _label(label_b, model_b)}
     paths = {"A": os.path.abspath(model_a), "B": os.path.abspath(model_b)}
     models: Dict[str, Dict[str, Any]] = {}
@@ -321,18 +394,27 @@ def record(model_a: str, model_b: str, out: str, machine: str, backend: str,
                                % recorder.stop["level"])
     files: Dict[str, Dict[str, Any]] = {}
     for role in ("A", "B"):
-        digest, size = sha256_file(paths[role])
-        # Both entries share one conditions object, so the runtime the first server reports reaches both.
+        try:
+            stamp = file_stamp(paths[role])
+            digest, size = sha256_file(paths[role])
+            changed = file_stamp(paths[role]) != stamp or size != stamp[0]
+        except OSError:
+            raise wave.Stop(EXIT_USAGE, "Refused: model %s could not be read while it was hashed." % role) from None
+        if changed:
+            raise wave.Stop(EXIT_USAGE, "Refused: model %s changed while it was being hashed." % role)
+        models[role]["stamp"] = stamp  # compared again before every load
+        # The driver writes into each model's own conditions: the runtime into both, the token pool into its own.
         files[role] = {"key": role, "label": labels[role], "sha256": digest, "size_bytes": size,
-                       "conditions": conditions}
+                       "conditions": conditions[role]}
     if files["A"]["sha256"] == files["B"]["sha256"]:
         raise wave.Stop(EXIT_USAGE, "Refused: model A and model B have the same content.")
     try:
         report = recorder.run(files)
     finally:
         driver.unload()  # whatever happened, no server this run started is left behind
-    report.update(driver_failure=driver.failure, loads=driver.loads, checked=list(driver.checked),
-                  runtime=conditions["runtime"])
+    report.update(driver_failure=driver.failure, loads=driver.loads, checked=list(driver.checked or []),
+                  runtime=conditions["A"]["runtime"], counts=list(driver.counts), context_tokens=context_tokens,
+                  gpu_layers=gpu_layers)
     text = summary(report)
     session = report["session"]
     if session is not None:
@@ -350,8 +432,11 @@ def summary(report: Dict[str, Any]) -> str:
     session, stop, names = report["session"], report["stop"], report["names"]
     lines = ["Measured locally with %s (%s), one slot, loopback only. Prompts are synthetic word tokens; the waits "
              "are real." % (SERVER, report["runtime"]),
-             "Servers started: %d. Each was checked against its model file: %s. The server reports no digest, so "
-             "the bytes it loaded were not verified." % (report["loads"], ", ".join(report["checked"]) or "nothing")]
+             "Settings, the same for both models: context %d tokens, gpu-layers %d, temperature 0, seed %d, "
+             "%d reply tokens." % (report["context_tokens"], report["gpu_layers"], SAMPLING_SEED, OUTPUT_TOKENS),
+             "Servers started: %d. Compared with its model file on every server that loaded: %s. The server "
+             "reports no digest, so the bytes it loaded were not verified."
+             % (report["loads"], ", ".join(report["checked"]) or "nothing")]
     if session is not None:
         lines.append("Blocks kept: %d of %d, orders %s." % (
             len(session["blocks"]), report["planned_blocks"],
@@ -360,6 +445,7 @@ def summary(report: Dict[str, Any]) -> str:
             "%s %s" % (names[f["role"]], f["status"] if f["status"] == "measured"
                        else "%s (%s)" % (f["status"], f["reason"].replace("_", " "))) for f in session["files"]))
         lines.append("Withheld waits: %d." % sum("withheld" in w for b in session["blocks"] for w in b["waits"]))
+    lines.extend(count_lines(report["counts"], names))
     states = [c["pressure"] for c in report["checkpoints"]]
     lines.append("Readiness: memory pressure normal at %d of %d checks; %d could not be read or are not monitored "
                  "on this system." % (states.count("normal"), len(states),
@@ -384,6 +470,45 @@ def summary(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def count_lines(counts: List[Dict[str, Any]], names: Dict[str, str]) -> List[str]:
+    """The server's own counts, one line per model and step: each distinct (processed, reused) pair and in how many
+    blocks it was seen. A pair the plan does not accept is marked, so a withheld wait shows what it reused."""
+    lines = []
+    for role in sorted(names):
+        for step in fcr.REQUESTS:
+            seen: Dict[Tuple[Any, ...], int] = {}
+            for entry in counts:
+                if (entry["role"], entry["step"]) == (role, step):
+                    pair = (entry["prompt_n"], entry["cache_n"], entry["predicted_n"], entry["accepted"])
+                    seen[pair] = seen.get(pair, 0) + 1
+            parts = []
+            for (processed, reused, predicted, accepted), blocks in seen.items():
+                if processed is None:
+                    parts.append("no usable counts in %d block%s (withheld)" % (blocks, "" if blocks == 1 else "s"))
+                    continue
+                parts.append("%d processed / %d reused in %d block%s%s" % (
+                    processed, reused, blocks, "" if blocks == 1 else "s",
+                    "" if accepted else " (withheld: %s)" % (
+                        "reply of %d tokens, not %d" % (predicted, OUTPUT_TOKENS)
+                        if (processed, reused) == EXPECTED_COUNTS[step]
+                        else "the plan is %d / %d" % EXPECTED_COUNTS[step])))
+            if parts:
+                lines.append("Server counts, %s, %s: %s." % (names[role], fcr.STAGE_WORDS[step], "; ".join(parts)))
+    return lines
+
+
+class _Signalled(BaseException):
+    """A termination signal arrived. Raised in the main thread so every ``finally`` runs and the server is stopped."""
+
+    def __init__(self, number: int):
+        super().__init__(number)
+        self.number = number
+
+
+def _raise_signalled(number: int, frame: Any) -> None:
+    raise _Signalled(number)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m infergrade.file_choice_live",
@@ -403,12 +528,32 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--label-a", help="display label for Model A (default: its file name)")
     parser.add_argument("--label-b", help="display label for Model B (default: its file name)")
     args = parser.parse_args(argv)
+    # Python's default for these signals ends the process without running `finally`, which would leave the server
+    # this run started. Turn them into an exception instead; the previous handlers are put back afterwards.
+    previous: Dict[int, Any] = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            try:
+                previous[number] = signal.signal(number, _raise_signalled)
+            except ValueError:  # not the main thread: handlers cannot be installed there
+                pass
     try:
         status, text = record(args.model_a, args.model_b, args.out, args.machine, args.backend, args.context,
                               args.server_path, args.port, args.gpu_layers, args.label_a, args.label_b)
     except wave.Stop as stop:
         print(stop.reason, file=sys.stderr)
         return stop.status
+    except KeyboardInterrupt:
+        print("Interrupted. The server this run started was stopped. Nothing was written.", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except _Signalled as stopped:
+        print("Stopped by signal %d. The server this run started was stopped. Nothing was written."
+              % stopped.number, file=sys.stderr)
+        return 128 + stopped.number
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
     print(text)
     return status
 
