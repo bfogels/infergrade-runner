@@ -1,6 +1,6 @@
 # Recording a document-chat timing session (experimental, offline, synthetic only)
 
-Status: **experimental**. This is the recording half of [`file_choice`](file_choice.md), which compares models or quants (Model A and Model B). It is not a top-level CLI command, not a Runner contract or schema, and has no Hub or upload path. Today it runs **only** against a built-in scripted fake, so every session it writes is synthetic and labelled as such. It proves the decisions a real driver will need, not the measurements.
+Status: **experimental**. This is the recording half of [`file_choice`](file_choice.md), which compares models or quants (Model A and Model B). It is not a top-level CLI command, not a Runner contract or schema, and has no Hub or upload path. It runs **only** against a built-in scripted fake, so every session it writes is synthetic and labelled as such. It proves the decisions a real driver needs, not the measurements. The real driver that reuses those decisions against two model files is a separate module: see [file_choice_live.md](file_choice_live.md).
 
 ```bash
 PYTHONPATH=python/runner-core/src python3 -m infergrade.file_choice_recorder --list
@@ -54,6 +54,6 @@ It never loads a model, starts a server or subprocess, measures anything real or
 `--swap` exchanges which synthetic stand-in plays Model A and Model B. Each advantage stays with the same digest. Pressure follows the schedule position, not the model.
 
 ## Limits
-- **Fake only:** the clock, streams, machine state and files are all scripted. It cannot show that the clock matches what a person sees, that real servers report these counts, or that two real models load in turn under real pressure. A real driver needs its own reviewed change, not a flag.
+- **Fake only:** the clock, streams, machine state and files are all scripted. It cannot show that the clock matches what a person sees, that real servers report these counts, or that two real models load in turn under real pressure. This recorder itself can only write synthetic sessions, and there is no flag to change that. Measured sessions come from the separate real driver, documented in [file_choice_live.md](file_choice_live.md).
 - **Stopped runs:** a stop after both models have results is reported only in the recorder's summary and exit status, because nothing is written. The completed blocks are not kept for later pooling.
 - **Not recorded:** completion time and generation rate after the first text. Load time is reported only, never compared.
