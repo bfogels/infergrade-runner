@@ -4,7 +4,7 @@ Status: **experimental**. This is the recording half of [`workload_capacity`](wo
 
 ```bash
 # 1. Start the server yourself, with the slots and context you want to test. Give the model by absolute path.
-llama-server -m /abs/path/MODEL.gguf --host 127.0.0.1 --port 8080 -np 4 -c 16384
+llama-server -m /abs/path/MODEL.gguf --host 127.0.0.1 --port 8080 -np 4 -c 16384 --cache-ram 0
 
 # 2. Record, then read.
 PYTHONPATH=python/runner-core/src python3 -m infergrade.workload_capacity_recorder \
@@ -79,7 +79,15 @@ Checked against one pinned llama.cpp build (`b1-9f102a1`) with a small random-we
 - **Unified KV cache.** Started without `-np`, this build chose 4 slots and a unified KV cache, and `/slots` then reported the **whole** context for every slot. One request can use it all, but simultaneous requests share it. The plan fit is checked per request only, so a wave whose requests together exceed the shared context is accepted and its requests then fail with the server's "Context size has been exceeded". They are recorded as `failed` and the reader reports a missed limit, which is true of that server setting but is a context limit, not a wait. Start the server with an explicit `-np` and without `--kv-unified` so each slot has its own context, and read the server's log when requests end in an error.
 - Two servers can listen on one port. Their reports then alternate, and the recorder stops with "the server's report changed".
 
-That run proves the recorder's mechanics only. Its timings come from a random-weight model on a shared CPU and are **not evidence of anything**. They must never be presented as a capacity.
+## What a real model showed
+
+One session on a 16 GiB M1 Pro, Metal, Homebrew llama.cpp `b9960-a935fbffe` (not the pinned build above), Qwen3-4B Q4_K_M started with `-np 4 -c 16384 -ngl 99 --cache-ram 0`: 4 slots of 4,096 tokens, KV cache not unified. The plan was 2,048-token prompts, 64 output tokens, cold and reuse (1,792 shared) at levels 1, 2, 4 and 8, three waves each, with limits declared beforehand (first visible text within 10 s, completion within 60 s, no failures).
+
+- 24 waves, 90 requests, all completed. Every `prompt_n + cache_n` and `predicted_n` equalled the plan, every cold request reported `cache_n` 0 and every reuse request reported exactly 1,792. No reply ended early. The recording took 6.6 minutes.
+- The reader placed the cold boundary between 2 and 4 simultaneous requests (slowest first visible text 9.66 s at level 2, 19.48 s at level 4) and found no boundary for reuse up to 8 (9.22 s at level 8). One session on one machine: an observation, not a capacity.
+- **The server's host prompt cache.** A first attempt against the same server without `--cache-ram 0` stopped before wave 5 with status 75. The server's memory footprint had reached 5.7 GB, against 2.4 GB for the whole session once the option was set. llama-server keeps finished prompts in host memory by default (`--cache-ram`, 8192 MiB in this build), and cold waves send a new prompt every time. That is the likely cause; the server's log was not verbose enough to confirm it, and the only evidence is the footprint with and without the option. Start the server with `--cache-ram 0` for a recording, and note that the timings then describe a server without that cache.
+
+The random-weight run proves the recorder's mechanics only. Its timings come from a random-weight model on a shared CPU and are **not evidence of anything**. They must never be presented as a capacity.
 
 ## Limits
 
