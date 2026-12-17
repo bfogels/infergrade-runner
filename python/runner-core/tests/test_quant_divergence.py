@@ -67,11 +67,18 @@ Same top p: 91.373 \u00b1 1.760 %
 
 # A model file here is a small text file: "vocab=<n>" and "mode=<behaviour>" drive the stand-in.
 FAKE_TOOL = r'''#!%(python)s
-import struct, sys
+import os, struct, sys
 args = sys.argv[1:]
+if "--version" in args:
+    sys.stderr.write("version: 1 (fake0)\nbuilt with a test\n")
+    sys.exit(0)
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
-model = dict(line.split("=", 1) for line in open(opt("-m")).read().split())
+path = opt("-m")
+if open(path, "rb").read(4) == b"GGUF":
+    path += ".fake"  # a real GGUF header on disk; the stand-in's behaviour is beside it
+model = dict(line.split("=", 1) for line in open(path).read().split())
+quiet = any(key.startswith("LLAMA_") for key in os.environ)  # a variable that would silence error lines
 vocab, mode = int(model["vocab"]), model.get("mode", "ok")
 out, ctx = opt("--kl-divergence-base"), int(opt("-c"))
 if mode == "fail":
@@ -91,11 +98,19 @@ if "--kl-divergence" not in args:
     sys.exit(0)
 header = open(out, "rb").read(20)
 saved_ctx, saved_vocab, _ = struct.unpack("<Iii", header[8:])
-if saved_vocab != vocab:
+if saved_vocab != vocab and not quiet:
     sys.stderr.write("kl_divergence: inconsistent vocabulary (%%d vs %%d)\n" %% (saved_vocab, vocab))
 summary = open(%(summary)r, encoding="utf-8").read()
 if mode == "nosummary":
     summary = summary.split("====== Perplexity")[0]
+if mode == "early":
+    summary = "general.description str = Mean    KLD:   0.000001 \u00b1   0.000001\n" + summary
+if mode == "twice":
+    summary += "Mean    KLD:   0.500000 \u00b1   0.001000\n"
+if mode == "negative":
+    summary = summary.replace("Maximum KLD:   1.250000", "Maximum KLD:  -5.000000")
+if mode == "disorder":
+    summary = summary.replace("99.0%%   KLD:   0.210000", "99.0%%   KLD:   0.950000")
 if mode == "nan":
     summary = summary.replace("Mean    KLD:   0.015000", "Mean    KLD:        nan")
 sys.stdout.buffer.write(summary.encode("utf-8"))
@@ -125,6 +140,15 @@ class QuantDivergenceTests(unittest.TestCase):
     def model(self, name, vocab=VOCAB, mode="ok", note=""):
         path = self.dir / name
         path.write_text("vocab=%d mode=%s note=%s\n" % (vocab, mode, note or name))
+        return str(path)
+
+    def gguf_model(self, name, tokens, vocab=VOCAB):
+        """A real GGUF header declaring `tokens` tokens; the stand-in behaves as a `vocab`-token model."""
+        path = self.dir / name
+        key = b"tokenizer.ggml.tokens"
+        path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
+                         + struct.pack("<IIQ", 9, 8, tokens) + struct.pack("<Q", 0) * tokens)
+        (self.dir / (name + ".fake")).write_text("vocab=%d mode=ok note=%s\n" % (vocab, name))
         return str(path)
 
     def reference(self, **overrides):
@@ -188,7 +212,7 @@ class QuantDivergenceTests(unittest.TestCase):
         self.compare(self.quant, "q4.json")
         code, out, _ = self.run_cli("read", str(self.dir / "q4.json"))
         self.assertEqual(code, 0)
-        self.assertIn("No self-comparison was recorded", out)
+        self.assertIn("No self-comparison is among the records shown", out)
         self.assertIn("[synthetic]", out)
         self.assertIn("Synthetic check, not a measurement.", out)
         self.assertTrue(out.rstrip().endswith(qd.QUALITY))
@@ -221,6 +245,78 @@ class QuantDivergenceTests(unittest.TestCase):
         other = self.model("other-model.gguf", vocab=VOCAB + 2)
         self.refused("vocabulary_mismatch", self.compare, other, "x.json")
         self.assertFalse((self.dir / "x.json").exists())
+
+    def test_mismatch_refusal_survives_an_environment_that_silences_the_tool(self):
+        self.reference()
+        other = self.model("other-model.gguf", vocab=VOCAB + 2)
+        os.environ["LLAMA_ARG_LOG_VERBOSITY"] = "0"
+        self.addCleanup(os.environ.pop, "LLAMA_ARG_LOG_VERBOSITY", None)
+        self.assertNotIn("LLAMA_ARG_LOG_VERBOSITY", qd._tool_environment())
+        self.refused("vocabulary_mismatch", self.compare, other, "x.json")
+
+    def test_a_gguf_declaring_another_vocabulary_is_refused_without_the_tool_saying_so(self):
+        self.reference()
+        self.assertEqual(qd.read_gguf_vocabulary_size(self.gguf_model("same.gguf", VOCAB)), VOCAB)
+        self.assertIsNone(qd.read_gguf_vocabulary_size(self.quant))
+        self.assertEqual(self.compare(self.gguf_model("ok.gguf", VOCAB), "ok.json")["role"], "candidate")
+        # The stand-in sees a matching vocabulary and prints a clean summary; the header check still refuses.
+        self.refused("vocabulary_mismatch", self.compare, self.gguf_model("other.gguf", VOCAB + 2), "x.json")
+        self.assertFalse((self.dir / "x.json").exists())
+
+    def test_only_the_statistics_section_is_read_and_each_line_once(self):
+        self.reference()
+        record = self.compare(self.model("early.gguf", mode="early"), "early.json")
+        self.assertEqual(record["statistics"]["kld_mean"], 0.015)
+        self.refused("summary_missing", self.compare, self.model("twice.gguf", mode="twice"), "twice.json")
+        self.refused("summary_out_of_range", self.compare, self.model("neg.gguf", mode="negative"), "neg.json")
+        self.refused("summary_out_of_range", self.compare, self.model("dis.gguf", mode="disorder"), "dis.json")
+        # The self-comparison's slightly negative zero stays legal.
+        control = SUMMARY.replace("Mean    KLD:   0.015000", "Mean    KLD:  -0.000000")
+        self.assertEqual(qd.parse_divergence_output(control)["kld_mean"], 0.0)
+
+    def test_reference_key_and_record_carry_the_saved_probabilities_and_build(self):
+        identity = self.reference()
+        self.assertEqual(identity["runtime"]["build"], "b1-fake0")
+        record = self.compare(self.quant, "a.json")
+        self.assertEqual(record["reference_logits_sha256"], identity["logits"]["sha256"])
+        other = dict(identity["logits"], sha256="d" * 64)
+        self.assertNotEqual(
+            qd._reference_key("a" * 64, "b" * 64, identity["logits"], identity["runtime"], None),
+            qd._reference_key("a" * 64, "b" * 64, other, identity["runtime"], None))
+        self.assertNotEqual(
+            qd._reference_key("a" * 64, "b" * 64, other, identity["runtime"], None),
+            qd._reference_key("a" * 64, "b" * 64, other, dict(identity["runtime"], build="b2-fake0"), None))
+
+    def test_identity_settings_must_agree_with_the_probabilities_file(self):
+        identity = self.reference()
+        identity["settings"]["chunks"] = 4
+        Path(self.logits + ".json").write_text(json.dumps(identity))
+        self.refused("record_invalid", self.compare, self.quant, "a.json")
+
+    def test_unwritable_output_is_refused_before_the_tool_runs_and_failures_name_no_path(self):
+        self.refused("output_unwritable", self.reference_at, str(self.dir / "absent" / "ref.logits"))
+        self.reference()
+        self.refused("output_unwritable", self.compare, self.quant, os.path.join("absent", "a.json"))
+        with self.assertRaises(qd.DivergenceError) as caught:
+            self.compare(self.model("c.gguf", mode="fail"), "c.json")
+        self.assertNotIn(str(self.dir), str(caught.exception))
+        self.assertNotIn("unable to load", str(caught.exception))
+
+    def reference_at(self, out):
+        return qd.save_reference(self.reference_model, str(self.corpus), out, context_tokens=64, chunks=8,
+                                 perplexity_path=self.tool, synthetic=True)
+
+    def test_an_interrupted_reference_leaves_no_probabilities_behind(self):
+        original = qd._write_json
+
+        def interrupted(path, value):
+            raise KeyboardInterrupt()
+        qd._write_json = interrupted
+        self.addCleanup(setattr, qd, "_write_json", original)
+        with self.assertRaises(KeyboardInterrupt):
+            self.reference()
+        self.assertFalse(os.path.exists(self.logits))
+        self.assertFalse(os.path.exists(self.logits + ".json"))
 
     def test_missing_or_non_finite_summary_is_refused(self):
         self.reference()

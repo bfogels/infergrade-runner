@@ -26,6 +26,8 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from infergrade.gguf import _read_exact, _read_string, _read_u32, _read_u64, _skip_value
+
 FORMAT = "infergrade.experimental.quant_divergence.v0"
 REFERENCE_FORMAT = "infergrade.experimental.quant_divergence_reference.v0"
 TOOL = "llama-perplexity"
@@ -40,7 +42,8 @@ DEFAULT_TIMEOUT_S = 4 * 60 * 60
 QUALITY = "Answer quality unknown."
 SCOPE = (
     "Each row compares one file with the reference file on the same text, token by token.",
-    "Rows are comparable only inside one group: same reference file, text, settings and tool build.",
+    "Rows are comparable only inside one group: same saved reference probabilities, text, settings, tool "
+    "executable and reported build. Libraries the tool links to are not identified.",
     "Same top token is how often both files ranked the same next token first.",
     "KL divergence is measured from the reference to the file, in nats per token; 0 means identical.",
     "The reference is itself a quant unless you chose a full-precision file. Nothing here ranks models "
@@ -59,21 +62,26 @@ _TOOL_REFUSALS = (
 _NUMBER = r"([-+]?(?:nan|inf|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))"  # nan and inf parse, then are refused
 _PAIR = _NUMBER + r"\s*\S+\s*" + _NUMBER  # value, the tool's plus-minus sign, uncertainty
 _SUMMARY_PATTERNS = {
-    "perplexity_candidate": r"Mean PPL\(Q\)\s*:\s*" + _PAIR,
-    "perplexity_reference": r"Mean PPL\(base\)\s*:\s*" + _PAIR,
-    "perplexity_log_ratio": r"Mean ln\(PPL\(Q\)/PPL\(base\)\)\s*:\s*" + _PAIR,
-    "kld_mean": r"Mean\s+KLD:\s*" + _PAIR,
-    "probability_shift_rms_pct": r"RMS \S+p\s*:\s*" + _PAIR,
-    "same_top_token_pct": r"Same top p:\s*" + _PAIR,
+    "perplexity_candidate": r"^Mean PPL\(Q\)\s*:\s*" + _PAIR,
+    "perplexity_reference": r"^Mean PPL\(base\)\s*:\s*" + _PAIR,
+    "perplexity_log_ratio": r"^Mean ln\(PPL\(Q\)/PPL\(base\)\)\s*:\s*" + _PAIR,
+    "kld_mean": r"^Mean\s+KLD:\s*" + _PAIR,
+    "probability_shift_rms_pct": r"^RMS \S+p\s*:\s*" + _PAIR,
+    "same_top_token_pct": r"^Same top p:\s*" + _PAIR,
 }
 _SINGLE_PATTERNS = {
-    "kld_max": r"Maximum KLD:\s*" + _NUMBER,
-    "kld_p999": r"99\.9%\s+KLD:\s*" + _NUMBER,
-    "kld_p99": r"99\.0%\s+KLD:\s*" + _NUMBER,
-    "kld_p95": r"95\.0%\s+KLD:\s*" + _NUMBER,
-    "kld_p90": r"90\.0%\s+KLD:\s*" + _NUMBER,
-    "kld_median": r"Median\s+KLD:\s*" + _NUMBER,
+    "kld_max": r"^Maximum KLD:\s*" + _NUMBER,
+    "kld_p999": r"^99\.9%\s+KLD:\s*" + _NUMBER,
+    "kld_p99": r"^99\.0%\s+KLD:\s*" + _NUMBER,
+    "kld_p95": r"^95\.0%\s+KLD:\s*" + _NUMBER,
+    "kld_p90": r"^90\.0%\s+KLD:\s*" + _NUMBER,
+    "kld_median": r"^Median\s+KLD:\s*" + _NUMBER,
 }
+_STATISTICS_HEADING = "====== Perplexity statistics ======"
+# The reduced-precision reference lets a divergence print slightly below zero (the control prints -0.000000).
+_NEGATIVE_TOLERANCE = 1e-4
+_KLD_ORDER = ("kld_median", "kld_p90", "kld_p95", "kld_p99", "kld_p999", "kld_max")
+_BUILD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,119}")
 
@@ -143,31 +151,59 @@ def parse_divergence_output(text: str) -> Dict[str, float]:
     for marker, reason in _TOOL_REFUSALS:
         if marker in text:
             raise DivergenceError(reason, "llama-perplexity reported: %s" % marker)
+    if text.count(_STATISTICS_HEADING) != 1:
+        raise DivergenceError("summary_missing", "llama-perplexity printed no single statistics section")
+    # Only the tool's own statistics section is read, so a model-loader line that echoes metadata cannot be taken
+    # for a statistic, and every statistic must appear exactly once at the start of a line.
+    section = text.split(_STATISTICS_HEADING, 1)[1]
     values: Dict[str, float] = {}
-    for name, pattern in _SUMMARY_PATTERNS.items():
-        match = re.search(pattern, text)
-        if not match:
-            raise DivergenceError("summary_missing", "llama-perplexity printed no '%s' summary line" % name)
-        values[name] = float(match.group(1))
-        values[name + "_uncertainty"] = float(match.group(2))
-    for name, pattern in _SINGLE_PATTERNS.items():
-        match = re.search(pattern, text)
-        if not match:
-            raise DivergenceError("summary_missing", "llama-perplexity printed no '%s' summary line" % name)
-        values[name] = float(match.group(1))
+    for name, pattern in list(_SUMMARY_PATTERNS.items()) + list(_SINGLE_PATTERNS.items()):
+        matches = re.findall(pattern, section, flags=re.MULTILINE)
+        if len(matches) != 1:
+            raise DivergenceError("summary_missing", "llama-perplexity printed %s '%s' summary lines, not one"
+                                  % ("no" if not matches else len(matches), name))
+        if name in _SUMMARY_PATTERNS:
+            values[name] = float(matches[0][0])
+            values[name + "_uncertainty"] = float(matches[0][1])
+        else:
+            values[name] = float(matches[0])
     if not all(math.isfinite(v) for v in values.values()):
         raise DivergenceError("summary_not_finite", "llama-perplexity printed a non-finite statistic")
-    if not 0.0 <= values["same_top_token_pct"] <= 100.0 or values["perplexity_candidate"] <= 0:
-        raise DivergenceError("summary_out_of_range", "llama-perplexity printed a statistic outside its range")
+    problem = statistics_problem(values)
+    if problem:
+        raise DivergenceError("summary_out_of_range", "llama-perplexity printed a statistic outside its range: %s"
+                              % problem)
     return values
 
 
-def _reference_key(reference_sha: str, corpus_sha: str, logits: Dict[str, Any], binary_sha: str,
+def statistics_problem(values: Dict[str, float]) -> Optional[str]:
+    """Why a set of statistics cannot be a divergence summary, or None."""
+    if not 0.0 <= values["same_top_token_pct"] <= 100.0:
+        return "same_top_token_pct must be 0..100"
+    if values["perplexity_candidate"] <= 0 or values["perplexity_reference"] <= 0:
+        return "perplexities must be positive"
+    if any(values[name] < 0 for name in values if name.endswith("_uncertainty")):
+        return "an uncertainty is negative"
+    if values["probability_shift_rms_pct"] < 0:
+        return "probability_shift_rms_pct is negative"
+    if any(values[name] < -_NEGATIVE_TOLERANCE for name in _KLD_ORDER + ("kld_mean",)):
+        return "a KL divergence is negative"
+    if any(values[low] > values[high] + _NEGATIVE_TOLERANCE for low, high in zip(_KLD_ORDER, _KLD_ORDER[1:])):
+        return "the KL divergence percentiles are not in order"
+    return None
+
+
+def _reference_key(reference_sha: str, corpus_sha: str, logits: Dict[str, Any], runtime: Dict[str, Any],
                    gpu_layers: Optional[int]) -> str:
-    """One digest over everything that must match for two records to share a table."""
+    """One digest over everything that must match for two records to share a table.
+
+    It includes the digest of the saved probabilities themselves: two saves of one model and text on different
+    machines or settings are different baselines even when every other input is equal.
+    """
     payload = json.dumps({"reference": reference_sha, "corpus": corpus_sha, "tokens": logits["tokens_sha256"],
                           "context": logits["context_tokens"], "chunks": logits["chunks"],
-                          "vocabulary": logits["vocabulary_size"], "binary": binary_sha, "gpu_layers": gpu_layers},
+                          "vocabulary": logits["vocabulary_size"], "logits": logits["sha256"],
+                          "binary": runtime["binary_sha256"], "build": runtime["build"], "gpu_layers": gpu_layers},
                          sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
@@ -187,20 +223,80 @@ def _resolve_tool(explicit: Optional[str]) -> str:
     return path
 
 
+def _tool_environment() -> Dict[str, str]:
+    """The caller's environment without llama.cpp's own variables.
+
+    llama.cpp tools read about 130 LLAMA_* variables (log verbosity, GPU layers, device, batch, threads...). One of
+    them could silence the mismatch lines this module turns into refusals, or change a setting the record does not
+    carry, so none is passed on.
+    """
+    return {key: value for key, value in os.environ.items() if not key.upper().startswith("LLAMA_")}
+
+
+def _tool_build(tool: str) -> Optional[str]:
+    """The build llama-perplexity reports about itself (for example ``b9960-a935fbffe``), or None."""
+    try:
+        done = subprocess.run([tool, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+                              check=False, env=_tool_environment())
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"^version:\s*(\d+)\s*\(([0-9A-Za-z]+)\)", done.stdout.decode("utf-8", errors="replace"),
+                      flags=re.MULTILINE)
+    return "b%s-%s" % (match.group(1), match.group(2)) if match else None
+
+
+def _runtime(tool: str) -> Dict[str, Any]:
+    binary_sha, _ = sha256_file(tool)
+    return {"tool": TOOL, "binary_sha256": binary_sha, "build": _tool_build(tool)}
+
+
+def _check_output_directory(path: str) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(directory) or not os.access(directory, os.W_OK | os.X_OK):
+        raise DivergenceError("output_unwritable", "The directory for --out does not exist or is not writable")
+
+
+def read_gguf_vocabulary_size(path: str) -> Optional[int]:
+    """Number of tokens a GGUF file declares (``tokenizer.ggml.tokens``), or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            if _read_exact(handle, 4) != b"GGUF":
+                return None
+            _read_u32(handle)
+            _read_u64(handle)
+            count = _read_u64(handle)
+            if count > 100000:
+                return None
+            for _ in range(count):
+                key = _read_string(handle)
+                value_type = _read_u32(handle)
+                if key == "tokenizer.ggml.tokens":
+                    if value_type != 9:
+                        return None
+                    _read_u32(handle)
+                    size = _read_u64(handle)
+                    return size if 0 < size <= 10 ** 7 else None
+                _skip_value(handle, value_type)
+    except (OSError, struct.error, UnicodeDecodeError, ValueError):
+        return None
+    return None
+
+
 def _run_tool(command: List[str], timeout_s: float) -> Tuple[str, float]:
     """Run llama-perplexity; returns its combined output and wall-clock seconds."""
     started = time.monotonic()
     try:
         done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_s,
-                              check=False)
+                              check=False, env=_tool_environment())
     except subprocess.TimeoutExpired:
         raise DivergenceError("tool_timeout", "%s did not finish within %d s" % (TOOL, int(timeout_s)))
     except OSError as exc:
         raise DivergenceError("tool_failed", "Cannot run %s (%s)" % (TOOL, exc.__class__.__name__))
     text = done.stdout.decode("utf-8", errors="replace")
     if done.returncode != 0:
-        tail = " | ".join(line.strip() for line in text.strip().splitlines()[-3:])
-        raise DivergenceError("tool_failed", "%s exited with status %d: %s" % (TOOL, done.returncode, tail[:400]))
+        # The tool's own last lines can name the model path, so they are not repeated.
+        raise DivergenceError("tool_failed", "%s exited with status %d; run it directly to see why"
+                              % (TOOL, done.returncode))
     return text, time.monotonic() - started
 
 
@@ -220,19 +316,21 @@ def save_reference(model: str, corpus: str, out: str, context_tokens: int = DEFA
         raise DivergenceError("settings_invalid", "These settings score fewer than %d tokens" % MIN_SCORED_TOKENS)
     if os.path.exists(out) or os.path.exists(out + ".json"):
         raise DivergenceError("output_exists", "The output already exists; choose a new --out")
+    _check_output_directory(out)
     reference_label = _label(label, model)
     tool = _resolve_tool(perplexity_path)
     try:
         reference_sha, reference_size = sha256_file(model)
         corpus_sha, corpus_size = sha256_file(corpus)
-        binary_sha, _ = sha256_file(tool)
+        runtime = _runtime(tool)
     except OSError as exc:
         raise DivergenceError("input_unreadable", "Cannot read an input file (%s)" % exc.__class__.__name__)
     command = _settings([tool, "-m", model, "-f", corpus, "--kl-divergence-base", out, "-c", str(context_tokens),
                          "--chunks", str(chunks)], gpu_layers)
+    finished = False
     try:
         _, duration = _run_tool(command, timeout_s)
-        if not os.path.isfile(out):
+        if not os.path.isfile(out) or os.path.getsize(out) == 0:
             raise DivergenceError("text_too_short", "%s saved no probabilities; the text is probably shorter than "
                                   "two chunks of %d tokens" % (TOOL, context_tokens))
         logits = read_logits_header(out)
@@ -241,22 +339,30 @@ def save_reference(model: str, corpus: str, out: str, context_tokens: int = DEFA
                                   "requested; use a longer text or fewer chunks"
                                   % (logits["chunks"], logits["context_tokens"], chunks, context_tokens))
         logits_sha, _ = sha256_file(out)
-    except DivergenceError:
-        if os.path.isfile(out):
-            os.remove(out)  # never leave a partial reference that a later compare could pick up
-        raise
-    identity = {
-        "format": REFERENCE_FORMAT,
-        "synthetic": bool(synthetic),
-        "reference": {"label": reference_label, "sha256": reference_sha, "size_bytes": reference_size},
-        "corpus": {"sha256": corpus_sha, "size_bytes": corpus_size},
-        "settings": {"context_tokens": context_tokens, "chunks": chunks, "gpu_layers": gpu_layers},
-        "runtime": {"tool": TOOL, "binary_sha256": binary_sha},
-        "logits": dict(logits, sha256=logits_sha),
-        "reference_key": _reference_key(reference_sha, corpus_sha, logits, binary_sha, gpu_layers),
-        "duration_s": round(duration, 3),
-    }
-    _write_json(out + ".json", identity)
+        logits = dict(logits, sha256=logits_sha)
+        identity = {
+            "format": REFERENCE_FORMAT,
+            "synthetic": bool(synthetic),
+            "reference": {"label": reference_label, "sha256": reference_sha, "size_bytes": reference_size},
+            "corpus": {"sha256": corpus_sha, "size_bytes": corpus_size},
+            "settings": {"context_tokens": context_tokens, "chunks": chunks, "gpu_layers": gpu_layers},
+            "runtime": runtime,
+            "logits": logits,
+            "reference_key": _reference_key(reference_sha, corpus_sha, logits, runtime, gpu_layers),
+            "duration_s": round(duration, 3),
+        }
+        _write_json(out + ".json", identity)
+        finished = True
+    except OSError as exc:
+        raise DivergenceError("output_unwritable", "Cannot write the reference (%s)" % exc.__class__.__name__)
+    finally:
+        if not finished:
+            # Never leave probabilities without their identity (a refusal, an interrupt or a full disk).
+            for leftover in (out, out + ".json"):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
     return identity
 
 
@@ -302,16 +408,23 @@ def compare(reference_logits: str, model: str, out: str, perplexity_path: Option
     """Measure one file against a saved reference and return the record written to ``out``."""
     if os.path.exists(out):
         raise DivergenceError("output_exists", "The output already exists; choose a new --out")
+    _check_output_directory(out)
     candidate_label = _label(label, model)
     identity = load_reference(reference_logits)
     tool = _resolve_tool(perplexity_path)
     try:
         candidate_sha, candidate_size = sha256_file(model)
-        binary_sha, _ = sha256_file(tool)
+        runtime = _runtime(tool)
     except OSError as exc:
         raise DivergenceError("input_unreadable", "Cannot read an input file (%s)" % exc.__class__.__name__)
-    if binary_sha != identity["runtime"]["binary_sha256"]:
-        raise DivergenceError("tool_changed", "This %s is not the build that saved the reference" % TOOL)
+    if runtime != identity["runtime"]:
+        raise DivergenceError("tool_changed", "This %s is not the executable and reported build that saved the "
+                                              "reference" % TOOL)
+    # Independent of the tool's log: a GGUF file that declares another number of tokens is not this model.
+    declared = read_gguf_vocabulary_size(model)
+    if declared is not None and declared != identity["logits"]["vocabulary_size"]:
+        raise DivergenceError("vocabulary_mismatch", "The file declares %d tokens; the reference has %d"
+                              % (declared, identity["logits"]["vocabulary_size"]))
     settings = identity["settings"]
     command = _settings([tool, "-m", model, "--kl-divergence-base", reference_logits, "--kl-divergence",
                          "-c", str(settings["context_tokens"])], settings["gpu_layers"])
@@ -322,6 +435,7 @@ def compare(reference_logits: str, model: str, out: str, perplexity_path: Option
         "synthetic": identity["synthetic"],
         "reference_key": identity["reference_key"],
         "reference": identity["reference"],
+        "reference_logits_sha256": identity["logits"]["sha256"],
         "corpus": identity["corpus"],
         "settings": settings,
         "runtime": identity["runtime"],
@@ -332,7 +446,14 @@ def compare(reference_logits: str, model: str, out: str, perplexity_path: Option
         "duration_s": round(duration, 3),
     }
     validate_record(record)
-    _write_json(out, record)
+    try:
+        _write_json(out, record)
+    except OSError as exc:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        raise DivergenceError("output_unwritable", "Cannot write the record (%s)" % exc.__class__.__name__)
     return record
 
 
@@ -370,9 +491,12 @@ def _check_shared(value: Dict[str, Any]) -> None:
              "settings are out of range")
     _require(settings["gpu_layers"] is None or _is_int(settings["gpu_layers"], 0, 10 ** 6),
              "settings.gpu_layers must be null or a non-negative integer")
-    _exact_keys(value.get("runtime"), ("tool", "binary_sha256"), "runtime")
+    _exact_keys(value.get("runtime"), ("tool", "binary_sha256", "build"), "runtime")
     _require(value["runtime"]["tool"] == TOOL and isinstance(value["runtime"]["binary_sha256"], str)
              and bool(_SHA.fullmatch(value["runtime"]["binary_sha256"])), "runtime is not a %s identity" % TOOL)
+    build = value["runtime"]["build"]
+    _require(build is None or (isinstance(build, str) and bool(_BUILD.fullmatch(build))),
+             "runtime.build must be null or a short build name")
     _require(isinstance(value.get("reference_key"), str) and bool(_SHA.fullmatch(value["reference_key"])),
              "reference_key must be 64 lowercase hex characters")
     duration = value.get("duration_s")
@@ -393,16 +517,24 @@ def _check_identity(identity: Dict[str, Any]) -> None:
     _require(all(_is_int(logits[k], 1, 10 ** 15) for k in ("context_tokens", "vocabulary_size", "chunks",
                                                          "scored_tokens", "size_bytes")),
              "logits counts must be positive integers")
+    _require(logits["context_tokens"] == identity["settings"]["context_tokens"]
+             and logits["chunks"] == identity["settings"]["chunks"]
+             and logits["scored_tokens"] == scored_tokens(logits["context_tokens"], logits["chunks"]),
+             "the settings and the probabilities file disagree")
     expected = _reference_key(identity["reference"]["sha256"], identity["corpus"]["sha256"], logits,
-                              identity["runtime"]["binary_sha256"], identity["settings"]["gpu_layers"])
+                              identity["runtime"], identity["settings"]["gpu_layers"])
     _require(identity["reference_key"] == expected, "reference_key does not match the identity it summarizes")
 
 
 def validate_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """Check one comparison record completely; unknown fields are rejected."""
     _require(record.get("format") != REFERENCE_FORMAT, "this is a reference identity file, not a comparison record")
-    _exact_keys(record, ("format", "synthetic", "reference_key", "reference", "corpus", "settings", "runtime",
-                         "candidate", "role", "scored_tokens", "statistics", "duration_s"), "record")
+    _exact_keys(record, ("format", "synthetic", "reference_key", "reference", "reference_logits_sha256", "corpus",
+                         "settings", "runtime", "candidate", "role", "scored_tokens", "statistics", "duration_s"),
+                "record")
+    _require(isinstance(record["reference_logits_sha256"], str)
+             and bool(_SHA.fullmatch(record["reference_logits_sha256"])),
+             "reference_logits_sha256 must be 64 lowercase hex characters")
     _require(record["format"] == FORMAT, "format must be %s" % FORMAT)
     _check_shared(record)
     _check_file(record["candidate"], "candidate")
@@ -417,8 +549,8 @@ def validate_record(record: Dict[str, Any]) -> Dict[str, Any]:
     _exact_keys(stats, tuple(names), "statistics")
     _require(all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
                  for v in stats.values()), "statistics must be finite numbers")
-    _require(0.0 <= stats["same_top_token_pct"] <= 100.0, "same_top_token_pct must be 0..100")
-    _require(stats["perplexity_candidate"] > 0 and stats["perplexity_reference"] > 0, "perplexities must be positive")
+    problem = statistics_problem(stats)
+    _require(problem is None, problem or "")
     return record
 
 
@@ -428,9 +560,11 @@ def group_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for record in records:
         group = groups.setdefault(record["reference_key"], {
             "reference_key": record["reference_key"], "synthetic": record["synthetic"],
-            "reference": record["reference"], "corpus": record["corpus"], "settings": record["settings"],
+            "reference": record["reference"], "reference_logits_sha256": record["reference_logits_sha256"],
+            "corpus": record["corpus"], "settings": record["settings"],
             "runtime": record["runtime"], "scored_tokens": record["scored_tokens"], "rows": []})
-        shared = ("synthetic", "reference", "corpus", "settings", "runtime", "scored_tokens")
+        shared = ("synthetic", "reference", "reference_logits_sha256", "corpus", "settings", "runtime",
+                  "scored_tokens")
         _require(all(group[k] == record[k] for k in shared), "records share a reference_key but disagree about it")
         _require(all(row["candidate"]["sha256"] != record["candidate"]["sha256"] for row in group["rows"]),
                  "the same file appears twice against one reference")
@@ -462,17 +596,18 @@ def render(result: Dict[str, Any]) -> str:
                                                                "Median", "99%", "Max"))
         for row in group["rows"]:
             stats = row["statistics"]
-            name = row["candidate"]["label"] + (" (reference itself)" if row["role"] == "self_control" else "")
+            suffix = " (reference itself)" if row["role"] == "self_control" else ""
+            name = row["candidate"]["label"][:40 - len(suffix)] + suffix
             lines.append("  %-40s %9.2f %13.2f%% %11.6f +/- %.6f %10.6f %10.6f %10.6f"
-                         % (name[:40], row["candidate"]["size_bytes"] / float(1024 ** 3), stats["same_top_token_pct"],
+                         % (name, row["candidate"]["size_bytes"] / float(1024 ** 3), stats["same_top_token_pct"],
                             stats["kld_mean"], stats["kld_mean_uncertainty"], stats["kld_median"], stats["kld_p99"],
                             stats["kld_max"]))
         if group["self_control_recorded"]:
             lines.append("  The row marked (reference itself) is the floor of this method: the saved reference "
                          "probabilities are stored at reduced precision.")
         else:
-            lines.append("  No self-comparison was recorded, so the floor of this method on this reference is "
-                         "unknown. Run compare on the reference file itself.")
+            lines.append("  No self-comparison is among the records shown, so the floor of this method on this "
+                         "reference is not shown. Run compare on the reference file itself and read both.")
         if group["synthetic"]:
             lines.append("  Synthetic check, not a measurement.")
         lines.append("")
