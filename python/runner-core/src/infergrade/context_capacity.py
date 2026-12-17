@@ -145,7 +145,7 @@ def read_gguf_context_metadata(path: str) -> Dict[str, Any]:
     """Read the GGUF header fields the KV estimator needs, or say why they cannot be used.
 
     Returns ``{"architecture", "metadata", "refusal_reasons"}``. ``metadata`` holds layer_count, embedding_length,
-    attention_head_count, attention_head_count_kv and trained_context_length only when ``refusal_reasons`` is empty.
+    attention_head_count, attention_head_count_kv, attention_head_dimension and trained_context_length only when ``refusal_reasons`` is empty.
     Raises ``InputError`` only when the path is not a readable GGUF file at all.
     """
     try:
@@ -189,15 +189,37 @@ def read_gguf_context_metadata(path: str) -> Dict[str, Any]:
             metadata[name] = value
 
     if not reasons:
-        head_dimension = metadata["embedding_length"] // metadata["attention_head_count"]
+        # llama.cpp sizes the cache from attention.key_length and attention.value_length per KV head, and takes
+        # embedding_length / head_count only when a file does not declare them. Qwen3-4B declares 128 where the
+        # quotient is 80, so the quotient would understate its cache by more than a third.
+        quotient = metadata["embedding_length"] // metadata["attention_head_count"]
+        declared: Dict[str, int] = {}
         for suffix in ("attention.key_length", "attention.value_length"):
-            declared = values.get(prefix + suffix)
-            if declared is not None and declared != head_dimension:
+            value = values.get(prefix + suffix)
+            if value is None:
+                continue
+            if value == _ARRAY:
+                reasons.append(_reason("per_layer_array", "%s is an array, not one value for every layer"
+                                       % (prefix + suffix)))
+            elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                reasons.append(_reason("invalid_value", "%s is not a positive integer" % (prefix + suffix)))
+            else:
+                declared[suffix] = value
+        if not reasons:
+            key_length = declared.get("attention.key_length", quotient)
+            value_length = declared.get("attention.value_length", quotient)
+            if key_length != value_length:
                 reasons.append(_reason("head_dimension_differs_from_formula",
-                                       "%s is not embedding_length / attention.head_count, which the KV formula "
-                                       "assumes" % (prefix + suffix)))
+                                       "%sattention.key_length (%d) and %sattention.value_length (%d) differ after "
+                                       "defaulting an absent one to embedding_length / attention.head_count; the KV "
+                                       "formula takes one head dimension for both"
+                                       % (prefix, key_length, prefix, value_length)))
+            else:
+                metadata["attention_head_dimension"] = key_length
+                head_dimension_source = ("declared_key_and_value_length" if len(declared) == 2
+                                         else "embedding_length_over_head_count")
     return {"architecture": raw_architecture, "metadata": None if reasons else metadata,
-            "refusal_reasons": reasons}
+            "head_dimension_source": None if reasons else head_dimension_source, "refusal_reasons": reasons}
 
 
 def _ratio(value: Any) -> Fraction:
@@ -280,7 +302,13 @@ def plan_context_capacity(gguf: Dict[str, Any], artifact_size_bytes: int, memory
         except ValueError as exc:
             reasons.append(_reason("architecture_rejected_by_policy", str(exc)))
         else:
-            architecture = dict(fields, kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
+            # The estimator's formula is unchanged: layers x 2 x KV heads x (embedding / heads) x element bytes.
+            # It is handed heads x head dimension as its embedding input, which is the true embedding length
+            # unless the file declares its own key and value length.
+            head_dimension = metadata.get("attention_head_dimension",
+                                          fields["embedding_length"] // fields["attention_head_count"])
+            architecture = dict(fields, embedding_length=fields["attention_head_count"] * head_dimension,
+                                kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
     if architecture is not None and artifact_size_bytes >= memory_budget_bytes:
         reasons.append(_reason("artifact_size_exceeds_memory_budget",
                                "the model file alone is at least as large as the memory budget"))
@@ -314,6 +342,8 @@ def plan_context_capacity(gguf: Dict[str, Any], artifact_size_bytes: int, memory
             "context_step_tokens": CONTEXT_STEP_TOKENS,
         },
         "model_metadata": dict(metadata, architecture=gguf.get("architecture"), source="gguf_metadata",
+                               head_dimension_source=gguf.get("head_dimension_source")
+                               or "embedding_length_over_head_count",
                                kv_element_bytes=selected["kv_cache_policy"]["element_bytes"])
         if metadata is not None else {"architecture": gguf.get("architecture"), "source": "gguf_metadata"},
         "budget_ratios": {
@@ -358,6 +388,12 @@ def render(result: Dict[str, Any]) -> str:
     lines.append("Architecture %s: %d layers, embedding %d, %d heads, %d KV heads, trained context %d."
                  % (meta["architecture"], meta["layer_count"], meta["embedding_length"],
                     meta["attention_head_count"], meta["attention_head_count_kv"], meta["trained_context_length"]))
+    head_dimension = meta.get("attention_head_dimension", meta["embedding_length"] // meta["attention_head_count"])
+    if meta.get("head_dimension_source") == "declared_key_and_value_length":
+        lines.append("Head dimension %d, from the key and value length the file declares (embedding / heads is %d)."
+                     % (head_dimension, meta["embedding_length"] // meta["attention_head_count"]))
+    else:
+        lines.append("Head dimension %d, from embedding / heads." % head_dimension)
     headroom = int(round(100 * (1 - result["budget_ratios"]["policy_headroom_max_inclusive"])))
     header = ("sequences", "conservative", "with %d%% headroom" % headroom, "optimistic")
     table = [header] + [(str(row["sequences"]), _cell(row["conservative"]),

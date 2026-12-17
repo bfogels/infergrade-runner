@@ -96,7 +96,9 @@ class ReaderTests(ContextCapacityCase):
         self.assertEqual(result["architecture"], "llama")
         self.assertEqual(result["metadata"], {"layer_count": 32, "embedding_length": 4096,
                                               "attention_head_count": 32, "attention_head_count_kv": 8,
+                                              "attention_head_dimension": 128,
                                               "trained_context_length": 32768})
+        self.assertEqual(result["head_dimension_source"], "embedding_length_over_head_count")
 
     def test_missing_keys_are_named_and_no_metadata_is_returned(self):
         result = self.read(changed(llama__attention__head_count_kv=None, llama__context_length=None))
@@ -119,8 +121,13 @@ class ReaderTests(ContextCapacityCase):
         self.assertEqual(self.codes(rwkv), ["excluded_architecture"])
         self.assertEqual(self.codes(changed(llama__attention__sliding_window=1024)), ["sliding_window_attention"])
         self.assertEqual(self.codes(changed(llama__ssm__conv_kernel=4)), ["recurrent_or_hybrid_state"])
+        # One declared length that differs from the default the other one takes: no single head dimension.
         self.assertEqual(self.codes(changed(llama__attention__key_length=256)),
                          ["head_dimension_differs_from_formula"])
+        self.assertEqual(self.codes(changed(llama__attention__key_length=256, llama__attention__value_length=192)),
+                         ["head_dimension_differs_from_formula"])
+        self.assertEqual(self.codes(changed(llama__attention__key_length=[128] * 32)), ["per_layer_array"])
+        self.assertEqual(self.codes(changed(llama__attention__value_length=1.5)), ["invalid_value"])
         self.assertEqual(self.codes(changed(split__count=3)), ["split_gguf_file"])
         self.assertEqual(self.codes(changed(llama__attention__key_length=128)), [])
 
@@ -133,6 +140,44 @@ class ReaderTests(ContextCapacityCase):
                 cc.read_gguf_context_metadata(path)
         with self.assertRaises(cc.InputError):
             cc.read_gguf_context_metadata(os.path.join(self.tempdir.name, "absent.gguf"))
+
+
+# The attention geometry of a real Qwen3-4B file: 2560 / 32 is 80, but the file declares 128 for key and value.
+QWEN3_4B = {"general.architecture": "qwen3", "qwen3.block_count": 36, "qwen3.embedding_length": 2560,
+            "qwen3.attention.head_count": 32, "qwen3.attention.head_count_kv": 8, "qwen3.context_length": 40960,
+            "qwen3.attention.key_length": 128, "qwen3.attention.value_length": 128}
+
+
+class DeclaredHeadDimensionTests(ContextCapacityCase):
+    def test_declared_key_and_value_length_is_read_and_named(self):
+        result = self.read(QWEN3_4B)
+        self.assertEqual(result["refusal_reasons"], [])
+        self.assertEqual(result["metadata"]["attention_head_dimension"], 128)
+        self.assertEqual(result["metadata"]["embedding_length"], 2560)
+        self.assertEqual(result["head_dimension_source"], "declared_key_and_value_length")
+
+    def test_estimate_uses_the_declared_dimension_not_the_quotient(self):
+        # 36 layers * 2 * 8 KV heads * 128 * 2 bytes = 147456 bytes per token; with 80 it would be 92160.
+        size = 2 * GIB
+        result = self.plan(4, [1], entries=QWEN3_4B, size=size)
+        self.assertEqual(result["status"], "estimated")
+        self.assertEqual(result["model_metadata"]["head_dimension_source"], "declared_key_and_value_length")
+        self.assertEqual(result["model_metadata"]["embedding_length"], 2560)
+        entry = result["rows"][0]["conservative"]
+        # High overhead is 1 GiB, leaving 1 GiB of KV: 7281 tokens at 147456 bytes, 7168 on the 256-token step.
+        self.assertEqual(entry["max_context_per_sequence_tokens"], 7168)
+        self.assertEqual(entry["estimated_allocation_bytes"], size + GIB + 7168 * 147456)
+        # The quotient would have allowed 11651 tokens (11520 on the step) for the same budget.
+        self.assertLess(entry["max_context_per_sequence_tokens"], 11520)
+
+    def test_text_output_says_where_the_head_dimension_came_from(self):
+        path = write_gguf(self.tempdir.name, QWEN3_4B, name="qwen.gguf")
+        with open(path, "ab") as handle:
+            handle.truncate(2 * GIB)
+        code, out, _ = self.cli(path, "--memory-gb", "4")
+        self.assertEqual(code, 0)
+        self.assertIn("Head dimension 128, from the key and value length the file declares", out)
+        self.assertIn("embedding / heads is 80", out)
 
 
 class PlannerTests(ContextCapacityCase):
