@@ -32,6 +32,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Stronger Evidence Lane Gates](stronger_evidence_lane_gates.md)
 - [Calibration Budget](calibration_budget_v0_3_1.md)
 - [Coverage Expansion Map](coverage_expansion_v0_3_5.md)
+- [Paired Compare (experimental)](paired_compare.md)
 - [Performance Estimation](performance_estimation.md)
 - [Performance Estimation API](performance_estimation_api.md)
 - [Artifact Memory-Fit Policy](artifact_memory_fit_policy.md)
