@@ -323,6 +323,12 @@ class MeasuredRecorder(fcr.Recorder):
             report = super().run(files)
             if report["session"] is not None:
                 report["session"]["synthetic"] = False
+                # A tokenizer difference is disclosed only when both tokenizers were read. With one model never
+                # loaded, "read" beside "not read" would have the reader announce a difference nobody observed.
+                entries = [entry["conditions"] for entry in report["session"]["files"]]
+                if any(conditions.get("template") == TEMPLATE_UNREAD for conditions in entries):
+                    for conditions in entries:
+                        conditions["template"] = TEMPLATE_UNREAD
                 file_choice.validate(file_choice.load(json.dumps(report["session"]).encode()))
         except file_choice.InputError as exc:
             raise wave.Stop(fcr.EXIT_STOPPED, "The recorded session would be rejected by the reader (%s). Nothing "
@@ -494,6 +500,12 @@ def count_lines(counts: List[Dict[str, Any]], names: Dict[str, str]) -> List[str
                         else "the plan is %d / %d" % EXPECTED_COUNTS[step])))
             if parts:
                 lines.append("Server counts, %s, %s: %s." % (names[role], fcr.STAGE_WORDS[step], "; ".join(parts)))
+            only = next(iter(seen.items())) if len(seen) == 1 else None
+            if (step == "follow_up" and only is not None and only[1] >= 2 and only[0][0] is not None
+                    and (only[0][0], only[0][1]) != EXPECTED_COUNTS[step]):
+                lines.append("  Every block gave the same counts, so repeating the session will not change this: on "
+                             "this server %s did not resume the whole document, and it has no follow-up wait under "
+                             "this plan." % names[role])
     return lines
 
 
@@ -533,7 +545,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     previous: Dict[int, Any] = {}
     for name in ("SIGTERM", "SIGHUP"):
         number = getattr(signal, name, None)
-        if number is not None:
+        # A signal the caller chose to ignore (nohup sets SIGHUP that way) stays ignored.
+        if number is not None and signal.getsignal(number) is not signal.SIG_IGN:
             try:
                 previous[number] = signal.signal(number, _raise_signalled)
             except ValueError:  # not the main thread: handlers cannot be installed there

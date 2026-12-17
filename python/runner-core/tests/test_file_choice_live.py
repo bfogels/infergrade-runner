@@ -1070,6 +1070,9 @@ class ExactCounts(Case):
         self.assertEqual(self.follow_up_line(text, "B"), "Server counts, Model B (beta.gguf), follow-up: 44 processed "
                                                          "/ 1196 reused in 4 blocks.")
         self.assertIn("Withheld waits: 4.", text)
+        self.assertIn("Every block gave the same counts, so repeating the session will not change this: on this "
+                      "server Model A (alpha.gguf) did not resume the whole document", text)
+        self.assertEqual(text.count("Every block gave the same counts"), 1)  # not said of the model that conformed
         written = Path(self.out).read_text()  # the counts are printed, never written: the format is the reader's
         for absent in ("640", "600", "cache_n", "reused", "accepted"):
             self.assertNotIn(absent, written)
@@ -1290,8 +1293,10 @@ class Conditions(Case):
         self.pressure_at = {"stage": "before_model_load", "block": 1, "file": "B"}
         self.assertEqual(self.record()[0], 0)
         a, b = (f["conditions"] for f in self.session()["files"])
-        self.assertRegex(a["template"], r"pool [0-9a-f]{8}\Z")
-        self.assertEqual(b["template"], "raw token ids pool not read")
+        # Only one tokenizer was read, so neither is named: a read pool beside "not read" would make the reader
+        # announce a difference nobody observed.
+        self.assertEqual((a["template"], b["template"]), (live.TEMPLATE_UNREAD, live.TEMPLATE_UNREAD))
+        self.assertEqual(self.read()["disclosed_differences"], [])
         self.assertEqual(a["runtime"], b["runtime"])  # the one build that was reported is filled into both
 
     def test_each_model_has_its_own_conditions(self):
@@ -1333,7 +1338,7 @@ class Conditions(Case):
 class Signals(Case):
     """Through the command line: a signal or an interrupt stops the running server and exits plainly."""
 
-    def main(self):
+    def main(self, written=False):
         real = live.record
         argv = ["--model-a", self.a, "--model-b", self.b, "--out", self.out, "--machine", "test machine",
                 "--backend", "fake", "--server-path", self.binary]
@@ -1343,7 +1348,7 @@ class Signals(Case):
             code = live.main(argv)
         self.nothing_left()
         self.nothing_private(out.getvalue() + err.getvalue())
-        self.assertFalse(os.path.lexists(self.out))
+        self.assertEqual(os.path.lexists(self.out), written)
         return code, out.getvalue(), err.getvalue()
 
     def signalled(self, number):
@@ -1378,6 +1383,20 @@ class Signals(Case):
         self.signalled(signal.SIGHUP)
         self.assertEqual(len(self.farm.started), 1)
         self.assertEqual(self.farm.started[0].terminated, 1)
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP on this platform")
+    def test_a_sighup_the_caller_ignores_stays_ignored(self):
+        before = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # what nohup sets
+        self.addCleanup(signal.signal, signal.SIGHUP, before)
+
+        def hang_up(here):
+            if (here["stage"], here.get("block"), here.get("step")) == ("before_measurement", 2, "follow_up"):
+                os.kill(os.getpid(), signal.SIGHUP)
+        self.on_sample = hang_up
+        code, out, err = self.main(written=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(self.session()["blocks"]), 4)
+        self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
 
     def test_a_signal_while_the_server_is_being_stopped_still_leaves_none(self):
         def setup(process):
