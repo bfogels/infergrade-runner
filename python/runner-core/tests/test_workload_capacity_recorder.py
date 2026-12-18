@@ -111,6 +111,9 @@ class FakeServer:
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
+        # A client that hung up mid-reply (a cut or failed request) is not news. Left alone, socketserver prints the
+        # handler's broken-pipe traceback to stderr, where it races into tests that assert the recorder printed nothing.
+        self.httpd.handle_error = lambda request, address: None
         self.port = self.httpd.server_address[1]
         self.endpoint = "http://127.0.0.1:%d" % self.port
         threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
