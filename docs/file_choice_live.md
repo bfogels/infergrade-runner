@@ -113,7 +113,7 @@ Measured on 2026-12-17 on a 16 GiB M1 Pro, Metal, Homebrew `llama-server` `b9960
 - The two models have different tokenizers, and the reader says so ("template differs between the models"), from the per-model token pool digest.
 - One earlier attempt at the same pair stopped in block 3 on a memory-pressure warning after both models had results: exit 75, no session written, as designed.
 
-**Two quants of one model, completed on a later attempt the same day.** Qwen3-4B Q4_K_M (Model A, sha256 `7485fe6f11af`…, 2.33 GiB) against Qwen3-4B Q8_0 (Model B, sha256 `8c2f07f26af9`…, 3.99 GiB), both as published in `Qwen/Qwen3-4B-GGUF`, run from this module as merged: 8 servers started and stopped, 4 of 4 blocks kept, all 16 waits valid, memory pressure normal at 25 of 25 checks.
+**Two quants of one model, completed on a later attempt the same day.** Qwen3-4B Q4_K_M (Model A, sha256 `7485fe6f11af`…, 2.33 GiB) against Qwen3-4B Q8_0 (Model B, sha256 `8c2f07f26af9`…, 3.99 GiB), both fetched by the Runner from `Qwen/Qwen3-4B-GGUF` (the session records digests and sizes, not where a file came from), run from this module as merged: 8 servers started and stopped, 4 of 4 blocks kept, all 16 waits valid, memory pressure normal at 25 of 25 checks.
 
 | Seconds to first visible text, median (min-max) | Q4_K_M | Q8_0 |
 |---|---|---|
@@ -121,10 +121,10 @@ Measured on 2026-12-17 on a 16 GiB M1 Pro, Metal, Homebrew `llama-server` `b9960
 | Follow-up (1,240 tokens, document unchanged) | 0.16 (0.16-0.17) | 0.14 (0.14-0.14) |
 | Load (separate, never compared) | 0.80 (0.72-1.84) | 1.01 (0.82-1.21) |
 
-- Every request reported the planned counts: 1,200 processed and 0 reused, then 44 processed and 1,196 reused, for both files in all four blocks. The two files share a tokenizer, so no difference is disclosed.
-- The reader's result: Q8_0 responded sooner on the first question in 4 of 4 matched blocks, by a median of 0.4 s; the follow-up difference of 0.018 s is below the display threshold and no direction is shown.
-- The larger file being sooner on the first question is what this session measured on this machine and build with every layer offloaded. It is one session, and it says nothing about another machine, a partial offload, memory headroom or which file answers better.
-- **It took seven attempts.** The first six deferred on memory pressure, five before any wait was taken and one after Q4_K_M's first turn, because other applications were holding several gigabytes. Each time the driver stopped its server and launched nothing more. The run above followed once the owner had freed memory.
+- Every request reported the planned counts: 1,200 processed and 0 reused, then 44 processed and 1,196 reused, for both files in all four blocks. The two files gave the same token pool digest, so no tokenizer difference is disclosed.
+- The reader's result: Q8_0 responded sooner on the first question in 4 of 4 matched blocks, by a median the reader prints as 0.4 s (the per-block differences were 0.35 to 0.37 s); the follow-up difference of 0.018 s is below the display threshold and no direction is shown.
+- The larger file being sooner on the first question is what this session measured on this machine and build with 99 layers requested for both files (the offload each server achieved is not read back). It is one session, and it says nothing about another machine, a partial offload, memory headroom or which file answers better.
+- **It took seven attempts.** Five attempts deferred on memory pressure before any wait was taken and a sixth after Q4_K_M's first turn (Q8_0 deferred), because other applications were holding several gigabytes. Each time the driver stopped its server and launched nothing more. The run above followed once the owner had freed memory.
 
 **A refusal seen for real.** tinyllama-1.1B (trained context 2,048) asked for 4,096 tokens: the server reported one slot of 2,048, the load was refused, and the other model was never started.
 
