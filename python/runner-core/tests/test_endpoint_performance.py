@@ -168,6 +168,12 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
 
+    def test_only_error_type_names_leave_the_clients_log(self):
+        log = self.folder / "client.log"
+        log.write_text("run --model-names '/Users/someone/m'\nquestion: what is a secret?\nConnectionError: x\n  ProxyError at /tmp/y\nConnectionError\n")
+        self.assertEqual(perf.client_errors(log), ["ConnectionError", "ProxyError"])
+        self.assertEqual(perf.client_errors(self.folder / "absent"), [])
+
     def test_percentile_counts_every_request(self):
         self.assertEqual(perf.percentile([1, 2, 3, 4], 0.5), 2)
         self.assertEqual(perf.percentile([1] * 19 + [None], 0.95), 1)
@@ -185,12 +191,21 @@ class RealClientTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_the_client_needs_nothing_from_the_network_or_this_machines_caches(self):
+        """It used to fetch a word list at start, and passed only where one was already cached."""
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "aiperf"), lane.default_cache())
+        settings = perf.client_settings(home, self.work)
+        self.assertTrue(any(Path(settings["TIKTOKEN_CACHE_DIR"]).iterdir()))
+        with tempfile.TemporaryDirectory(dir="/tmp") as empty, mock.patch.dict(os.environ, TMPDIR=empty):
+            self.assertEqual(self.run_perf(performance_request(self.work, requests=2, levels=(1,)))["state"], "complete")
+
     def run_perf(self, request):
         return perf.run(request, self.work / "out", lane.default_cache())
 
     def test_two_load_levels_on_a_managed_server(self):
         report = self.run_perf(performance_request(self.work))
-        self.assertEqual((report["state"], report["evidence_tier"], report["request"]["slots"]), ("complete", "managed_local_run", 2))
+        self.assertEqual((report["state"], report["evidence_tier"], report["request"]["slots"]), ("complete", "managed_local_run", 2),
+                         (self.work / "out/private/client.log").read_text()[-4000:])
         self.assertEqual([(level["concurrency"], level["summary"]["answered"], level["summary"]["on_time"]) for level in report["levels"]],
                          [(1, 6, 6), (2, 6, 6)])
         self.assertEqual([level["summary"]["peak_in_flight"] for level in report["levels"]], [1, 2])

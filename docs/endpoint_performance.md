@@ -68,3 +68,8 @@ server running and labels the result `community_observation`. A run cannot be re
   prompts. A managed server has prompt caching off, but an attached one may answer later
   levels faster because of it.
 - No GPU memory, use or power is recorded yet.
+- AIPerf talks to itself through socket files in the temporary folder. A long `TMPDIR` on
+  macOS can exceed the limit for such paths, and the run then ends with
+  `client_records_incomplete`.
+- For an incomplete run the report names the client's error types only. Its full log can
+  hold prompts and paths, so it stays in `private/`.

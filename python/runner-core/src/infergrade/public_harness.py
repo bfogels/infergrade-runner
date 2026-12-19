@@ -308,6 +308,7 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope") 
                   for name, scorer in spec["scorers"].items() for rel, pin in scorer["files"].items()]
         wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
                    for item in spec.get("nltk_data", [])]
+        wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:]), wanted)):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -394,6 +395,9 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
             path = home / "scorers" / name / rel
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
                 raise HarnessError("the %s scorer was modified: %s" % (name, rel))
+    for item in spec.get("files", []):
+        if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
+            raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
     for repository, pin in spec.get("datasets", {}).items():
         if datasets:
             _verify_dataset(home, repository, pin)

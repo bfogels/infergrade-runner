@@ -14,6 +14,7 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
@@ -85,6 +86,11 @@ def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: P
             "--extra-inputs", json.dumps(request_body(request)), "--random-seed", "1", "--use-server-token-count",
             "--tokenizer", "builtin", "--profile-export-level", "raw", "--output-artifact-dir", str(output),
             "--ui-type", "none", "--no-gpu-telemetry", "--no-server-metrics"]
+
+
+def client_settings(home: Path, scratch: Path) -> Dict[str, str]:
+    """Keep the client offline and its working copy of the prompts private. UTC, because it writes times without a zone."""
+    return {"TIKTOKEN_CACHE_DIR": str(home / "tiktoken"), "AIPERF_DATASET_MMAP_BASE_PATH": str(scratch), "TZ": "UTC"}
 
 
 def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
@@ -175,6 +181,12 @@ def client_seconds(output: Path) -> float:
         totals = json.loads((output / "profile_export_aiperf.json").read_text(encoding="utf-8"))
         return (datetime.fromisoformat(totals["end_time"]) - datetime.fromisoformat(totals["start_time"])).total_seconds()
     return 0.0
+
+
+def client_errors(log: Path) -> List[str]:
+    """Names of error types in the client's log. The log itself can hold prompts, paths and the model name, so it stays private."""
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    return sorted(set(re.findall(r"\b[A-Z][A-Za-z]{2,40}(?:Error|Exception|Timeout)\b", text)))[:20]
 
 
 def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
@@ -282,7 +294,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 say("%d at a time" % concurrency)
                 folder, pressure = private / ("load-%d" % concurrency), 0
                 with lane.leashed(client_command(home, request, base[:-3], prompts, folder, concurrency),
-                                  lane.harness_env(home, private / "home", {"AIPERF_DATASET_MMAP_BASE_PATH": str(private / "home")}),
+                                  lane.harness_env(home, private / "home", client_settings(home, private / "home")),
                                   private / "client.log", private) as child:
                     while child.poll() is None and reason is None:
                         time.sleep(0.5)
@@ -320,11 +332,12 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                         "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")},
                         "model_name_sha256": lane._digest(request["server"]["model_name"]) if not managed else None,
                         "slots": slots if managed else None},
-            "sampler_confirmed_by_server_log": confirmed,
+            "sampler_confirmed_by_server_log": confirmed and reason is None,
             "workload_sha256": panel["rows_sha256"], "client": client, "reported_server": seen,
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),
-            "wall_seconds": round(time.monotonic() - started, 3), "levels": levels}
+            "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
+            "client_errors": client_errors(private / "client.log") if reason else None}
         write_json_atomic(str(output / "report.json"), report)
         return report
 
@@ -344,6 +357,8 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a request or client file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
+    if report["state"] != "complete":
+        print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
     print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "evidence_tier": report["evidence_tier"],
                       "levels": [{"concurrency": level["concurrency"], **level["summary"]} for level in report["levels"]]}, indent=2))
     return lane.EXIT_CODES[report["state"]]
