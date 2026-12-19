@@ -73,8 +73,8 @@ Unknown fields are refused. There is no simulated mode.
 
 - **Same questions.** A panel is a list of item ids chosen by a written rule
   before any model ran. Every saved reply must carry the pinned item's id and its
-  question as sent, with nothing added before it, and each grade must be for the
-  saved reply.
+  question, and each grade must be for the saved reply. For Inspect panels the
+  message sent must equal, byte for byte, what plain Inspect sends for that item.
 - **Same harness.** On each run every file of EvalScope, inspect-ai and inspect-evals is
   compared with a pinned copy of the published package's file list, and the authors' scorer and data with fixed
   digests. Other dependencies are digest-checked when downloaded, not on each run.

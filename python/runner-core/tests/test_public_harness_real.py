@@ -5,6 +5,7 @@ Opt-in because it needs the prepared harnesses (1.2 GB):
   INFERGRADE_TEST_PUBLIC_HARNESS=1 python3 -m unittest test_public_harness_real
 No model runs, so no score here says anything about a model.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -91,7 +92,9 @@ class RealHarnessTests(unittest.TestCase):
         def ordered(bodies):
             return sorted(json.dumps(body, sort_keys=True) for body in bodies)
 
-        self.assertEqual((len(ours), ordered(ours)), (28, ordered(self.requests(request))))
+        direct = self.requests(request)
+        self.assertEqual((len(ours), ordered(ours)), (28, ordered(direct)))
+        self.assertEqual({hashlib.sha256(body["messages"][0]["content"].encode()).hexdigest() for body in direct}, set(panel["sent_sha256"]))
 
     def test_bbeh_sends_the_upstream_question_and_nothing_else(self):
         request = dict(make_request(self.work, answers="bbeh"), panel="bbeh-mini-46-v1")
