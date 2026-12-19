@@ -57,7 +57,7 @@ class ExperimentalJobTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work, self.ran = Path(temporary.name), []
-        self.setups = {"small-q4": {"model": {"label": "m", "path": "/private/m.gguf", "sha256": "0" * 64}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}}
+        self.setups = {"small-q4": {"model": {"label": "m"}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}}
         for patch in (mock.patch.object(lane, "run", self.panel), mock.patch.object(perf, "run", self.speed), mock.patch.object(jobs.time, "sleep"),
                       mock.patch.object(jobs, "HEARTBEAT_SECONDS", 0.02)):
             patch.start()
@@ -223,7 +223,7 @@ class ExperimentalJobTests(unittest.TestCase):
             with self.assertRaises(jobs.JobError):
                 jobs.load_setups(path)
         request = jobs.build_request(SPEED_JOB, self.setups)
-        self.assertEqual((request["model"]["path"], request["request_version"]), ("/private/m.gguf", perf.REQUEST_VERSION))
+        self.assertEqual((request["server"]["url"], request["request_version"]), ("http://127.0.0.1:1/v1", perf.REQUEST_VERSION))
 
 
 if __name__ == "__main__":

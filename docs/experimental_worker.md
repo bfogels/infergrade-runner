@@ -1,0 +1,61 @@
+# Experimental worker
+
+Runs typed benchmark jobs that the paired Hub queues for this machine. It is separate
+from `infergrade start`: it uses its own queue, and normal runs, results and rankings
+never see it. It does nothing unless you start it, and the Hub offers nothing unless its
+operator switches a job type on.
+
+| Job type | Runs |
+|---|---|
+| `public-benchmark` | One pinned panel, as in the [public benchmark lane](public_harness_lane.md) |
+| `endpoint-performance` | A timed load, as in [endpoint performance](endpoint_performance.md) |
+
+```bash
+infergrade public-benchmark prepare
+infergrade experimental-worker --setups setups.json
+```
+
+```json
+{"setups": {"small-q4": {
+  "model": {"label": "my-model-q4", "path": "/models/m.gguf", "sha256": "<sha256>"},
+  "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
+             "context_tokens": 8192, "gpu_layers": 99}}}}
+```
+
+The setup file stays here. The Hub learns the setup **names** and nothing else about
+them. `--once` runs at most one job and then stops.
+
+## What the Hub can ask for
+
+A job is a type, a setup name, and names and numbers from a closed list. A path, an
+address, a command or an unknown field is refused by the Hub and again by this Runner.
+The worker never installs anything. If a benchmark is not prepared, the job fails and
+says so. Examples that both sides must accept and refuse:
+`schemas/experimental/experimental_jobs_v1.examples.json`.
+
+Only the `paired_v1` protocol can be queued. `reference_v1` needs a sampler quoted from
+a model card, which this job format cannot carry yet.
+
+## No job runs twice
+
+The Runner picks an id for each claim and saves it before asking. Asking again with the
+same id returns the same job. The result is saved here before it is sent, and the Hub
+confirms the job, the claim and the digest of the exact report.
+
+| What happens | Then |
+|---|---|
+| Ctrl-C | The job goes back to the queue. A panel continues where it stopped. A timed run starts over. |
+| The Runner is killed or loses power | Start it again: it picks up the same job and does not repeat what it finished. |
+| The Hub cannot be reached at the end | The saved result is sent again the next time. |
+| You cancel the job in the Hub | The run stops within about 15 seconds, and nothing is sent. |
+| The machine is busy or short of memory | The job goes back to the queue. |
+| Ten attempts without a result | The Hub marks the job as failed. |
+
+Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
+in `~/.infergrade/experimental-jobs`, or the folder given with `--state`.
+
+## What is sent back
+
+The lane's own report: settings, counts, timings and item ids, without questions,
+replies or local paths. Reports must be marked experimental and not publishable, or the
+Hub refuses them. When something fails, only a short fixed reason is sent.
