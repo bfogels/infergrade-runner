@@ -26,6 +26,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 ## Benchmarks & Scoring
 
 - [Capability Benchmarks](capability_benchmarks.md)
+- [Paired difference (experimental)](paired_difference.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)
 - [Local Capability Score](local_capability_score.md)
 - [Benchmark Legitimacy Program](benchmark_legitimacy_program.md)
