@@ -149,7 +149,12 @@ class ReaderTests(ContextCapacityCase):
                 self.assertEqual(self.codes(dict(phi, **{"phi3.attention.sliding_window": value})), refused)
         self.assertEqual(self.codes(dict(phi, **{"phi3.attention.sliding_window": 0,
                                                  "phi3.attention.sliding_window_pattern": 2})), refused)
-        self.assertEqual(self.codes(changed(llama__attention__sliding_window=0)), refused)
+        for name in ("llama", "phimoe", "Phi3", "phi-3"):
+            with self.subTest(architecture=name):
+                other = {key.replace("llama", name): value for key, value in LLAMA.items()}
+                other.update({"general.architecture": name, name + ".attention.sliding_window": 0})
+                self.assertEqual(self.codes(other), refused)
+        self.assertEqual(self.codes(dict(phi, **{"phi3.attention.kv_lora_rank": 0})), ["mla_attention"])
 
     def test_unreadable_files_are_invalid_input(self):
         for payload in (b"", b"GGML", b"GGUF" + struct.pack("<IQQ", 3, 0, 5)):

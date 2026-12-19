@@ -77,7 +77,7 @@ EXCLUDED_KEY_MARKERS = (
     ("rwkv.", "recurrent_or_hybrid_state"),
 )
 
-# Phi-4 files declare attention.sliding_window = 0, which means no window. llama.cpp loads a "phi3" file with that
+# Phi-4 (14B) files declare attention.sliding_window = 0, which means no window. llama.cpp loads a "phi3" file with that
 # value with an ordinary full-context KV cache (src/models/phi3.cpp at b9994 and b13368). Only an exact integer zero on
 # this architecture is accepted; any other value, or a zero anywhere else, is still refused.
 ZERO_WINDOW_ARCHITECTURES = ("phi3",)
