@@ -81,8 +81,8 @@ Unknown fields are refused. There is no simulated mode.
   call that loads the dataset itself. They are identical.
 - **Settings that took effect.** A managed server must confirm its context size,
   its chat template and its GPU layers in this attempt, or no question is asked.
-- **One server per run.** The server is checked before and after each attempt, and a
-  run whose server was replaced never gets a score. A resume is refused if the server's build, model, chat
+- **One server per run.** An attached server is checked before and after each attempt.
+  If the two differ, the run never gets a score. A resume is refused if the server's build, model, chat
   template, context, slots or GPU layers changed, or if it does not report them.
   vLLM does not, so an interrupted run against an attached vLLM server has to start
   again in a new folder.

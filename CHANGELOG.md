@@ -8,7 +8,8 @@ incremental changes only — see the git history.
 ## Unreleased
 
 - Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
-  public harness (EvalScope, 30 IFBench questions) against a local model server,
+  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro and BBEH
+  panels) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
