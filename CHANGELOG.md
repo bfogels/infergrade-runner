@@ -15,6 +15,10 @@ incremental changes only — see the git history.
   Home, and `runtime_update` in `infergrade-runner runtime status`. Nothing is
   downloaded or switched until they choose it.
 - Opens a tracking issue when the default llama.cpp falls behind upstream.
+- Checks the signed runtime catalog that production serves every day, including a
+  clean install and rollback, and keeps an issue open when it needs renewal. Adds
+  a helper and runbook for staging a renewal. The public catalog itself is still
+  expired until a renewal is signed and deployed.
 ## 0.3.72 (contract 0.3.43)
 
 - Checks that Hub confirmed the same run and bundle before announcing success.
