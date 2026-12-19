@@ -52,6 +52,7 @@ class AccountingTests(unittest.TestCase):
             (folder / "result.json").write_text(json.dumps({
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
                 "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}},
+                "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"}, "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"},
                 "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"}, "verifier": None}))
 
     def test_only_a_trial_whose_tests_ran_counts(self):
@@ -67,7 +68,8 @@ class AccountingTests(unittest.TestCase):
                 row = self.trial(**change)
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
                 self.assertNotIn("srv", json.dumps(row))
-        self.assertEqual(self.trial()["agent_seconds"], 90.5)
+        row = self.trial()
+        self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
         with self.assertRaisesRegex(lane.HarnessError, "other files"):
             self.trial(digest="sha256:other")
 
@@ -80,6 +82,25 @@ class AccountingTests(unittest.TestCase):
         self.assertIsNone(agents.summarize([row("a", True), row("a", False)], 2)["wilson_95"])
         for rows in ([row("a", True)], [row("a", True), row("b", None, "ungraded")], []):
             self.assertIsNone(agents.summarize(rows, 2)["passed"])
+
+    def test_time_per_task_counts_first_tries_and_never_fills_in_a_missing_time(self):
+        def row(task, seconds, trial=0, passed=True, ending="finished"):
+            return {"task": task, "trial": trial, "status": "graded", "passed": passed, "ending": ending, "agent_seconds": seconds}
+        rows = [row(str(n), float(n)) for n in range(1, 20)] + [row("late", 100.0, ending="out_of_time")]
+        found = agents.summarize(rows, 20)
+        self.assertEqual(found["time_per_task"], {"timed": 20, "without_a_time": 0, "median_seconds": 10.5, "p95_seconds": 19.0, "longest_seconds": 100.0, "total_seconds": 290.0})
+        self.assertEqual((found["passed"], found["passed_in_time"]), (20, 19))
+        again = agents.summarize([row("a", 10.0), row("a", 20.0, trial=1), row("b", 5.0)], 4, [row("a", 7.0, passed=None), row("b", None, passed=None)])
+        self.assertEqual(again["time_per_task"], {"timed": 2, "without_a_time": 2, "median_seconds": 18.5, "p95_seconds": 20.0, "longest_seconds": 20.0, "total_seconds": None}, "b's first try has no time, and one task never ran")
+        self.assertIsNone(again["passed_in_time"])
+        self.assertEqual(agents.summarize([], 2)["time_per_task"], {"timed": 0, "without_a_time": 2, "median_seconds": None, "p95_seconds": None, "longest_seconds": None, "total_seconds": None})
+
+    def test_a_time_that_cannot_be_used_is_missing_and_costs_no_grade(self):
+        good = {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:00:09Z"}
+        self.assertEqual(agents._seconds(good), 9.0)
+        for bad in (None, {}, "x", {"started_at": None, "finished_at": None}, {**good, "started_at": "soon"}, {**good, "started_at": 5}, {**good, "finished_at": "2026-12-19T09:59:00Z"}, {**good, "finished_at": "2026-12-19T10:00:09"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(agents._seconds(bad))
 
     def test_requests_and_the_job_they_become(self):
         good = agent_request(self.work)

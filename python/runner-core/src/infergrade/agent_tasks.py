@@ -9,10 +9,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -234,7 +236,7 @@ def read_trial(job: Path, task: Mapping[str, Any]) -> Dict[str, Any]:
     row.update(ending=_SCORED_ENDINGS.get(error, "error:%s" % error if str(error).isidentifier() else "error"),
                input_tokens=_count(used.get("n_input_tokens")), output_tokens=_count(used.get("n_output_tokens")), turns=_count(details.get("n_episodes")),
                context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
-               test_seconds=_seconds(result.get("verifier")))
+               setup_seconds=_total(_seconds(result.get("environment_setup")), _seconds(result.get("agent_setup"))), test_seconds=_seconds(result.get("verifier")))
     if error in _SCORED_ENDINGS and set(rewards) == {"reward"} and rewards["reward"] in (0, 1) and row["turns"]:
         if _tests_ran(found[0].parent):
             row.update(status="graded", passed=bool(rewards["reward"]))
@@ -259,11 +261,33 @@ def _tests_ran(trial: Path) -> bool:
 
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
+    """Times are only shown, so one that cannot be read, or runs backwards, is missing and never costs a grade."""
     from datetime import datetime
-    if not span or not span.get("started_at") or not span.get("finished_at"):
-        return None
-    start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
-    return round((end - start).total_seconds(), 1)
+    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
+        start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
+        return round((end - start).total_seconds(), 1) if end >= start else None
+    return None
+
+
+def _total(*seconds: Optional[float]) -> Optional[float]:
+    """The sum, or None as soon as one part is unknown."""
+    return None if None in seconds else round(sum(seconds), 1)
+
+
+def time_per_task(rows: List[Mapping[str, Any]], set_aside: List[Mapping[str, Any]], scheduled: int) -> Dict[str, Any]:
+    """How long the agent worked on each task: waiting for replies, thinking, commands and repeated replies, but no setup and no tests.
+
+    An earlier try of the same task counts too. A time that is missing is counted as missing, never as zero.
+    """
+    times = []
+    for row in rows:
+        spent = _total(row.get("agent_seconds"), *(old.get("agent_seconds") for old in set_aside if (old["task"], old.get("trial")) == (row["task"], row.get("trial"))))
+        if spent is not None:
+            times.append(spent)
+    times.sort()
+    return {"timed": len(times), "without_a_time": scheduled - len(times), "median_seconds": round(statistics.median(times), 1) if times else None,
+            "p95_seconds": times[math.ceil(0.95 * len(times)) - 1] if times else None, "longest_seconds": times[-1] if times else None,
+            "total_seconds": round(sum(times), 1) if len(times) == scheduled else None}
 
 
 def unreadable_replies(job: Path) -> int:
@@ -282,12 +306,13 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
-                              "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "rate": None, "wilson_95": None}
-    for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies", "agent_seconds"):
+                              "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
+                              "time_per_task": time_per_task(rows, set_aside, scheduled)}
+    for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
         result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
-        result.update(passed=passed, rate=passed / scheduled)
+        result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
         if len({row["task"] for row in graded}) == scheduled:  # repeated trials of one task are not independent
             result["wilson_95"] = list(wilson_score_interval(passed, scheduled, 0.95))
     return result
@@ -375,7 +400,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     summary = {**summarize(record["trials"], schedule, record["set_aside"]), "interrupted_tries": record["interrupted_tries"], "unlogged_tokens_at_most": record["unlogged_tokens"]}
     complete = reason is None and summary["graded"] == schedule
     if not complete:
-        summary.update(passed=None, rate=None, wilson_95=None)
+        summary.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
     report = {"report_version": REPORT_VERSION, "experimental": True, "publishable": False, "state": "complete" if complete else "incomplete", "stopped_by": reason,
               "evidence_tier": "managed_local_run" if request["server"]["mode"] == "managed" else "community_observation", "benchmark": pins["benchmark"],
               "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
