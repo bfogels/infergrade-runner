@@ -586,8 +586,13 @@ class ReleaseCiTests(unittest.TestCase):
                          ["issues: write"])
         self.assertNotIn("actions/checkout", workflow)
         self.assertIn('workflows: ["llama.cpp Runtime Intake"]', workflow)
-        for guard in ("conclusion == 'success'", "event == 'schedule'", "head_branch == 'main'"):
+        for guard in ("event == 'schedule'", "head_branch == 'main'"):
             self.assertIn("github.event.workflow_run." + guard, workflow)
+        # A failed intake has no report, so only the failing-intake issue may act on it.
+        self.assertIn("""contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion)""", workflow)
+        for name in ("Download intake report", "Open, refresh or close the tracking issue"):
+            after = workflow.split(f"- name: {name}\n", 1)[1].split("\n", 1)[0]
+            self.assertEqual(after.strip(), "if: github.event.workflow_run.conclusion == 'success'")
         step = workflow.split("- name: Open, refresh or close the tracking issue", 1)[1]
         title = step.split("TITLE: ", 1)[1].split("\n", 1)[0]
         script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
@@ -617,6 +622,36 @@ else echo "$1 $2 $3" >> calls.txt; fi
                 if due:
                     (folder / "runtime-intake" / "update-due.md").write_text("due", encoding="utf-8")
                 environment = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "TITLE": title}
+                subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=environment, check=True)
+                calls = folder / "calls.txt"
+                self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_failing_intake_opens_one_issue_and_closes_it_after_a_good_run(self):
+        workflow = (ROOT / ".github/workflows/llama-cpp-update-tracking.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Open or close the failing-intake issue", 1)[1]
+        title = step.split("TITLE: ", 1)[1].split("\n", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
+        fake = """#!/usr/bin/env bash
+if [[ "$1 $2" == "issue list" ]]; then
+  while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
+  jq -r "$filter" issues.json
+else echo "$1 $2 $3" >> calls.txt; fi
+"""
+        ours, other = {"number": 8, "title": title}, {"number": 3, "title": "llama.cpp runtime update due"}
+        for conclusion, issues, expected in (
+            ("failure", [other], ["issue create --title"]),
+            ("timed_out", [other, ours], ["issue edit 8"]),
+            ("success", [other, ours], ["issue close 8"]),
+            ("success", [other], []),
+        ):
+            with self.subTest(conclusion=conclusion, issues=issues), TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "gh").write_text(fake, encoding="utf-8")
+                (folder / "gh").chmod(0o755)
+                (folder / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+                environment = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "TITLE": title,
+                               "CONCLUSION": conclusion, "RUN_URL": "https://example.test/run"}
                 subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=environment, check=True)
                 calls = folder / "calls.txt"
                 self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
