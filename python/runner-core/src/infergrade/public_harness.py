@@ -398,7 +398,7 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
         for rel, pin in scorer["files"].items():
             path = home / "scorers" / name / rel
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
-                raise HarnessError("the %s scorer was modified: %s" % (name, rel))
+                raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
     for item in spec.get("files", []):
         if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
             raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
@@ -822,6 +822,8 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
             item = _item(item_id, choice["message"]["content"], choice.get("stop_reason"), usage.get("input_tokens"),
                          usage.get("output_tokens"), output.get("time"), output.get("error"),
                          score.get("value") if score.get("status") == "success" else None, metrics, token_cap)
+            if "strata" in panel:
+                item["stratum"] = panel["strata"][index]
         items.append(item)
     return items
 
