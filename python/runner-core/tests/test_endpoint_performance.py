@@ -4,6 +4,7 @@ Opt-in tests need `infergrade public-benchmark prepare` and INFERGRADE_TEST_PUBL
 No model runs, so no time here says anything about a model.
 """
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from test_public_harness import make_request
 
-REQUEST = {"load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
+REQUEST = {"workload": "short-chat-30-v1", "model": {"label": "m"}, "server": {}, "load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
 
 
 def performance_request(work, requests=6, levels=(1, 2), target=2000, thinking=False, **behavior):
@@ -26,6 +27,11 @@ def performance_request(work, requests=6, levels=(1, 2), target=2000, thinking=F
             "server": lane_request["server"], "load": {"concurrency": list(levels), "requests_per_level": requests},
             "reply": {"max_tokens": 64, "thinking": thinking}, "first_answer_target_ms": target,
             "limits": {"wall_seconds": 60, "request_timeout_seconds": 20}}
+
+
+def document_request(work, **options):
+    request = performance_request(work, **options)
+    return dict(request, workload=perf.DOCUMENTS, server=dict(request["server"], context_tokens=8192))
 
 
 class ValidationTests(unittest.TestCase):
@@ -46,10 +52,74 @@ class ValidationTests(unittest.TestCase):
                 with self.subTest(path=path, value=value), self.assertRaises(lane.HarnessError):
                     perf.validate_request(request)
 
+    def test_document_requests_come_in_threes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            good = document_request(Path(temporary), requests=12, levels=(1, 4))
+            perf.validate_request(good)
+            for requests in (13, 9, 93):  # not whole conversations, fewer conversations than the load, more than there are
+                with self.subTest(requests=requests), self.assertRaisesRegex(lane.HarnessError, "multiple of 3"):
+                    perf.validate_request(dict(good, load=dict(good["load"], requests_per_level=requests)))
+            with self.assertRaisesRegex(lane.HarnessError, "6144 plus"):
+                perf.validate_request(dict(good, server=dict(good["server"], context_tokens=6144 + 63)))
+
     def test_requests_carry_the_plain_greedy_sampler(self):
-        body = perf.request_body({"reply": {"max_tokens": 9, "thinking": True}})
+        body = perf.request_body({"workload": "short-chat-30-v1", "reply": {"max_tokens": 9, "thinking": True}})
         self.assertEqual((body["temperature"], body["max_tokens"], body["repeat_penalty"], body["samplers"]), (0.0, 9, 1.0, ["temperature"]))
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertNotEqual(body.get("cache_prompt"), True)
+        self.assertTrue(perf.request_body({"workload": perf.DOCUMENTS, "reply": {"max_tokens": 9, "thinking": False}})["cache_prompt"])
+
+
+class DocumentTests(unittest.TestCase):
+    SPEC = {"conversation_ids": ["a", "b"]}
+
+    def dataset(self, speakers=("user", "agent", "user", "agent", "user")):
+        said = [{"speaker": who, "text": "%s%d" % (who, n)} for n, who in enumerate(speakers)]
+        return [{"conversation_id": chat, "turn": str(turn), "contexts": [{"text": "%s-doc%d-%d" % (chat, turn, n)} for n in range(2)], "input": said[:2 * turn - 1]}
+                for chat in "ab" for turn in (1, 2, 3)]
+
+    def test_a_follow_up_extends_the_first_request_and_fresh_documents_do_not(self):
+        chats = perf.conversations(self.SPEC, self.dataset(), 2, "salt")
+        first, follow_up, fresh = chats[0]
+        mark = first[0]["content"].split("\n\n")[0]
+        self.assertRegex(mark, "^[0-9a-f]{16}$")
+        self.assertEqual(first, [{"role": "user", "content": mark + "\n\na-doc1-0\n\na-doc1-1\n\nuser0"}])
+        self.assertEqual(follow_up, first + [{"role": "assistant", "content": "agent1"}, {"role": "user", "content": "user2"}])
+        self.assertEqual([part["role"] for part in fresh], ["user", "assistant", "user", "assistant", "user"])
+        self.assertIn("a-doc3-0\n\na-doc3-1\n\nuser0", fresh[0]["content"])
+        marks = {messages[0]["content"][:16] for salt in ("salt", "other") for chat in perf.conversations(self.SPEC, self.dataset(), 2, salt) for messages in chat}
+        self.assertEqual(len(marks), 8, "another conversation, other documents or another level must never share a beginning")
+        self.assertEqual(len(perf.conversations(self.SPEC, self.dataset(), 1, "salt")), 1)
+        with self.assertRaisesRegex(lane.HarnessError, "unexpected shape"):
+            perf.conversations(self.SPEC, self.dataset(("user", "user", "agent", "agent", "user")), 2, "salt")
+
+    def test_requests_are_found_by_conversation_and_turn_not_by_sending_order(self):
+        def read(*places):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "x.jsonl"
+                path.write_text("".join(json.dumps({"metadata": {"benchmark_phase": "profiling", "session_num": n, "conversation_id": chat, "turn_index": turn}}) + "\n"
+                                        for n, (chat, turn) in enumerate(places)))
+                return {number: row["metadata"]["session_num"] for number, row in perf._by_request(path, 6, 3).items()}
+        self.assertEqual(read(("chat-1", 0), ("chat-0", 0), ("chat-1", 1), ("chat-0", 2)), {3: 0, 0: 1, 4: 2, 2: 3})
+        for bad in ([("chat-0", 1)] * 2, [("chat-2", 0)], [("chat-0", 3)], [("chat-0", None)], [(None, 0)], [("mine", 0)]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
+                read(*bad)
+
+    def test_each_kind_of_question_is_reported_on_its_own(self):
+        rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "first_answer_ms": 100.0 * (n % 3 + 1), "total_ms": 1000.0, "tokens": 5, "prompt_tokens": 100,
+                 "reused_prompt_tokens": 90 if n % 3 == 1 else 0, "separate_thinking": False, "finish_reason": "stop"} for n in range(6)]
+        rows[5].update(outcome="failed", first_answer_ms=None)
+        found = perf.by_kind(rows, 250, False)
+        self.assertEqual([(kind, part["scheduled"], part["first_answer_ms"]["p50"], part["on_time"], part["reused_prompt_tokens"]) for kind, part in found.items()],
+                         [("first", 2, 100.0, 2, 0), ("follow_up", 2, 200.0, 2, 180), ("fresh", 2, 300.0, 0, 0)])
+        self.assertEqual((found["fresh"]["finished_ms"], found["fresh"]["first_answer_ms"]["p95"]), ({"p50": 1000.0, "p95": None}, None), "a failed request is a miss, not a gap")
+        self.assertIsNone(perf.by_kind([{"outcome": "answered"}], None, False))
+        self.assertEqual(perf.unexpected_reuse(rows), 0, "a follow-up may reuse, the others may not")
+        rows[0]["reused_prompt_tokens"], rows[2]["reused_prompt_tokens"], rows[1]["reused_prompt_tokens"] = 26, 25, None
+        self.assertEqual(perf.unexpected_reuse(rows), 1)
+        rows[3]["reused_prompt_tokens"] = None
+        self.assertIsNone(perf.unexpected_reuse(rows), "a server that does not report reuse was not checked")
+        self.assertIsNone(perf.unexpected_reuse([{"kind": "first", "outcome": "missing"}]))
 
 
 class AccountingTests(unittest.TestCase):
@@ -73,7 +143,7 @@ class AccountingTests(unittest.TestCase):
                 metrics["time_to_first_output_token"] = {"value": answers[0] + extra.get("drift", 0)}
             records.append({"metadata": dict(meta, was_cancelled=extra.get("cancelled", False)), "metrics": metrics, "error": extra.get("error")})
             last = {"choices": [{"delta": {}, "finish_reason": extra.get("finish", "stop")}], "usage": extra.get("usage", {"completion_tokens": 2})}
-            payload = {**perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
+            payload = {"model": "m", **perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
             if extra.get("raw", True):
                 raws.append({"metadata": dict(meta, x_request_id=extra.get("raw_id", "id-%d" % number)), "start_perf_ns": 0, "status": extra.get("status", 200), "payload": payload,
                              "responses": [{"perf_ns": ms * 10 ** 6, "packets": [{"value": json.dumps({"choices": [{"delta": {field: text}}]})}]}
@@ -81,7 +151,7 @@ class AccountingTests(unittest.TestCase):
         records += records[:1] if duplicate else []
         (self.folder / "profile_export.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reversed(records)))
         (self.folder / "profile_export_raw.jsonl").write_text("".join(json.dumps(r) + "\n" for r in raws))
-        return perf.account(self.folder, request, ["q0", "q1", "q2"])
+        return perf.account(self.folder, request, [[{"role": "user", "content": "q%d" % n}] for n in range(3)])
 
     ANSWER = [(0, "content", ""), (200, "content", "Blue")]
 
@@ -106,6 +176,14 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((summary["on_time"], summary["scheduled"]), (1, 3))
         self.assertEqual(summary["first_answer_ms"], {"p50": None, "p95": None})
 
+    def test_a_reply_cut_off_by_a_full_context_is_a_failure_not_a_fast_answer(self):
+        rows = self.rows((self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 2}}), (self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 64}}),
+                         (self.ANSWER, {"finish": "length", "usage": {}}), (self.ANSWER, {}), (self.ANSWER, {"usage": {}}))
+        summary = perf.summarize(rows, 2000)
+        self.assertEqual([row["outcome"] for row in rows], ["failed", "answered", "failed", "answered", "answered"])
+        self.assertEqual((summary["cut_off_early"], summary["hit_token_cap"], summary["finished"], summary["finished_ms"]), (2, 1, 2, {"p50": None, "p95": None}))
+        self.assertEqual(perf.summarize(rows[3:], 2000)["finished_ms"], {"p50": 1000.0, "p95": 1000.0})
+
     def test_timing_is_withheld_when_it_cannot_be_trusted(self):
         for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), ([(24, "content", "[THINK]hm[/THINK] Blue")], {}),
                         (self.ANSWER, {"drift": 50}), (None, {})):
@@ -122,7 +200,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_untagged_thinking_is_not_taken_for_an_answer(self):
         """Thinking was requested, the server reports none, and the text may be all thinking."""
-        rows = self.rows((self.ANSWER, {"finish": "length"}))
+        rows = self.rows((self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 64}}))
         self.assertIsNone(perf.summarize(rows, 2000)["withheld"])
         self.assertIn("not reported separately", perf.summarize(rows, 2000, thinking=True)["withheld"])
         self.assertEqual(perf.summarize(rows, 2000)["hit_token_cap"], 1)
@@ -161,7 +239,7 @@ class AccountingTests(unittest.TestCase):
         self.assertIsNone(problem(0, (self.ANSWER, {})))
 
     def test_changed_requests_duplicates_and_strangers_are_refused(self):
-        for change in ({"temperature": 1}, {"messages": [{"role": "user", "content": "other"}]}):
+        for change in ({"temperature": 1}, {"model": "other"}, {"messages": [{"role": "user", "content": "other"}]}):
             with self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
                 self.rows((self.ANSWER, {"payload": change}))
         with self.assertRaisesRegex(lane.HarnessError, "different requests"):
@@ -219,6 +297,28 @@ class RealClientTests(unittest.TestCase):
         self.assertNotIn(str(self.work), text)
         self.assertNotIn("Blue", text)
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout)
+
+    def test_document_chat_on_a_managed_server(self):
+        report = self.run_perf(document_request(self.work, requests=12, levels=(1, 4)))
+        self.assertEqual((report["state"], report["sampler_confirmed_by_server_log"]), ("complete", True), (self.work / "out/private/client.log").read_text()[-4000:])
+        for level in report["levels"]:
+            rows = level["requests"]
+            self.assertEqual((level["summary"]["answered"], level["summary"]["peak_in_flight"]), (12, level["concurrency"]))
+            self.assertEqual({kind: part["answered"] for kind, part in level["by_kind"].items()}, dict.fromkeys(perf.KINDS, 4))
+            self.assertTrue(all(rows[n]["ended_ns"] <= rows[n + 1]["started_ns"] for n in range(12) if n % 3 != 2), "a question must wait for the last answer of its conversation")
+        cut = perf.run(document_request(self.work, requests=6, levels=(2,), cut=True), self.work / "cut", lane.default_cache())
+        self.assertEqual((cut["state"], cut["levels"][0]["summary"]["failed"]), ("complete", 6), "a failed question still leaves its follow-ups in the count")
+
+    def test_the_conversations_follow_their_written_rule(self):
+        spec = lane.harness_pins(lane.load_pins(), "aiperf")
+        workload = lane._load(lane._resources() / "workloads" / (perf.DOCUMENTS + ".json"))
+        chats = {}
+        for row in lane._jsonl(lane.harness_home(spec, lane.default_cache()) / "scorers" / workload["source"] / workload["file"]):
+            chats.setdefault(row["conversation_id"], {})[int(row["turn"])] = {passage["document_id"] for passage in row["contexts"]}
+        fit = [chat for chat, turns in chats.items() if 3 in turns and not turns[1] & turns[3]]
+        fit.sort(key=lambda chat: hashlib.sha256(("%s:%s" % (perf.DOCUMENTS, chat)).encode()).hexdigest())
+        self.assertEqual(workload["conversation_ids"], fit[:30])
+        self.assertEqual(workload["file_sha256"], spec["scorers"][workload["source"]]["files"][workload["file"]]["sha256"])
 
     def test_cut_streams_are_failures_and_a_silent_client_is_not_complete(self):
         cut = self.run_perf(performance_request(self.work, requests=2, levels=(1,), cut=True))

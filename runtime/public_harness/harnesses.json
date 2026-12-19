@@ -212,6 +212,19 @@
           "size_bytes": 190822058
         }
       }
+    },
+    "mt_rag": {
+      "harness": "aiperf",
+      "repository": "https://github.com/IBM/mt-rag-benchmark",
+      "commit": "e0970de1b1207c2a9506adf238e6e1a22037e38a",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/IBM/mt-rag-benchmark/e0970de1b1207c2a9506adf238e6e1a22037e38a/mtrag-human/generation_tasks/",
+      "files": {
+        "RAG.jsonl": {
+          "sha256": "5d5201da9fabd072fd8f6b8d051bfaafa7ef031e76722a4920c66e94cede1873",
+          "size_bytes": 10195362
+        }
+      }
     }
   }
 }

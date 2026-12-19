@@ -19,7 +19,9 @@ incremental changes only — see the git history.
   harness and the benchmark authors' scorer. Results stay local and feed no score.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
-  token, and counts every request that failed or never answered.
+  token, and counts every request that failed or never answered. Besides short prompts it
+  can send public conversations about documents (`document-chat-30-v1`), with follow-ups
+  that may reuse what the server has read, and reports show how long finished replies took. Run `public-benchmark prepare` again to get them.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build
