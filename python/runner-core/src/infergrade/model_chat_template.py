@@ -162,21 +162,31 @@ def require_chat_template_id(request: Any) -> str:
     return "gguf:" + hashlib.sha256(_require_template(request)).hexdigest()
 
 
+# Error checks llama.cpp cuts out of templates it recognises (common_chat_templates_init in common/chat.cpp):
+# marker, text that must also be present, the exact check removed. v1.2.0 applies the first; b11429 applies both.
+_SERVER_PATCHES = (
+    ("<|channel|>", "in message.content or",
+     '{%- if "<|channel|>analysis<|message|>" in message.content or '
+     '"<|channel|>final<|message|>" in message.content %}'),
+    ("[TOOL_CALLS]", "if (message['content'] is none or",
+     "{%- if (message['content'] is none or message['content'] == '' or message['content']|length == 0) and "
+     "(message['tool_calls'] is not defined or message['tool_calls'] is none or message['tool_calls']|length == 0) %}"),
+)
+
+
 def _server_sources(template: bytes) -> Set[str]:
     """Every form in which llama-server may report this exact template.
 
-    It rewrites line endings to ``\\n`` and drops one final newline
-    (``common/jinja/lexer.cpp``), and patches one known error check out of
-    templates that use ``<|channel|>`` (``common/chat.cpp``).
+    Builds differ in which known patches they apply. Each then rewrites line
+    endings to ``\\n`` and drops one final newline (``common/jinja/lexer.cpp``).
     """
     raw = template.decode("utf-8", errors="replace")
+    variants = {raw}
+    for marker, hint, check in _SERVER_PATCHES:
+        if marker in raw and hint in raw:
+            variants |= {value.replace(check, "{%- if false %}") for value in variants}
     sources = {raw}
-    patched = raw
-    if "<|channel|>" in raw and "in message.content or" in raw:
-        patched = raw.replace(
-            '{%- if "<|channel|>analysis<|message|>" in message.content or '
-            '"<|channel|>final<|message|>" in message.content %}', "{%- if false %}")
-    for value in (raw, patched):
+    for value in variants:
         plain = value.replace("\r\n", "\n").replace("\r", "\n")
         sources.add(plain[:-1] if value.endswith("\n") else plain)
     return sources

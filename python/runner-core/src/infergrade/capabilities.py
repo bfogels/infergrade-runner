@@ -49,7 +49,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
     validate_tier_cases,
 )
 from infergrade.generation_policies import resolve_generation_policy
-from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments
+from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments, uses_model_chat_template
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
     SORTED_UTF8_NEWLINE_SHA256_V1,
@@ -4345,6 +4345,9 @@ def _direct_answer_recovery_reason(spec: CapabilityBenchmarkSpec, generated: Dic
 def _supports_direct_answer_recovery(request: RunRequest) -> bool:
     from infergrade.gguf import infer_llama_cpp_architecture
 
+    if uses_model_chat_template(request):
+        # The retry raises one family's cap but not another's. This preset treats every model alike.
+        return False
     architecture = str(infer_llama_cpp_architecture(request) or "")
     return architecture.startswith("qwen3") or architecture in {"gemma4", "mistral3"}
 
