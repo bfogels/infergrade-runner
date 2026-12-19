@@ -19,6 +19,7 @@ import concurrent.futures
 import contextlib
 import csv
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
@@ -30,8 +31,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,7 +53,7 @@ RESCORE_VERSION = "infergrade.public_harness_rescore.experimental_v1"
 # whatever a request leaves out: LFM3 brings a repetition penalty of 1.1. So every
 # sampler is named in every request, and the server's log must agree.
 NEUTRAL = {"repeat_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0, "dry_multiplier": 0.0,
-           "xtc_probability": 0.0, "mirostat": 0}
+           "xtc_probability": 0.0, "mirostat": 0, "repeat_last_n": 64}
 # Off as well, unless the model's makers recommend a value. Greedy runs skip these entirely.
 OPEN = {"top_k": 0, "top_p": 1.0, "min_p": 0.0}
 SAMPLER_ORDER = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]
@@ -173,8 +175,9 @@ def _check_sampler(value: Any) -> None:
         raise HarnessError("sampler.settings needs temperature, and allows only: %s" % ", ".join(sorted(SAMPLER_RANGES)))
     for name, (low, high) in SAMPLER_RANGES.items():
         setting = chosen["settings"].get(name, low)
-        if type(setting) not in (int, float) or not low <= setting <= high:
-            raise HarnessError("sampler.settings.%s must be between %s and %s" % (name, low, high))
+        # The server logs three decimals, so anything finer could not be confirmed.
+        if type(setting) not in (int, float) or not low <= setting <= high or round(setting, 3) != setting:
+            raise HarnessError("sampler.settings.%s must be between %s and %s, with at most three decimals" % (name, low, high))
 
 
 # Pinned files ------------------------------------------------------------------
@@ -332,7 +335,7 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope") 
             done = subprocess.run(step, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
             if done.returncode:
                 raise HarnessError("installing the locked harness failed: %s" % done.stderr.strip()[-600:])
-        _verify_files(home, spec)
+        _verify_files(home, spec, datasets=False)
         for repository, pin in spec.get("datasets", {}).items():
             _fetch_dataset(home, repository, pin, env)
         write_json_atomic(str(home / "ready.json"), {"pins_sha256": _digest(spec)})
@@ -347,6 +350,12 @@ def _fetch_dataset(home: Path, repository: str, pin: Mapping[str, Any], env: Map
                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if done.returncode:
         raise HarnessError("could not fetch %s: %s" % (repository, done.stderr.strip()[-400:]))
+    _verify_dataset(home, repository, pin)
+
+
+def _verify_dataset(home: Path, repository: str, pin: Mapping[str, Any]) -> None:
+    if not any((home / "hf/datasets").glob("*/**/%s/*.arrow" % pin["revision"])):
+        raise HarnessError("the prepared copy of %s is missing; run prepare again" % repository)
     snapshot = home / "hf/hub" / ("datasets--" + repository.replace("/", "--")) / "snapshots" / pin["revision"]
     for rel, sha256 in pin["files"].items():
         if not (snapshot / rel).is_file() or _sha256_file(snapshot / rel) != sha256:
@@ -373,7 +382,7 @@ def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
     return _verify_files(home, spec)
 
 
-def _verify_files(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
+def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) -> Dict[str, Any]:
     """Prove the harness package and the authors' scorer are the published, unmodified files.
 
     Covers those two only. Their dependencies were digest-checked when downloaded.
@@ -385,6 +394,9 @@ def _verify_files(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
             path = home / "scorers" / name / rel
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
                 raise HarnessError("the %s scorer was modified: %s" % (name, rel))
+    for repository, pin in spec.get("datasets", {}).items():
+        if datasets:
+            _verify_dataset(home, repository, pin)
     return {"name": spec["name"], "packages": packages, "lock_sha256": spec["lock_sha256"]}
 
 
@@ -880,7 +892,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _sha256_file(Path(__file__))}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__)])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -905,6 +917,13 @@ def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
+def _active_samplers(settings: Mapping[str, float]) -> Set[str]:
+    """Names, as llama-server logs them, of the samplers these settings switch on."""
+    on = {"top-k": settings["top_k"] > 0, "top-p": settings["top_p"] < 1, "min-p": settings["min_p"] > 0,
+          "penalties": settings["repeat_penalty"] != 1 or settings["presence_penalty"] != 0 or settings["frequency_penalty"] != 0}
+    return {name for name, active in on.items() if active}
+
+
 def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
     """Every saved reply needs its own logged generation of the same length, under the requested sampler."""
     if Counter(item["output_tokens"] for item in items if item.get("model_reply")) - Counter(evidence["lengths"]):
@@ -916,7 +935,8 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     if wanted["temperature"] == 0:
         if not chains or not all(chain.endswith("-> greedy") for chain in chains):
             return "server_did_not_sample_greedily"
-    elif not chains or not all("temp" in chain for chain in chains):
+    # Samplers that do nothing are logged with a leading "?".
+    elif not chains or not all(chain.endswith("-> dist") and _active_samplers(wanted) <= set(chain.split(" -> ")) for chain in chains):
         return "server_used_another_sampler"
     return None
 
@@ -1000,6 +1020,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     private = output / "private"
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
+    (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     rows: List[Dict[str, Any]] = []  # Inspect loads its own pinned dataset and is checked item by item
     if panel["harness"] == "evalscope":
         rows = panel_rows(panel, (home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
@@ -1079,6 +1100,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = "memory_pressure_critical"
             if reason is None:
                 reason = "finished" if child.returncode == 0 else "harness_failed"
+                if panel["harness"] == "inspect" and inspect_log.newest_status(work) != "success":
+                    reason = "harness_failed"
             # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
             # so look again however the attempt ended. No answer proves nothing either way.
             if not managed and reason != "memory_pressure_critical":
@@ -1099,6 +1122,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
+    if reason == "finished" and panel["harness"] == "inspect":
+        name = request["server"].get("model_name") or label
+        reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
@@ -1181,16 +1207,58 @@ def _closed_base() -> str:
     return "http://127.0.0.1:%d/v1" % _free_port()
 
 
+@contextlib.contextmanager
+def _replay(replies: Mapping[str, Mapping[str, Any]]):
+    """A loopback endpoint that can only repeat saved replies to exactly the same questions."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+            reply = replies.get(inspect_log._text(asked[-1]["content"])) if len(asked) == 1 else None
+            if reply is None:
+                return self.send_error(404, "no saved reply to this question")
+            text, reasoning = _split(reply["content"])
+            message = {"role": "assistant", "content": text, **({"reasoning_content": reasoning} if reasoning else {})}
+            used = reply["usage"]
+            body = json.dumps({"id": "replay", "object": "chat.completion", "created": 0, "model": "replay", "choices": [
+                {"index": 0, "message": message, "finish_reason": "length" if reply["stop"] == "max_tokens" else "stop"}],
+                "usage": {"prompt_tokens": used.get("input_tokens") or 0, "completion_tokens": used.get("output_tokens") or 0,
+                          "total_tokens": used.get("total_tokens") or 0}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield "http://127.0.0.1:%d/v1" % server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
                      identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Run the whole upstream task again on the saved replies, so its own parser reads them again.
+
+    `inspect score` would not do: for multiple choice it trusts marks made during the run.
+    """
     cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
-    logs = scratch / "harness"
-    logs.mkdir()
-    _offline(inspect_log.rescore_command(home / "venv/bin/python", panel["benchmark"], saved, logs / "regraded.json", _site_packages(home)),
-             harness_env(home, scratch, inspect_log.environment(_closed_base(), home)), scratch, "the harness could not regrade the saved replies")
+    logs, request = scratch / "harness", {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
+    (scratch / ".env").write_text("")
+    with _replay(inspect_log.saved_replies(saved)) as base:
+        _offline(inspect_log.command(home / "venv/bin/python", panel, label, generation_config(request), logs),
+                 harness_env(home, scratch, inspect_log.environment(base, home)), scratch, "the harness could not regrade the saved replies")
     items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
-        raise HarnessError("regrading changed the saved replies")
+        raise HarnessError("regrading did not see the saved replies")
     return [item["scores"] or {} for item in items]
 
 

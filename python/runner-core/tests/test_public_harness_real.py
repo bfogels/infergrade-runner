@@ -40,8 +40,10 @@ class RealHarnessTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def test_inspect_interrupt_resume_and_regrade(self):
-        request = dict(make_request(self.work, delay=0.2), panel="mmlu-pro-28-v1")
+        request = dict(make_request(self.work, delay=0.2, answers="letters"), panel="mmlu-pro-28-v1")
         out = self.work / "out"
+        # Inspect loads the nearest .env above its folder. This one would change every prompt.
+        (self.work / ".env").write_text("INSPECT_EVAL_SYSTEM_MESSAGE=Be brief.\nINSPECT_EVAL_STOP_SEQS=Question\n")
 
         def interrupt():
             while len(self.requests(request)) < 8:
@@ -62,16 +64,45 @@ class RealHarnessTests(unittest.TestCase):
         self.assertLessEqual(len(self.requests(request)), 29)
         regraded = lane.rescore(out, self.cache)
         self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"]), (True, None))
+        # Right, wrong, unreadable and empty replies must all be present for that to mean anything.
+        self.assertTrue(0 < regraded["metrics"]["correct"]["run"] < 28, regraded)
+        self.assertTrue(any(item["empty_answer"] and item["scores"] == {"correct": 0.0} for item in second["items"]))
+        for body in self.requests(request):
+            self.assertEqual([message["role"] for message in body["messages"]], ["user"])
+            self.assertNotIn("stop", body)
+
+    def test_inspect_requests_equal_a_direct_upstream_call(self):
+        request = dict(make_request(self.work), panel="mmlu-pro-28-v1")
+        self.assertEqual(lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)["state"], "complete")
+        ours = self.requests(request)
+        Path(request["model"]["path"] + ".requests").unlink()
+        panel, generation = lane.load_panel("mmlu-pro-28-v1"), lane.generation_config(request)
+        home, port = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache), lane._free_port()
+        with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "direct.log", self.work):
+            time.sleep(1)
+            done = subprocess.run(
+                [str(home / "venv/bin/inspect"), "eval", "inspect_evals/mmlu_pro", "--model", "openai-api/local/stand-in",
+                 "--sample-id", ",".join(map(str, panel["item_ids"])), "--temperature", "0", "--seed", "1", "--max-tokens", "256",
+                 "--extra-body", json.dumps(generation["extra_body"]), "--display", "none", "--log-dir", str(self.work / "direct")],
+                env=dict(os.environ, LOCAL_API_KEY="none", LOCAL_BASE_URL="http://127.0.0.1:%d/v1" % port, HF_HOME=str(home / "hf"),
+                         HF_HUB_OFFLINE="1"), cwd=str(self.work), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+
+        def ordered(bodies):
+            return sorted(json.dumps(body, sort_keys=True) for body in bodies)
+
+        self.assertEqual((len(ours), ordered(ours)), (28, ordered(self.requests(request))))
 
     def test_bbeh_sends_the_upstream_question_and_nothing_else(self):
-        request = dict(make_request(self.work), panel="bbeh-mini-46-v1")
+        request = dict(make_request(self.work, answers="bbeh"), panel="bbeh-mini-46-v1")
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scheduled"]), ("complete", 46))
         sent = self.requests(request)
         self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("user",)})
         allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL, "repetition_penalty", "samplers"}
         self.assertLessEqual(set().union(*sent), allowed)
-        self.assertTrue(lane.rescore(self.work / "out", self.cache)["harness_regrade_identical"])
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] > 0, regraded)
 
     def test_interrupt_resume_regrade_and_one_outcome_per_item(self):
         request = make_request(self.work, delay=0.25)

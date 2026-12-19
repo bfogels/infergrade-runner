@@ -12,9 +12,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 PROVIDER = "local"  # openai-api/<provider>/<model> reads <PROVIDER>_BASE_URL and <PROVIDER>_API_KEY
-GRADES = {"C": 1.0, "I": 0.0}
-# `inspect score` finds built-in scorers by name. These live in the installed, verified package.
-SCORER_FILES = {"bbeh_mini": "inspect_evals/bbeh/bbeh.py@bbeh_scorer"}
+# N is "no answer". Inspect keeps such items in the denominator as wrong, and so do we.
+GRADES = {"C": 1.0, "I": 0.0, "N": 0.0}
 
 
 def environment(base: str, home: Path) -> Dict[str, str]:
@@ -42,12 +41,6 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
         "--log-format", "json", *_options(panel, logs), "--temperature", str(generation["temperature"]),
         "--seed", str(generation["seed"]), "--max-tokens", str(generation["max_tokens"]),
         "--timeout", str(generation["timeout"]), "--extra-body", json.dumps(generation["extra_body"])]
-
-
-def rescore_command(python: Path, benchmark: str, log: Path, output: Path, site_packages: Path) -> List[str]:
-    command = [str(python), "-I", "-m", "inspect_ai", "score", str(log), "--output-file", str(output),
-               "--action", "overwrite", "--display", "none"]
-    return command + (["--scorer", str(site_packages / SCORER_FILES[benchmark])] if benchmark in SCORER_FILES else [])
 
 
 def _read(path: Path) -> Dict[str, Any]:
@@ -83,6 +76,46 @@ def item_digest(sample: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(shown, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def newest_status(logs: Path) -> Optional[str]:
+    """Inspect can exit 0 after an evaluation that failed. Its log says so."""
+    names = sorted(path.name for path in logs.glob("*.json")) if logs.is_dir() else []
+    return _read(logs / names[-1]).get("status") if names else None
+
+
+def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, Any]) -> Optional[str]:
+    """Inspect also reads options from its environment, so compare what it says it used."""
+    used = (_read(path).get("eval") or {}) if path else {}
+    wanted = {name: generation[name] for name in ("temperature", "seed", "max_tokens", "timeout", "extra_body")}
+    config = {name: value for name, value in (used.get("model_generate_config") or {}).items()
+              if value is not None and name not in ("max_connections", "max_retries")}
+    if used.get("model") != "openai-api/%s/%s" % (PROVIDER, model) or config != wanted:
+        return "harness_used_other_settings"
+    return None
+
+
+def saved_replies(path: Path) -> Dict[str, Dict[str, Any]]:
+    """Question as sent -> reply as saved, for replaying a finished run."""
+    replies = {}
+    for sample in _finished(_read(path)):
+        choice = sample["output"]["choices"][0]
+        replies[_text(sample["messages"][0]["content"])] = {"content": choice["message"].get("content") or "",
+                                                           "stop": choice.get("stop_reason"), "usage": sample["output"].get("usage") or {}}
+    return replies
+
+
+def _text(content: Any) -> str:
+    return content if isinstance(content, str) else "".join(part.get("text") or "" for part in content or [])
+
+
+def _asked_exactly(sample: Mapping[str, Any]) -> bool:
+    """One question, one reply, and the pinned question and choices are in what was sent."""
+    messages = sample.get("messages") or []
+    if [message.get("role") for message in messages] != ["user", "assistant"]:
+        return False
+    sent = _text(messages[0].get("content"))
+    return all(str(part) in sent for part in [sample.get("input"), *(sample.get("choices") or [])])
+
+
 def entries(path: Optional[Path], panel: Mapping[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
     """Finished items by panel position. Raises ValueError if any is not the pinned item."""
     positions = {item: index for index, item in enumerate(panel["item_ids"])}
@@ -93,6 +126,8 @@ def entries(path: Optional[Path], panel: Mapping[str, Any]) -> Dict[int, List[Di
         index = positions[sample["id"]]
         if item_digest(sample) != panel["item_sha256"][index]:
             raise ValueError("saved reply for item %s does not answer the pinned question" % sample["id"])
+        if not _asked_exactly(sample):
+            raise ValueError("item %s was not asked as the benchmark asks it" % sample["id"])
         output, messages = sample["output"], sample.get("messages") or []
         choice = output["choices"][0]
         content = choice["message"].get("content")

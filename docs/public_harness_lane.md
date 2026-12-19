@@ -72,10 +72,11 @@ Unknown fields are refused. There is no simulated mode.
 ## What is checked
 
 - **Same questions.** A panel is a list of item ids chosen by a written rule
-  before any model ran. Every saved reply and grade must carry the pinned item's
-  id and question, and each grade must be for the saved reply.
-- **Same harness.** On each run every EvalScope file is compared with a pinned copy
-  of the published package's file list, and the authors' scorer and data with fixed
+  before any model ran. Every saved reply must carry the pinned item's id and its
+  question as sent, with nothing added before it, and each grade must be for the
+  saved reply.
+- **Same harness.** On each run every file of EvalScope, inspect-ai and inspect-evals is
+  compared with a pinned copy of the published package's file list, and the authors' scorer and data with fixed
   digests. Other dependencies are digest-checked when downloaded, not on each run.
 - **Same requests.** A test compares all 30 request bodies with a plain EvalScope
   call that loads the dataset itself. They are identical.
@@ -107,10 +108,19 @@ Unknown fields are refused. There is no simulated mode.
   also refuses to start beside another local model server. An attached run cannot
   tell which server is being measured, so other servers are your responsibility.
 
-`rescore` regrades the saved replies twice without a model server: with the
-harness, and with the benchmark authors' own code at a pinned commit. EvalScope
-carries its own version of the IFBench scorer, so agreement is worth checking.
-This proves the scoring of the saved text, not where the text came from.
+`rescore` grades the saved replies again without a model server.
+
+- **EvalScope panel:** by the harness, and by the benchmark authors' own code at a
+  pinned commit. EvalScope carries its own version of the IFBench scorer, so
+  agreement is worth checking.
+- **Inspect panels:** the whole upstream task runs again against a loopback stub that
+  can only repeat saved replies to exactly the same questions. A changed question
+  would get no answer, so this also checks the questions. No separate authors' scorer
+  is pinned, and the report says so.
+
+This proves the grading of the saved text, not where the text came from.
+
+An item the model left unanswered counts as wrong, as in both harnesses.
 
 ## Files
 
@@ -131,6 +141,7 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
   many generations the server logged, so discarded ones show up as a surplus.
+  Inspect is limited to two retries per question.
 - On an attached server Runner cannot confirm which sampler was used. vLLM can also
   take defaults from the model's `generation_config.json`.
 - The log check reads llama-server's format at b13368. A build that logs differently
