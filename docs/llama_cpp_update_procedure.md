@@ -25,7 +25,8 @@ but not the build people actually got, and the daily report was never opened.
 The daily `llama.cpp Runtime Intake` workflow works this out and stays read-only.
 After it, `llama.cpp Update Tracking` keeps one GitHub issue open, titled
 "llama.cpp runtime update due", while either is true, and closes it afterwards.
-Neither changes a pin.
+If the intake itself fails, a second issue, "llama.cpp runtime intake is failing",
+opens instead and closes after the next good run. Neither workflow changes a pin.
 
 Stable releases come out roughly every ten days, so expect to take about every
 second one. Take one sooner when a popular new model needs it.
