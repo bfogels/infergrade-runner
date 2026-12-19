@@ -100,11 +100,25 @@ def job_config(request: Mapping[str, Any], task: Mapping[str, Any], dataset: Pat
 
 # Docker ---------------------------------------------------------------------------------------
 
-def docker(*arguments: str, timeout: float = 60) -> str:
-    done = subprocess.run(["docker", *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-    if done.returncode:
+def docker(*arguments: str, timeout: float = 60, tick: Callable[[], None] = lambda: None) -> str:
+    """`tick` runs every second, so that a long download keeps its time on record."""
+    with subprocess.Popen(["docker", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as child:
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                try:
+                    output = child.communicate(timeout=1)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    tick()
+                    if time.monotonic() > deadline:
+                        raise
+        except BaseException:
+            child.kill()
+            raise
+    if child.returncode:
         raise lane.HarnessError("docker %s failed" % arguments[0])
-    return done.stdout.strip()
+    return output.strip()
 
 
 def check_docker(tasks: List[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -130,11 +144,11 @@ def _image_id(name: str) -> Optional[str]:
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def pull(task: Mapping[str, Any], timeout: float, note: Callable[[Dict[str, Any]], None] = lambda image: None) -> None:
+def pull(task: Mapping[str, Any], timeout: float, note: Callable[[Dict[str, Any]], None] = lambda image: None, tick: Callable[[], None] = lambda: None) -> None:
     """Fetch the pinned image and give it the name the task asks for. `note` gets what was here before."""
     pinned = _pinned(task)
     note({"pinned": pinned, "tag": task["image"], "was_here": _image_id(pinned) is not None, "tag_was": _image_id(task["image"])})
-    docker("pull", "-q", "--platform", "linux/amd64", pinned, timeout=max(60, timeout))
+    docker("pull", "-q", "--platform", "linux/amd64", pinned, timeout=max(60, timeout), tick=tick)
     docker("tag", pinned, task["image"])
 
 
@@ -282,7 +296,7 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
 # Run ------------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: float) -> Iterator[Any]:
+def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: float, tick: Callable[[], None] = lambda: None) -> Iterator[Any]:
     """(base URL, process, what the server reports). An attached server is left running."""
     managed, panel = request["server"]["mode"] == "managed", _as_panel(request)
     with contextlib.ExitStack() as stack:
@@ -293,7 +307,7 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
             # Unlike the question panels, an agent resends its whole history every turn, so prompts are cached.
             launch = [argument for argument in lane.server_command(panel, port) if argument != "--no-cache-prompt"]
             process = stack.enter_context(lane.leashed(launch, lane._base_env({"HOME": str(private / "home")}), log, private))
-        lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop, min(deadline, time.monotonic() + (600 if managed else 10)), lambda: None)
+        lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop, min(deadline, time.monotonic() + (600 if managed else 10)), tick)
         seen = lane.observe_server(base, panel, log if managed else None, log_start)
         problem = lane.setting_problem(panel, seen)
         if problem:
@@ -375,7 +389,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
-    deadline, earlier_tokens = started + limits["wall_seconds"] - spent, record["output_tokens"]
+    deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]
     # A trial without a grade says nothing yet, so resuming runs it again, once. Trying until it passes would bias the score.
@@ -396,7 +410,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
 
     def over(process: Any, stop: Any) -> Optional[str]:
         if managed:
-            record["output_tokens"] = earlier_tokens + sum(lane._server_evidence(log, log_start)["lengths"])
+            # The whole log, so that what was written just before a kill is charged too. It only ever grows.
+            logged = sum(lane._server_evidence(log)["lengths"])
+            record["tokens_unknown"] = record["tokens_unknown"] or logged < record["output_tokens"]
+            record["output_tokens"] = logged
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
             or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
             or ("output_token_limit" if record["output_tokens"] > limits["total_output_tokens"] else None) \
@@ -409,7 +426,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
 
     save()
     try:
-        with lane._Stop() as stop, _server(request, private, stop, deadline) as (base, process, seen):
+        with lane._Stop() as stop, _server(request, private, stop, deadline, save) as (base, process, seen):
             context = seen["context_tokens_per_slot"] or _reported_context(base, request["server"])
             problem = lane.server_change(seen, record["sessions"], len(record["trials"]))
             if not problem and any(session["asked"] and session["context_tokens"] != context for session in record["sessions"]):
@@ -441,7 +458,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 write_json_atomic(str(jobs / "job.json"), job_config(request, task, dataset, guard, jobs, base, context))
                 try:
                     try:
-                        pull(task, min(1800, deadline - time.monotonic()), note)
+                        pull(task, min(1800, deadline - time.monotonic()), note, save)
                     except (lane.HarnessError, subprocess.SubprocessError):
                         return stop.reason or "a_task_image_could_not_be_fetched"
                     session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial}

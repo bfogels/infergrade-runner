@@ -141,7 +141,7 @@ class AccountingTests(unittest.TestCase):
         @contextlib.contextmanager
         def server(*_args):
             now[:] = [servers.pop(0)]
-            yield "http://127.0.0.1:1/v1", None, now[0]
+            yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
         patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
@@ -270,6 +270,42 @@ class AccountingTests(unittest.TestCase):
         (out / "run.json").write_text(json.dumps(marked))  # what the disk holds if nothing ran after the kill
         ran, after = self.whole_runs_resumed()
         self.assertEqual((ran, after["state"], after["stopped_by"], after["summary"]["interrupted_tries"], after["summary"]["passed"]), ([], "incomplete", "output_tokens_unknown", 1, None))
+
+    def generate(self, request, tokens):
+        """What llama-server logs for one reply under the requested sampler."""
+        log = self.work / "out/private/server.log"
+        settings = {("temp" if name == "temperature" else name): value for name, value in lane.sampler(agents._as_panel(request)).items()}
+        with log.open("a") as handle:
+            handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / %d tokens\n" % (
+                ", ".join("%s = %s" % item for item in settings.items()), tokens))
+
+    def test_tokens_logged_just_before_a_kill_are_charged(self):
+        request = agent_request(self.work, limits={"total_output_tokens": 6})
+        with self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+        self.generate(request, 9)
+        ran, reports = self.whole_runs(request, [], 2, resumed=True)
+        self.assertEqual((ran, [(r["state"], r["stopped_by"], r["summary"]["passed"]) for r in reports]), ([], [("incomplete", "output_token_limit", None)] * 2))
+        self.assertEqual(lane._load(self.work / "out/run.json")["output_tokens"], 9)
+
+    def test_a_shorter_server_log_means_the_count_is_unknown(self):
+        request = agent_request(self.work)
+        with self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+        self.generate(request, 9)
+        record = lane._load(self.work / "out/run.json")
+        (self.work / "out/run.json").write_text(json.dumps(dict(record, output_tokens=50)))
+        self.assertEqual(self.whole_runs(request, [], 1, resumed=True)[1][0]["stopped_by"], "output_tokens_unknown")
+
+    def test_a_long_docker_command_keeps_time_and_can_time_out(self):
+        ticks = []
+        with mock.patch.dict(os.environ, {"PATH": str(self.work) + os.pathsep + os.environ["PATH"]}):
+            (self.work / "docker").write_text("#!/bin/sh\nsleep $1\necho done\n")
+            (self.work / "docker").chmod(0o755)
+            self.assertEqual(agents.docker("2", timeout=10, tick=lambda: ticks.append(1)), "done")
+            self.assertGreaterEqual(len(ticks), 1)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                agents.docker("30", timeout=1)
 
     def test_resuming_a_finished_run_cannot_take_its_score_away(self):
         _ran, reports = self.whole_runs(self.attached(), [], 1)
