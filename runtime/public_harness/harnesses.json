@@ -123,6 +123,25 @@
           "max_bytes": 3613922
         }
       ]
+    },
+    "harbor": {
+      "packages": [
+        {
+          "name": "harbor",
+          "version": "0.30.0",
+          "files_sha256": "7e905d6e4dd6c1d273bf3bacfdf114c7f584ecacb20cf19a5db11d4bb1746346"
+        }
+      ],
+      "lock_file": "harbor-0.30.0.lock.txt",
+      "lock_sha256": "3e469348b5df0d0ea9ddf00d58dc476011bbc0899cbddf64c6cf0d9583ea1490",
+      "python_min": [
+        3,
+        12
+      ],
+      "python_max": [
+        3,
+        13
+      ]
     }
   },
   "scorers": {

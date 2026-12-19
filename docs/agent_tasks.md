@@ -1,0 +1,99 @@
+# Agent tasks (experimental)
+
+Runs pinned [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1)
+tasks against one local model server. Harbor 0.30.0 starts each task in its own
+container, its Terminus 2 agent writes every prompt and reads every reply, and the
+task's own tests decide whether it passed. Runner picks the pinned tasks, the limits
+and the server settings, and counts outcomes.
+
+Results stay on this machine. They feed no score and appear in no ranking.
+
+**Needs:** Docker with Compose, Linux on x86_64, Python 3.12 or 3.13, `git`, and free
+disk for one task image at a time. Docker needs 4 CPUs and 8 GB of memory for the
+largest tasks, and a run is refused at the start if a scheduled task needs more. Apple
+Silicon runs these images under emulation, where some tasks fail for reasons that have
+nothing to do with the model; the report then says `emulated`.
+
+```bash
+infergrade agent-tasks prepare
+infergrade agent-tasks run --request-file request.json --output runs/agent-one
+infergrade agent-tasks run --request-file request.json --output runs/agent-one --resume
+```
+
+```json
+{
+  "request_version": "infergrade.agent_task_request.experimental_v1",
+  "tasks": "sample_12", "trials": 1, "protocol": "paired_v1",
+  "model": {"label": "my-model-q4", "path": "/models/m.gguf", "sha256": "<sha256>"},
+  "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
+             "context_tokens": 65536, "gpu_layers": 99},
+  "limits": {"turns_per_task": 100, "output_tokens_per_reply": 8192, "total_output_tokens": 2000000,
+             "wall_seconds": 43200, "time_multiplier": 1, "free_disk_gb": 30}
+}
+```
+
+`tasks` is `sample_12`, `sample_30`, `all` or one task's name. The samples follow a rule
+written in `runtime/public_harness/agent_tasks/terminal-bench-2.1.json`: sort by
+difficulty, category and hash, then take even steps. No task is left out for its
+length, its size or failing on some machine. `protocol` and `server` work as in the
+[public benchmark lane](public_harness_lane.md). An attached server must report its
+context size, as llama-server, vLLM and SGLang do.
+
+## What is pinned and checked
+
+- Every task by content digest, which Harbor reports back for each run.
+- Every task image by registry digest. It is pulled for its task, and this machine's
+  images are put back as they were afterwards, except that one you had without a name
+  keeps the task's name.
+- Harbor and all its dependencies by hash. Its telemetry is off.
+- The sampler and the number of generated tokens, from the server's own log.
+
+## Isolation
+
+Generated commands run only inside the task's container. It gets no home folder,
+credentials, Docker socket or model server. It can see the path of the output folder,
+because Harbor shares its log folder with the container.
+
+A small guard container owns the task's network. It refuses private, link-local,
+carrier and cloud-host addresses and the public addresses set on this machine, and the
+task may not send raw packets. Two gaps remain. **The Internet stays open,** because
+every task installs its test tools from there, so a model could look things up. And if
+your router forwards a port to this machine, a task can reach that port like any
+outsider can. Docker is the only wall between a task and this machine, so use a machine
+that holds nothing sensitive.
+
+Names are looked up through public DNS servers (1.1.1.1 and 8.8.8.8). Where a network
+blocks those, tasks do not start.
+
+## Outcomes
+
+| Ending | Counts as |
+|---|---|
+| Tests ran after the agent finished or used all its turns | Passed or not passed |
+| Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark's own 0 counts only if it happened on both tries, another task's tests did start here, and the tools can be fetched at that moment. Then the agent most likely broke its container |
+| Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
+
+There is no score unless every scheduled task was graded. Nothing is retried within a
+run. `--resume` runs an interrupted task again from scratch, and an ungraded one **once**.
+A graded task is never repeated. Repeating until something passes would inflate the
+score, so a task that stays ungraded leaves the run without one. The summary shows
+`run_again` and `counted_as_0`, and `set_aside` lists the first tries.
+
+`unreadable_replies` counts replies the agent could not parse. A high number points at
+the model's output format more than at its skill.
+
+Ctrl-C or a reached limit stops the run and removes its containers. After a kill or a
+closed terminal they can stay behind until you run `--resume`.
+
+## Limits of this version
+
+- Harbor has no token limit per task. `total_output_tokens` covers the whole run.
+- `output_tokens` is the agent's own count, which leaves out replies cut off at the
+  length limit. `server_output_tokens` comes from the server's log and is the better
+  number, but it leaves out replies that were cancelled when time ran out.
+- The server keeps earlier prompts cached, unlike in the other lanes, because an agent
+  sends its whole history again every turn.
+- The server's context must be at least 16,384 tokens larger than the longest reply.
+- A longer `time_multiplier` makes results incomparable with published ones.
+- 12 tasks measure cost. They say almost nothing about quality, and 30 say little.

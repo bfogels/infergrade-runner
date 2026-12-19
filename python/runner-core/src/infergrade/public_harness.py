@@ -1400,7 +1400,7 @@ def command(args: argparse.Namespace) -> int:
         if args.harness_action == "prepare":
             if args.data and args.harness not in ("evalscope", "all"):
                 raise HarnessError("--data belongs to the evalscope harness")
-            names = sorted(load_pins()["harnesses"]) if args.harness == "all" else [args.harness]
+            names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
                 prepare(cache, args.python, name, tuple(args.data) if name == "evalscope" else ())
