@@ -49,6 +49,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
     validate_tier_cases,
 )
 from infergrade.generation_policies import resolve_generation_policy
+from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments, uses_model_chat_template
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
     SORTED_UTF8_NEWLINE_SHA256_V1,
@@ -575,6 +576,9 @@ def _case_benchmark_protocol_identity(
         generation_identity["generation_policy_fingerprints"] = generation_policy_fingerprints
     if policy_enforcement_states:
         generation_identity["policy_enforcement_states"] = policy_enforcement_states
+    chat_template_ids = sorted({str(item["chat_template_id"]) for item in predictions if item.get("chat_template_id")})
+    if chat_template_ids:
+        generation_identity["chat_template_ids"] = chat_template_ids
     if generation_prompt_transforms:
         generation_identity["generation_prompt_transforms"] = generation_prompt_transforms
     if benchmark_prompt_transforms:
@@ -779,6 +783,10 @@ def summarize_capability_execution(
 
 def _benchmark_spec_for_request(request: RunRequest, benchmark_id: str) -> CapabilityBenchmarkSpec:
     spec = CAPABILITY_BENCHMARKS[benchmark_id]
+    cap = reply_cap(request, spec.benchmark_kind, spec.generation_max_tokens)
+    if cap != spec.generation_max_tokens:
+        # Replacing the spec carries the cap into generation, checkpoints, artifacts and protocol identity alike.
+        spec = replace(spec, generation_max_tokens=cap)
     if benchmark_id == "ifeval" and request.execution_mode == "local_native":
         return replace(spec, execution_mode="native_evaluator", container_image="")
     return spec
@@ -1519,6 +1527,9 @@ def execute_capability_suite(
             if spec.benchmark_id in EVALPLUS_BENCHMARK_IDS:
                 summary["completion_normalization"] = _summarize_completion_normalization(predictions)
             summary["task_performance"] = _summarize_task_performance_rows(predictions)
+            reply_protocol = summarize_replies(predictions)
+            if reply_protocol:
+                summary["reply_protocol"] = reply_protocol
             failed_predictions = [item for item in predictions if item.get("generation_status") != "completed"]
             failure_count = len(failed_predictions)
             model_output_failure_count = len(
@@ -4334,6 +4345,9 @@ def _direct_answer_recovery_reason(spec: CapabilityBenchmarkSpec, generated: Dic
 def _supports_direct_answer_recovery(request: RunRequest) -> bool:
     from infergrade.gguf import infer_llama_cpp_architecture
 
+    if uses_model_chat_template(request):
+        # The retry raises one family's cap but not another's. This preset treats every model alike.
+        return False
     architecture = str(infer_llama_cpp_architecture(request) or "")
     return architecture.startswith("qwen3") or architecture in {"gemma4", "mistral3"}
 
@@ -4431,6 +4445,7 @@ def _generate_predictions(
                     adapter.validate_native_chat_checkpoint(
                         request, _generation_prompt_for_case(spec, case),
                         constraints[index] if constraints else None, saved,
+                        **transcript_arguments(request, spec.benchmark_id),
                     )
     except (OSError, ValueError) as exc:
         if not resuming:
@@ -4448,6 +4463,7 @@ def _generate_predictions(
         case_id = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
         constraint = constraints[index - 1] if constraints else None
         constraint_args = {"answer_constraint": constraint} if constraint else {}
+        constraint_args.update(transcript_arguments(request, spec.benchmark_id))
         if constraint_protocol:
             constraint_args["constraint_protocol"] = constraint_protocol
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
@@ -4646,6 +4662,9 @@ def _generate_predictions(
             record["generation_failure_kind"] = generation_failure_kind
         if generated.get("prompt_transform"):
             record["generation_prompt_transform"] = generated["prompt_transform"]
+        if generated.get("chat_template_id"):
+            record["chat_template_id"] = generated["chat_template_id"]
+            record["thinking"] = generated["thinking"]
         if generated.get("runtime_placement"):
             # Uploaded item timing references this exact invocation receipt.
             record["runtime_placement"] = generated["runtime_placement"]
@@ -4705,6 +4724,7 @@ def _generate_stateful_tool_loop_prediction(
     transcript: List[Dict[str, Any]] = []
     trajectory: List[Dict[str, Any]] = []
     turn_performance: List[Dict[str, Any]] = []
+    template_turns: List[Dict[str, Any]] = []
     generation_status = "completed"
     generation_error = None
     generation_failure_kind = None
@@ -4734,6 +4754,8 @@ def _generate_stateful_tool_loop_prediction(
             )
             break
         turn_performance.append(_task_performance_fields(generated))
+        if generated.get("chat_template_id"):
+            template_turns.append(generated)
         last_response = str(generated.get("text") or "")
         if generated.get("status", "completed") != "completed":
             generation_status = "failed"
@@ -4781,6 +4803,15 @@ def _generate_stateful_tool_loop_prediction(
     }
     if generation_failure_kind:
         record["generation_failure_kind"] = generation_failure_kind
+    if template_turns:
+        record["chat_template_id"] = template_turns[-1]["chat_template_id"]
+        record["thinking"] = {
+            "requested": "off",
+            **{
+                key: sum(turn["thinking"][key] for turn in template_turns)
+                for key in ("reasoning_content_chars", "inline_think_tags")
+            },
+        }
     return record
 
 
