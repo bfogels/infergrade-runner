@@ -50,7 +50,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
     validate_tier_cases,
 )
 from infergrade.generation_policies import resolve_generation_policy
-from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments
+from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments, uses_model_chat_template
 from infergrade.native_evaluators import EVALUATORS
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
@@ -1638,6 +1638,14 @@ def execute_capability_suite(
                 )
                 if isinstance(summary.get("primary_metric"), dict):
                     summary["primary_metric"]["value"] = None
+            scorer_error_count = (summary.get("metrics") or {}).get("scorer_error_count") or 0
+            if scorer_error_count and unscored_failure_severity != "all_failed":
+                summary["status"] = "not_comparable"
+                summary["warning"] = (
+                    "The official scorer could not judge %d of %d replies, so there is no score. "
+                    "The outcomes it did reach are kept for review." % (scorer_error_count, len(cases))
+                )
+                summary["primary_metric"]["value"] = None
             _attach_primary_metric_uncertainty(spec, summary)
             write_json(os.path.join(benchmark_dir, "summary.json"), summary)
             capability_run_path = None
@@ -2302,7 +2310,8 @@ def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, p
     if len(cases) != spec.case_limits.get(request.tier) or len(results) != len(cases):
         raise ValueError("%s result denominator differs from selected cases" % spec.display_name)
     predictions_by_id = {str(item.get("case_id")): item for item in predictions}
-    blocked = (summary.get("output_shape_gate") or {}).get("status") == "blocked"
+    shape_blocked = (summary.get("output_shape_gate") or {}).get("status") == "blocked"
+    blocked = shape_blocked or any(item.get("scorer_error") for item in results)
     tasks = []
     for case, result in zip(cases, results):
         case_id = str(case["case_id"])
@@ -2312,17 +2321,19 @@ def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, p
                 or result.get("response_sha256") != hashlib.sha256(response.encode("utf-8")).hexdigest()):
             raise ValueError("%s scoring output does not bind to the generated replies" % spec.display_name)
         completed = prediction.get("generation_status") == "completed"
-        qualified = completed and not blocked
+        # An empty reply is the model's own wrong answer, so it is scored. A runtime failure is not.
+        missed = not completed and prediction.get("generation_failure_kind") == "model_output"
+        qualified = (completed or missed) and not blocked
         tasks.append({
             "task_id": case_id, "task_family": spec.benchmark_kind,
-            "state": "scored" if qualified else ("not_comparable" if completed else "failed"),
+            "state": "scored" if qualified else ("not_comparable" if completed or missed else "failed"),
             "score": float(result["correct"]) if qualified else None,
             "score_dimension": spec.benchmark_kind, "scorer_type": "metric_only" if qualified else None,
             "scoring_policy": protocol_id if qualified else None,
             "output_artifact": "predictions.jsonl#" + case_id,
-            "error_class": None if qualified else (
-                "systemic_output_protocol_mismatch" if completed
-                else prediction.get("generation_failure_kind") or "generation_failed"),
+            "error_class": ("model_output" if missed else None) if qualified else (
+                "systemic_output_protocol_mismatch" if (completed or missed) and shape_blocked
+                else "official_scorer_error" if completed or missed else prediction.get("generation_failure_kind") or "generation_failed"),
             "raw_outcome": {key: value for key, value in result.items() if key not in ("case_id", "response_sha256")},
             **_task_performance_fields(prediction),
         })
@@ -2331,7 +2342,7 @@ def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, p
             or metrics.get("correct_count") != sum(item["correct"] for item in results)):
         raise ValueError("%s summary differs from its item results" % spec.display_name)
     score = _benchmark_primary_metric_value(summary)
-    state = _capability_artifact_state(summary.get("status"), score, summary.get("generation_failure_severity"))
+    state = _capability_artifact_state(summary.get("status"), score, summary.get("unscored_generation_failure_severity"))
     artifact = {
         "artifact_spec_version": CAPABILITY_RUN_ARTIFACT_SPEC_VERSION,
         "artifact_kind": "capability_run",
@@ -2349,7 +2360,7 @@ def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, p
             "generation_preset": {"generation_preset_id": request.generation_preset,
                                   "max_tokens": spec.generation_max_tokens}},
         "protocol": {
-            "task_family": spec.benchmark_kind,
+            "task_family": spec.benchmark_kind, "task_version": spec.benchmark_id,
             "fixture_revision": "%s_%s" % (spec.benchmark_id, metadata["selection_sha256"]),
             "source_fixture_revision": source["scorer_revision"], "dataset_revision": source["dataset_revision"],
             "selection_digest_algorithm": SORTED_UTF8_NEWLINE_SHA256_V1,
@@ -4483,6 +4494,9 @@ def _direct_answer_recovery_reason(spec: CapabilityBenchmarkSpec, generated: Dic
 def _supports_direct_answer_recovery(request: RunRequest) -> bool:
     from infergrade.gguf import infer_llama_cpp_architecture
 
+    if uses_model_chat_template(request):
+        # The retry raises one family's cap but not another's. This preset treats every model alike.
+        return False
     architecture = str(infer_llama_cpp_architecture(request) or "")
     return architecture.startswith("qwen3") or architecture in {"gemma4", "mistral3"}
 

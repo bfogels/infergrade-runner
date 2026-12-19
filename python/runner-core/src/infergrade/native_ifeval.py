@@ -120,28 +120,39 @@ def verify_bundle(root=None):
     return root, receipt, identity
 
 
-def _execute(root, receipt, args, timeout=300, bootstrap=None):
+def _command(root, receipt, args, bootstrap=None):
+    return [str(root / receipt['executable']), '-I', '-B', str(bootstrap or root / 'bootstrap.py')] + list(args)
+
+
+def _environment():
     # Only OS runtime essentials survive. No HOME/PYTHONPATH/HF/API credentials,
     # proxy settings or host NLTK search paths are supplied to the evaluator.
     environment = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
     environment.update({'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'PYTHONNOUSERSITE': '1'})
-    command = [str(root / receipt['executable']), '-I', '-B', str(bootstrap or root / 'bootstrap.py')] + list(args)
-    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
+    return environment
+
+
+def _execute(root, receipt, args, timeout=300, bootstrap=None, label='packaged native IFEval evaluator'):
+    child = subprocess.Popen(_command(root, receipt, args, bootstrap), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=_environment())
     try:
         stdout, stderr = child.communicate(timeout=timeout)
-    except BaseException:
+    except BaseException as exc:
         child.terminate()
         try:
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=2)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            # The original message quotes the command line, which holds local paths.
+            raise RuntimeError('%s did not finish in time; no score was accepted' % label) from None
         raise
     if child.returncode != 0:
         # stderr can contain evaluated text. Preserve only a fixed diagnosis.
-        raise RuntimeError('packaged native IFEval evaluator failed; no score was accepted')
+        raise RuntimeError('%s failed; no score was accepted' % label)
     if len(stdout) > 16384:
-        raise ValueError('native IFEval probe output exceeds bound')
+        raise ValueError('%s output exceeds bound' % label)
     return stdout
 
 

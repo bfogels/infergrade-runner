@@ -170,6 +170,21 @@ class ModelChatTemplateTests(ModelFile):
         check = ('{%- if "<|channel|>analysis<|message|>" in message.content or '
                  '"<|channel|>final<|message|>" in message.content %}')
         confirm(("<|channel|>" + check + "x").encode(), {"chat_template": "<|channel|>{%- if false %}x"})
+        # b11429 also patches Ministral 3 and Devstral style templates; v1.2.0 leaves them alone.
+        check = ("{%- if (message['content'] is none or message['content'] == '' or message['content']|length == 0) "
+                 "and (message['tool_calls'] is not defined or message['tool_calls'] is none or "
+                 "message['tool_calls']|length == 0) %}")
+        mistral = "[TOOL_CALLS]" + check + "x\n"
+        for reported in ("[TOOL_CALLS]{%- if false %}x", mistral[:-1]):
+            confirm(mistral.encode(), {"chat_template": reported})
+        for source, reported in (
+            # Only that exact check, and only in templates llama.cpp would patch.
+            (check + "x", "{%- if false %}x"),
+            ("[TOOL_CALLS]" + check.replace("== ''", "== ' '") + "x", "[TOOL_CALLS]{%- if false %}x"),
+            (mistral, "[TOOL_CALLS]{%- if false %}y"),
+        ):
+            with self.assertRaisesRegex(template.ModelChatTemplateError, "different chat template"):
+                confirm(source.encode(), {"chat_template": reported})
         for source, reported, expected in (
             (b"mine", {"chat_template": "other"}, "different chat template"),
             (b"mine\n\n", {"chat_template": "mine"}, "different chat template"),
@@ -322,6 +337,26 @@ class ModelChatTemplateTests(ModelFile):
                 older = _benchmark_spec_for_request(self.request(generation_preset=preset), name)
                 self.assertEqual(older.generation_max_tokens, spec.generation_max_tokens)
 
+    def test_multiple_choice_caps_and_identity_do_not_depend_on_the_architecture(self):
+        # Unusable first answers are what used to trigger a longer retry for known families only.
+        cases = [{"case_id": str(index), "task_id": str(index), 
+                  "prompt": "Answer the following multiple-choice question. Q\nFinal answer letter:"} for index in range(2)]
+        seen = []
+        for architecture in ("qwen35", "gemma4", "brandnewmoe"):
+            spec, _, rows, sent = self.generate(
+                delta(content="unusable"), delta(finish="length"), benchmark="mmlu_pro_reference_v1", cases=cases,
+                request=self.request(ontology_hints={"architecture": architecture},
+                                     output_dir=os.path.join(self.folder.name, architecture)))
+            identity = _case_benchmark_protocol_identity(
+                spec, cases, rows, {"container_runtime": {"container_image_id": "i"}},
+                {"score_policy_id": "s", "execution_pattern": "e"})
+            seen.append(([body["max_tokens"] for body in sent], [row["output_token_budget"] for row in rows], identity))
+            self.assertFalse(any("direct_answer_protocol_recovery" in row for row in rows))
+        self.assertEqual(seen[0][0], [spec.generation_max_tokens] * 2)
+        self.assertIsNotNone(seen[0][2])
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0], seen[2])
+
     def test_identity_names_the_template_and_moves_with_it(self):
         spec, cases, rows, _ = self.generate(delta(content="Roses"), delta(finish="stop"))
         identity = lambda predictions: _case_benchmark_protocol_identity(  # noqa: E731
@@ -373,7 +408,8 @@ HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).
 class WholeRunTests(ModelFile):
     """run_infergrade from request to result record, against a real local process."""
 
-    def whole_run(self, *events, check="reasoning_exact_answer_v1", props=None, **changes):
+    def fake_server(self, events, props=None):
+        """Write the stand-in program; return its path and the file it logs questions to."""
         sent, settings = (os.path.join(self.folder.name, name) for name in ("sent.jsonl", "settings.json"))
         with open(settings, "w") as handle:
             json.dump({"events": list(events), "props": {"chat_template": TEMPLATE.decode()} if props is None else props},
@@ -381,6 +417,10 @@ class WholeRunTests(ModelFile):
         binary = self.write("llama-fake", FAKE_LLAMA.format(
             python=sys.executable, settings=settings, sent=sent).encode())
         os.chmod(binary, 0o755)
+        return binary, sent
+
+    def whole_run(self, *events, check="reasoning_exact_answer_v1", props=None, **changes):
+        binary, sent = self.fake_server(events, props)
         request = self.request(
             benchmark_check_ids=[check, "interactive_chat_v1"], deployment_profiles=["interactive_chat_v1"],
             deployment_warmup_runs=0, deployment_measured_runs=1, upload=False, backend_flags=["-ngl", "0"],
@@ -434,6 +474,27 @@ class WholeRunTests(ModelFile):
                 self.whole_run(delta(content="yes"), delta(finish="stop"), props=props,
                                output_dir=os.path.join(self.folder.name, expected))
             self.assertEqual(self.sent, [])
+
+    def test_one_off_generation_and_speed_runs_check_the_server_too(self):
+        # Neither goes through the suite's shared server, so each needs its own check.
+        starts = (
+            lambda request: LlamaCppAdapter().generate_text(request, "Question?", 16),
+            lambda request: LlamaCppAdapter().run_deployment_profile(request, "interactive_chat_v1"),
+        )
+        for start in starts:
+            for props, stops in ((None, False), ({"chat_template": "other"}, True)):
+                binary, sent = self.fake_server([delta(content="yes"), delta(finish="stop")], props)
+                if os.path.exists(sent):
+                    os.unlink(sent)
+                request = self.request(llama_cpp_cli_path=binary, llama_cpp_server_path=binary,
+                                       backend_flags=["-ngl", "0"], deployment_warmup_runs=0,
+                                       deployment_measured_runs=1)
+                if stops:
+                    with self.assertRaisesRegex(RuntimeError, "different chat template"):
+                        start(request)
+                else:
+                    start(request)
+                self.assertEqual(os.path.exists(sent), not stops)
 
     def test_whole_run_under_an_older_preset_never_asks_for_the_template(self):
         self.whole_run(delta(content="yes"), delta(finish="stop"), props={"chat_template": "other"},

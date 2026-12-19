@@ -24,6 +24,8 @@ MANIFEST = ROOT / "runtime/public_evaluators.json"
 BOOTSTRAP = ROOT / "runtime/public_evaluators_bootstrap.py"
 RECEIPT = "infergrade-public-evaluators-receipt.json"
 CACHE = "~/.cache/infergrade/native-ifeval-build"
+NLTK_FOLDER_NOTE = (b"Empty on purpose. IFBench's instructions.py creates this folder when it is imported.\n"
+                    b"The language data it uses is in nltk_data at the top of this bundle.\n")
 
 
 def _write(target, data):
@@ -89,6 +91,9 @@ def prepare(output, cache):
             extract_members(fetch(asset, cache), asset["members"], bundle)
         for asset in manifest["datasets"].values():
             _write(bundle.joinpath(*safe_relative(asset["path"]).parts), fetch(asset, cache).read_bytes())
+        # The official IFBench module creates this folder beside itself when imported. Shipping it, with one
+        # listed file, keeps the installed bundle unchanged and lets it run from a read-only location.
+        _write(bundle / "source/ifbench/ifbench/.nltk_data/README", NLTK_FOLDER_NOTE)
         _write(bundle / "bootstrap.py", BOOTSTRAP.read_bytes())
         _write(bundle / "manifest.json", raw)
         files = {}

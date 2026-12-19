@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parent
@@ -98,45 +99,67 @@ def prepare(benchmark_id, output, limit):
         "selection_sha256": selection_digest(benchmark_id, rows)})
 
 
-def score_ifbench(scorer, rows, replies):
+REASONING_TAG = re.compile(r"</?think>|\[/?THINK\]", re.IGNORECASE)
+
+
+def without_reasoning(reply):
+    """The answer without its reasoning, as IFBench's README asks (section "How to run the evaluation").
+
+    Only a reply that contains a reasoning tag is touched, with the rule in IFStruct's official validator.
+    """
+    if not REASONING_TAG.search(reply):
+        return reply
+    path = str(ROOT / "source" / "ifstruct")
+    if path not in sys.path:
+        sys.path.append(path)
+    from ifstruct.validator import remove_thinking_tags
+    return remove_thinking_tags(reply)
+
+
+def score_ifbench(scorer, row, reply):
     """Strict first, then loose, as run_eval.py does: the strict pass also drops null arguments."""
-    inputs = [scorer.InputExample(key=row["key"], instruction_id_list=row["instruction_id_list"],
-                                  prompt=row["prompt"], kwargs=row["kwargs"]) for row in rows]
-    passes = {}
+    item = scorer.InputExample(key=row["key"], instruction_id_list=row["instruction_id_list"],
+                               prompt=row["prompt"], kwargs=row["kwargs"])
+    answer = without_reasoning(reply)
+    flags, failed = {}, False
     for name, check in (("strict", scorer.test_instruction_following_strict),
                         ("loose", scorer.test_instruction_following_loose)):
-        passes[name] = []
-        for item, reply in zip(inputs, replies):
-            # The official code draws a random value for any argument an item leaves out.
-            random.seed(0)
-            try:
-                flags, failed = check(item, {item.prompt: reply}).follow_instruction_list, False
-            except Exception:
-                flags, failed = [False] * len(item.instruction_id_list), True
-            passes[name].append(([bool(flag) for flag in flags], failed))
-    return [{
-        "correct": all(loose), "strict_correct": all(strict), "strict_instruction_results": strict,
-        "loose_instruction_results": loose, "instruction_id_list": item.instruction_id_list,
-        "scorer_error": strict_failed or loose_failed,
-    } for item, (strict, strict_failed), (loose, loose_failed) in zip(inputs, passes["strict"], passes["loose"])]
-
-
-def score_ifstruct(scorer, rows, replies):
-    results = []
-    for row, reply in zip(rows, replies):
+        # The official code draws a random value for any argument an item leaves out.
+        random.seed(0)
         try:
-            # The validator lists errors in no fixed order, so they are sorted to keep output reproducible.
-            outcome = scorer.validate_response(
-                response=reply, json_schema=row["json_schema"], top_level_count=row["top_level_count"],
-                require_no_commentary=row["require_no_commentary"], output_format=row["output_format"],
-                top_level_key=row["top_level_key"], require_wrapper_key=row["require_wrapper_key"],
-                require_code_block=row["require_code_block"])
-            passed, errors, failed = bool(outcome.passed), sorted(str(item)[:300] for item in outcome.errors)[:20], False
-        except Exception as exc:
-            passed, errors, failed = False, ["validator raised " + type(exc).__name__], True
-        results.append({"correct": passed, "errors": errors, "output_format": row["output_format"],
-                        "require_wrapper_key": row["require_wrapper_key"], "scorer_error": failed})
-    return results
+            flags[name] = [bool(flag) for flag in check(item, {item.prompt: answer}).follow_instruction_list]
+        except Exception:
+            flags[name], failed = [False] * len(item.instruction_id_list), True
+    return {
+        "correct": all(flags["loose"]), "strict_correct": all(flags["strict"]),
+        "strict_instruction_results": flags["strict"], "loose_instruction_results": flags["loose"],
+        "instruction_id_list": item.instruction_id_list, "reasoning_removed": answer != reply, "scorer_error": failed}
+
+
+def score_ifstruct(scorer, row, reply):
+    try:
+        outcome = scorer.validate_response(
+            response=reply, json_schema=row["json_schema"], top_level_count=row["top_level_count"],
+            require_no_commentary=row["require_no_commentary"], output_format=row["output_format"],
+            top_level_key=row["top_level_key"], require_wrapper_key=row["require_wrapper_key"],
+            require_code_block=row["require_code_block"])
+        # The validator lists errors in no fixed order, so they are sorted to keep output reproducible.
+        passed, errors, failed = bool(outcome.passed), sorted(str(item)[:300] for item in outcome.errors)[:20], False
+    except Exception as exc:
+        passed, errors, failed = False, ["validator raised " + type(exc).__name__], True
+    return {"correct": passed, "errors": errors, "scorer_error": failed}
+
+
+def timed_out(benchmark_id, row):
+    """The outcome for a reply the official code never finished judging."""
+    result = {"correct": False, "scorer_error": True, "timed_out": True}
+    if benchmark_id == "ifbench_v1":
+        flags = [False] * len(row["instruction_id_list"])
+        result.update(strict_correct=False, strict_instruction_results=flags, loose_instruction_results=flags,
+                      instruction_id_list=row["instruction_id_list"], reasoning_removed=False)
+    else:
+        result["errors"] = ["validator did not finish"]
+    return result
 
 
 def fraction(part, whole):
@@ -144,7 +167,6 @@ def fraction(part, whole):
 
 
 def evaluate(benchmark_id, base, output):
-    scorer = load_scorer(benchmark_id, base)
     rows = read_jsonl(output / "input_data.jsonl")
     key = CASE_KEY[benchmark_id]
     predictions = {}
@@ -155,19 +177,40 @@ def evaluate(benchmark_id, base, output):
         predictions[case_id] = item
     if set(predictions) - {str(row[key]) for row in rows}:
         raise ValueError("replies do not match the prepared cases")
-    chosen = [predictions.get(str(row[key]), {}) for row in rows]
-    replies = [str(item.get("response") or "") for item in chosen]
-    results = (score_ifbench if benchmark_id == "ifbench_v1" else score_ifstruct)(scorer, rows, replies)
-    for row, item, reply, result in zip(rows, chosen, replies, results):
-        result.update(case_id=str(row[key]), response_sha256=hashlib.sha256(reply.encode("utf-8")).hexdigest(),
-                      truncated=item.get("token_budget_exhausted") is True)
+    # Runner watches this file. A restarted scorer continues after the last finished reply.
+    progress = output / "item_progress.jsonl"
+    finished = {item["case_id"]: item for item in (read_jsonl(progress) if progress.is_file() else []) if "case_id" in item}
+    scorer = load_scorer(benchmark_id, base)
+    score = score_ifbench if benchmark_id == "ifbench_v1" else score_ifstruct
+    results = []
+    with progress.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"ready": True}) + "\n")
+        stream.flush()
+        for row in rows:
+            case_id = str(row[key])
+            item = predictions.get(case_id, {})
+            reply = str(item.get("response") or "")
+            result = finished.get(case_id)
+            if result is None:
+                result = score(scorer, row, reply)
+                stream.write(json.dumps({**result, "case_id": case_id}) + "\n")
+                stream.flush()
+            elif result.get("timed_out"):
+                result = timed_out(benchmark_id, row)
+            if benchmark_id == "ifstruct_v1":
+                result.update(output_format=row["output_format"], require_wrapper_key=row["require_wrapper_key"])
+            result.update(case_id=case_id, response_sha256=hashlib.sha256(reply.encode("utf-8")).hexdigest(),
+                          truncated=item.get("token_budget_exhausted") is True)
+            results.append(result)
     total, correct = len(results), sum(item["correct"] for item in results)
     metrics = {
         "total_count": total, "correct_count": correct,
         # A reply cut off by the token cap can still pass, so report both numbers beside the score.
         "truncated_reply_count": sum(item["truncated"] for item in results),
         "truncated_correct_count": sum(item["truncated"] and item["correct"] for item in results),
+        # Runner gives no score when the official code could not judge every reply.
         "scorer_error_count": sum(item["scorer_error"] for item in results),
+        "scorer_timeout_count": sum(item.get("timed_out") is True for item in results),
     }
     if benchmark_id == "ifbench_v1":
         flags = {name: [flag for item in results for flag in item[name + "_instruction_results"]]
@@ -176,7 +219,8 @@ def evaluate(benchmark_id, base, output):
         metrics.update(prompt_loose_accuracy=fraction(correct, total), prompt_strict_correct_count=strict,
                        prompt_strict_accuracy=fraction(strict, total), instruction_count=len(flags["loose"]),
                        instruction_loose_accuracy=fraction(sum(flags["loose"]), len(flags["loose"])),
-                       instruction_strict_accuracy=fraction(sum(flags["strict"]), len(flags["strict"])))
+                       instruction_strict_accuracy=fraction(sum(flags["strict"]), len(flags["strict"])),
+                       reasoning_removed_count=sum(item["reasoning_removed"] for item in results))
         primary = "prompt_loose_accuracy"
     else:
         metrics["pass_rate"] = fraction(correct, total)
@@ -209,13 +253,14 @@ def probe(benchmark_id, base):
                  and nltk.pos_tag(["Run"]) and nltk.corpus.stopwords.words("english") and syllapy.count("benchmark")
                  and emoji.is_emoji("\U0001F600"))
         row = {"key": "probe", "prompt": "probe", "instruction_id_list": ["count:numbers"], "kwargs": [{"N": 2}]}
-        good, bad = score_ifbench(scorer, [row, dict(row, kwargs=[{"N": 2}])], ["1 and 2", "none"])
+        good = score_ifbench(scorer, row, "<think>3</think>1 and 2")
+        bad = score_ifbench(scorer, dict(row, kwargs=[{"N": 2}]), "none")
     else:
         ready = True
         row = {"json_schema": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "integer"}},
                "required": ["a"]}}, "top_level_count": 1, "require_no_commentary": True, "output_format": "json",
                "top_level_key": None, "require_wrapper_key": False, "require_code_block": False}
-        good, bad = score_ifstruct(scorer, [row, row], ['[{"a": 1}]', "no"])
+        good, bad = score_ifstruct(scorer, row, '[{"a": 1}]'), score_ifstruct(scorer, row, "no")
     if not ready or not good["correct"] or bad["correct"] or good["scorer_error"] or bad["scorer_error"]:
         raise RuntimeError("packaged scorer probe failed")
     print(json.dumps({"python_version": sys.version.split()[0], "case_count": len(load_rows(benchmark_id)),

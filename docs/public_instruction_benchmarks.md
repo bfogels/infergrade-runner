@@ -42,8 +42,15 @@ ability to start programs and no access to your environment variables.
 - `runtime/public_evaluators_bootstrap.py` is our only addition: it picks the cases, calls
   the official functions and counts the results. It fixes the random seed, because IFBench
   draws a random value for any argument a prompt leaves out.
-- If the official code crashes on a reply, that reply counts as wrong and
-  `scorer_error_count` goes up.
+- If the official code crashes on a reply, or spends 30 seconds on one, Runner records a
+  scorer error, carries on with the rest, and gives **no score** for that run
+  (`not_comparable`). A fault in a scorer must not look like a weak model.
+- Some models leave reasoning tags such as `<think></think>` in an answer even with thinking
+  off. IFBench's README ("How to run the evaluation") says to score "the answer without the
+  reasoning chains", so for `ifbench_v1` Runner removes tagged reasoning first, using the
+  rule in IFStruct's official validator. Replies without a tag are not touched. The raw
+  reply is kept, `reasoning_removed_count` says how many were affected, and the rule is
+  part of protocol identity. IFStruct's validator already does this itself.
 - A reply cut off by the token cap can still pass. `truncated_reply_count` and
   `truncated_correct_count` sit beside the score so this is visible.
 
@@ -56,6 +63,9 @@ code and no interpreter. It runs under the native IFEval bundle's Python and bor
 packages, so both bundles must be present, and adding this one does not change IFEval's
 identity. The contents are the same on every platform, so it needs no signing or
 resealing, and Runner pins its receipt directly in `public_evaluators.py`.
+
+IFBench's code creates a `.nltk_data` folder beside itself when imported. The bundle ships
+that folder so the installed files never change and can be read-only.
 
 For a source checkout, build both bundles and point Runner at them:
 
@@ -72,6 +82,13 @@ could claim it. A test fails if either name appears in a requirement or install 
 To update a scorer: replace the vendored files from the new commit, update the manifest,
 build, set the new digests in `public_evaluators.py`, and compare old and new results on the
 same saved replies. A change that alters any result needs a new check id.
+
+## Credit
+
+IFBench prompts: IFBench test data by Ai2 (`allenai/IFBench_test`), made available under the
+[Open Data Commons Attribution License 1.0](https://opendatacommons.org/licenses/by/1-0/).
+Paper: [Generalizing Verifiable Instruction Following](https://arxiv.org/abs/2507.02833).
+IFStruct: [Liquid AI](https://www.liquid.ai/blog/ifstruct-v1.0), Apache-2.0.
 
 ## Limits
 

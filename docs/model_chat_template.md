@@ -23,7 +23,7 @@ default, and no published score uses it.
 | Thinking | Asks for it to be off (`enable_thinking: false`, `thinking_budget_tokens: 0`). A template may ignore this, so the record says *requested*. |
 | Reply cap | 2,048 tokens for free-form instruction tasks such as IFEval. Every other task keeps its own cap. The cap is part of the protocol identity. |
 | Question | Sent whole as one user message, even when it quotes a conversation. Only `multiturn_chat_memory_v1` and the speed test's own prompts are conversations; those become real system, user and assistant turns. |
-| Multiple choice | Keeps each check's answer grammar and cap. Selecting a check that normally forces the direct-answer preset no longer replaces this one. |
+| Multiple choice | Keeps each check's answer grammar and cap. The older presets' longer retry after an unusable first answer applies only to some model families, so it is off here: every model gets the same cap. Selecting a check that normally forces the direct-answer preset no longer replaces this one. |
 
 ## When it refuses
 
@@ -37,10 +37,15 @@ It stops before generating anything, with the reason, when:
   `--chat_template`);
 - a selected check owns a different generation policy.
 
+The flag list errs on the strict side. `--override-kv` is refused whatever it overrides,
+because it can replace the template, and `--no-skip-chat-parsing` is refused even though it
+only restates the default. Remove them to use this preset.
+
 That list can only name settings we know, so there is a second check. Each time a server
 starts, Runner reads `/props` and compares the template the server loaded with the one in
-the file, allowing only for llama.cpp's own clean-up (line endings, one final newline, and
-one patched error check in `<|channel|>` templates). Any other difference stops the run
+the file, allowing only for llama.cpp's own clean-up: line endings, one final newline, and
+two exact error checks it cuts out of `<|channel|>` templates and, on b11429,
+`[TOOL_CALLS]` templates. Any other difference stops the run
 before a question is asked. A build that does not report `chat_template` there is refused
 too, because nothing would show which template it applied. The b11429 and v1.2.0 sources
 both report it.

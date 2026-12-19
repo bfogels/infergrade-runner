@@ -9,10 +9,16 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import re
+import shutil
+import stat
 import struct
+import sys
 import tempfile
+import textwrap
+import time
 import types
 import unittest
 from contextlib import ExitStack
@@ -30,8 +36,10 @@ from infergrade.capabilities import (
     capability_images_for_request,
     execute_capability_suite,
 )
+from infergrade.capability_calibration import extract_calibration_observations, load_json_documents
 from infergrade.capability_scoring import score_for_use_case
 from infergrade.models import DeploymentExecution, FidelityExecution, RunRequest
+from infergrade.paired_compare import compare_runs
 from infergrade.runner import run_infergrade
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -71,6 +79,8 @@ def request(**changes):
 
 
 def real_bundles_available():
+    if os.environ.get("INFERGRADE_REQUIRE_SCORER_BUNDLES"):
+        return True  # CI builds both bundles, so a missing one must fail there, not skip.
     try:
         native_ifeval.verify_bundle()
         public_evaluators.verify_bundle()
@@ -163,7 +173,10 @@ class CustodyTests(unittest.TestCase):
             root, pins = self.bundle(tmp)
             with pins:
                 self.assertEqual(public_evaluators.verify_bundle(root), root.resolve())
-        for change in (edit, add, remove, link, rewrite_receipt):
+        def add_folder(root):
+            (root / "source/.nltk_data").mkdir()
+
+        for change in (edit, add, add_folder, remove, link, rewrite_receipt):
             with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as tmp:
                 root, pins = self.bundle(tmp)
                 change(root)
@@ -246,10 +259,38 @@ class ScoringTests(unittest.TestCase):
         row = {"json_schema": {}, "top_level_count": 1, "require_no_commentary": False, "top_level_key": None,
                "require_wrapper_key": False, "require_code_block": False}
         rows = [dict(row, output_format=kind) for kind in ("json", "yaml", "json")]
-        results = BOOTSTRAP.score_ifstruct(types.SimpleNamespace(validate_response=validate_response), rows, ["ok", "no", "crash"])
+        scorer = types.SimpleNamespace(validate_response=validate_response)
+        results = [BOOTSTRAP.score_ifstruct(scorer, item, reply) for item, reply in zip(rows, ["ok", "no", "crash"])]
         self.assertEqual([item["correct"] for item in results], [True, False, False])
         self.assertEqual([item["scorer_error"] for item in results], [False, False, True])
         self.assertEqual(results[1]["errors"], ["bad shape"])
+
+    def test_tagged_reasoning_is_removed_before_ifbench_scores_the_answer(self):
+        official = load("ifstruct_validator_rule", ROOT / "third_party/ifstruct/ifstruct/validator.py") \
+            if importlib.util.find_spec("yaml") else None
+        if official is None:
+            # The rule itself needs only `re`; run the vendored function without its YAML import.
+            source = (ROOT / "third_party/ifstruct/ifstruct/validator.py").read_text(encoding="utf-8")
+            body = source[source.index("def remove_thinking_tags"):source.index("@dataclass\nclass FieldCheck")]
+            official = types.SimpleNamespace()
+            exec(compile(body, "validator.py", "exec"), {"re": re}, official.__dict__)
+        package = types.ModuleType("ifstruct")
+        with mock.patch.dict(sys.modules, {"ifstruct": package, "ifstruct.validator": official}):
+            for reply, answer in (
+                ("<think></think>\n\ngood", "good"), ("<think>a plan</think>good", "good"),
+                ("plan</think> good", "good"), ("[THINK]plan[/THINK]good", "good"), ("good <think>never closed", "good"),
+                # Without a tag nothing is touched, spaces and all.
+                (" good \n", " good \n"), ("I think so. [thinking]", "I think so. [thinking]"), ("", ""),
+            ):
+                self.assertEqual(BOOTSTRAP.without_reasoning(reply), answer, reply)
+            row = {"key": "1", "prompt": "p", "instruction_id_list": ["plan"], "kwargs": [{}]}
+            result = BOOTSTRAP.score_ifbench(self.FakeIFBench(), row, "<think>plan</think>good")
+        self.assertEqual((result["correct"], result["reasoning_removed"]), (False, True))
+        # The rule is part of what identifies a result; IFStruct's validator does this itself.
+        self.assertEqual(public_evaluators.REPLY_PREPARATION,
+                         {"ifbench_v1": "remove_tagged_reasoning_v1", "ifstruct_v1": "none"})
+        readme = (ROOT / "third_party/ifbench/README.md").read_text(encoding="utf-8")
+        self.assertIn("extract the answer without the reasoning chains", readme)
 
     def test_every_reply_must_belong_to_one_prepared_case(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(BOOTSTRAP, "load_scorer"):
@@ -269,6 +310,80 @@ class ScoringTests(unittest.TestCase):
             for size in (0, 51):
                 with self.assertRaises(ValueError):
                     BOOTSTRAP.select("ifstruct_v1", size)
+
+
+class StallTests(unittest.TestCase):
+    """A reply that hangs the official code costs itself, not the other replies."""
+
+    SCORER = """
+        import json, pathlib, sys, time
+        output = pathlib.Path(sys.argv[1]); hangs = sys.argv[2].split(",")
+        progress = output / "item_progress.jsonl"
+        done = [json.loads(line).get("case_id") for line in progress.read_text().splitlines()]
+        with progress.open("a") as stream:
+            if "start" in hangs: time.sleep(60)
+            stream.write('{"ready": true}\\n'); stream.flush()
+            for line in (output / "cases.jsonl").read_text().splitlines():
+                case = json.loads(line)["case_id"]
+                if case in done: continue
+                if case in hangs: stream.write('{"case_id": "half'); stream.flush(); time.sleep(60)
+                stream.write(json.dumps({"case_id": case}) + "\\n"); stream.flush()
+        sys.exit(3 if "fail" in hangs else 0)
+    """
+
+    def evaluate(self, hangs, **limits):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        output = pathlib.Path(folder.name)
+        (output / "scorer.py").write_text(textwrap.dedent(self.SCORER))
+        BOOTSTRAP.write_jsonl(output / "cases.jsonl", [{"case_id": str(index)} for index in range(5)])
+        values = {"STARTUP_SECONDS": 20.0, "REPLY_SECONDS": 0.6, "TOTAL_SECONDS": 40.0, **limits}
+        with mock.patch.multiple(public_evaluators, **values), mock.patch(
+                "infergrade.native_ifeval._command",
+                return_value=[sys.executable, str(output / "scorer.py"), str(output), hangs]):
+            public_evaluators._evaluate(output, {}, output, "ifstruct_v1", output)
+        return [item for item in BOOTSTRAP.read_jsonl(output / "item_progress.jsonl") if "case_id" in item]
+
+    def test_the_rest_are_still_scored_exactly_once(self):
+        items = self.evaluate("1,3")
+        self.assertEqual([item["case_id"] for item in items], ["0", "1", "2", "3", "4"])
+        self.assertEqual([item["case_id"] for item in items if item.get("timed_out")], ["1", "3"])
+
+    def test_failures_are_bounded_and_quote_no_paths_or_commands(self):
+        for hangs, limits, expected in (
+            ("start", {"STARTUP_SECONDS": 0.4}, "did not finish in time"),
+            ("1", {"REPLY_SECONDS": 30.0, "TOTAL_SECONDS": 0.8}, "did not finish in time"),
+            ("fail", {}, "failed"),
+        ):
+            with self.subTest(hangs=hangs, limits=limits):
+                started = time.monotonic()
+                with self.assertRaises(RuntimeError) as caught:
+                    self.evaluate(hangs, **limits)
+                self.assertLess(time.monotonic() - started, 15)
+                self.assertEqual(str(caught.exception), "packaged IFStruct validator %s; no score was accepted" % expected)
+
+    def test_other_evaluator_timeouts_also_quote_no_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "bootstrap.py").write_text("import time; time.sleep(60)")
+            with self.assertRaises(RuntimeError) as caught:
+                native_ifeval._execute(folder, {"executable": sys.executable}, [], timeout=0.4)
+        self.assertEqual(str(caught.exception), "packaged native IFEval evaluator did not finish in time; no score was accepted")
+        self.assertIsNone(caught.exception.__cause__)
+
+    def test_a_stalled_reply_is_reported_as_one_when_scoring_resumes(self):
+        rows = [{"key": str(index), "prompt": "p%d" % index, "instruction_id_list": ["good"], "kwargs": [{}]}
+                for index in range(3)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                BOOTSTRAP, "load_scorer", return_value=ScoringTests.FakeIFBench()):
+            folder = pathlib.Path(tmp)
+            BOOTSTRAP.write_jsonl(folder / "input_data.jsonl", rows)
+            BOOTSTRAP.write_jsonl(folder / "predictions.jsonl", [
+                {"case_id": str(index), "response": "good"} for index in range(3)])
+            BOOTSTRAP.write_jsonl(folder / "item_progress.jsonl", [{"case_id": "1", "timed_out": True}])
+            BOOTSTRAP.evaluate("ifbench_v1", folder, folder)
+            metrics = json.loads((folder / "summary.json").read_text())["metrics"]
+        self.assertEqual((metrics["correct_count"], metrics["scorer_error_count"], metrics["scorer_timeout_count"]), (2, 1, 1))
 
 
 class SetupTests(unittest.TestCase):
@@ -386,7 +501,7 @@ class FullRunTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder = pathlib.Path(folder.name)
+        self.folder, self.crash_on = pathlib.Path(folder.name), None
         key, text = b"tokenizer.chat_template", b"{{ messages[0].content }}"
         self.model = self.folder / "model.gguf"
         self.model.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
@@ -426,17 +541,18 @@ class FullRunTests(unittest.TestCase):
 
     def reply(self, http_request, *_args, **_kwargs):
         prompt = json.loads(http_request.data)["messages"][-1]["content"]
+        crash = prompt == self.crash_on
         if prompt == "bench 3":  # All of the budget goes to thinking the server keeps out of the answer.
             events = [{"delta": {"reasoning_content": "hmm " * 50}}, {"delta": {}, "finish_reason": "length"}]
         else:
-            events = [{"delta": {"content": "A" if "answer letter" in prompt else "good"}},
+            events = [{"delta": {"content": "A" if "answer letter" in prompt else "crash" if crash else "good"}},
                       {"delta": {}, "finish_reason": "length" if prompt == "struct 4" else "stop"}]
         return io.BytesIO(b"".join(b"data: " + json.dumps({"choices": [event]}).encode() + b"\n" for event in events)
                           + b"data: [DONE]\n")
 
     def run_checks(self, *checks):
         adapter = LlamaCppAdapter()
-        output = self.folder / ("run-%d" % len(checks))
+        output = self.folder / ("run-%d" % len(list(self.folder.iterdir())))
         selections = {name: {len(rows): sha("\n".join(sorted(str(row["key" if name == "ifbench_v1" else "seed"])
                                                               for row in rows)))} for name, rows in self.rows.items()}
         patches = [
@@ -481,9 +597,42 @@ class FullRunTests(unittest.TestCase):
         self.assertTrue(manifest["files"])
         for name in NEW:
             artifact = json.loads((output / "artifacts/capability" / name / "capability_run.json").read_text())
-            states = [task["state"] for task in artifact["tasks"]]
-            self.assertEqual(states.count("failed"), 1 if name == "ifbench_v1" else 0)
+            self.assertEqual({task["state"] for task in artifact["tasks"]}, {"scored"})
+            missed = [task for task in artifact["tasks"] if task["score"] == 0.0]
+            self.assertEqual([(task["task_id"], task["error_class"]) for task in missed],
+                             [("3", "model_output")] if name == "ifbench_v1" else [])
             self.assertEqual(artifact["summary"]["reply_protocol"], summaries[name]["reply_protocol"])
+
+    def test_a_scorer_fault_gives_no_score_instead_of_a_low_one(self):
+        self.crash_on = "bench 7"
+        output, summaries = self.run_checks(*NEW)
+        bench = summaries["ifbench_v1"]
+        self.assertEqual((bench["status"], bench["primary_metric"]["value"]), ("not_comparable", None))
+        self.assertIn("could not judge 1 of 25", bench["warning"])
+        self.assertEqual(bench["metrics"]["correct_count"], 23)
+        self.assertNotIn("primary_metric_uncertainty", bench)
+        artifact = json.loads((output / "artifacts/capability/ifbench_v1/capability_run.json").read_text())
+        self.assertEqual((artifact["summary"]["state"], artifact["summary"]["score"]), ("not_comparable", None))
+        self.assertFalse([task for task in artifact["tasks"] if task["state"] == "scored"])
+        self.assertIn("official_scorer_error", {task["error_class"] for task in artifact["tasks"]})
+        # The other check is unaffected.
+        self.assertEqual(summaries["ifstruct_v1"]["status"], "completed")
+
+    def test_results_are_accepted_by_calibration_and_paired_compare(self):
+        first, _ = self.run_checks(*NEW)
+        second, _ = self.run_checks(*NEW)
+        documents = load_json_documents([str(first)])
+        observations = {item["benchmark_id"]: item for item in extract_calibration_observations(documents)
+                        if item.get("benchmark_id") in NEW}
+        self.assertEqual(set(observations), set(NEW))
+        for name, item in observations.items():
+            self.assertFalse(item.get("withheld_reason") or item.get("rejection_reason") or item.get("errors"), (name, item))
+        report = compare_runs(str(first), str(second))
+        compared = {item["benchmark_id"]: item for item in report["benchmarks"]}
+        self.assertEqual(set(compared), set(NEW))
+        for name, pairs in (("ifbench_v1", 25), ("ifstruct_v1", 20)):
+            self.assertNotIn("refused", json.dumps(compared[name]).lower().replace('"refused": []', ""), compared[name])
+            self.assertIn(pairs, compared[name].get("counts", compared[name]).values())
 
     def test_runs_beside_mmlu_pro(self):
         output, summaries = self.run_checks(*NEW, "mmlu_pro_reference_v1")
@@ -502,6 +651,45 @@ class EndToEndTests(unittest.TestCase):
             rows = [{"response": ""}] * 3 + [{"response": "x"}]
             self.assertEqual(_benchmark_output_shape_gate(spec, rows, {})["status"], "blocked")
             self.assertEqual(_benchmark_output_shape_gate(spec, rows[2:], {})["status"], "passed")
+
+    @unittest.skipUnless(real_bundles_available() and os.name == "posix", "needs the packaged scorer bundles")
+    def test_scorers_run_from_a_read_only_install_and_leave_it_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "public-evaluators"
+            shutil.copytree(public_evaluators.bundle_root(), root)
+            everything = [root, *root.rglob("*")]
+            for path in everything:
+                path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+            try:
+                with mock.patch.dict(os.environ, {"INFERGRADE_PUBLIC_EVALUATORS_BUNDLE": str(root)}):
+                    for name in NEW:
+                        public_evaluators.preflight(name)
+                    public_evaluators.verify_bundle()
+                self.assertEqual(set(everything), {root, *root.rglob("*")})
+            finally:
+                for path in everything:
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) | 0o200)
+
+    @unittest.skipUnless(real_bundles_available(), "needs the packaged scorer bundles")
+    def test_a_reply_that_hangs_the_real_validator_is_stopped(self):
+        # Nested aliases: tiny to parse, but the validator walks every one of 10^9 paths.
+        bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n" + "".join(
+            "a%d: &a%d [%s]\n" % (level, level, ", ".join(["*a%d" % (level - 1)] * 10)) for level in range(1, 9))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(public_evaluators, REPLY_SECONDS=2.0):
+            identity = public_evaluators.run_evaluator("ifstruct_v1", "prepare", tmp, 20)
+            folder = pathlib.Path(tmp)
+            nested = {"type": "array", "items": {"type": "array"}}
+            for _ in range(9):
+                nested = {"type": "array", "items": nested}
+            rows = BOOTSTRAP.read_jsonl(folder / "input_data.jsonl")
+            rows[0].update(output_format="yaml", require_wrapper_key=True, top_level_key="a8", json_schema=nested,
+                           require_code_block=False)
+            BOOTSTRAP.write_jsonl(folder / "input_data.jsonl", rows)
+            BOOTSTRAP.write_jsonl(folder / "predictions.jsonl", [
+                {"case_id": str(row["seed"]), "response": bomb if index == 0 else "no"} for index, row in enumerate(rows)])
+            public_evaluators.run_evaluator("ifstruct_v1", "evaluate", tmp, expected_identity=identity)
+            metrics = json.loads((folder / "summary.json").read_text())["metrics"]
+        self.assertEqual((metrics["total_count"], metrics["scorer_timeout_count"]), (20, 1))
 
     @unittest.skipUnless(real_bundles_available(), "needs the packaged scorer bundles")
     def test_real_scorers_run_offline_from_prompt_to_result(self):
