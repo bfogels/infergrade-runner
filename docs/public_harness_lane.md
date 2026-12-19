@@ -149,23 +149,29 @@ An item the model left unanswered counts as wrong, as in both harnesses.
 infergrade public-benchmark compare --reference runs/q8 --candidate runs/q4 --margin 0.03
 ```
 
-Both runs must be finished and regraded. The command asks no model and grades nothing.
+Both runs must be finished, and regraded as they are now: the regrade holds a digest of
+the report. The command asks no model and grades nothing. It recomputes the totals from
+the items and refuses a report that does not add up.
 Choose the margin, the loss you accept, before the runs. For several planned claims,
 divide the error rate: `--alpha 0.01` for five.
 
 It **refuses** two runs that differ in anything but the model file: panel, protocol,
 limits, server file and settings, harness, Runner's lane code, or what the server
-reported about its build, chat template and GPU layers. It does not know whether both ran
+reported about its build, chat template, context and GPU layers. It does not know whether both ran
 on the same machine, so make sure of that yourself.
 
-| Verdict | The 95% interval of candidate minus reference |
+| Verdict | The interval of candidate minus reference (95% unless you set `--alpha`) |
 |---|---|
 | `no_damage_beyond_margin` | Lies entirely above minus the margin |
 | `damage_beyond_margin` | Lies entirely below minus the margin |
 | `unresolved` | Neither. `items_to_clear` estimates how many questions it would take |
-| `withheld` | Not judged: over 10% of replies cut off, or over 2% with thinking that was switched off |
+| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, or a server that Runner did not start |
 
-`change_detected` says whether the interval excludes zero. The method and its limits are
+`change_detected` says whether the interval excludes zero. It is empty when the verdict is
+withheld, so such a run cannot serve as a control either. "No damage" also needs a
+low-bit control that does show damage, and a repeat. The command does not check those.
+The output shows what each run got right, so that two runs near zero are not mistaken for
+two good ones. Use one Runner version for all runs you compare. The method and its limits are
 in [paired difference](paired_difference.md). Two runs of the same file show the noise.
 
 ## Files

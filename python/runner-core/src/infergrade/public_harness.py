@@ -1268,7 +1268,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         if official:
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
-    result = {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "items": len(original),
+    result = {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
               "model_server_used": False, "metrics": comparison,
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
