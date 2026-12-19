@@ -289,5 +289,6 @@ test("Home offers a llama.cpp update beside the main action, not instead of it",
   assert.match(html, /&lt;v1\.2\.0&gt;/);
   assert.match(html, /data-install-runtime-update[^>]*>Update llama\.cpp</);
   // Switching builds under a running benchmark would invalidate it.
-  assert.match(renderHome({ ...ready, running: true, runtimeUpdate: "x" }), /data-install-runtime-update[^>]*disabled/);
+  for (const busy of [{ running: true }, { privateRunning: true }, { runtimeInstalling: true }])
+    assert.match(renderHome({ ...ready, ...busy, runtimeUpdate: "x" }), /data-install-runtime-update[^>]*disabled/);
 });

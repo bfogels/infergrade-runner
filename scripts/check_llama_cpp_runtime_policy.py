@@ -11,8 +11,9 @@ import argparse
 import datetime as dt
 import json
 import pathlib
+import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -159,31 +160,65 @@ def validate_policy(policy: Dict[str, Any], root: pathlib.Path = ROOT) -> List[s
     return failures
 
 
+def _version(tag: Any) -> Optional[Tuple[int, ...]]:
+    match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", str(tag or ""))
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def _stable_history(
+    latest_release: Optional[Dict[str, Any]], stable_releases: Optional[List[Dict[str, Any]]]
+) -> List[Tuple[Tuple[int, ...], str, dt.datetime]]:
+    """Upstream vX.Y.Z releases, oldest first. Nightlies come out several times a day and never count."""
+    latest_name = str(((latest_release or {}).get("semantic_release") or {}).get("tag") or "")
+    rows = stable_releases
+    if rows is None:
+        rows = [{"tag_name": latest_name, "published_at": (latest_release or {}).get("published_at")}]
+    history = sorted(
+        (_version(row.get("tag_name")), str(row["tag_name"]), _parse_timestamp(str(row["published_at"])))
+        for row in rows
+        if _version(row.get("tag_name")) and row.get("published_at") and not row.get("draft")
+    )
+    if stable_releases is not None and latest_name and latest_name not in {name for _, name, _ in history}:
+        raise ValueError(f"stable release list is incomplete: it does not contain {latest_name}")
+    return history
+
+
 def update_status(
-    policy: Dict[str, Any], latest_release: Optional[Dict[str, Any]], now_utc: dt.datetime
+    policy: Dict[str, Any],
+    latest_release: Optional[Dict[str, Any]],
+    now_utc: dt.datetime,
+    stable_releases: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Say whether the build people actually get has fallen behind, and why.
 
     Only pins marked ``user_default`` count: a fresh candidate nobody installs
-    by default must not hide a stale default.
+    by default must not hide a stale default. The clock starts at the *first*
+    stable release newer than the pin, so a further release cannot reset it.
     """
     intake = policy["intake"]
     reasons: List[str] = []
-    latest_tag = str((latest_release or {}).get("tag_name") or "")
-    published = str((latest_release or {}).get("published_at") or "")
-    stable_name = str(((latest_release or {}).get("semantic_release") or {}).get("tag") or "")
-    # Upstream tags a nightly several times a day. Only a vX.Y.Z release counts.
-    if latest_tag and published and stable_name:
-        available_days = max(0, (now_utc - _parse_timestamp(published)).days)
-        for pin in policy["pins"]:
-            if not pin.get("user_default"):
-                continue
+    history = _stable_history(latest_release, stable_releases)
+    for pin in policy["pins"]:
+        if not pin.get("user_default"):
+            continue
+        own_version = _version(pin.get("semantic_version"))
+        own_date = _parse_timestamp(str(pin["upstream_published_at"]))
+        # A commit pin can predate upstream's version numbers; its date still orders it.
+        newer = [
+            (name, published)
+            for version, name, published in history
+            if (version > own_version if own_version else published > own_date)
+        ]
+        if not newer:
+            continue
+        first_name, first_date = min(newer, key=lambda item: item[1])
+        behind_days = max(0, (now_utc - first_date).days)
+        if behind_days >= int(intake["update_due_after_days"]):
             pinned = str(pin.get("release_tag") or pin["value"])
-            if int(pinned[1:]) < int(latest_tag[1:]) and available_days >= int(intake["update_due_after_days"]):
-                reasons.append(
-                    f"`{pin['id']}` is on {pinned}; upstream stable {stable_name} ({latest_tag}) "
-                    f"has been out for {available_days} days."
-                )
+            reasons.append(
+                f"`{pin['id']}` is on {pinned} and has been behind for {behind_days} days: "
+                f"{first_name} was the first newer stable release, {newer[-1][0]} is the newest."
+            )
     canaries = [
         (_parse_timestamp(row["model_released_at"]), row["family"])
         for row in policy["model_canaries"]
@@ -196,7 +231,7 @@ def update_status(
             f"The newest automated model check uses {family}, released {canary_age} days ago. "
             "Replace it with a current model so an unsupported architecture is noticed."
         )
-    return {"due": bool(reasons), "reasons": reasons, "latest_stable": stable_name or None}
+    return {"due": bool(reasons), "reasons": reasons, "latest_stable": history[-1][1] if history else None}
 
 
 def render_issue(report: Dict[str, Any]) -> str:
@@ -221,6 +256,7 @@ def build_report(
     model_canary_receipts: Optional[List[Dict[str, Any]]] = None,
     materialization_receipts: Optional[List[Dict[str, Any]]] = None,
     benchmark_qualifications: Optional[List[Dict[str, Any]]] = None,
+    stable_releases: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     now_utc = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     review_after_days = int(policy["intake"]["stable_pin_review_after_days"])
@@ -343,7 +379,7 @@ def build_report(
             "latest_release_published_at": latest_published_at,
             "latest_release_url": latest_url,
         },
-        "update": update_status(policy, latest_release, now_utc),
+        "update": update_status(policy, latest_release, now_utc, stable_releases),
         "candidate_available": bool(latest_tag) and not any(item["matches_latest_release"] for item in pins),
         "stable_promotion_automatic": bool(policy["intake"]["automatic_stable_promotion"]),
         "runner_release_required": bool(policy["intake"]["runner_release_required"]),
@@ -856,6 +892,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         type=pathlib.Path,
         help="Saved response from the official GitHub latest-release API.",
     )
+    parser.add_argument(
+        "--stable-releases-json",
+        type=pathlib.Path,
+        help="JSON list of upstream vX.Y.Z releases (tag_name, published_at), so a default that missed "
+        "several releases is timed from the first one. Without it only the latest release is compared.",
+    )
     parser.add_argument("--report-json", type=pathlib.Path)
     parser.add_argument("--report-markdown", type=pathlib.Path)
     parser.add_argument(
@@ -910,6 +952,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     latest = load_json(args.latest_release_json) if args.latest_release_json else None
+    stable = json.loads(args.stable_releases_json.read_text(encoding="utf-8")) if args.stable_releases_json else None
     receipts = [load_json(path) for path in args.archive_receipt]
     canary_receipts = [load_json(path) for path in args.model_canary_receipt]
     materialization_receipts = [load_json(path) for path in args.materialization_receipt]
@@ -921,6 +964,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         model_canary_receipts=canary_receipts,
         materialization_receipts=materialization_receipts,
         benchmark_qualifications=benchmark_qualifications,
+        stable_releases=stable,
     )
     json_text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     markdown = render_markdown(report)

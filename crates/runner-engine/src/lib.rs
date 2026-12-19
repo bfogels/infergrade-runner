@@ -1105,14 +1105,43 @@ fn build_number(tag: Option<&str>) -> Option<u64> {
     tag?.strip_prefix('b')?.parse().ok()
 }
 
+/// The accelerator a managed selection was built for. Signed-catalog and older
+/// selections do not record one: use the manifest entry with the same id, then
+/// Metal on Apple Silicon, where every managed build uses it. Otherwise unknown.
+fn managed_selection_accelerator(selection: &Value) -> Option<String> {
+    if let Some(accelerator) = selection["accelerator"].as_str() {
+        return Some(accelerator.to_string());
+    }
+    let manifest = managed_llama_cpp_runtime_manifest();
+    let known = manifest["runtimes"].as_array().and_then(|entries| {
+        entries
+            .iter()
+            .find(|entry| entry["runtime_id"] == selection["runtime_id"])
+            .and_then(|entry| entry["accelerator"].as_str())
+    });
+    let platform = &selection["selected_at_platform"];
+    known
+        .or_else(|| {
+            (platform["system"] == "macos" && platform["machine"] == "aarch64").then_some("metal")
+        })
+        .map(str::to_string)
+}
+
 /// Says whether a newer pinned build is waiting. Only a runtime InferGrade
 /// installed itself is compared: a binary the user chose is never called old.
+/// `current_build` returns the pinned build for an accelerator on this host.
+/// The selection's own accelerator is used, not the detected one, so a missing
+/// `nvidia-smi` cannot turn an update into a move from GPU to CPU.
 /// This never downloads or switches anything.
-fn llama_cpp_runtime_update(selected: &Value, recommended: &Value) -> Value {
+fn llama_cpp_runtime_update(selected: &Value, current_build: impl Fn(&str) -> Value) -> Value {
     let selection = &selected["selection"];
     if selected["status"] != "selected" || selection["source"] != "managed_download" {
         return json!({"status": "not_applicable"});
     }
+    let Some(accelerator) = managed_selection_accelerator(selection) else {
+        return json!({"status": "unknown"});
+    };
+    let recommended = current_build(&accelerator);
     let tag = selection
         .pointer("/upstream/tag")
         .or_else(|| selection.pointer("/upstream/release"))
@@ -1123,7 +1152,10 @@ fn llama_cpp_runtime_update(selected: &Value, recommended: &Value) -> Value {
             "status": "available",
             "selected_runtime_id": selection["runtime_id"],
             "recommended_runtime_id": recommended["runtime_id"],
-            "command": "infergrade-runner runtime install",
+            "command": format!(
+                "infergrade-runner runtime install --runtime-id {}",
+                recommended["runtime_id"].as_str().unwrap_or_default()
+            ),
             "message": format!(
                 "A newer llama.cpp is ready: {} (you have {}). Newer models may not open until you install it. Your current build stays available for rollback.",
                 recommended["version_label"].as_str().unwrap_or("pinned build"),
@@ -1187,8 +1219,14 @@ pub fn llama_cpp_runtime_status() -> Value {
             "evidence_note": "No native-first-run evidence can be produced until a runtime is selected or installed.",
         });
     }
-    plan["runtime_update"] =
-        llama_cpp_runtime_update(&selected_status, &plan["recommended_runtime"]);
+    plan["runtime_update"] = llama_cpp_runtime_update(&selected_status, |accelerator| {
+        recommended_runtime_for_host(
+            env::consts::OS,
+            env::consts::ARCH,
+            accelerator,
+            &host_compat::detect_host_facts(),
+        )
+    });
     plan["runtime_channels"] = managed_llama_cpp_runtime_channels();
     plan["update_policy"] = json!({
         "automatic_updates": false,
@@ -3990,23 +4028,32 @@ mod tests {
 
     #[test]
     fn runtime_update_is_announced_only_for_older_managed_builds() {
-        let recommended = json!({
-            "runtime_id": "new", "version_label": "llama.cpp v1.2.0",
-            "upstream": {"tag": "b13368"},
-        });
+        let current = |accelerator: &str| {
+            json!({
+                "runtime_id": format!("new-{accelerator}"),
+                "version_label": "llama.cpp v1.2.0",
+                "upstream": {"tag": "b13368"},
+            })
+        };
         let selected = |source: &str, upstream: Value| {
             json!({"status": "selected", "selection": {
-                "runtime_id": "old", "version_label": "llama.cpp b9050",
+                "runtime_id": "old", "version_label": "llama.cpp b9050", "accelerator": "cuda",
                 "source": source, "upstream": upstream,
             }})
         };
+        let status = |value: &Value| llama_cpp_runtime_update(value, current)["status"].clone();
+        // The offer stays on the selection's accelerator, and the command names that build.
         let old = llama_cpp_runtime_update(
             &selected("managed_download", json!({"tag": "b9050"})),
-            &recommended,
+            current,
         );
         assert_eq!(old["status"], "available");
         assert_eq!(old["selected_runtime_id"], "old");
-        assert_eq!(old["recommended_runtime_id"], "new");
+        assert_eq!(old["recommended_runtime_id"], "new-cuda");
+        assert_eq!(
+            old["command"],
+            "infergrade-runner runtime install --runtime-id new-cuda"
+        );
         let message = old["message"].as_str().unwrap();
         assert!(
             message.contains("v1.2.0") && message.contains("b9050"),
@@ -4014,44 +4061,68 @@ mod tests {
         );
         // Signed-catalog selections record the build as `release`.
         let catalog = selected("managed_download", json!({"release": "b10069"}));
-        assert_eq!(
-            llama_cpp_runtime_update(&catalog, &recommended)["status"],
-            "available"
-        );
-        for (tag, status) in [
+        assert_eq!(status(&catalog), "available");
+        for (tag, expected) in [
             ("b13368", "current"),
             ("b14000", "current"),
             ("local", "unknown"),
+            // A forked build's number is not comparable with upstream's.
+            ("prism-b9596", "unknown"),
         ] {
-            let value = selected("managed_download", json!({"tag": tag}));
-            assert_eq!(
-                llama_cpp_runtime_update(&value, &recommended)["status"],
-                status
-            );
+            let value = selected("managed_download", json!({ "tag": tag }));
+            assert_eq!(status(&value), expected, "{tag}");
         }
-        // A forked build's number is not comparable with upstream's, and a
-        // machine with no pinned build must not be told to install one.
-        let fork = selected("managed_download", json!({"release": "prism-b9596"}));
+        // A machine no current build can run on must not be told to install one.
+        let none = |_: &str| json!({"runtime_id": "llama-cpp-native-manual"});
         assert_eq!(
-            llama_cpp_runtime_update(&fork, &recommended)["status"],
-            "unknown"
-        );
-        let none = json!({"runtime_id": "llama-cpp-native-manual"});
-        assert_eq!(
-            llama_cpp_runtime_update(&catalog, &none)["status"],
+            llama_cpp_runtime_update(&catalog, none)["status"],
             "unknown"
         );
         // The user's own binary is never called old.
         let own = selected("selected_existing", json!({"tag": "b9050"}));
-        assert_eq!(
-            llama_cpp_runtime_update(&own, &recommended)["status"],
-            "not_applicable"
-        );
+        assert_eq!(status(&own), "not_applicable");
         let nothing = json!({"status": "not_selected", "selection": Value::Null});
+        assert_eq!(status(&nothing), "not_applicable");
+    }
+
+    #[test]
+    fn selections_without_a_recorded_accelerator_use_their_manifest_entry_or_apple_metal() {
+        let accelerator = |value: Value| managed_selection_accelerator(&value);
+        let legacy = json!({"runtime_id": "llama-cpp-b11429-windows-x86_64-cuda"});
+        assert_eq!(accelerator(legacy).as_deref(), Some("cuda"));
+        let catalog = |system: &str, machine: &str| {
+            json!({
+                "runtime_id": "llama-cpp-b10069-macos-arm64-metal",
+                "accelerator": Value::Null,
+                "selected_at_platform": {"system": system, "machine": machine},
+            })
+        };
         assert_eq!(
-            llama_cpp_runtime_update(&nothing, &recommended)["status"],
-            "not_applicable"
+            accelerator(catalog("macos", "aarch64")).as_deref(),
+            Some("metal")
         );
+        // Guessing here could offer a GPU user a CPU build.
+        assert_eq!(accelerator(catalog("linux", "x86_64")), None);
+    }
+
+    #[test]
+    fn signed_catalog_rollbacks_stay_installable() {
+        let catalog: Value =
+            serde_json::from_str(include_str!("../../../runtime/catalog/catalog-source.json"))
+                .expect("catalog source");
+        let targets: Vec<_> = catalog["targets"].as_object().unwrap().values().collect();
+        for target in &targets {
+            let rollback = &target["custom"]["rollback_runtime_id"];
+            let managed = managed_llama_cpp_runtime_manifest()["runtimes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["runtime_id"] == *rollback);
+            let in_catalog = targets
+                .iter()
+                .any(|other| other["custom"]["runtime_id"] == *rollback);
+            assert!(managed || in_catalog, "{rollback} cannot be installed");
+        }
     }
 
     #[test]

@@ -60,6 +60,20 @@ jobs:
             --release-json runtime-intake/latest-release.json \
             --output runtime-intake/latest-release.json
 
+      # The releases list is almost all nightlies, so find stable releases by tag.
+      # Thirty covers most of a year, and a default that old is due either way.
+      - name: Fetch stable release dates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/ggml-org/llama.cpp/git/matching-refs/tags/v --jq '.[].ref' \
+            | sed -nE 's#^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 30 \
+            | while read -r tag; do
+                gh api "repos/ggml-org/llama.cpp/releases/tags/${tag}" --jq '{tag_name, published_at, draft}' \
+                  || echo "::warning::no release details for ${tag}" >&2
+              done | jq -s 'map(select(.tag_name))' > runtime-intake/stable-releases.json
+
       - name: Read inspected release tag
         id: upstream
         shell: bash
@@ -144,6 +158,7 @@ jobs:
           done
           python3 scripts/check_llama_cpp_runtime_policy.py \
             --latest-release-json runtime-intake/latest-release.json \
+            --stable-releases-json runtime-intake/stable-releases.json \
             "${receipt_args[@]}" \
             --report-json runtime-intake/report.json \
             --report-markdown runtime-intake/report.md \
@@ -156,6 +171,7 @@ jobs:
           name: llama-cpp-runtime-intake-${{ github.run_id }}
           path: |
             runtime-intake/latest-release.json
+            runtime-intake/stable-releases.json
             runtime-intake/report.json
             runtime-intake/report.md
             runtime-intake/update-due.md
@@ -185,7 +201,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TITLE: llama.cpp runtime update due
         run: |
-          number="$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title \
+          number="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
             --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
           if [[ -f runtime-intake/update-due.md ]]; then
             if [[ -n "${number}" ]]; then

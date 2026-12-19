@@ -3,7 +3,8 @@
 
 Rewrites ``runtime/llama_cpp_native_releases.json`` from GitHub's published
 asset digests. The current builds stay in the manifest as ``previous_release``
-so every new build has an installable rollback; anything older is dropped.
+so every new build has an installable rollback. Anything older is dropped,
+except builds the signed runtime catalog needs installed as its own rollback.
 
 A platform upstream no longer builds stops the script. Pass the last release
 that still had it as ``--last-release-for-dropped``; that platform then stays
@@ -15,14 +16,16 @@ This only changes pins. It does not test, promote or publish anything: follow
 
 import argparse
 import copy
+import difflib
 import json
 import pathlib
 import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "runtime" / "llama_cpp_native_releases.json"
+CATALOG = ROOT / "runtime" / "catalog" / "catalog-source.json"
 UPSTREAM = "https://github.com/ggml-org/llama.cpp/releases/download/"
 DROPPED_NOTE = (
     "Upstream no longer publishes this platform; this is the last release that did. "
@@ -62,8 +65,12 @@ def advance(
     release: Dict[str, Any],
     portable: Optional[Dict[str, Any]] = None,
     last_for_dropped: Optional[Dict[str, Any]] = None,
+    keep: FrozenSet[str] = frozenset(),
 ) -> Dict[str, Any]:
-    """Return the manifest with ``release`` as the default and the old default as rollback."""
+    """Return the manifest with ``release`` as the default and the old default as rollback.
+
+    ``keep`` names older builds that must stay installable.
+    """
     newest = _identity(release)
     if int(newest[0][1:]) <= int(manifest["binary_release"][1:]):
         raise ValueError(f"{newest[0]} is not newer than the current pin {manifest['binary_release']}")
@@ -81,8 +88,12 @@ def advance(
         tag, semantic, assets = newest
         if not origin and _renamed(row["archive"]["url"], old_tag, tag).rsplit("/", 1)[1] not in assets:
             if last_for_dropped is None:
+                wanted = _renamed(row["archive"]["url"], old_tag, tag).rsplit("/", 1)[1]
+                similar = difflib.get_close_matches(wanted, assets, n=3) or ["none"]
                 raise ValueError(
-                    f"{semantic} has no build for {row['runtime_id']}; pass --last-release-for-dropped"
+                    f"{semantic} has no {wanted} for {row['runtime_id']}. Similar assets: {', '.join(similar)}. "
+                    "If upstream renamed it, update the archive URL in the manifest. Only if upstream "
+                    "stopped building this platform, pass --last-release-for-dropped."
                 )
             tag, semantic, assets = _identity(last_for_dropped)
             entry["compatibility_notes"].append(DROPPED_NOTE)
@@ -121,11 +132,24 @@ def advance(
             entry["channel"] = "upstream_release"
         fresh.append(entry)
         superseded.append(row)
+    covered = {row["runtime_id"] for row in fresh + superseded}
+    superseded.extend(
+        row for row in manifest["runtimes"] if row["runtime_id"] in keep and row["runtime_id"] not in covered
+    )
+    missing = keep - covered - {row["runtime_id"] for row in superseded}
+    if missing:
+        raise ValueError("the signed catalog rolls back to builds the manifest lacks: " + ", ".join(sorted(missing)))
     previous = copy.deepcopy(superseded)
     for row in previous:
         row["channel"] = "previous_release"
         row["rollback_runtime_id"] = row["runtime_id"]
     return {"release": newest[1], "binary_release": newest[0], "runtimes": fresh + previous}
+
+
+def catalog_rollbacks(path: pathlib.Path = CATALOG) -> FrozenSet[str]:
+    """Managed builds a signed-catalog runtime must be able to roll back to."""
+    targets = [row["custom"] for row in json.loads(path.read_text(encoding="utf-8"))["targets"].values()]
+    return frozenset(row["rollback_runtime_id"] for row in targets) - {row["runtime_id"] for row in targets}
 
 
 def load_portable(path: pathlib.Path) -> Dict[str, Any]:
@@ -159,7 +183,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     portable = load_portable(args.portable_release) if args.portable_release else None
     dropped = args.last_release_for_dropped
     last = json.loads(dropped.read_text(encoding="utf-8")) if dropped else None
-    updated = advance(manifest, release, portable, last)
+    updated = advance(manifest, release, portable, last, catalog_rollbacks())
     args.manifest.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
     print(f"{manifest['release']} ({manifest['binary_release']}) -> {updated['release']} ({updated['binary_release']})")
     return 0

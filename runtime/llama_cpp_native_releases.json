@@ -183,7 +183,6 @@
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build.",
         "Upstream no longer publishes this platform; this is the last release that did. Models that need a newer llama.cpp will not open here."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
@@ -237,8 +236,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cpu",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "Native execution; Docker is optional for advanced sandboxed checks."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -299,8 +297,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cuda",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -475,7 +472,6 @@
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build.",
         "Built by upstream on Ubuntu 22.04, so it links GLIBC_2.34 symbols and cannot load on older glibc."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
@@ -540,7 +536,6 @@
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build.",
         "The upstream archive requires glibc 2.38 and is incompatible with standard Ubuntu 22.04 (glibc 2.35).",
         "The upstream archive also requires libstdc++ GLIBCXX_3.4.32 (GCC 13 runtime)."
       ],
@@ -655,8 +650,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-linux-aarch64-cpu",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "Native execution; Docker is optional for advanced sandboxed checks."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -1000,8 +994,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-macos-x86_64-cpu",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "Native execution; Docker is optional for advanced sandboxed checks."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -1054,8 +1047,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cpu",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "Native execution; Docker is optional for advanced sandboxed checks."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -1116,8 +1108,7 @@
       "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cuda",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
     },
@@ -1291,7 +1282,6 @@
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build.",
         "Built by upstream on Ubuntu 22.04, so it links GLIBC_2.34 symbols and cannot load on older glibc."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
@@ -1356,7 +1346,6 @@
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build.",
         "The upstream archive requires glibc 2.38 and is incompatible with standard Ubuntu 22.04 (glibc 2.35).",
         "The upstream archive also requires libstdc++ GLIBCXX_3.4.32 (GCC 13 runtime)."
       ],
@@ -1471,10 +1460,60 @@
       "rollback_runtime_id": "llama-cpp-b11429-linux-aarch64-cpu",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
-        "Native execution; Docker is optional for advanced sandboxed checks.",
-        "Previous selected builds remain available for rollback; a fresh install has no older build."
+        "Native execution; Docker is optional for advanced sandboxed checks."
       ],
       "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b9050-macos-arm64-metal",
+      "channel": "previous_release",
+      "backend": "llama.cpp",
+      "accelerator": "metal",
+      "version_label": "llama.cpp b9050 macOS arm64",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b9050",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b9050"
+      },
+      "platform": {
+        "system": "macos",
+        "arch": "aarch64",
+        "human": "macOS Apple Silicon"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b9050/llama-b9050-bin-macos-arm64.tar.gz",
+        "sha256": "d334fa44e42a143ec6e49924f9630136c0b5fedc5a615508636ba9c8d08eb5d3",
+        "size_bytes": 8641914,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b9050-macos-arm64-metal",
+      "compatibility_notes": [
+        "Kept only because the signed runtime catalog's b10069 build rolls back to it.",
+        "Too old for most current models; do not choose it for new work."
+      ],
+      "provenance": "Stable upstream ggml-org/llama.cpp release asset with pinned SHA-256 digest; no independent signature verified."
     }
   ]
 }

@@ -16,7 +16,8 @@ but not the build people actually got, and the daily report was never opened.
 
 - **A build people get by default is behind.** A newer upstream *stable* release
   (`vX.Y.Z`, not a nightly) has been out for 7 days
-  (`intake.update_due_after_days`). Pins marked `user_default` are the ones that
+  (`intake.update_due_after_days`). The clock starts at the first release
+  newer than the pin, so later releases never reset it. Pins marked `user_default` are the ones that
   count. A newer candidate never hides a stale default.
 - **The model check is old.** The newest automated canary model was released more
   than 180 days ago (`intake.recent_canary_max_age_days`).
@@ -58,7 +59,8 @@ second one. Take one sooner when a popular new model needs it.
      --release-json /tmp/llama-resolved.json --portable-release /tmp/portable.json
    ```
 
-   The old builds stay installable as "Previous version". If upstream stopped
+   The old builds stay installable as "Previous version". So does any build the signed
+   runtime catalog rolls back to (b9050 today). If upstream stopped
    publishing a platform, the script stops and names it; pass
    `--last-release-for-dropped` with the last release that had it. Intel Macs are
    in this position: v1.1.1 was the last release with a build for them.

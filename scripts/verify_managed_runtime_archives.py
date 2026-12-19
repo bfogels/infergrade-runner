@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Download the current upstream runtime archives and check them against their pins.
 
-Confirms each SHA-256, size and expected binary, and that the Linux entries
+Confirms each SHA-256 and size (including CUDA companion archives), the
+expected binaries, and that the Linux entries
 declare the glibc/libstdc++ their binaries really need. Upstream can change its
 build host in any release; a stale minimum lets Runner install a build that
 cannot start. Nothing in an archive is executed.
@@ -30,13 +31,17 @@ def highest_symbols(data: bytes) -> Tuple[Tuple[int, int], int]:
     return max(glibc, default=(0, 0)), max(glibcxx, default=0)
 
 
-def check(row: Dict[str, Any], path: pathlib.Path) -> List[str]:
-    archive = row["archive"]
+def matches_pin(pin: Dict[str, Any], path: pathlib.Path) -> bool:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
-    if digest.hexdigest() != archive["sha256"] or path.stat().st_size != archive["size_bytes"]:
+    return digest.hexdigest() == pin["sha256"] and path.stat().st_size == pin["size_bytes"]
+
+
+def check(row: Dict[str, Any], path: pathlib.Path) -> List[str]:
+    archive = row["archive"]
+    if not matches_pin(archive, path):
         return ["archive does not match its pinned SHA-256 and size"]
     problems: List[str] = []
     glibc, glibcxx = (0, 0), 0
@@ -65,13 +70,21 @@ def check(row: Dict[str, Any], path: pathlib.Path) -> List[str]:
     return problems
 
 
-def verify(row: Dict[str, Any], cache: pathlib.Path) -> List[str]:
-    path = cache / row["archive"]["sha256"]
+def fetch(pin: Dict[str, Any], cache: pathlib.Path) -> pathlib.Path:
+    path = cache / pin["sha256"]
     if not path.exists():
         partial = path.with_suffix(".part")
-        urllib.request.urlretrieve(row["archive"]["url"], partial)
+        urllib.request.urlretrieve(pin["url"], partial)
         partial.rename(path)
-    return check(row, path)
+    return path
+
+
+def verify(row: Dict[str, Any], cache: pathlib.Path) -> List[str]:
+    problems = check(row, fetch(row["archive"], cache))
+    for companion in row["dependencies"]:
+        if not matches_pin(companion, fetch(companion, cache)):
+            problems.append(f"{companion['url'].rsplit('/', 1)[1]} does not match its pinned SHA-256 and size")
+    return problems
 
 
 def main(argv=None) -> int:

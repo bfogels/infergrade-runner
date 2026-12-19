@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+test("a llama.cpp update installs the offered build and rechecks the notice after every change", () => {
+  const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  assert.match(js, /installManagedRuntime\(\{ runtimeId: llamaRuntimeUpdateId \}\)/);
+  const installs = js.match(/llamaRuntimeReadiness = managedRuntimeInstallSummary\(result\);\n/g);
+  const rechecked = js.match(/managedRuntimeInstallSummary\(result\);\n {2}await refreshRuntimeUpdate\(\);/g);
+  assert.equal(rechecked.length, installs.length);
+  assert.match(js, /runtimeRemovalSummary\(result\);\n {2}llamaRuntimeAvailable = false;\n {2}await refreshRuntimeUpdate\(\);/);
+});
+
 const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
 
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {

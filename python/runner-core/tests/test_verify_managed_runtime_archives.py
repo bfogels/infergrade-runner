@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -31,6 +32,9 @@ class VerifyManagedRuntimeArchivesTests(unittest.TestCase):
                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
             "expected_binaries": ["llama-cli", "llama-server"],
             "platform": {"system": "linux", **platform},
+            "runtime_id": "test-build",
+            "channel": "upstream_release",
+            "dependencies": [],
         }
 
     def test_minimums_must_match_what_the_binaries_need(self):
@@ -50,6 +54,23 @@ class VerifyManagedRuntimeArchivesTests(unittest.TestCase):
             self.assertIn("does not match", archives.check(wrong, path)[0])
             missing = {**row, "expected_binaries": ["llama-cli", "llama-perplexity"]}
             self.assertEqual(archives.check(missing, path), ["missing binaries: llama-perplexity"])
+
+    def test_command_fails_on_a_bad_archive_or_companion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, row = self.row(tmp, minimum_glibc="2.34", minimum_glibcxx="3.4.30")
+            cache = pathlib.Path(tmp) / "cache"
+            cache.mkdir()
+            (cache / row["archive"]["sha256"]).write_bytes(path.read_bytes())
+            good = {"url": "https://example.test/companion.tar.gz", "size_bytes": 4,
+                    "sha256": hashlib.sha256(b"cuda").hexdigest()}
+            (cache / good["sha256"]).write_bytes(b"cuda")
+            manifest = pathlib.Path(tmp) / "manifest.json"
+            for companion, expected in ((good, 0), ({**good, "size_bytes": 5}, 1)):
+                manifest.write_text(json.dumps({"runtimes": [{**row, "dependencies": [companion]}]}), encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    code = archives.main(["--cache-dir", str(cache), "--manifest", str(manifest)])
+                self.assertEqual(code, expected, output.getvalue())
+            self.assertIn("companion.tar.gz does not match", output.getvalue())
 
     def test_every_current_linux_pin_declares_its_minimums(self):
         # Offline guard: Runner can only refuse an unusable build it knows about.

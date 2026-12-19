@@ -57,6 +57,12 @@ class UpdateRuntimePinsTests(unittest.TestCase):
         rows = {row["runtime_id"]: row for row in updated["runtimes"]}
         self.assertEqual(len(rows), len(updated["runtimes"]))
         for row in fresh:
+            for item in row["dependencies"]:
+                self.assertEqual((item["sha256"], item["size_bytes"]), ("a" * 64, 7))
+                self.assertIn(NEW, item["url"])
+            self.assertEqual(row["upstream"]["tag"], NEW)
+            self.assertEqual(row["upstream"]["semantic_version"], SEMANTIC)
+            self.assertTrue(row["upstream"]["release_url"].endswith("/" + SEMANTIC))
             pinned = json.dumps([row["archive"]["url"], row["dependencies"], row["version_label"]])
             self.assertNotIn(before["binary_release"], pinned)
             self.assertIn(row["archive"]["sha256"], {"a" * 64, "b" * 64})
@@ -66,6 +72,34 @@ class UpdateRuntimePinsTests(unittest.TestCase):
                          {row["runtime_id"] for row in current})
         # New builds come first, so first-match selection never lands on an old one.
         self.assertEqual(updated["runtimes"][: len(fresh)], fresh)
+
+    def test_support_level_is_not_inherited_by_an_untested_build(self):
+        row = next(row for row in self.manifest["runtimes"] if row["channel"] == "upstream_release")
+        row["channel"] = "infergrade_stable"
+        updated = pins.advance(self.manifest, self.release, self.portable)
+        new = next(item for item in updated["runtimes"] if item["rollback_runtime_id"] == row["runtime_id"]
+                   and item["channel"] != "previous_release")
+        self.assertEqual(new["channel"], "upstream_release")
+
+    def test_builds_the_signed_catalog_rolls_back_to_are_kept(self):
+        keep = pins.catalog_rollbacks()
+        self.assertTrue(keep)
+        updated = pins.advance(self.manifest, self.release, self.portable, keep=keep)
+        rows = {row["runtime_id"]: row for row in updated["runtimes"]}
+        before = {row["runtime_id"]: row for row in self.manifest["runtimes"]}
+        for name in keep:
+            self.assertEqual(rows[name]["channel"], "previous_release")
+            self.assertEqual(rows[name]["archive"], before[name]["archive"])
+        self.assertEqual(len(rows), len(updated["runtimes"]))
+        self.manifest["runtimes"] = [row for row in self.manifest["runtimes"] if row["runtime_id"] not in keep]
+        with self.assertRaisesRegex(ValueError, "signed catalog"):
+            pins.advance(self.manifest, self.release, self.portable, keep=keep)
+
+    def test_a_renamed_asset_is_reported_as_a_possible_rename(self):
+        asset = next(item for item in self.release["assets"] if item["name"].endswith("bin-macos-arm64.tar.gz"))
+        asset["name"] = asset["name"].replace("macos-arm64", "macos-arm64-metal")
+        with self.assertRaisesRegex(ValueError, "Similar assets: .*macos-arm64-metal.*renamed"):
+            pins.advance(self.manifest, self.release, self.portable)
 
     def test_portable_builds_record_the_new_source(self):
         updated = pins.advance(self.manifest, self.release, self.portable)

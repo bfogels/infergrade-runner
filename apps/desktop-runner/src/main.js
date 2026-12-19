@@ -187,6 +187,8 @@ let pendingUpdate = null;
 let lastNormalizedApiUrl = "https://api.infergrade.com/";
 let llamaRuntimeReadiness = "Inspect the plan before running local llama.cpp jobs.";
 let llamaRuntimeUpdate = "";
+let llamaRuntimeUpdateId = null;
+let llamaRuntimeInstalling = false;
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
@@ -372,7 +374,7 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,verified:hubConnectionVerified,
+  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
@@ -2204,6 +2206,7 @@ async function installSelectedCatalogRuntime() {
     consentRuntimeBuildId: runtimeBuildId,
   });
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog(`Installed signed-catalog runtime: ${JSON.stringify(result)}`);
@@ -2223,7 +2226,6 @@ async function browseExistingRuntime() {
 }
 
 function managedRuntimeInstallSummary(result = {}) {
-  llamaRuntimeUpdate = "";
   const selection = result.selection || {};
   const archive = selection.archive || {};
   const runtimeId = selection.runtime_id || "managed llama.cpp runtime";
@@ -2284,15 +2286,50 @@ async function inspectRuntimePlan({ reconcileStale = false } = {}) {
     ? `Stale selected executable cleared; immutable runtime files were retained. ${runtimePlanSummary(plan)}`
     : runtimePlanSummary(plan);
   llamaRuntimeAvailable = plan?.native_runtime_status === "available";
-  llamaRuntimeUpdate = runtimeUpdateNotice(plan);
+  recordRuntimeUpdate(plan);
   populateManagedRuntimeOptions(plan);
   renderLocalReadinessChecklist();
   appendLog(`llama.cpp runtime plan: ${JSON.stringify(plan)}`);
   return plan;
 }
 
-async function installManagedRuntime({ reinstall = false } = {}) {
-  const runtimeId = runtimeIdInput?.value.trim() || null;
+function recordRuntimeUpdate(plan) {
+  llamaRuntimeUpdate = runtimeUpdateNotice(plan);
+  llamaRuntimeUpdateId = llamaRuntimeUpdate ? plan.runtime_update.recommended_runtime_id : null;
+}
+
+// After any install, selection or removal the old notice no longer applies.
+async function refreshRuntimeUpdate() {
+  try {
+    const invoke = await loadTauriInvoke();
+    recordRuntimeUpdate(invoke ? await invoke("llama_cpp_runtime_plan") : null);
+  } catch (error) {
+    recordRuntimeUpdate(null);
+    appendLog(`Could not check for a llama.cpp update: ${error.message || error}`);
+  }
+  renderLocalReadinessChecklist();
+}
+
+async function installRuntimeUpdate() {
+  if (!llamaRuntimeUpdateId || llamaRuntimeInstalling) return;
+  llamaRuntimeInstalling = true;
+  const notice = llamaRuntimeUpdate;
+  llamaRuntimeUpdate = "Installing the new llama.cpp. This can take several minutes.";
+  renderLocalReadinessChecklist();
+  try {
+    await installManagedRuntime({ runtimeId: llamaRuntimeUpdateId });
+  } catch (error) {
+    llamaRuntimeUpdate = `The update did not finish, so your current llama.cpp is still selected. ${notice}`;
+    setStatus("Runtime install failed", "error");
+    appendLog(`Could not install the llama.cpp update: ${error.message || error}`);
+  } finally {
+    llamaRuntimeInstalling = false;
+    setRuntimeActionDisabled(false);
+    renderLocalReadinessChecklist();
+  }
+}
+
+async function installManagedRuntime({ reinstall = false, runtimeId = runtimeIdInput?.value.trim() || null } = {}) {
   llamaRuntimeReadiness = reinstall
     ? "Replacing the selected llama.cpp runtime with the managed runtime. Local binaries are not deleted."
     : "Installing the recommended llama.cpp runtime. This can take a minute...";
@@ -2315,6 +2352,7 @@ async function installManagedRuntime({ reinstall = false } = {}) {
     runtimeId,
   });
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog(`Installed managed llama.cpp runtime: ${JSON.stringify(result)}`);
@@ -2339,6 +2377,7 @@ async function installRequiredCatalogRuntime() {
   });
   pendingRequiredRuntime = null;
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   const runId = currentAssignmentRunId || currentFirstRunUploadRunId();
@@ -2457,6 +2496,7 @@ async function repairManagedRuntimeAndRetry() {
   }
   pendingManagedRuntimeRepair = false;
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog("Runtime repair completed; the failed run will be requeued for all claim-bound checks.");
@@ -2479,6 +2519,7 @@ async function removeSelectedRuntime() {
   });
   llamaRuntimeReadiness = runtimeRemovalSummary(result);
   llamaRuntimeAvailable = false;
+  await refreshRuntimeUpdate();
   renderLocalReadinessChecklist();
   appendLog(`Removed selected llama.cpp runtime: ${JSON.stringify(result)}`);
   return result;
@@ -3542,9 +3583,9 @@ runtimeSelectExistingButton?.addEventListener("click", () => {
         return;
       }
       llamaRuntimeReadiness = "Installed llama.cpp runtime selected. No install command was run.";
-      llamaRuntimeUpdate = "";
       llamaRuntimeAvailable = true;
       renderLocalReadinessChecklist();
+      refreshRuntimeUpdate();
       appendLog(`Selected llama.cpp runtime: ${JSON.stringify(selection)}`);
     })
     .catch((error) => {
@@ -3740,9 +3781,7 @@ window.setTimeout(applyPreviewStateFromUrl, 50);
 setupRuntimeButton?.addEventListener("click", () => runtimeInstallManagedButton?.click());
 
 document.querySelector("[data-install-runtime-update]")?.addEventListener("click", () => {
-  // Always the pinned default, whatever older build Settings has selected.
-  if (runtimeIdInput) runtimeIdInput.value = "";
-  runtimeInstallManagedButton?.click();
+  installRuntimeUpdate();
 });
 
 document.querySelector('[data-home-primary]').onclick=()=>{
