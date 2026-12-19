@@ -89,6 +89,15 @@ def request(**changes):
     return RunRequest(**values)
 
 
+def write_model(folder):
+    """The smallest model file with a chat template; returns its path and template id."""
+    key, text = b"tokenizer.chat_template", b"{{ messages[0].content }}"
+    path = pathlib.Path(folder) / "model.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
+                     + struct.pack("<IQ", 8, len(text)) + text)
+    return path, "gguf:" + sha(text)
+
+
 def real_bundles_available():
     if os.environ.get("INFERGRADE_REQUIRE_SCORER_BUNDLES"):
         return True  # CI builds both bundles, so a missing one must fail there, not skip.
@@ -577,11 +586,7 @@ class FullRunTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = pathlib.Path(folder.name)
         self.crash_on = self.fail_on = self.only_thinking = None
-        key, text = b"tokenizer.chat_template", b"{{ messages[0].content }}"
-        self.model = self.folder / "model.gguf"
-        self.model.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
-                               + struct.pack("<IQ", 8, len(text)) + text)
-        self.template_id = "gguf:" + sha(text)
+        self.model, self.template_id = write_model(self.folder)
         self.rows = {
             "ifbench_v1": [{"key": str(index), "prompt": "bench %d" % index, "instruction_id_list": ["good"],
                             "kwargs": [{}]} for index in range(25)],
@@ -802,7 +807,8 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(public_evaluators.preflight(name)["protocol_id"], public_evaluators.PROTOCOL_IDS[name])
         adapter = FakeAdapter(lambda prompt: ('[{"a": 1}]', len(adapter.prompts) % 2 == 0))
         with tempfile.TemporaryDirectory() as tmp:
-            execution = execute_capability_suite(adapter, request(output_dir=tmp))
+            execution = execute_capability_suite(
+                adapter, request(output_dir=tmp, quant_artifact=str(write_model(tmp)[0])))
             results = execution.benchmark_results
             self.assertEqual(len(adapter.prompts), 45)
             for name, count in (("ifbench_v1", 25), ("ifstruct_v1", 20)):
