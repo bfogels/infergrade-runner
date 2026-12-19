@@ -53,7 +53,7 @@ def smoke(cli, output):
         result = subprocess.run([str(directory / name), "--version"], env=env,
                                 capture_output=True, text=True, timeout=60)
         versions[name] = result.stdout + result.stderr
-        if result.returncode or "11429" not in versions[name]:
+        if result.returncode or entry["upstream"]["tag"][1:] not in versions[name]:
             raise ValueError("CUDA executable version check failed: " + name)
     write_json(output / "versions.json", versions)
     setup_env = dict(env, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "python/runner-core/src"))
