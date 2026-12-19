@@ -34,8 +34,8 @@ services:
     labels: ["infergrade.agent-run=${INFERGRADE_AGENT_RUN}"]
     healthcheck:
       # No names, no test packages: better no task at all than a task that looks failed.
-      test: ["CMD-SHELL", "test -f /tmp/guarded && nslookup pypi.org >/dev/null"]
-      interval: 1s
+      test: ["CMD-SHELL", "test -f /tmp/ready || { test -f /tmp/guarded && nslookup pypi.org >/dev/null && touch /tmp/ready; }"]
+      interval: 2s
       timeout: 10s
       retries: 30
   main:

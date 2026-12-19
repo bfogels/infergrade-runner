@@ -1,4 +1,5 @@
 """Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,10 @@ class AccountingTests(unittest.TestCase):
         self.work = Path(temporary.name)
 
     def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
-        job = self.work / "job"
+        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
+        return agents.read_trial(self.work / "job", TASK)
+
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
         shutil.rmtree(job, ignore_errors=True)
         for n in range(copies):
             folder = job / ("trial-%d" % n)
@@ -49,7 +53,6 @@ class AccountingTests(unittest.TestCase):
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
                 "agent_result": {"n_input_tokens": 10, "n_output_tokens": 5, "metadata": {"n_episodes": turns, "summarization_count": 0}},
                 "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"}, "verifier": None}))
-        return agents.read_trial(job, TASK)
 
     def test_only_a_trial_whose_tests_ran_counts(self):
         for change, status, passed, ending in (
@@ -59,7 +62,7 @@ class AccountingTests(unittest.TestCase):
                 ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
                 ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
-                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "ungraded", None, "tests_did_not_start"), ({"copies": 2}, "ungraded", None, "no_result")):
+                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"), ({"tests": "x"}, "ungraded", None, "tests_did_not_start"), ({"copies": 2}, "ungraded", None, "no_result")):
             with self.subTest(change=change):
                 row = self.trial(**change)
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
@@ -104,15 +107,51 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(problem([5], 5, 5), "server_used_another_sampler")
         self.assertIsNone(problem([], 0, 0), "out of time before the first reply ended")
 
-    def test_tests_that_cannot_start_twice_count_as_the_benchmark_counts_them(self):
+    def test_a_failed_start_counts_as_0_only_with_evidence_against_the_agent(self):
         row = {"task": "a", "trial": 0, "status": "ungraded", "passed": None, "ending": "tests_did_not_start"}
-        self.assertEqual(agents.settled(row, [])["status"], "ungraded")
-        self.assertEqual(agents.settled(row, [dict(row, trial=1), dict(row, ending="error")])["status"], "ungraded")
-        self.assertEqual((agents.settled(row, [row])["status"], agents.settled(row, [row])["passed"]), ("graded", False))
-        self.assertEqual(agents.settled(dict(row, ending="error"), [row])["status"], "ungraded")
+        started = {"task": "b", "trial": 0, "status": "graded", "passed": False, "ending": "finished"}
+        for label, record, reachable, status in (
+                ("first time", {"set_aside": [], "trials": [started]}, True, "ungraded"),
+                ("another trial's failure", {"set_aside": [dict(row, trial=1), dict(row, task="c")], "trials": [started]}, True, "ungraded"),
+                ("another reason before", {"set_aside": [dict(row, ending="error")], "trials": [started]}, True, "ungraded"),
+                ("nothing ever started here", {"set_aside": [row], "trials": [dict(row, task="c", status="graded")]}, True, "ungraded"),
+                ("the network is down", {"set_aside": [row], "trials": [started]}, False, "ungraded"),
+                ("twice, and the tools are reachable", {"set_aside": [row], "trials": [started]}, True, "graded")):
+            with self.subTest(label), mock.patch.object(agents, "test_tools_reachable", return_value=reachable):
+                self.assertEqual(agents.settled(row, record)["status"], status)
+                self.assertEqual(agents.settled(dict(row, ending="error"), record)["status"], "ungraded")
+        summary = agents.summarize([dict(row, status="graded", passed=False), started], 2, [row])
+        self.assertEqual((summary["run_again"], summary["counted_as_0"], summary["passed"]), (1, 1, 0))
+
+    def test_an_ungraded_trial_gets_one_more_try_and_a_graded_one_none(self):
+        """The whole run, with Harbor, Docker and the model replaced."""
+        request = dict(agent_request(self.work), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
+        endings, ran = ["VerifierTimeoutError"] * 5, []
+
+        @contextlib.contextmanager
+        def harbor(_command, _env, log, _cwd):
+            ran.append(1)
+            self.trial_into(log.parent / "job", error=endings.pop(0) if endings else None)
+            yield mock.Mock(poll=lambda: 0)
+
+        @contextlib.contextmanager
+        def server(*_args):
+            yield "http://127.0.0.1:1/v1", None, {"context_tokens_per_slot": 65536}
+
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
+                   lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False, "_replaced": False}}
+        with contextlib.ExitStack() as stack:
+            for module, values in patches.items():
+                for name, value in values.items():
+                    stack.enter_context(mock.patch.object(module, name, return_value=value))
+            stack.enter_context(mock.patch.object(agents, "_server", server))
+            stack.enter_context(mock.patch.object(lane, "leashed", harbor))
+            reports = [agents.run(request, self.work / "out", self.work / "cache", resume=n > 0) for n in range(4)]
+        self.assertEqual(len(ran), agents.MAX_TRIES)
+        self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"]) for r in reports], [("incomplete", None, 0)] + [("incomplete", None, 1)] * 3)
 
     def test_images_are_left_as_they_were(self):
-        for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, [("rmi", "t:1")]), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
+        for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, []), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
                                             (False, "sha256:old", [("tag", "sha256:old", "t:1"), ("rmi", "t@x")])):
             calls = []
             with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""):
@@ -120,10 +159,19 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(calls, expected)
         agents.put_back(None)
 
+    def test_an_attached_server_must_say_how_big_its_context_is(self):
+        for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):
+            with mock.patch.object(lane, "_http_json", return_value=listing):
+                if expected:
+                    self.assertEqual(agents._reported_context("b", {"model_name": "m"}), expected)
+                else:
+                    with self.assertRaisesRegex(lane.HarnessError, "does not report its context"):
+                        agents._reported_context("b", {"model_name": "m"})
+
     def test_docker_must_be_big_enough(self):
         info = {"OSType": "linux", "Architecture": "aarch64", "NCPU": 2, "MemTotal": 4 * 2**30, "ServerVersion": "29"}
         with mock.patch.object(agents, "docker", return_value=json.dumps(info)):
-            self.assertTrue(agents.check_docker([{"cpus": 2, "memory_mb": 4096}])["emulated"])
+            self.assertTrue(agents.check_docker([{"cpus": 2, "memory_mb": 4200}])["emulated"])
             for need in ({"cpus": 4, "memory_mb": 1}, {"cpus": 1, "memory_mb": 8192}):
                 with self.assertRaisesRegex(lane.HarnessError, "needs more"):
                     agents.check_docker([need])

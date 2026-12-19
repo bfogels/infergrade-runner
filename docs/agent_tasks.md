@@ -36,13 +36,15 @@ infergrade agent-tasks run --request-file request.json --output runs/agent-one -
 written in `runtime/public_harness/agent_tasks/terminal-bench-2.1.json`: sort by
 difficulty, category and hash, then take even steps. No task is left out for its
 length, its size or failing on some machine. `protocol` and `server` work as in the
-[public benchmark lane](public_harness_lane.md).
+[public benchmark lane](public_harness_lane.md). An attached server must report its
+context size, as llama-server, vLLM and SGLang do.
 
 ## What is pinned and checked
 
 - Every task by content digest, which Harbor reports back for each run.
 - Every task image by registry digest. It is pulled for its task, and this machine's
-  images are put back as they were afterwards.
+  images are put back as they were afterwards, except that one you had without a name
+  keeps the task's name.
 - Harbor and all its dependencies by hash. Its telemetry is off.
 - The sampler and the number of generated tokens, from the server's own log.
 
@@ -69,12 +71,14 @@ blocks those, tasks do not start.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
-| `tests_did_not_start`: the test tools could not be installed | `ungraded` the first time. If it happens again after `--resume`, the benchmark's own 0 counts, because the agent probably broke its container |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark's own 0 counts only if it happened on both tries, another task's tests did start here, and the tools can be fetched at that moment. Then the agent most likely broke its container |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
 There is no score unless every scheduled task was graded. Nothing is retried within a
-run. `--resume` runs ungraded and interrupted tasks again from scratch, lists the
-ungraded ones under `set_aside`, and never repeats a graded one.
+run. `--resume` runs an interrupted task again from scratch, and an ungraded one **once**.
+A graded task is never repeated. Repeating until something passes would inflate the
+score, so a task that stays ungraded leaves the run without one. The summary shows
+`run_again` and `counted_as_0`, and `set_aside` lists the first tries.
 
 `unreadable_replies` counts replies the agent could not parse. A high number points at
 the model's output format more than at its skill.
