@@ -43,6 +43,7 @@ from infergrade.generation_policies import (
     resolve_generation_policy,
 )
 from infergrade.models import DeploymentExecution, FidelityExecution, RunRequest
+from infergrade import model_chat_template
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
 from infergrade.runtimes import managed_llama_cpp_binary_path, selected_llama_cpp_runtime
 from infergrade.runtime_placement import parse_runtime_placement, record_runtime_placement
@@ -1226,7 +1227,11 @@ class LlamaCppAdapter(BaseAdapter):
             answer_constraint=answer_constraint,
         )
         _require_chat_constraint_receipt(completion, answer_constraint)
-        _validate_direct_answer_server_completion(completion, prompt_transform)
+        model_template = policy_id == model_chat_template.MODEL_CHAT_TEMPLATE_PRESET
+        if not model_template:
+            # Under the model-template preset an empty reply is the model's own
+            # result (its budget may have gone to hidden thinking), not a runtime failure.
+            _validate_direct_answer_server_completion(completion, prompt_transform)
         parsed = {} if reuse_session else _parse_llama_timings(_read_log_file(str(session["log_path"])))
         report_load_time = not bool(session.get("load_time_reported"))
         metrics = _metrics_from_server_completion(
@@ -1259,6 +1264,16 @@ class LlamaCppAdapter(BaseAdapter):
             "runtime_placement": session.get("runtime_placement"),
             "load_time_ms": metrics.get("load_time_ms"),
             "prompt_transform": prompt_transform,
+            **(
+                {
+                    "chat_template_id": prompt_transform["chat_template_id"],
+                    "thinking": model_chat_template.observe_thinking(
+                        completion["text"], completion["reasoning_content_chars"]
+                    ),
+                }
+                if model_template
+                else {}
+            ),
             **(
                 {
                     "generation_constraint_id": completion.get("generation_constraint_id"),
@@ -1394,6 +1409,8 @@ class LlamaCppAdapter(BaseAdapter):
         return env_value("INFERGRADE_LLAMA_CPP_IMAGE", _DEFAULT_IMAGE)
 
     def _ensure_backend_model_compatibility(self, request: RunRequest) -> None:
+        if model_chat_template.uses_model_chat_template(request) and not request.simulate:
+            model_chat_template.require_chat_template_id(request)
         architecture = _infer_llama_cpp_architecture(request)
         if architecture not in _UNSUPPORTED_STABLE_CONTAINER_ARCHITECTURES:
             return None
@@ -1763,6 +1780,8 @@ class LlamaCppAdapter(BaseAdapter):
             "-np",
             "1",
         ]
+        if model_chat_template.uses_model_chat_template(request):
+            command.append("--jinja")
         command.extend(self._backend_flags(request, "server"))
         return command
 
@@ -2679,6 +2698,7 @@ def _stream_server_chat_completion(
     first_content_ms: Optional[float] = None
     final_payload: Dict[str, Any] = {}
     content_chunks: List[str] = []
+    reasoning_chars = 0
     finish_reason: Optional[str] = None
     conflicting_finish = False
     try:
@@ -2707,6 +2727,7 @@ def _stream_server_chat_completion(
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
                 content = delta.get("content")
+                reasoning_chars += len(str(delta.get("reasoning_content") or ""))
                 if content:
                     if first_token_ms is None or first_content_ms is None:
                         first_token_ms, first_content_ms = _observe_first_times(
@@ -2752,6 +2773,7 @@ def _stream_server_chat_completion(
         "first_token_ms": first_token_ms,
         "first_content_ms": first_content_ms,
         "text": "".join(content_chunks).strip(),
+        "reasoning_content_chars": reasoning_chars,
         "final_payload": final_payload,
         **grammar_fields,
         **(
@@ -2943,6 +2965,16 @@ def _prepare_llama_server_chat(
     answer_constraint: Optional[Tuple[str, str]] = None,
 ) -> Tuple[Optional[List[Dict[str, str]]], Optional[Dict[str, str]]]:
     """Use llama-server chat templating when task or model protocol requires it."""
+    if model_chat_template.uses_model_chat_template(request):
+        messages, placement = (
+            ([{"role": "user", "content": str(prompt or "")}], "single_user_message")
+            if answer_constraint is not None else model_chat_template.chat_messages(prompt)
+        )
+        transform = model_chat_template.prompt_transform(request, placement)
+        if answer_constraint is not None:
+            transform["generation_constraint_protocol"] = constraint_protocol_id(answer_constraint[0])
+            transform["generation_constraint"] = answer_constraint[0]
+        return messages, transform
     architecture = str(_infer_llama_cpp_architecture(request) or "")
     supports_chat_template = (
         architecture.startswith("qwen3")
@@ -3067,6 +3099,8 @@ def _uses_native_direct_answer_server(request: RunRequest) -> bool:
 def _uses_native_chat_template_server(request: RunRequest) -> bool:
     if request.simulate or request.execution_mode != "local_native":
         return False
+    if model_chat_template.uses_model_chat_template(request):
+        return True
     architecture = str(_infer_llama_cpp_architecture(request) or "")
     if _uses_native_direct_answer_server(request):
         return True

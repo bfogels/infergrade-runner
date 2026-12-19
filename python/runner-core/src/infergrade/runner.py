@@ -53,6 +53,7 @@ from infergrade.progress import (
     request_fingerprint,
     save_progress,
 )
+from infergrade.model_chat_template import refuse_unsupported_run, result_chat_template_id
 from infergrade.profiles import resolve_capability_behavior, resolve_deployment_profiles, resolve_generation_preset
 from infergrade.reports import write_bundle_report, write_failure_report
 from infergrade.request import request_to_dict
@@ -244,7 +245,7 @@ def _build_result_record(
             "backend_execution": "native" if request.execution_mode == "local_native" else "container",
             "backend_flags": request.backend_flags,
             "tokenizer_id": "%s_default" % slugify(request.model.split("/")[-1]),
-            "chat_template_id": request.use_case or "default",
+            "chat_template_id": result_chat_template_id(request) or request.use_case or "default",
             "generation_preset_id": request.generation_preset,
             "benchmark_selection": selection_metadata,
         },
@@ -842,6 +843,7 @@ def run_infergrade(
     """
     request.generation_preset = resolve_generation_preset(request.generation_preset)
     normalize_request_selection(request)
+    refuse_unsupported_run(request)
     request.deployment_profiles = resolve_deployment_profiles(request.use_case, request.deployment_profiles)
     if request.capability != "none" and (
         request.benchmark_check_ids

@@ -1,0 +1,63 @@
+# Testing a model in its own chat format
+
+A chat model expects each message wrapped in the format it was trained on. The older
+generation presets apply that format only to a fixed list of families (Qwen3, Qwen3.5,
+Qwen3.6, Gemma 4, Mistral 3). Every other model is asked to continue raw text and can
+score far below what it does in normal use.
+
+`model_chat_template_v1` has no list:
+
+```yaml
+overrides:
+  generation_preset: model_chat_template_v1
+```
+
+or `--generation-preset model_chat_template_v1`. It is **opt-in**. Nothing selects it by
+default, and no published score uses it.
+
+## What it does
+
+| | |
+|---|---|
+| Template | Read from `tokenizer.chat_template` in the GGUF file and applied by `llama-server`. |
+| Thinking | Asks for it to be off (`enable_thinking: false`, `thinking_budget_tokens: 0`). A template may ignore this, so the record says *requested*. |
+| Reply cap | 2,048 tokens for free-form instruction tasks such as IFEval. Every other task keeps its own cap. The cap is part of the protocol identity. |
+| Question | Sent whole as one user message. A prompt that is itself a transcript ending in `Assistant:` is split into system and user messages. |
+
+## When it refuses
+
+It stops before generating anything, with the reason, when:
+
+- the file has no chat template (a base model, or a conversion that lost it), or its
+  metadata cannot be read in full;
+- the run is not `local_native` llama.cpp: container and cloud runs send raw text;
+- a backend flag or `LLAMA_ARG_*` variable would replace the template or change how
+  thinking is requested or reported.
+
+Runner checks the file because the server cannot tell you. When a model has no template,
+`llama-server` silently applies a built-in ChatML one (`common_chat_templates_init` in
+llama.cpp's `common/chat.cpp`, read at v1.2.0).
+
+## What it records
+
+- `configuration.chat_template_id` in the result: `gguf:` plus the SHA-256 of the exact
+  template bytes. Under older presets that field keeps its previous meaning, the use case.
+- The same id in each prediction, its prompt transform and the protocol identity, so runs
+  with different templates never share a fingerprint and a resume cannot mix them.
+- For each reply in `predictions.jsonl`: `thinking.reasoning_content_chars` (thinking the
+  server separated out), `thinking.inline_think_tags` (tags left in the answer), and
+  `token_budget_exhausted`. Nothing is removed from the answer before scoring.
+- For each benchmark, `reply_protocol` in its summary: replies, truncated replies, and
+  replies that showed hidden or inline thinking.
+
+An empty reply counts as the model's own failure, with the evidence above, rather than as
+a runtime error.
+
+## Limits
+
+- Scores from this preset must not be compared with scores from older presets.
+- Thinking is counted, not prevented, and does not block a score.
+- The template is identified by its bytes. llama.cpp versions can render the same template
+  differently; the runtime build is recorded separately.
+- Templates that control thinking by another name (for example a reasoning-effort setting)
+  are not told to switch it off. Their thinking still shows up in the counts.
