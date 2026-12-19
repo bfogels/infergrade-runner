@@ -634,7 +634,7 @@ else echo "$1 $2 $3" >> calls.txt; fi
         job_limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.M).group(1))
         limited = 0
         for step in job.split("\n      - name: ")[1:]:
-            if re.search(r"\bcurl |\bgh api |verify_llama_cpp_", step):
+            if re.search(r"\bcurl |\bgh api |python3 scripts/verify_llama_cpp_", step):
                 limit = re.search(r"^        timeout-minutes: (\d+)$", step, re.M)
                 self.assertIsNotNone(limit, step.split("\n", 1)[0])
                 limited += int(limit.group(1))
