@@ -141,7 +141,7 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
   many generations the server logged, so discarded ones show up as a surplus.
-  Inspect is limited to two retries per question.
+  Inspect makes up to three attempts with the same inner retries, so up to 9 requests.
 - On an attached server Runner cannot confirm which sampler was used. vLLM can also
   take defaults from the model's `generation_config.json`.
 - The log check reads llama-server's format at b13368. A build that logs differently
@@ -150,6 +150,8 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   beside it. Libraries stored elsewhere, as Homebrew does, are not covered. It is
   not matched to a managed Runner build.
 - Split GGUF files are refused.
+- A reply that is nothing but a data URI or an `attachment://` link stops an Inspect run
+  with an error, because Inspect stores such text differently in its log.
 - If only the small supervisor process beside the server is killed, the server
   keeps running and has to be stopped by hand.
 - No GPU placement evidence beyond the server's own report.
