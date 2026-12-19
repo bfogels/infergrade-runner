@@ -59,10 +59,10 @@ class PairedDifferenceTests(unittest.TestCase):
 
     def test_verdicts_need_the_whole_interval(self):
         self.assertEqual(paired.compare(20, 22, 1000, 0.03)["verdict"], "no_damage_beyond_margin")
-        large = paired.compare(5, 60, 460, 0.03)
-        self.assertEqual((large["verdict"], large["loss_exceeds_margin"]), ("damage_detected", True))
-        modest = paired.compare(20, 45, 1000, 0.03)
-        self.assertEqual((modest["verdict"], modest["loss_exceeds_margin"]), ("damage_detected", False))
+        self.assertEqual(paired.compare(5, 60, 460, 0.03)["verdict"], "damage_beyond_margin")
+        for gains, losses in ((20, 45), (0, 20)):  # certainly a loss, but perhaps not a 3 point one
+            modest = paired.compare(gains, losses, 1000, 0.03)
+            self.assertEqual((modest["verdict"], modest["change_detected"]), ("unresolved", "loss"))
         tiny_but_real = paired.compare(2, 14, 1000, 0.03)
         self.assertEqual((tiny_but_real["verdict"], tiny_but_real["change_detected"]), ("no_damage_beyond_margin", "loss"))
         self.assertEqual(paired.compare(40, 5, 1000, 0.03)["change_detected"], "gain")
@@ -95,20 +95,18 @@ class PairedDifferenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 paired.transfer_interval({"b": 1}, wrong)
 
-    def test_transfer_interval_covers_whether_machines_agree_or_oppose(self):
-        for pattern in ("agree", "independent", "oppose"):
-            rng, items, missed = random.Random(7), 300, 0
-            for _ in range(300):
-                here, there = {}, {}
-                for item in range(items):
-                    change = rng.choice((-1, 1)) if rng.random() < 0.1 else 0
-                    here[item] = change
-                    there[item] = {"agree": change, "oppose": -change,
-                                   "independent": rng.choice((-1, 1)) if rng.random() < 0.1 else 0}[pattern]
-                low, high = paired.transfer_interval(here, there)
-                missed += not low <= 0 <= high
-            with self.subTest(pattern):
-                self.assertLessEqual(missed / 300, 0.07)
+    def test_rare_opposite_changes_cannot_pass_unseen(self):
+        """Each item gains here and is lost there with chance t/2, so the true contrast is exactly t."""
+        tolerance = 0.03
+        for items in (100, 180, 250, 300, 400, 600, 1000):
+            wrong = 0.0
+            for changed in range(0, 40):
+                here = {n: int(n < changed) for n in range(items)}
+                there = {n: -value for n, value in here.items()}
+                if paired.transfers(paired.transfer_interval(here, there), tolerance):
+                    wrong += math.comb(items, changed) * (tolerance / 2) ** changed * (1 - tolerance / 2) ** (items - changed)
+            with self.subTest(items=items):
+                self.assertLess(wrong, 0.025)
 
     def test_grouped_results_that_hardly_changed_are_unresolved(self):
         def groups(gains, losses, count, size=1):
@@ -120,7 +118,7 @@ class PairedDifferenceTests(unittest.TestCase):
                 self.assertEqual((answer["verdict"], answer["interval"]), ("unresolved", None))
                 self.assertTrue(answer["no_interval_because"])
         changed = paired.compare_groups(groups(12, 40, 200, 2), 0.03)
-        self.assertEqual((changed["verdict"], changed["change_detected"]), ("damage_detected", "loss"))
+        self.assertEqual((changed["verdict"], changed["change_detected"]), ("damage_beyond_margin", "loss"))
         for options in ({"alpha": 1.5}, {"alpha": 1e-4}):
             with self.assertRaises(ValueError):
                 paired.clustered_interval(groups(12, 12, 60), **options)

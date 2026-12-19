@@ -4,8 +4,8 @@ Pure functions over counts and per-item values. Reads no files. Not used by any
 released score, recommendation or Hub surface. See docs/paired_difference.md.
 
 Difference is always candidate minus reference, as a fraction. "No damage" needs the
-whole interval above a margin chosen before the run. "Damage" needs the whole interval
-below zero, which can still be a loss smaller than the margin. The rest is unresolved.
+whole interval above a margin chosen before the run, and "damage" needs all of it below.
+The rest is unresolved, even when a loss is certain but its size is not.
 """
 
 from __future__ import annotations
@@ -106,24 +106,18 @@ def transfer_interval(here: Mapping[str, int], there: Mapping[str, int], alpha: 
     """Interval for (difference on one machine) minus (the same difference on another).
 
     Each argument gives every item's change on that machine: 1 gained, -1 lost, 0 same.
-    Combines two score intervals (MOVER). Machines that agree item by item could have a
-    narrower interval; that gain is not taken. Machines that disagree get a wider one.
+    Adds up two intervals, each with half the error budget. That holds however the two
+    machines are related, including rare opposite changes that no panel may show.
     """
     if set(here) != set(there) or not here:
         raise ValueError("both machines must cover the same, non-empty set of items")
-    changes = [[values[item] for item in sorted(here)] for values in (here, there)]
-    if any(type(value) is not int or value not in (-1, 0, 1) for side in changes for value in side):
-        raise ValueError("each item's change must be 1, 0 or -1")
-    items = len(here)
-    (a, first), (b, second) = [(sum(side) / items, score_interval(side.count(1), side.count(-1), items, alpha)) for side in changes]
-    covariance = sum((x - a) * (y - b) for x, y in zip(*changes))
-    spread = math.sqrt(sum((x - a) ** 2 for x in changes[0]) * sum((y - b) ** 2 for y in changes[1]))
-    opposed = min(0.0, covariance / spread) if spread else 0.0
-
-    def reach(one: float, other: float) -> float:
-        return math.sqrt(one * one - 2 * opposed * one * other + other * other)
-
-    return a - b - reach(a - first[0], second[1] - b), a - b + reach(first[1] - a, b - second[0])
+    bounds = []
+    for values in (here, there):
+        changes = list(values.values())
+        if any(type(value) is not int or value not in (-1, 0, 1) for value in changes):
+            raise ValueError("each item's change must be 1, 0 or -1")
+        bounds.append(score_interval(changes.count(1), changes.count(-1), len(changes), alpha / 2))
+    return bounds[0][0] - bounds[1][1], bounds[0][1] - bounds[1][0]
 
 
 def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alpha: float = 0.05, power: float = 0.8) -> Optional[int]:
@@ -152,13 +146,11 @@ def fewest_items(margin: float, alpha: float = 0.05) -> int:
 
 
 def verdict(interval: Interval, margin: float) -> str:
-    """"damage_detected" means a loss beyond chance, of any size. Check `loss_exceeds_margin` for the rest."""
+    """Both answers need the whole interval on their side of the margin."""
     if not 0 < margin < 1:
         raise ValueError("margin must be a fraction above 0")
     low, high = interval
-    if low > -margin:
-        return "no_damage_beyond_margin"
-    return "damage_detected" if high < 0 else "unresolved"
+    return "no_damage_beyond_margin" if low > -margin else "damage_beyond_margin" if high < -margin else "unresolved"
 
 
 def _answer(interval: Optional[Interval], difference: float, margin: float, alpha: float) -> Dict[str, Any]:
@@ -166,8 +158,7 @@ def _answer(interval: Optional[Interval], difference: float, margin: float, alph
     return {"difference": difference, "interval": None if interval is None else [low, high], "confidence": 1 - alpha, "margin": margin,
             "verdict": "unresolved" if interval is None else verdict(interval, margin),
             # Beyond chance, in whichever direction, whatever the margin says.
-            "change_detected": None if interval is None else "gain" if low > 0 else "loss" if high < 0 else None,
-            "loss_exceeds_margin": interval is not None and high < -margin}
+            "change_detected": None if interval is None else "gain" if low > 0 else "loss" if high < 0 else None}
 
 
 def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0.05) -> Dict[str, Any]:

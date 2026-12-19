@@ -8,15 +8,13 @@ or Hub surface.
 | Verdict | Condition |
 |---|---|
 | `no_damage_beyond_margin` | The whole interval lies above −margin |
-| `damage_detected` | Not the above, and the whole interval lies below zero |
+| `damage_beyond_margin` | The whole interval lies below −margin |
 | `unresolved` | Everything else |
 
 There is no default margin. Fix it before the run.
 
-- `damage_detected` means a loss beyond chance, of any size. `loss_exceeds_margin`
-  says whether the whole interval is beyond the margin.
-- `change_detected` is `gain`, `loss` or null, whatever the margin says. So a small
-  real loss inside the margin stays visible.
+- `change_detected` is `gain`, `loss` or null, whatever the margin says. So a loss that
+  is certain but may be smaller than the margin reads `unresolved` with `loss`.
 - `items_to_clear` gives two plans for an unresolved result: if nothing really
   changed, and if the observed difference is real. Null means more items would not
   explain the result, or could not clear the margin.
@@ -27,7 +25,7 @@ There is no default margin. Fix it before the run.
 |---|---|---|
 | Pass/fail, independent items | `compare` | Tango's score interval for paired proportions |
 | Whole BFCL conversations, whole SciCode problems, continuous scores | `compare_groups` | Bootstrap-t over whole groups |
-| The same difference on two machines | `transfer_interval` | Two score intervals combined (MOVER) |
+| The same difference on two machines | `transfer_interval` | Two score intervals added, half the error budget each |
 
 Split the error budget with `family_alpha` when one claim covers several
 capabilities or files.
@@ -65,8 +63,9 @@ stay out of recommendations.
 - Clearing a 3-point margin takes at least 125 items when none flips, and about 870
   at a 10% flip rate. The 28 to 46 item panels cannot clear it unless the change
   helped. They can only show a large loss.
-- `transfer_interval` widens when the two machines move in opposite directions item by
-  item. When they agree it could be narrower, and that is not used. It needs far more
-  items than a single comparison.
+- `transfer_interval` assumes nothing about how the two machines are related, because
+  rare opposite changes may not show in any panel. The price is width. Showing that a
+  3-point comparison transfers takes about 350 items if nothing flips on either machine,
+  1,200 at a 5% flip rate and 2,300 at 10%.
 - These intervals cover item sampling only. They say nothing about run-to-run noise,
   which needs a repeat of the identical setup.
