@@ -182,10 +182,15 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
 ## Why generation 8 lapsed
 
 Generation 8 went live on July 22, 2026 with a timestamp good until August 20
-and a snapshot good until October 20. A scheduled job signed new timestamps
-every day, but only as workflow artifacts. Nobody imported and deployed them,
-so clients never received one. The later monitor failed daily, and a failed
-scheduled run opened no issue.
+and a snapshot good until October 20. Two things went wrong:
+
+- From August 6 to 12 a scheduled job signed new timestamps, but only as workflow
+  artifacts. Nobody imported and deployed them, so clients never received one.
+- From August 13, a week before expiry, the same workflow's own expiry check
+  failed. Signing depended on that check, so it stopped exactly when renewal
+  became urgent. Every daily run has failed since, and none opened an issue.
+
+Signing moved out of that workflow on December 13, which left a monitor only.
 
 The policy still needs a person. A timestamp may live at most 31 days and each
 renewal is signed, imported and deployed by hand, so someone must do this about
@@ -203,10 +208,14 @@ lifetime, is an open decision for the repository owner.
 | Import into Runner and Hub, deploy Hub | Repository owner |
 | Root keys | Repository owner, offline. Not used in a renewal. |
 
-1. Stage it within a few days of signing:
-   `python3 scripts/stage_runtime_catalog_renewal.py`. It advances only the
-   snapshot and timestamp, skips unavailable versions, runs the keyless
-   preflight and prints the last moment the timestamp can still be signed.
+1. Stage it within a few days of signing, on a full, freshly fetched checkout:
+   `python3 scripts/stage_runtime_catalog_renewal.py`. On a Mac, set
+   `OPENSSL_BIN` to an OpenSSL 3 binary first. The script advances only the
+   snapshot and timestamp, goes past every version in the local history, runs
+   the keyless preflight and prints the last moment the timestamp can still be
+   signed. Commit on top of `main` and run
+   `python3 -I -B scripts/check_catalog_reservations.py` before merging. That
+   check decides whether the versions are free.
 2. Review and merge that one-file change to `main`. This reserves the versions.
    If the signing window passes after that, run the script again.
 3. Dispatch `runtime-catalog-release.yml` from `main` and approve both

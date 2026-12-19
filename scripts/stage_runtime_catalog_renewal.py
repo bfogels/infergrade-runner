@@ -11,6 +11,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import time
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,11 +22,34 @@ CATALOG = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(CATALOG)
 
 
-def staged_source(source, active_versions, now, *, timestamp_days=30, snapshot_days=90):
+def highest_versions(repo, source, active):
+    """Highest snapshot and timestamp versions in the files or in any known commit of the source.
+
+    Covers a staged change that was later reverted. Only as complete as the local history, so
+    check_catalog_reservations.py on a full checkout of the staged commit stays the authority.
+    """
+    highest = {role: max(source["versions"][role], active[role]) for role in ("snapshot", "timestamp")}
+    path = "runtime/catalog/catalog-source.json"
+
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        return done.stdout if done.returncode == 0 else ""
+
+    for commit in git("log", "--all", "--full-history", "-m", "--format=%H", "--", path).split():
+        try:
+            versions = json.loads(git("show", "%s:%s" % (commit, path)))["versions"]
+            for role in highest:
+                highest[role] = max(highest[role], int(versions[role]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return highest
+
+
+def staged_source(source, highest, now, *, timestamp_days=30, snapshot_days=90):
     """Return a copy of the source that stages the next unused versions."""
     staged = json.loads(json.dumps(source))
     for role in ("snapshot", "timestamp"):
-        version = max(source["versions"][role], active_versions[role]) + 1
+        version = highest[role] + 1
         while role == "timestamp" and version in CATALOG.BURNED_TIMESTAMP_VERSIONS:
             version += 1
         staged["versions"][role] = version
@@ -49,7 +73,8 @@ def main(argv=None):
     active = {role: json.loads((signed / (role + ".json")).read_bytes())["signed"]["version"]
               for role in ("snapshot", "timestamp")}
     now = int(time.time())
-    staged = staged_source(json.loads(original), active, now,
+    source = json.loads(original)
+    staged = staged_source(source, highest_versions(args.repo, source, active), now,
                            timestamp_days=args.timestamp_days, snapshot_days=args.snapshot_days)
     path.write_text(json.dumps(staged, indent=2) + "\n", encoding="utf-8")
     try:

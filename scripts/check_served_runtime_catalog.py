@@ -11,9 +11,11 @@ check that could not run (for example without OpenSSL 3) writes no report.
 """
 
 import argparse
+import http.client
 import importlib.util
 import json
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -50,13 +52,20 @@ def fetch_role(base_url, role, *, attempts=3, pause=5, opener=None):
             with opener.open(url, timeout=30) as response:
                 data = response.read(limit + 1)
             break
-        except (urllib.error.URLError, OSError) as error:
+        except (OSError, http.client.HTTPException) as error:
             if attempt == attempts:
-                raise ValueError("could not fetch %s.json: %s" % (role, error)) from error
+                # Never repeat text chosen by the server: this ends up in a public issue.
+                detail = "HTTP %d" % error.code if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+                raise ValueError("could not fetch %s.json (%s)" % (role, detail)) from None
             time.sleep(pause)
     if not data or len(data) > limit:
         raise ValueError("%s.json is empty or larger than %d bytes" % (role, limit))
     return data
+
+
+def plain(text):
+    """Reduce a message to one harmless line: no Markdown, links or mentions."""
+    return re.sub(r"[^A-Za-z0-9 .,:;'()/_-]+", " ", str(text)).strip()[:300]
 
 
 def evaluate(files, committed, pinned_root, now, *, warning_days=14, critical_days=7):
@@ -83,8 +92,11 @@ def evaluate(files, committed, pinned_root, now, *, warning_days=14, critical_da
                 when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expires))
                 text = ("%s expired on %s" if days <= 0 else "%s expires on %s") % (role, when)
                 findings.append({"level": level, "code": "expiry_" + role, "message": text})
-    except (SystemExit, ValueError, KeyError, TypeError, AttributeError) as error:
-        findings.append({"level": "critical", "code": "verification_failed", "message": str(error)})
+    except SystemExit as error:  # the builder's own fixed refusal text
+        findings.append({"level": "critical", "code": "verification_failed", "message": plain(error)})
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        findings.append({"level": "critical", "code": "verification_failed",
+                         "message": "the served metadata is malformed (%s)" % type(error).__name__})
     for role in ROLES:
         if files[role] != committed[role]:
             findings.append({

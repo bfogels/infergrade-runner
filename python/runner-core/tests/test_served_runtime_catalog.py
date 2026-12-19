@@ -1,15 +1,19 @@
 """Served-catalog check, clean-install check and renewal staging. No network, no keys."""
 
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
 from pathlib import Path
 import shutil
+import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -99,6 +103,26 @@ class ServedCatalogTests(unittest.TestCase):
             self.assertEqual(self.run_main(output, fetch={"side_effect": ValueError("could not fetch")}), 1)
             self.assertIn("could not fetch", (output / "alert.md").read_text())
 
+    def test_text_chosen_by_the_server_never_reaches_the_alert(self):
+        bait = "down @someone [renew here](https://evil.example/)"
+
+        class Opener:
+            def open(self, url, timeout):
+                raise urllib.error.HTTPError(url, 503, bait, {}, None)
+
+        with self.assertRaises(ValueError) as caught:
+            SERVED.fetch_role("https://example.test/", "root", pause=0, opener=Opener())
+        self.assertEqual(str(caught.exception), "could not fetch root.json (HTTP 503)")
+        for marker in "@[]<>`*!#":
+            self.assertNotIn(marker, SERVED.plain(bait + "<b>`*!#\n"))
+
+    def test_malformed_metadata_is_reported_not_raised(self):
+        for label, data in (("not json", b"@someone"), ("deeply nested", b"[" * 200000), ("wrong shape", b"[]")):
+            with self.subTest(label):
+                report = self.evaluate(EXPIRES["timestamp"] - 20 * DAY, files=dict(FILES, timestamp=data))
+                self.assertIn(("critical", "verification_failed"), self.codes(report))
+                self.assertNotIn("someone", SERVED.alert_markdown(report, "https://example.test/"))
+
     def test_a_missing_local_tool_never_becomes_a_catalog_alert(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
@@ -121,7 +145,7 @@ class ServedCatalogTests(unittest.TestCase):
                     raise reply
                 return io.BytesIO(reply)
 
-        flaky = Opener([OSError("reset"), b"{}"])
+        flaky = Opener([http.client.IncompleteRead(b""), b"{}"])
         self.assertEqual(SERVED.fetch_role("https://example.test/", "root", pause=0, opener=flaky), b"{}")
         for label, replies in (("down", [OSError("reset")] * 3), ("empty", [b""]),
                                ("oversized", [b"x" * (SERVED.SIZE_LIMITS["root"] + 1)])):
@@ -211,8 +235,23 @@ class StageRenewalTests(unittest.TestCase):
 
     def test_restaging_never_reuses_a_version_that_was_already_staged(self):
         staged = STAGE.staged_source(self.source(snapshot=9, timestamp=10),
-                                     {"snapshot": 8, "timestamp": 8}, self.NOW)
+                                     {"snapshot": 9, "timestamp": 10}, self.NOW)
         self.assertEqual((staged["versions"]["snapshot"], staged["versions"]["timestamp"]), (10, 11))
+
+    def test_versions_from_a_reverted_stage_stay_unavailable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            path = repo / "runtime/catalog/catalog-source.json"
+            path.parent.mkdir(parents=True)
+            git = ["git", "-C", temporary, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            for snapshot, timestamp in ((8, 8), (9, 10), (8, 8)):
+                path.write_text(json.dumps(self.source(snapshot=snapshot, timestamp=timestamp)))
+                subprocess.run(git + ["add", "-A"], check=True)
+                subprocess.run(git + ["commit", "-qm", "x"], check=True)
+            highest = STAGE.highest_versions(repo, self.source(snapshot=8, timestamp=8),
+                                             {"snapshot": 8, "timestamp": 8})
+            self.assertEqual(highest, {"snapshot": 9, "timestamp": 10})
 
     def test_a_refused_stage_restores_the_source_file(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -224,6 +263,51 @@ class StageRenewalTests(unittest.TestCase):
                     self.assertRaises(SystemExit):
                 STAGE.main(["--repo", str(repo)])
             self.assertEqual(path.read_bytes(), before)
+
+
+FAKE_GH = """#!/bin/bash
+echo "$@" >> "$GH_LOG"
+case "$1 $2" in
+  "issue list") echo "$FAKE_NUMBER" ;;
+  "issue view") echo "$FAKE_BODY" ;;
+esac
+"""
+
+
+@unittest.skipIf(sys.platform == "win32" or not shutil.which("jq") or not shutil.which("bash"), "needs bash and jq")
+class TrackingIssueTests(unittest.TestCase):
+    """Runs the workflow's real shell step against a stand-in for gh."""
+
+    def track(self, served="success", install="success", status=None, number="5", body=""):
+        script = WORKFLOW.read_text(encoding="utf-8").rsplit("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            (work / "gh").write_text(FAKE_GH)
+            (work / "gh").chmod(0o755)
+            if status:
+                (work / "served-check").mkdir()
+                (work / "served-check/report.json").write_text(json.dumps({"status": status}))
+                if status != "ok":
+                    (work / "served-check/alert.md").write_text("alert\n")
+            env = dict(os.environ, PATH="%s:%s" % (work, os.environ["PATH"]), GH_LOG=str(work / "log"), TITLE="t",
+                       SERVED=served, INSTALL=install, RUN_URL="https://example.test/run", FAKE_NUMBER=number, FAKE_BODY=body)
+            subprocess.run(["bash", "-c", script], cwd=temporary, env=env, check=True, capture_output=True)
+            return [" ".join(line.split()[:2]) for line in (work / "log").read_text().splitlines() if line.startswith("issue ")]
+
+    def test_closes_only_on_positive_evidence(self):
+        self.assertEqual(self.track(status="ok"), ["issue list", "issue close"])
+        self.assertEqual(self.track(status="ok", number=""), ["issue list"])
+        self.assertNotIn("issue close", self.track(status=None))
+        self.assertNotIn("issue close", self.track(status="warning"))
+        self.assertNotIn("issue close", self.track(status="ok", install="failure"))
+
+    def test_opens_then_comments_once_when_it_gets_worse(self):
+        self.assertEqual(self.track(status="warning", number=""), ["issue list", "issue create"])
+        self.assertNotIn("issue comment", self.track(status="warning"))
+        worse = dict(status="critical", served="failure")
+        self.assertIn("issue comment", self.track(body="<!-- state: warning -->", **worse))
+        self.assertNotIn("issue comment", self.track(body="<!-- state: blocked -->", **worse))
 
 
 class ServedWorkflowTests(unittest.TestCase):

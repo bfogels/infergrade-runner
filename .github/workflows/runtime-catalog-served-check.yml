@@ -92,21 +92,31 @@ jobs:
           set -euo pipefail
           number="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
             --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
-          if [[ "$SERVED" == success && "$INSTALL" == success && ! -f served-check/alert.md ]]; then
+          # Healthy needs positive evidence: a missing report never closes the issue.
+          status="$(jq -r '.status // "unknown"' served-check/report.json 2>/dev/null || echo missing)"
+          if [[ "$SERVED" == success && "$INSTALL" == success && "$status" == ok ]]; then
             if [[ -n "$number" ]]; then
               gh issue close "$number" --comment "The served catalog verifies, is not near expiry, and installs cleanly: $RUN_URL"
             fi
             exit 0
           fi
+          state=warning
+          if [[ "$SERVED" != success || "$INSTALL" != success || "$status" != warning ]]; then state=blocked; fi
           {
             if [[ -f served-check/alert.md ]]; then cat served-check/alert.md; fi
             if [[ ! -f served-check/report.json ]]; then echo "The served-catalog check did not complete ($SERVED)."; fi
             if [[ "$INSTALL" != success ]]; then echo "The clean install check did not pass ($INSTALL)."; fi
             echo
             echo "Run: $RUN_URL"
+            echo "<!-- state: $state -->"
           } > body.md
           if [[ -n "$number" ]]; then
+            before="$(gh issue view "$number" --json body --jq .body)"
             gh issue edit "$number" --body-file body.md
+            # An edited body notifies nobody, so say it once when things get worse.
+            if [[ "$state" == blocked && "$before" != *"<!-- state: blocked -->"* ]]; then
+              gh issue comment "$number" --body "This is now blocking or about to block new catalog installs, or could not be checked: $RUN_URL"
+            fi
           else
             gh issue create --title "$TITLE" --body-file body.md
           fi
