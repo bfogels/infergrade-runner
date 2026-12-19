@@ -178,6 +178,13 @@ class ExperimentalJobTests(unittest.TestCase):
             self.assertEqual((self.once(hub)["status"], hub.status), ("lost", "cancelled"))
         self.assertNotIn("complete", hub.calls)
 
+    def test_a_job_cancelled_just_before_its_result_arrives_is_lost_not_failed(self):
+        hub = FakeHub(PANEL_JOB)
+        self.during = lambda: setattr(hub, "status", "cancelled")
+        with mock.patch.object(jobs, "HEARTBEAT_SECONDS", 60):
+            self.assertEqual((self.once(hub)["status"], hub.status), ("lost", "cancelled"))
+        self.assertNotIn("fail", hub.calls)
+
     def test_ctrl_c_before_the_run_listens_still_stops_it(self):
         heard = []
 

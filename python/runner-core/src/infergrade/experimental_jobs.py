@@ -34,6 +34,10 @@ _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "w
 HEARTBEAT_SECONDS = 15.0
 
 
+class ClaimEnded(RuntimeError):
+    """The Hub took the job back, for example because its owner cancelled it."""
+
+
 class JobError(RuntimeError):
     """A job or setup file was refused. The message is safe to send to the Hub."""
 
@@ -165,6 +169,8 @@ class Queue:
                 status, body = self.call("/%s/complete" % job_id, {"claim_id": claim_id, "report_sha256": digest, "report": report})
                 if status == 200 and (body.get("job_id"), body.get("status"), body.get("report_sha256")) == (job_id, "completed", digest):
                     return True
+                if status in (404, 409, 410):
+                    raise ClaimEnded
                 if 400 <= status < 500:
                     raise JobError("the Hub did not accept the result (HTTP %d)" % status)
             time.sleep(wait * (attempt + 1))
@@ -232,9 +238,10 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
                 say("the Hub did not confirm the result; it is saved and will be sent again")
                 return {**outcome, "status": "unconfirmed"}
             outcome["status"] = "completed"
-        except InterruptedError:
-            outcome["status"] = "lost" if stop.reason == "lost" else "interrupted"
-            if stop.reason != "lost":
+        except (InterruptedError, ClaimEnded) as ended:
+            lost = stop.reason == "lost" or isinstance(ended, ClaimEnded)
+            outcome["status"] = "lost" if lost else "interrupted"
+            if not lost:
                 with contextlib.suppress(OSError, ValueError):
                     queue.call("/%s/release" % job_id, {"claim_id": claim_id, "reason": "interrupted"})
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
