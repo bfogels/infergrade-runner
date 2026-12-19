@@ -1,0 +1,71 @@
+name: Server Packet Rehearsal
+
+# Runs server packet A from a clean checkout on a CPU: real downloads, a real small
+# model, then a forced failure. Proves packaging and failure behavior, not GPU use.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - ".github/workflows/server-packet-rehearsal.yml"
+      - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/public_harness.py"
+      - "python/runner-core/src/infergrade/endpoint_performance.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Packet A on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Kill the packet in the middle of the panel
+        run: |
+          python3 scripts/server_packet_a.py run --rehearse-cpu --output "$RUNNER_TEMP/packet" &
+          packet=$!
+          for _ in $(seq 900); do
+            if [ -f "$RUNNER_TEMP/packet/panel/run.json" ] || ! kill -0 "$packet"; then break; fi
+            sleep 1
+          done
+          sleep 45
+          kill -KILL "$packet"
+          sleep 10
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          test "$(jq -r .running.name "$RUNNER_TEMP/packet/packet.json")" = panel
+      - name: The same command finishes the packet
+        run: |
+          python3 scripts/server_packet_a.py run --rehearse-cpu --output "$RUNNER_TEMP/packet" | tee continued.txt
+          test "$(grep -c 'done earlier' continued.txt)" = 3
+          test "$(jq '.attempts | length' "$RUNNER_TEMP/packet/panel/report.json")" = 2
+      - name: Check the returned archive offline
+        run: |
+          python3 scripts/server_packet_a.py verify "$RUNNER_TEMP/packet/packet-a.tar.gz" --commit "$(git rev-parse HEAD)" | tee verdict.json
+          test "$(jq -r '.passed, .consistent_with_two_gpu_cuda' verdict.json | paste -sd' ')" = "true false"
+      - name: Forced failure keeps a checkable archive
+        run: |
+          mkdir "$RUNNER_TEMP/failed" && cp -al "$RUNNER_TEMP/packet/assets" "$RUNNER_TEMP/failed/assets"
+          code=0; python3 scripts/server_packet_a.py run --rehearse-cpu --force-failure panel --output "$RUNNER_TEMP/failed" || code=$?
+          test "$code" = 3
+          code=0; python3 scripts/server_packet_a.py verify "$RUNNER_TEMP/failed/packet-a.tar.gz" | tee failed.json || code=$?
+          test "$(jq -r '.passed, .problems.panel' failed.json | paste -sd' ')" = "false failure forced for a test"
+      - name: Keep the redacted archives
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-packet-a-rehearsal
+          path: |
+            ${{ runner.temp }}/packet/packet-a.tar.gz
+            ${{ runner.temp }}/failed/packet-a.tar.gz
+          retention-days: 14

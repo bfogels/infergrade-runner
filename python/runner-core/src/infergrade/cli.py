@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__
+from infergrade import __version__, endpoint_performance, experimental_jobs, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -66,6 +66,9 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 
 ADVANCED_COMMANDS = {
+    "experimental-worker",
+    "endpoint-performance",
+    "public-benchmark",
     "run",
     "private-history",
     "run-job",
@@ -472,6 +475,24 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     observe_parser.add_argument("--generation-timeout-seconds", type=float, default=300.0)
     observe_parser.add_argument("--output", help="Optional path for the redacted observed result.")
 
+    harness_parser = subparsers.add_parser(
+        "public-benchmark",
+        help=_command_help("public-benchmark", "Experimental: run a pinned public benchmark harness against a local model.", show_advanced),
+    )
+    public_harness.add_arguments(harness_parser)
+
+    performance_parser = subparsers.add_parser(
+        "endpoint-performance",
+        help=_command_help("endpoint-performance", "Experimental: time a local model server under a fixed load.", show_advanced),
+    )
+    endpoint_performance.add_arguments(performance_parser)
+
+    jobs_parser = subparsers.add_parser(
+        "experimental-worker",
+        help=_command_help("experimental-worker", "Experimental: run typed benchmark jobs queued by the paired Hub.", show_advanced),
+    )
+    experimental_jobs.add_arguments(jobs_parser)
+
     return parser
 
 
@@ -744,6 +765,14 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(result, sort_keys=True) if args.json else
               "Private benchmarks on this machine: %s" % len(result["results"]))
         return 0
+
+    if args.command == "public-benchmark":
+        return public_harness.command(args)
+
+    if args.command == "experimental-worker":
+        return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
+    if args.command == "endpoint-performance":
+        return endpoint_performance.command(args)
 
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
