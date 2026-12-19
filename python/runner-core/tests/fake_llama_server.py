@@ -61,6 +61,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
+        if BEHAVIOR.get("dies_after") is not None:
+            BEHAVIOR["dies_after"] -= 1
+            if BEHAVIOR["dies_after"] < 0:
+                os._exit(1)
         started, script = time.perf_counter(), BEHAVIOR.get("stream", [[0.02, "content", "Blue "], [0.04, "content", "sky."]])
         self.log_generation(body, len(script))
         self.send_response(200)
@@ -136,4 +140,5 @@ if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")
+http.server.ThreadingHTTPServer.request_queue_size = 128
 http.server.ThreadingHTTPServer(("127.0.0.1", int(option("--port"))), Handler).serve_forever()

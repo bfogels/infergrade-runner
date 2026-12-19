@@ -37,10 +37,11 @@ server running and labels the result `community_observation`. A run cannot be re
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
-  from the first request to the last finished one. A request that times out lasts until
-  its timeout.
-- **Checked against the stream.** AIPerf must pick the same first visible text as the raw
-  stream, within 5 ms, and each request must carry the planned prompt and settings. Both
+  from the first request until the client is done with the last one, including requests
+  that stalled and then failed.
+- **Checked against the stream.** AIPerf's first output must match the first text in the raw
+  stream, within 5 ms. Leading blank lines are then skipped, because a reader sees nothing.
+  Also, each request must carry the planned prompt and settings. Both
   times come from AIPerf's own clock, so this checks the choice of event, not the clock.
 - **Withheld when thinking cannot be told apart.** That is if known markers such as
   `<think>` or `[THINK]` appear in the answer, or if thinking was requested and the server
@@ -54,7 +55,7 @@ server running and labels the result `community_observation`. A run cannot be re
 |---|---|
 | 0 | Every level ran and every request is accounted for, including failed ones |
 | 2 | Refused, or an unusable file; no report |
-| 3 | Stopped early, or the client's records are incomplete or disagree with the stream |
+| 3 | Stopped early, the server went away, or the client's records are incomplete or disagree with the stream |
 
 ## Limits
 
