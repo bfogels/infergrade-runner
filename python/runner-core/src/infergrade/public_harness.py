@@ -446,6 +446,19 @@ def readiness_problem(sample: Mapping[str, Any], competing: bool) -> Optional[st
     return None
 
 
+def _python_target(words: List[str]) -> List[str]:
+    """The script or module a Python command runs. Nothing for `-c` code or an idle prompt."""
+    while words and words[0].startswith("-"):
+        option = words.pop(0)
+        if option == "-c":
+            return []
+        if option == "-m":
+            break
+        if option in ("-W", "-X") and words:
+            words.pop(0)
+    return [words[0].rsplit("/", 1)[-1].split(".")[0]] if words else []
+
+
 def _running_programs(commands: str, arguments: str) -> List[str]:
     """Names of running programs, and for Python the script or module it runs.
 
@@ -454,11 +467,10 @@ def _running_programs(commands: str, arguments: str) -> List[str]:
     """
     names = [line.strip().rsplit("/", 1)[-1] for line in commands.splitlines()]
     for line in arguments.splitlines():
-        # Options before the script are skipped; "-c" is code, so nothing is named.
-        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[WX]\s+\S+\s+|-(?![cmWX]\s)\S+\s+)*(?:-m\s+)?([^\s-]\S*)", line)
-        if python:
-            names.append(python.group(1).rsplit("/", 1)[-1].split(".")[0])
-        elif re.match(r"\s*\S*ollama runner\b", line):
+        words = line.split(None, 12)[:12]  # enough to pass every interpreter option
+        if re.fullmatch(r"[Pp]ython[0-9.]*", words[0].rsplit("/", 1)[-1] if words else ""):
+            names.extend(_python_target(words[1:]))
+        elif len(words) > 1 and words[0].rsplit("/", 1)[-1] == "ollama" and words[1] == "runner":
             names.append("llama-server")
     return names
 
