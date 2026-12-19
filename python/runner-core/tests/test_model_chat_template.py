@@ -357,6 +357,10 @@ class ModelChatTemplateTests(ModelFile):
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0], seen[2])
 
+    def test_sampling_rule_is_part_of_the_prompt_transform(self):
+        transform = template.prompt_transform(self.request(), "single_user_message")
+        self.assertEqual(transform["sampling"], "plain_greedy_v1")
+
     def test_identity_names_the_template_and_moves_with_it(self):
         spec, cases, rows, _ = self.generate(delta(content="Roses"), delta(finish="stop"))
         identity = lambda predictions: _case_benchmark_protocol_identity(  # noqa: E731
@@ -445,6 +449,10 @@ class WholeRunTests(ModelFile):
         result, summary = self.records()
         self.assertTrue(self.sent)
         self.assertEqual({path for path, _ in self.sent}, {"/v1/chat/completions"})
+        # Questions and speed prompts alike: no setting is left for the model file to decide.
+        for _, body in self.sent:
+            self.assertEqual({key: body.get(key) for key in template.PLAIN_GREEDY}, template.PLAIN_GREEDY)
+            self.assertEqual(body["temperature"], 0)
         constrained = [body for _, body in self.sent if "grammar" in body]
         self.assertTrue(constrained)
         # The check keeps its own cap and one whole question per request.
@@ -504,6 +512,8 @@ class WholeRunTests(ModelFile):
         self.assertEqual(result["configuration"]["chat_template_id"], "reasoning")
         self.assertNotIn("reply_protocol", summary)
         self.assertNotIn("visible_answer_rate", result["deployment"])
+        for _, body in self.sent:
+            self.assertFalse(set(template.PLAIN_GREEDY) & set(body))
 
     def test_every_direct_answer_check_keeps_this_preset_and_still_replaces_raw_ones(self):
         for check in sorted(DIRECT_ANSWER_PROTOCOL_CHECK_IDS):

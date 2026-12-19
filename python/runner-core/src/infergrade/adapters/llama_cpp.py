@@ -1235,15 +1235,16 @@ class LlamaCppAdapter(BaseAdapter):
         answer_constraint: Optional[Tuple[str, str]] = None,
     ) -> Dict[str, object]:
         policy_id = str((prompt_transform or {}).get("policy_id") or "").strip()
+        model_template = policy_id == model_chat_template.MODEL_CHAT_TEMPLATE_PRESET
         completion = _stream_server_chat_completion(
             base_url=str(session["base_url"]),
             messages=messages,
             max_tokens=max_tokens,
             generation_policy_id=policy_id if policy_id in _REASONING_THINKING_POLICY_IDS else None,
             answer_constraint=answer_constraint,
+            sampler_fields=model_chat_template.PLAIN_GREEDY if model_template else None,
         )
         _require_chat_constraint_receipt(completion, answer_constraint)
-        model_template = policy_id == model_chat_template.MODEL_CHAT_TEMPLATE_PRESET
         if not model_template:
             # Under the model-template preset an empty reply is the model's own
             # result (its budget may have gone to hidden thinking), not a runtime failure.
@@ -1547,6 +1548,7 @@ class LlamaCppAdapter(BaseAdapter):
                     base_url=base_url,
                     messages=chat_messages,
                     max_tokens=int(profile_spec["max_tokens"]),
+                    sampler_fields=model_chat_template.sampler_fields(request),
                 )
                 if chat_messages is not None
                 else _stream_server_completion(
@@ -1659,6 +1661,7 @@ class LlamaCppAdapter(BaseAdapter):
                     base_url=base_url,
                     messages=chat_messages,
                     max_tokens=int(profile_spec["max_tokens"]),
+                    sampler_fields=model_chat_template.sampler_fields(request),
                 )
                 if chat_messages is not None
                 else _stream_server_completion(
@@ -2698,6 +2701,7 @@ def _stream_server_chat_completion(
     generation_policy_id: Optional[str] = None,
     *,
     answer_constraint: Optional[Tuple[str, str]] = None,
+    sampler_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Stream a templated chat completion with an explicit policy payload."""
     policy = None
@@ -2723,6 +2727,7 @@ def _stream_server_chat_completion(
     }
     if policy is not None and policy.top_k is not None:
         payload["top_k"] = policy.top_k
+    payload.update(sampler_fields or {})
     policy_receipt = None
     if policy is not None:
         policy_receipt = {

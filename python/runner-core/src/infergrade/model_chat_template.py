@@ -54,6 +54,27 @@ class ModelChatTemplateError(RuntimeError):
     """The preset cannot be honoured, so nothing was generated."""
 
 
+# A GGUF can carry its own sampling defaults, and llama-server applies them to
+# every request that does not say otherwise (common_init_sampler_from_model in
+# common/common.cpp). LFM3-1.7B's sets a 1.1 repetition penalty, which changes
+# even temperature-0 replies, so each setting that can do so is sent explicitly.
+PLAIN_GREEDY = {
+    "repeat_penalty": 1.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "dry_multiplier": 0.0,
+    "xtc_probability": 0.0,
+    "dynatemp_range": 0.0,
+    "adaptive_target": -1.0,
+    "mirostat": 0,
+}
+
+
+def sampler_fields(request: Any) -> Optional[Dict[str, Any]]:
+    """Request fields that switch off a model file's own sampling; None for any other preset."""
+    return dict(PLAIN_GREEDY) if uses_model_chat_template(request) else None
+
+
 def uses_model_chat_template(request: Any) -> bool:
     return getattr(request, "generation_preset", None) == MODEL_CHAT_TEMPLATE_PRESET
 
@@ -267,6 +288,7 @@ def prompt_transform(request: Any, placement: str) -> Dict[str, str]:
         "state": "embedded_template_thinking_off_requested",
         "placement": placement,
         "chat_template_id": require_chat_template_id(request),
+        "sampling": "plain_greedy_v1",
     }
 
 

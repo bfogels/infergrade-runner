@@ -21,6 +21,7 @@ default, and no published score uses it.
 |---|---|
 | Template | Read from `tokenizer.chat_template` in the GGUF file and applied by `llama-server`. |
 | Thinking | Asks for it to be off (`enable_thinking: false`, `thinking_budget_tokens: 0`). A template may ignore this, so the record says *requested*. |
+| Sampling | Plain greedy. A model file can carry its own sampling settings, and `llama-server` applies any the request leaves out. LFM3-1.7B sets a repetition penalty of 1.1, which changes replies even at temperature 0. This preset switches every such setting off and records `plain_greedy_v1`. |
 | Reply cap | 2,048 tokens for free-form instruction tasks such as IFEval. Every other task keeps its own cap. The cap is part of the protocol identity. |
 | Question | Sent whole as one user message, even when it quotes a conversation. Only `multiturn_chat_memory_v1` and the speed test's own prompts are conversations; those become real system, user and assistant turns. |
 | Multiple choice | Keeps each check's answer grammar and cap. The older presets' longer retry after an unusable first answer applies only to some model families, so it is off here: every model gets the same cap. Selecting a check that normally forces the direct-answer preset no longer replaces this one. |
