@@ -216,6 +216,11 @@ class ReadinessTests(unittest.TestCase):
         for level in (2, 4, None):
             self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
 
+    def test_a_hostile_command_line_cannot_stall_the_check(self):
+        started = time.monotonic()
+        self.assertEqual(lane._running_programs("", "python " + "-W -! " * 50000), [])
+        self.assertLess(time.monotonic() - started, 1)
+
     def test_recognizes_running_benchmarks_and_servers_not_text_about_them(self):
         for program, line, managed, attached in (
                 ("/x/llama-server", "/x/llama-server -m a", True, False), ("llama-server", "llama-server -m a", True, False),
