@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Checks the signed runtime catalog that production serves every day, including a
+  clean install and rollback, and keeps an issue open when it needs renewal. Adds
+  a helper and runbook for staging a renewal. The public catalog itself is still
+  expired until a renewal is signed and deployed.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
