@@ -88,12 +88,19 @@ class AccountingTests(unittest.TestCase):
             return {"task": task, "trial": trial, "status": "graded", "passed": passed, "ending": ending, "agent_seconds": seconds}
         rows = [row(str(n), float(n)) for n in range(1, 20)] + [row("late", 100.0, ending="out_of_time")]
         found = agents.summarize(rows, 20)
-        self.assertEqual(found["time_per_task"], {"timed": 20, "without_a_time": 0, "median_seconds": 10.5, "p95_seconds": 19.0, "longest_seconds": 100.0})
+        self.assertEqual(found["time_per_task"], {"timed": 20, "without_a_time": 0, "median_seconds": 10.5, "p95_seconds": 19.0, "longest_seconds": 100.0, "total_seconds": 290.0})
         self.assertEqual((found["passed"], found["passed_in_time"]), (20, 19))
         again = agents.summarize([row("a", 10.0), row("a", 20.0, trial=1), row("b", 5.0)], 4, [row("a", 7.0, passed=None), row("b", None, passed=None)])
-        self.assertEqual(again["time_per_task"], {"timed": 2, "without_a_time": 2, "median_seconds": 18.5, "p95_seconds": 20.0, "longest_seconds": 20.0}, "b's first try has no time, and one task never ran")
+        self.assertEqual(again["time_per_task"], {"timed": 2, "without_a_time": 2, "median_seconds": 18.5, "p95_seconds": 20.0, "longest_seconds": 20.0, "total_seconds": None}, "b's first try has no time, and one task never ran")
         self.assertIsNone(again["passed_in_time"])
-        self.assertEqual(agents.summarize([], 2)["time_per_task"], {"timed": 0, "without_a_time": 2, "median_seconds": None, "p95_seconds": None, "longest_seconds": None})
+        self.assertEqual(agents.summarize([], 2)["time_per_task"], {"timed": 0, "without_a_time": 2, "median_seconds": None, "p95_seconds": None, "longest_seconds": None, "total_seconds": None})
+
+    def test_a_time_that_cannot_be_used_is_missing_and_costs_no_grade(self):
+        good = {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:00:09Z"}
+        self.assertEqual(agents._seconds(good), 9.0)
+        for bad in (None, {}, "x", {"started_at": None, "finished_at": None}, {**good, "started_at": "soon"}, {**good, "started_at": 5}, {**good, "finished_at": "2026-12-19T09:59:00Z"}, {**good, "finished_at": "2026-12-19T10:00:09"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(agents._seconds(bad))
 
     def test_requests_and_the_job_they_become(self):
         good = agent_request(self.work)

@@ -83,13 +83,14 @@ every try are kept under `private/`.
 
 A new run needs an empty output folder, and nothing already in a folder is deleted.
 
-**Time per task** is `time_per_task`: median, 95th percentile and longest time the agent
-worked on a task. It covers waiting for replies, thinking, commands and repeated replies.
+**Time per task** is `time_per_task`: median, 95th percentile, longest and total time the
+agent worked on a task. With fewer than 20 tasks the 95th percentile is the longest. Each
+trial counts on its own. It covers waiting for replies, thinking, commands and repeated replies.
 It leaves out setup (`setup_seconds`) and tests (`test_seconds`), which each trial lists. A
-first try that had to be run again counts toward its task; a try you interrupted does not
-(`interrupted_tries`). A task without a time shows up
-in `without_a_time`. `passed_in_time` counts the passed tasks whose agent finished before
-the task's own time limit.
+first try that had to be run again counts toward its task; a try that you, a limit
+or a lost server interrupted does not (`interrupted_tries`). A task without a time shows up
+in `without_a_time`, and then there is no total. `passed_in_time` counts the passed tasks whose agent finished before
+the task's time limit, which `time_multiplier` stretches.
 
 `unreadable_replies` counts replies the agent could not parse. A high number points at
 the model's output format more than at its skill.

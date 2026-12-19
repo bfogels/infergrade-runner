@@ -261,11 +261,12 @@ def _tests_ran(trial: Path) -> bool:
 
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
+    """Times are only shown, so one that cannot be read, or runs backwards, is missing and never costs a grade."""
     from datetime import datetime
-    if not span or not span.get("started_at") or not span.get("finished_at"):
-        return None
-    start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
-    return round((end - start).total_seconds(), 1)
+    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
+        start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
+        return round((end - start).total_seconds(), 1) if end >= start else None
+    return None
 
 
 def _total(*seconds: Optional[float]) -> Optional[float]:
@@ -285,7 +286,8 @@ def time_per_task(rows: List[Mapping[str, Any]], set_aside: List[Mapping[str, An
             times.append(spent)
     times.sort()
     return {"timed": len(times), "without_a_time": scheduled - len(times), "median_seconds": round(statistics.median(times), 1) if times else None,
-            "p95_seconds": times[math.ceil(0.95 * len(times)) - 1] if times else None, "longest_seconds": times[-1] if times else None}
+            "p95_seconds": times[math.ceil(0.95 * len(times)) - 1] if times else None, "longest_seconds": times[-1] if times else None,
+            "total_seconds": round(sum(times), 1) if len(times) == scheduled else None}
 
 
 def unreadable_replies(job: Path) -> int:
@@ -306,7 +308,7 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
                               "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
-    for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies", "agent_seconds"):
+    for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
         result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
