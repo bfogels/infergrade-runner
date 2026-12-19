@@ -132,7 +132,8 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(lane.generation_config(self.request)["extra_body"]["samplers"], ["temperature"])
         self.assertTrue(lane.generation_config(good)["extra_body"]["chat_template_kwargs"]["enable_thinking"])
         for change in ({"source": source.replace("a" * 40, "main")}, {"settings": {"top_k": 20}}, {"settings": {"temperature": 3.0}},
-                       {"settings": {"temperature": 0.6, "grammar": 1}}, {"settings": {"temperature": True}}):
+                       {"settings": {"temperature": 0.6, "grammar": 1}}, {"settings": {"temperature": True}},
+                       {"settings": {"temperature": 0.6, "top_p": 0.9995}}):
             with self.subTest(change), self.assertRaises(lane.HarnessError):
                 lane.validate_request(dict(good, sampler=dict(good["sampler"], **change)))
         with self.assertRaisesRegex(lane.HarnessError, "required for reference_v1"):
@@ -681,6 +682,13 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
         self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
 
+    def test_sampling_runs_need_every_requested_sampler_in_the_chain(self):
+        request = {"protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.6, "top_k": 20, "top_p": 0.9}}}
+        good = {"samplers": [lane.sampler(request)], "lengths": [5], "sampler_chains": ["logits -> ?penalties -> top-k -> top-p -> ?min-p -> temp-ext -> dist"]}
+        self.assertIsNone(lane.evidence_problem(request, good, []))
+        for chain in ("logits -> temp-ext -> dist", "logits -> top-k -> top-p -> temp-ext -> greedy", "logits -> ?top-k -> top-p -> temp-ext -> dist"):
+            self.assertEqual(lane.evidence_problem(request, dict(good, sampler_chains=[chain]), []), "server_used_another_sampler")
+
     def test_each_reply_needs_its_own_generation_of_the_same_length(self):
         request = {"protocol": "paired_v1"}
         good = {"samplers": [lane.sampler(request)], "lengths": [5, 7, 7, 9], "sampler_chains": ["logits -> temp-ext -> greedy"]}
@@ -815,7 +823,7 @@ class InspectLogTests(unittest.TestCase):
 
     def sample(self, item, question, grade="C", reply="ANSWER: A", **output):
         return {"id": item, "input": question, "choices": ["x", "y"], "target": "A",
-                "messages": [{"role": "user", "content": "prompt " + question}, {"role": "assistant", "content": reply}],
+                "messages": [{"role": "user", "content": "Question: %s Options: x y" % question}, {"role": "assistant", "content": reply}],
                 "output": dict({"choices": [{"message": {"content": reply}, "stop_reason": "stop"}], "time": 1.0,
                                 "usage": {"input_tokens": 5, "output_tokens": 6}}, **output),
                 "scores": {"choice": {"value": grade, "reason": None}} if grade else {}}
@@ -834,22 +842,38 @@ class InspectLogTests(unittest.TestCase):
         for label, samples, expected in (
                 ("missing", [good], ["graded", "missing"]), ("duplicated", [good, good, self.samples[0]], ["duplicated", "graded"]),
                 ("no grade", [good, self.sample(7, "q7", grade=None)], ["graded", "ungraded"]),
-                ("unknown grade", [good, self.sample(7, "q7", grade="P")], ["graded", "ungraded"]),
+                ("partial grade", [good, self.sample(7, "q7", grade="P")], ["graded", "ungraded"]),
+                ("no answer counts as wrong", [good, self.sample(7, "q7", grade="N")], ["graded", "graded"]),
                 ("server error", [good, self.sample(7, "q7", error="timeout")], ["graded", "ungraded"]),
                 ("no usage", [good, self.sample(7, "q7", usage=None)], ["graded", "ungraded"]),
                 ("no reply", [good, self.sample(7, "q7", choices=[])], ["graded", "missing"])):
             with self.subTest(label):
                 items = self.ingest(samples)
                 self.assertEqual([item["status"] for item in items], expected)
-                self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+                scores = lane.summarize(items, ("correct",))["scores"]
+                self.assertEqual(scores and scores["correct"]["passed"], 1 if expected == ["graded", "graded"] else None)
 
     def test_other_questions_answer_keys_and_replies_are_refused(self):
         changed = dict(self.samples[0], target="B")
         swapped = dict(self.samples[0], messages=self.samples[0]["messages"][:1] + [{"role": "assistant", "content": "other"}])
+        extra = dict(self.samples[0], messages=[{"role": "system", "content": "be brief"}] + self.samples[0]["messages"])
+        other = dict(self.samples[0], messages=[{"role": "user", "content": "What is 1+1?"}] + self.samples[0]["messages"][1:])
         for samples, message in (([self.sample(8, "q8")], "never scheduled"), ([changed], "pinned question"),
-                                 ([self.sample(7, "q8")], "pinned question"), ([swapped], "different reply")):
+                                 ([self.sample(7, "q8")], "pinned question"), ([swapped], "different reply"), ([extra], "as the benchmark asks"),
+                                 ([other], "as the benchmark asks")):
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
                 self.ingest(samples)
+
+    def test_settings_inspect_picked_up_elsewhere_are_noticed(self):
+        generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        good = {"model": "openai-api/local/m", "model_generate_config": dict(generation, max_connections=1, max_retries=2, stop_seqs=None)}
+        for change, expected in (({}, None), ({"model": "openai-api/local/other"}, "harness_used_other_settings"),
+                                 ({"model_generate_config": dict(good["model_generate_config"], stop_seqs=["Q"])}, "harness_used_other_settings"),
+                                 ({"model_generate_config": dict(good["model_generate_config"], temperature=1.0)}, "harness_used_other_settings")):
+            path = self.logs / "a.json"
+            path.write_text(json.dumps({"eval": dict(good, **change)}))
+            with self.subTest(change):
+                self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation), expected)
 
     def test_the_fullest_log_wins_so_an_early_stop_loses_nothing(self):
         self.ingest(self.samples, "2026-01-01_a.json")
