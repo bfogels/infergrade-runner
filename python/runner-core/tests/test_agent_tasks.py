@@ -40,7 +40,7 @@ class AccountingTests(unittest.TestCase):
         self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
         return agents.read_trial(self.work / "job", TASK)
 
-    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5):
         shutil.rmtree(job, ignore_errors=True)
         for n in range(copies):
             folder = job / ("trial-%d" % n)
@@ -51,7 +51,7 @@ class AccountingTests(unittest.TestCase):
             (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
             (folder / "result.json").write_text(json.dumps({
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
-                "agent_result": {"n_input_tokens": 10, "n_output_tokens": 5, "metadata": {"n_episodes": turns, "summarization_count": 0}},
+                "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}},
                 "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"}, "verifier": None}))
 
     def test_only_a_trial_whose_tests_ran_counts(self):
@@ -218,6 +218,17 @@ class AccountingTests(unittest.TestCase):
         anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
         _ran, reports = self.whole_runs(self.attached(), [], 1, [anonymous])
         self.assertEqual((reports[0]["state"], reports[0]["reported_server"]["context_tokens_for_the_agent"]), ("complete", 131072))
+
+    def test_an_unknown_token_count_is_never_taken_for_zero(self):
+        for tokens in (None, -1, True, 5.0, "5"):
+            with self.subTest(tokens=tokens), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"tokens": tokens}], 3)
+                self.assertEqual([(r["state"], r["stopped_by"], r["summary"]["passed"]) for r in reports], [("incomplete", "output_tokens_unknown", None)] * 3)
+                self.assertEqual(len(ran), 1, "no further work once the budget is unknown")
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            self.assertEqual(self.whole_runs(self.attached(), [{"tokens": 0}], 1)[1][0]["state"], "complete")
 
     def test_resuming_a_finished_run_cannot_take_its_score_away(self):
         _ran, reports = self.whole_runs(self.attached(), [], 1)

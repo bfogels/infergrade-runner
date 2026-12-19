@@ -217,8 +217,8 @@ def read_trial(job: Path, task: Mapping[str, Any]) -> Dict[str, Any]:
     error, rewards = (result.get("exception_info") or {}).get("exception_type"), (result.get("verifier_result") or {}).get("rewards") or {}
     used, details = result.get("agent_result") or {}, (result.get("agent_result") or {}).get("metadata") or {}
     row.update(ending=_SCORED_ENDINGS.get(error, "error:%s" % error if str(error).isidentifier() else "error"),
-               input_tokens=used.get("n_input_tokens"), output_tokens=used.get("n_output_tokens"), turns=details.get("n_episodes"),
-               context_summaries=details.get("summarization_count"), agent_seconds=_seconds(result.get("agent_execution")),
+               input_tokens=_count(used.get("n_input_tokens")), output_tokens=_count(used.get("n_output_tokens")), turns=_count(details.get("n_episodes")),
+               context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
                test_seconds=_seconds(result.get("verifier")))
     if error in _SCORED_ENDINGS and set(rewards) == {"reward"} and rewards["reward"] in (0, 1) and row["turns"]:
         if _tests_ran(found[0].parent):
@@ -226,6 +226,11 @@ def read_trial(job: Path, task: Mapping[str, Any]) -> Dict[str, Any]:
         else:
             row["ending"] = "tests_did_not_start"
     return row
+
+
+def _count(value: Any) -> Optional[int]:
+    """A whole number from 0 up, or None for anything else, which means unknown and never zero."""
+    return value if type(value) is int and value >= 0 else None
 
 
 def _tests_ran(trial: Path) -> bool:
@@ -337,7 +342,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
-        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "trials": [], "set_aside": [], "image": None}
+        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
@@ -386,6 +391,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         if managed:
             record["output_tokens"] = earlier_tokens + sum(lane._server_evidence(log, log_start)["lengths"])
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
+            or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
             or ("output_token_limit" if record["output_tokens"] > limits["total_output_tokens"] else None) \
             or ("memory_pressure_critical" if lane.machine_sample()["pressure_level"] == 4 else None) \
             or ("disk_almost_full" if shutil.disk_usage(output).free / 1e9 < limits["free_disk_gb"] else None)
@@ -446,7 +452,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 except (OSError, ValueError, KeyError, TypeError):  # cut off while it was being written
                     outcome = {"status": "ungraded", "passed": None, "ending": "no_result"}
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
-                    record["output_tokens"] += outcome.get("output_tokens") or 0
+                    if outcome.get("output_tokens") is None:
+                        record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
+                    else:
+                        record["output_tokens"] += outcome["output_tokens"]
                 if reason:
                     return reason
                 over(process, stop)

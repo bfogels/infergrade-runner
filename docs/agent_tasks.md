@@ -94,7 +94,8 @@ closed terminal they can stay behind until you run `--resume`.
 - Harbor has no token limit per task. `total_output_tokens` covers the whole run, and a
   run that passes it gets no score, even in its last task. An attached server has no log
   to count from, so there the agent's own count is used, and only between tasks. That
-  count is a minimum, so rely on `wall_seconds` there.
+  count is a minimum, so rely on `wall_seconds` there. If a try ends without any count,
+  also because you stopped it, the run ends as `output_tokens_unknown` and cannot go on.
 - A run on an attached server can be resumed only if the server identifies its build,
   model and chat template, as llama-server does. vLLM and SGLang do not, so finish such
   a run in one go. A change that the server reports ends the run. A model swapped under
