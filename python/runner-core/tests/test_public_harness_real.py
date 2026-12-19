@@ -201,6 +201,16 @@ class RealHarnessTests(unittest.TestCase):
             with self.subTest(panel):
                 self.assertEqual(sorted(lane.load_panel(panel)["item_ids"]), sorted(chosen))
 
+    def test_the_comparison_panel_follows_its_written_rule(self):
+        panel, screened = lane.load_panel("mmlu-pro-compare-1000-v1"), set(lane.load_panel("mmlu-pro-28-v1")["item_ids"])
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
+        source = next((home / "hf/hub/datasets--TIGER-Lab--MMLU-Pro/snapshots" / panel["dataset"]["revision"]).glob("data/test-*.parquet"))
+        code = "import sys,json,pyarrow.parquet as pq; print(json.dumps(pq.read_table(sys.argv[1],columns=['question_id']).column(0).to_pylist()))"
+        every = json.loads(subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, str(source)], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(len(every), panel["dataset"]["rows"])
+        ranked = sorted((item for item in every if item not in screened), key=lambda item: hashlib.sha256(("mmlu-pro-compare-v1:%d" % item).encode()).hexdigest())
+        self.assertEqual(panel["item_ids"], ranked[:1000])
+
     def test_mrcr_conversations_are_graded_as_fractions_and_regraded(self):
         request = dict(make_request(self.work, answers="mrcr"), panel="mrcr-2needle-12-v1")
         request["server"] = dict(request["server"], context_tokens=40960)

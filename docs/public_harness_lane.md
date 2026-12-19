@@ -14,6 +14,7 @@ too small to compare models.
 | `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
 
@@ -141,6 +142,31 @@ Unknown fields are refused. There is no simulated mode.
 This proves the grading of the saved text, not where the text came from.
 
 An item the model left unanswered counts as wrong, as in both harnesses.
+
+## Compare two runs
+
+```bash
+infergrade public-benchmark compare --reference runs/q8 --candidate runs/q4 --margin 0.03
+```
+
+Both runs must be finished and regraded. The command asks no model and grades nothing.
+Choose the margin, the loss you accept, before the runs. For several planned claims,
+divide the error rate: `--alpha 0.01` for five.
+
+It **refuses** two runs that differ in anything but the model file: panel, protocol,
+limits, server file and settings, harness, Runner's lane code, or what the server
+reported about its build, chat template and GPU layers. It does not know whether both ran
+on the same machine, so make sure of that yourself.
+
+| Verdict | The 95% interval of candidate minus reference |
+|---|---|
+| `no_damage_beyond_margin` | Lies entirely above minus the margin |
+| `damage_beyond_margin` | Lies entirely below minus the margin |
+| `unresolved` | Neither. `items_to_clear` estimates how many questions it would take |
+| `withheld` | Not judged: over 10% of replies cut off, or over 2% with thinking that was switched off |
+
+`change_detected` says whether the interval excludes zero. The method and its limits are
+in [paired difference](paired_difference.md). Two runs of the same file show the noise.
 
 ## Files
 

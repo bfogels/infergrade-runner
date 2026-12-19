@@ -227,6 +227,12 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
     if not path.is_file():
         raise HarnessError("unknown panel: %s" % panel_id)
     panel = _load(path)
+    if "first_of" in panel:  # the first items of a larger panel
+        whole, count = load_panel(panel["first_of"]), panel["count"]
+        if not 0 < count < len(whole["item_ids"]):
+            raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
+        listed = ("item_ids", "strata", "item_sha256", "sent_sha256")
+        panel = {**whole, **{key: whole[key][:count] for key in listed}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
@@ -1391,6 +1397,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     execute.add_argument("--resume", action="store_true", help="Continue an interrupted run with identical settings.")
     regrade = actions.add_parser("rescore", help="Regrade a finished run offline, without a model server.")
     regrade.add_argument("--output", required=True)
+    pair = actions.add_parser("compare", help="Compare two finished and regraded runs question by question. Asks no model.")
+    pair.add_argument("--reference", required=True, help="Folder of the run to compare against, such as Q8.")
+    pair.add_argument("--candidate", required=True, help="Folder of the other run, such as Q4.")
+    pair.add_argument("--margin", type=float, required=True, help="The loss you accept, as a fraction, chosen before the runs. 0.03 is 3 points.")
+    pair.add_argument("--alpha", type=float, default=0.05, help="Error rate. Divide 0.05 by the number of planned claims.")
 
 
 def command(args: argparse.Namespace) -> int:
@@ -1410,6 +1421,10 @@ def command(args: argparse.Namespace) -> int:
             result = rescore(Path(args.output), cache)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result["harness_regrade_identical"] and result["authors_scorer_identical"] is not False else 4
+        if args.harness_action == "compare":
+            from . import public_harness_compare  # here, because it builds on this module
+            print(json.dumps(public_harness_compare.run(Path(args.reference), Path(args.candidate), args.margin, args.alpha), indent=2, sort_keys=True))
+            return 0
         try:
             payload = _load(Path(args.request_file))
         except (OSError, ValueError) as error:

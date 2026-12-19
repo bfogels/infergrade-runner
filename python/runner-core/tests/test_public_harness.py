@@ -177,13 +177,15 @@ class PinTests(unittest.TestCase):
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
-                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12})
+                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
+                          "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
             if panel["harness"] != "inspect":
                 continue
-            self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
+            if "compare" not in name:
+                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
             self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
             pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
             self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
