@@ -511,10 +511,11 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def server_command(request: Mapping[str, Any], port: int) -> List[str]:
+def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
+    """`context_tokens` is per slot. llama-server takes the total."""
     server = request["server"]
     return [server["binary"], "-m", request["model"]["path"], "--alias", request["model"]["label"],
-            "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"]), "-np", "1",
+            "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"] * slots), "-np", str(slots),
             "-ngl", str(server["gpu_layers"]), "--fit", "off", "--jinja", "--reasoning-format", "deepseek",
             "--no-cache-prompt", "--cache-ram", "0", "--no-ui", "--verbosity", "4"]
 
@@ -578,13 +579,13 @@ def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], ca
     return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed) if changed else None
 
 
-def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
+def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: int = 1) -> Optional[str]:
     """Refuse a managed server whose reported settings are not the requested ones."""
     server = request["server"]
     if server["mode"] != "managed":
         return None
-    if seen["context_tokens_per_slot"] != server["context_tokens"] or seen["slots"] != 1:
-        return "the server did not confirm the requested context size and single slot"
+    if seen["context_tokens_per_slot"] != server["context_tokens"] or seen["slots"] != slots:
+        return "the server did not confirm the requested context size and slots"
     if not seen["chat_template_sha256"]:
         return "the server did not report the model's chat template"
     if server["gpu_layers"] > 0 and not seen["gpu_layers_offloaded"]:
@@ -956,6 +957,13 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
         return _run_locked(request, output, cache, resume, say, poll_seconds)
 
 
+def check_files(request: Mapping[str, Any]) -> None:
+    for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
+                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
+        if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
+            raise HarnessError("the %s is missing or is not the requested file" % where)
+
+
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                 say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
@@ -972,10 +980,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if previous and previous["state"] == "complete":
         raise HarnessError("this run is already complete")
     if managed:
-        for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
-                                    ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
-            if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
-                raise HarnessError("the %s is missing or is not the requested file" % where)
+        check_files(request)
     port = None if not managed else previous["identity"]["port"] if previous else _free_port()
     identity = _identity(request, panel, harness, port)
     if previous and previous["identity"] != identity:
@@ -1228,7 +1233,7 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
-    ready.add_argument("--harness", choices=("evalscope", "inspect", "all"), default="all")
+    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)

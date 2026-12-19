@@ -1,0 +1,265 @@
+"""Experimental: how fast does one local server answer a fixed set of requests?
+
+Runner starts or attaches to the server, runs unmodified NVIDIA AIPerf at each load
+level, and accounts for every scheduled request. The same session handling as the
+public benchmark lane. Results stay local and feed no score or recommendation.
+See docs/endpoint_performance.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import math
+from pathlib import Path
+import sys
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from infergrade import __version__
+from infergrade import public_harness as lane
+from infergrade.atomic_json import write_json_atomic
+from infergrade.process_locks import file_lock
+
+REQUEST_VERSION = "infergrade.endpoint_performance_request.experimental_v1"
+REPORT_VERSION = "infergrade.endpoint_performance_report.experimental_v1"
+# The prompts of one pinned panel, used only as ordinary chat requests. Nothing is graded.
+WORKLOADS = {"short-chat-30-v1": "ifbench-30-v1"}
+LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
+# AIPerf's first-answer time may differ from the raw stream events by at most this much.
+CLOCK_TOLERANCE_MS = 5.0
+_NS = 1_000_000
+
+
+def validate_request(payload: Any) -> Dict[str, Any]:
+    request = lane._exact(payload, "request", {"request_version": str, "workload": str, "model": dict, "server": dict,
+                                               "load": dict, "reply": dict, "limits": dict}, {"first_answer_target_ms": int})
+    if request["request_version"] != REQUEST_VERSION:
+        raise lane.HarnessError("request_version must be %s" % REQUEST_VERSION)
+    if request["workload"] not in WORKLOADS:
+        raise lane.HarnessError("workload must be one of: %s" % ", ".join(sorted(WORKLOADS)))
+    load = lane._exact(request["load"], "load", {"concurrency": list, "requests_per_level": int})
+    levels = load["concurrency"]
+    if not 1 <= len(levels) <= 8 or any(type(n) is not int or not 1 <= n <= 64 for n in levels) or sorted(set(levels)) != levels:
+        raise lane.HarnessError("load.concurrency must be 1 to 8 increasing whole numbers from 1 to 64")
+    if not max(levels) <= load["requests_per_level"] <= 10000:
+        raise lane.HarnessError("load.requests_per_level must be at least the highest concurrency and at most 10000")
+    reply = lane._exact(request["reply"], "reply", {"max_tokens": int, "thinking": bool})
+    if not 1 <= reply["max_tokens"] <= 65536:
+        raise lane.HarnessError("reply.max_tokens is out of range")
+    limits = lane._exact(request["limits"], "limits", {name: int for name in LIMITS})
+    for name, (low, high) in LIMITS.items():
+        if not low <= limits[name] <= high:
+            raise lane.HarnessError("limits.%s must be between %d and %d" % (name, low, high))
+    if request.get("first_answer_target_ms", 1) < 1:
+        raise lane.HarnessError("first_answer_target_ms must be above 0")
+    # Model and server follow the benchmark lane's rules, so check them with its own code.
+    checked = lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": WORKLOADS[request["workload"]],
+                                     "protocol": "paired_v1", "model": request["model"], "server": request["server"],
+                                     "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10,
+                                                "request_timeout_seconds": 5}})
+    return {**request, "model": checked["model"], "server": checked["server"]}
+
+
+def request_body(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Settings added to every request. The same plain greedy sampling as the paired protocol."""
+    plain = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}})
+    extra = {**plain["extra_body"], "chat_template_kwargs": {"enable_thinking": request["reply"]["thinking"]}}
+    return {"temperature": 0.0, "seed": plain["seed"], "max_tokens": request["reply"]["max_tokens"], **extra}
+
+
+def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: Path, output: Path, concurrency: int) -> List[str]:
+    """AIPerf's own command line. Only public options."""
+    name = request["server"].get("model_name") or request["model"]["label"]
+    return [str(home / "venv/bin/python"), "-I", str(home / "venv/bin/aiperf"), "profile", "--model-names", name, "--url", root,
+            "--endpoint-type", "chat", "--streaming", "--input-file", str(prompts), "--custom-dataset-type", "single_turn",
+            "--dataset-sampling-strategy", "sequential", "--request-count", str(request["load"]["requests_per_level"]),
+            "--concurrency", str(concurrency), "--request-timeout-seconds", str(request["limits"]["request_timeout_seconds"]),
+            "--extra-inputs", json.dumps(request_body(request)), "--random-seed", "1", "--use-server-token-count",
+            "--tokenizer", "builtin", "--profile-export-level", "raw", "--output-artifact-dir", str(output),
+            "--ui-type", "none", "--no-gpu-telemetry", "--no-server-metrics"]
+
+
+def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
+    """First visible answer text in the raw stream, and whether thinking was mixed into it."""
+    first, text, thinking = None, [], False
+    for response in raw.get("responses") or []:
+        for packet in response.get("packets") or []:
+            with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError, IndexError):
+                delta = json.loads(packet["value"])["choices"][0]["delta"]
+                thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
+                if delta.get("content"):
+                    first = first if first is not None else (response["perf_ns"] - raw["start_perf_ns"]) / _NS
+                    text.append(delta["content"])
+    answer = "".join(text)
+    return {"first_answer_ms": first, "inline_thinking": "<think>" in answer or "</think>" in answer,
+            "separate_thinking": thinking, "blank": not answer.strip()}
+
+
+def account(output: Path, scheduled: int, sent: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """One row per scheduled request. Anything without an answer stays in the count."""
+    records = {row["metadata"]["session_num"]: row for row in lane._jsonl(output / "profile_export.jsonl")
+               if row.get("metadata", {}).get("benchmark_phase") == "profiling"}
+    raws = {row["metadata"]["session_num"]: row for row in lane._jsonl(output / "profile_export_raw.jsonl")
+            if row.get("metadata", {}).get("benchmark_phase") == "profiling"}
+    if (set(records) | set(raws)) - set(range(scheduled)):
+        raise lane.HarnessError("the client recorded requests that were never scheduled")
+    rows = []
+    for number in range(scheduled):
+        record, raw = records.get(number), raws.get(number)
+        row: Dict[str, Any] = {"request": number, "outcome": "missing", "first_answer_ms": None}
+        if record and raw:
+            metrics, seen = record.get("metrics") or {}, _events(raw)
+
+            def value(name: str) -> Optional[float]:
+                found = metrics.get(name)
+                return found.get("value") if isinstance(found, dict) else None
+
+            if any((raw.get("payload") or {}).get(key) != wanted for key, wanted in sent.items()):
+                raise lane.HarnessError("request %d was not sent with the requested settings" % number)
+            reported = value("time_to_first_output_token")
+            row.update(outcome="answered", first_token_ms=value("time_to_first_token"), total_ms=value("request_latency"),
+                       output_tokens=value("output_token_count"), thinking_tokens=value("reasoning_token_count"),
+                       started_ns=record["metadata"].get("request_start_ns"), ended_ns=record["metadata"].get("request_end_ns"),
+                       inline_thinking=seen["inline_thinking"], separate_thinking=seen["separate_thinking"])
+            if record.get("error") or record["metadata"].get("was_cancelled") or raw.get("status") != 200:
+                row["outcome"] = "failed"
+            elif seen["first_answer_ms"] is None or seen["blank"]:
+                row["outcome"] = "no_answer"
+            elif reported is None or abs(reported - seen["first_answer_ms"]) > CLOCK_TOLERANCE_MS:
+                row["outcome"] = "timing_disagrees"
+            else:
+                row["first_answer_ms"] = reported
+        rows.append(row)
+    return rows
+
+
+def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
+    """Nearest rank over every scheduled request. None if that rank is a request with no answer."""
+    ranked = sorted(math.inf if value is None else value for value in values)
+    found = ranked[max(0, math.ceil(share * len(ranked)) - 1)]
+    return None if math.isinf(found) else found
+
+
+def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int]) -> Dict[str, Any]:
+    count = {name: sum(row["outcome"] == name for row in rows) for name in
+             ("answered", "no_answer", "failed", "missing", "timing_disagrees")}
+    starts = [row["started_ns"] for row in rows if row.get("started_ns")]
+    ends = [row["ended_ns"] for row in rows if row.get("ended_ns")]
+    seconds = (max(ends) - min(starts)) / 1e9 if starts and ends else None
+    result: Dict[str, Any] = {"scheduled": len(rows), **count, "seconds_to_drain": seconds,
+                              "output_tokens": sum(row.get("output_tokens") or 0 for row in rows),
+                              "thinking_tokens": sum(row.get("thinking_tokens") or 0 for row in rows),
+                              "first_answer_ms": None, "withheld": None}
+    if any(row.get("inline_thinking") for row in rows):
+        result["withheld"] = "replies mix thinking into the answer text, so the first answer cannot be timed"
+    elif count["timing_disagrees"] or count["missing"]:
+        result["withheld"] = "the client's records are incomplete or disagree with the raw stream"
+    else:
+        times = [row["first_answer_ms"] for row in rows]
+        result["first_answer_ms"] = {name: percentile(times, share) for name, share in (("p50", 0.5), ("p95", 0.95))}
+        if target_ms is not None:
+            on_time = sum(time_ms is not None and time_ms <= target_ms for time_ms in times)
+            result.update(target_ms=target_ms, on_time=on_time, on_time_share=on_time / len(rows),
+                          on_time_per_second=on_time / seconds if seconds else None)
+    return result
+
+
+def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
+    request = validate_request(payload)
+    output = output.resolve()
+    if output.exists() and any(output.iterdir()):
+        raise lane.HarnessError("the output folder is not empty; a performance run cannot be resumed")
+    pins, panel = lane.load_pins(), lane.load_panel(WORKLOADS[request["workload"]])
+    spec, source = lane.harness_pins(pins, "aiperf"), lane.harness_pins(pins, panel["harness"])
+    home, prompts_home = lane.harness_home(spec, cache), lane.harness_home(source, cache)
+    client = lane.verify_prepared(home, spec)
+    lane.verify_prepared(prompts_home, source)
+    managed, slots = request["server"]["mode"] == "managed", max(request["load"]["concurrency"])
+    if managed:
+        lane.check_files(request)
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
+        before = lane.machine_sample()
+        problem = lane.readiness_problem(before, lane.competing_benchmark(servers=managed))
+        if problem:
+            raise lane.HarnessError("not started: %s" % problem)
+        private = output / "private"
+        private.mkdir(parents=True, mode=0o700)
+        (private / "home").mkdir(mode=0o700)
+        rows = lane.panel_rows(panel, (prompts_home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
+        prompts = private / "prompts.jsonl"
+        prompts.write_text("".join(json.dumps({"text": row["prompt"]}) + "\n" for row in rows), encoding="utf-8")
+        port = lane._free_port() if managed else None
+        base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
+        log, started, reason, seen = private / "server.log", time.monotonic(), None, None
+        deadline, levels = started + request["limits"]["wall_seconds"], []
+        with lane._Stop() as stop, contextlib.ExitStack() as stack:
+            process = None
+            if managed:
+                process = stack.enter_context(lane.leashed(lane.server_command(request, port, slots),
+                                                           lane._base_env({"HOME": str(private / "home")}), log, private))
+                say("loading the model")
+            lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop,
+                             min(deadline, time.monotonic() + 600), lambda: None)
+            seen = lane.observe_server(base, request, log if managed else None)
+            problem = lane.setting_problem(request, seen, slots)
+            if problem:
+                raise lane.HarnessError(problem)
+            for concurrency in request["load"]["concurrency"]:
+                say("%d at a time" % concurrency)
+                folder, pressure = private / ("load-%d" % concurrency), 0
+                with lane.leashed(client_command(home, request, base[:-3], prompts, folder, concurrency),
+                                  lane.harness_env(home, private / "home"), private / "client.log", private) as child:
+                    while child.poll() is None and reason is None:
+                        time.sleep(0.5)
+                        pressure = max(pressure, lane.machine_sample()["pressure_level"] or 0)
+                        reason = stop.reason or ("server_exited" if managed and process.poll() is not None else None) \
+                            or ("wall_time_limit" if time.monotonic() > deadline else None) \
+                            or ("memory_pressure_critical" if pressure == 4 else None)
+                if reason is None and child.returncode:
+                    reason = "client_failed"
+                requests = account(folder, request["load"]["requests_per_level"], request_body(request))
+                levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None,
+                               "summary": summarize(requests, request.get("first_answer_target_ms")), "requests": requests})
+                if reason:
+                    break
+            after = lane.observe_server(base, request, log if managed else None) if reason is None else None
+            if after and lane._replaced(seen, after):
+                reason = "server_changed_during_the_run"
+        report = {
+            "report_version": REPORT_VERSION, "experimental": True, "publishable": False,
+            "state": "complete" if reason is None else "incomplete", "stopped_by": reason,
+            "evidence_tier": "managed_local_run" if managed else "community_observation", "model_label": request["model"]["label"],
+            "request": {**{key: request[key] for key in ("workload", "load", "reply", "limits")},
+                        "first_answer_target_ms": request.get("first_answer_target_ms"), "body": request_body(request),
+                        "model": {key: value for key, value in request["model"].items() if key != "path"},
+                        "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")},
+                        "slots": slots if managed else None},
+            "workload_sha256": panel["rows_sha256"], "client": client, "reported_server": seen,
+            "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
+            "machine_before": before, "machine_after": lane.machine_sample(),
+            "wall_seconds": round(time.monotonic() - started, 3), "levels": levels}
+        write_json_atomic(str(output / "report.json"), report)
+        return report
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--request-file", required=True)
+    parser.add_argument("--output", required=True, help="A new folder.")
+
+
+def command(args: argparse.Namespace) -> int:
+    try:
+        payload = lane._load(Path(args.request_file))
+        report = run(payload, Path(args.output), lane.default_cache(), lambda line: print(line, file=sys.stderr, flush=True))
+    except (lane.HarnessError, RuntimeError, OSError) as error:
+        print("error: %s" % error, file=sys.stderr)
+        return 2
+    except (ValueError, LookupError, TypeError, AttributeError) as error:
+        print("error: a request or client file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
+        return 2
+    print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "evidence_tier": report["evidence_tier"],
+                      "levels": [{"concurrency": level["concurrency"], **level["summary"]} for level in report["levels"]]}, indent=2))
+    return lane.EXIT_CODES[report["state"]]

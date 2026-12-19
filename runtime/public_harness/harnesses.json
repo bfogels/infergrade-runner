@@ -88,6 +88,25 @@
           }
         }
       }
+    },
+    "aiperf": {
+      "packages": [
+        {
+          "name": "aiperf",
+          "version": "0.15.0",
+          "files_sha256": "57aaf881a8c1b7fb329d6a25fd86f5824306d4489bfe3f7bcf4bbc22c28c6a71"
+        }
+      ],
+      "lock_file": "aiperf-0.15.0.lock.txt",
+      "lock_sha256": "93374216f563745a4abd2219315793f11b0cd7ff66a8a0d386a9a05d795aefe1",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ]
     }
   },
   "scorers": {
