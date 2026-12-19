@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, endpoint_performance, experimental_jobs, public_harness
+from infergrade import __version__, agent_tasks, endpoint_performance, experimental_jobs, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -66,6 +66,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 
 ADVANCED_COMMANDS = {
+    "agent-tasks",
     "experimental-worker",
     "endpoint-performance",
     "public-benchmark",
@@ -487,6 +488,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     endpoint_performance.add_arguments(performance_parser)
 
+    agent_parser = subparsers.add_parser(
+        "agent-tasks",
+        help=_command_help("agent-tasks", "Experimental: run pinned Terminal-Bench tasks against a local model.", show_advanced),
+    )
+    agent_tasks.add_arguments(agent_parser)
+
     jobs_parser = subparsers.add_parser(
         "experimental-worker",
         help=_command_help("experimental-worker", "Experimental: run typed benchmark jobs queued by the paired Hub.", show_advanced),
@@ -769,6 +776,8 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "public-benchmark":
         return public_harness.command(args)
 
+    if args.command == "agent-tasks":
+        return agent_tasks.command(args)
     if args.command == "experimental-worker":
         return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":

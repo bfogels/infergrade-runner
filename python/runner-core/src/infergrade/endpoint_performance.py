@@ -287,7 +287,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         private = output / "private"
         private.mkdir(parents=True, mode=0o700)
         (private / "home").mkdir(mode=0o700)
-        rows = lane.panel_rows(panel, (prompts_home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
+        rows = lane.read_rows(prompts_home, panel)
         prompts = private / "prompts.jsonl"
         texts = [row["prompt"] for row in rows]
         prompts.write_text("".join(json.dumps({"text": text}) + "\n" for text in texts), encoding="utf-8")

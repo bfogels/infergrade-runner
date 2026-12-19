@@ -1,0 +1,492 @@
+"""Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from infergrade import agent_tasks as agents
+from infergrade import public_harness as lane
+from test_public_harness import make_request
+
+PINS = agents.load_tasks()
+TASK = next(task for task in PINS["tasks"] if task["name"] == "log-summary-date-ranges")
+
+
+def agent_request(work, tasks="log-summary-date-ranges", trials=1, limits=None, **behavior):
+    base = make_request(work, **behavior)
+    return {"request_version": agents.REQUEST_VERSION, "tasks": tasks, "trials": trials, "protocol": "paired_v1", "model": base["model"],
+            "server": dict(base["server"], context_tokens=32768),
+            "limits": {"turns_per_task": 2, "output_tokens_per_reply": 512, "total_output_tokens": 100000, "wall_seconds": 900, "time_multiplier": 1,
+                       "free_disk_gb": 5, **(limits or {})}}
+
+
+class AccountingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
+        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
+        return agents.read_trial(self.work / "job", TASK)
+
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5):
+        shutil.rmtree(job, ignore_errors=True)
+        for n in range(copies):
+            folder = job / ("trial-%d" % n)
+            folder.mkdir(parents=True)
+            (folder / "verifier").mkdir()
+            if tests is not None:
+                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
+            (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
+            (folder / "result.json").write_text(json.dumps({
+                "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
+                "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}},
+                "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"}, "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"},
+                "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"}, "verifier": None}))
+
+    def test_only_a_trial_whose_tests_ran_counts(self):
+        for change, status, passed, ending in (
+                ({}, "graded", True, "finished"), ({"rewards": {"reward": 0}}, "graded", False, "finished"),
+                ({"error": "AgentTimeoutError", "rewards": {"reward": 0.0}}, "graded", False, "out_of_time"),
+                ({"error": "AgentTimeoutError"}, "graded", True, "out_of_time"), ({"error": "VerifierTimeoutError"}, "ungraded", None, "error:VerifierTimeoutError"),
+                ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
+                ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
+                ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
+                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"), ({"tests": "x"}, "ungraded", None, "tests_did_not_start"), ({"copies": 2}, "ungraded", None, "no_result")):
+            with self.subTest(change=change):
+                row = self.trial(**change)
+                self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
+                self.assertNotIn("srv", json.dumps(row))
+        row = self.trial()
+        self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
+        with self.assertRaisesRegex(lane.HarnessError, "other files"):
+            self.trial(digest="sha256:other")
+
+    def test_no_score_unless_every_trial_was_graded(self):
+        def row(task, passed, status="graded"):
+            return {"task": task, "status": status, "passed": passed, "ending": "finished", "output_tokens": 5}
+        full = agents.summarize([row("a", True), row("b", False)], 2)
+        self.assertEqual((full["passed"], full["rate"], full["output_tokens"]), (1, 0.5, 10))
+        self.assertIsNotNone(full["wilson_95"])
+        self.assertIsNone(agents.summarize([row("a", True), row("a", False)], 2)["wilson_95"])
+        for rows in ([row("a", True)], [row("a", True), row("b", None, "ungraded")], []):
+            self.assertIsNone(agents.summarize(rows, 2)["passed"])
+
+    def test_time_per_task_counts_first_tries_and_never_fills_in_a_missing_time(self):
+        def row(task, seconds, trial=0, passed=True, ending="finished"):
+            return {"task": task, "trial": trial, "status": "graded", "passed": passed, "ending": ending, "agent_seconds": seconds}
+        rows = [row(str(n), float(n)) for n in range(1, 20)] + [row("late", 100.0, ending="out_of_time")]
+        found = agents.summarize(rows, 20)
+        self.assertEqual(found["time_per_task"], {"timed": 20, "without_a_time": 0, "median_seconds": 10.5, "p95_seconds": 19.0, "longest_seconds": 100.0, "total_seconds": 290.0})
+        self.assertEqual((found["passed"], found["passed_in_time"]), (20, 19))
+        again = agents.summarize([row("a", 10.0), row("a", 20.0, trial=1), row("b", 5.0)], 4, [row("a", 7.0, passed=None), row("b", None, passed=None)])
+        self.assertEqual(again["time_per_task"], {"timed": 2, "without_a_time": 2, "median_seconds": 18.5, "p95_seconds": 20.0, "longest_seconds": 20.0, "total_seconds": None}, "b's first try has no time, and one task never ran")
+        self.assertIsNone(again["passed_in_time"])
+        self.assertEqual(agents.summarize([], 2)["time_per_task"], {"timed": 0, "without_a_time": 2, "median_seconds": None, "p95_seconds": None, "longest_seconds": None, "total_seconds": None})
+
+    def test_a_time_that_cannot_be_used_is_missing_and_costs_no_grade(self):
+        good = {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:00:09Z"}
+        self.assertEqual(agents._seconds(good), 9.0)
+        for bad in (None, {}, "x", {"started_at": None, "finished_at": None}, {**good, "started_at": "soon"}, {**good, "started_at": 5}, {**good, "finished_at": "2026-12-19T09:59:00Z"}, {**good, "finished_at": "2026-12-19T10:00:09"}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(agents._seconds(bad))
+
+    def test_requests_and_the_job_they_become(self):
+        good = agent_request(self.work)
+        self.assertEqual(len(agents.chosen_tasks(PINS, "sample_12")), 12)
+        for change, message in (({"tasks": "other"}, "tasks must be"), ({"trials": 6}, "trials must be"), ({"extra": 1}, "unknown fields"),
+                                ({"limits": dict(good["limits"], turns_per_task=0)}, "turns_per_task"), ({"limits": dict(good["limits"], output_tokens_per_reply=20000)}, "at least 16384"),
+                                ({"server": {"mode": "attach", "url": "http://10.0.0.1/v1"}}, "")):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, message):
+                agents.validate_request({**good, **change})
+        job = agents.job_config(agents.validate_request(good), TASK, Path("/d"), Path("/guard.yaml"), Path("/j"), "http://127.0.0.1:9/v1", 32768)
+        agent, settings = job["agents"][0], lane.generation_config(agents._as_panel(good))
+        self.assertEqual((agent["name"], agent["base_url"], job["retry"], job["tasks"]), ("terminus-2", "http://127.0.0.1:9/v1", {"max_retries": 0}, [{"path": "/d/log-summary-date-ranges"}]))
+        self.assertEqual(agent["kwargs"]["llm_call_kwargs"]["extra_body"], settings["extra_body"])
+        self.assertEqual(job["environment"]["extra_docker_compose"], ["/guard.yaml"])
+        self.assertEqual((agent["kwargs"]["llm_call_kwargs"]["timeout"], agent["kwargs"]["model_info"]["max_input_tokens"]), (7200, 32768 - 512))
+        with self.assertRaisesRegex(lane.HarnessError, "at least 16384"):
+            agents.job_config(good, TASK, Path("/d"), Path("/g"), Path("/j"), "x", 8192)  # what an attached server reported
+
+    def test_the_server_log_must_cover_the_agents_tokens(self):
+        panel = agents._as_panel(agent_request(self.work))
+
+        def problem(lengths, reported, logged):
+            return agents._evidence_problem(panel, {"lengths": lengths, "samplers": [], "sampler_chains": []}, {"output_tokens": reported, "server_output_tokens": logged})
+        self.assertEqual(problem([5], 9, 5), "server_log_does_not_account_for_every_reply")
+        self.assertEqual(problem([5], 5, 5), "server_used_another_sampler")
+        self.assertIsNone(problem([], 0, 0), "out of time before the first reply ended")
+
+    def test_new_run_preserves_existing_output(self):
+        out = self.work / "out"
+        request = agent_request(self.work)
+        trial = out / "private" / (request["tasks"] + "-0")
+        trial.mkdir(parents=True)
+        for path in (out / "report.json", trial / "sentinel"):
+            path.write_text("keep")
+        with self.assertRaisesRegex(lane.HarnessError, "empty output"):
+            agents.run(request, out, self.work / "cache")
+        self.assertFalse((out / "run.json").exists())
+        for path in (out / "report.json", trial / "sentinel"):
+            self.assertEqual(path.read_text(), "keep")
+
+    IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
+                  "gpu_layers_offloaded": None, "gpu_layers_total": None}
+
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False):
+        """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
+        ran = []
+
+        @contextlib.contextmanager
+        def harbor(_command, _env, log, _cwd):
+            ran.append(log.parent)
+            if killed:
+                raise SystemExit  # as a kill would: nothing after this line runs, not even the final save
+            self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
+            yield mock.Mock(poll=lambda: 0)
+
+        servers = list(seen or [self.IDENTIFIED] * times)
+        now = []
+
+        @contextlib.contextmanager
+        def server(*_args):
+            now[:] = [servers.pop(0)]
+            yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
+
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
+                   lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
+        with contextlib.ExitStack() as stack:
+            for module, values in patches.items():
+                for name, value in values.items():
+                    stack.enter_context(mock.patch.object(module, name, return_value=value))
+            stack.enter_context(mock.patch.object(agents, "_server", server))
+            stack.enter_context(mock.patch.object(lane, "observe_server", side_effect=lambda *_args: after or now[0]))
+            stack.enter_context(mock.patch.object(agents, "this_machine", side_effect=lambda: {"gpus": machines.pop(0) if machines else []}))
+            if pressure:
+                stack.enter_context(mock.patch.object(lane, "machine_sample", side_effect=pressure))
+            stack.enter_context(mock.patch.object(agents, "_listed", side_effect=lambda *_args: listed.pop(0) if listed else "same"))
+            stack.enter_context(mock.patch.object(agents, "_reported_context", side_effect=lambda *_args: now[0]["vllm"]))
+            stack.enter_context(mock.patch.object(lane, "leashed", harbor))
+            return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=resumed or n > 0) for n in range(times)]
+
+    def whole_runs_resumed(self, **options):
+        ran, reports = self.whole_runs(self.attached(), [], 1, resumed=True, **options)
+        return ran, reports[0]
+
+    def attached(self, **limits):
+        return dict(agent_request(self.work, limits=limits), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
+
+    def test_an_ungraded_trial_gets_one_more_try_and_never_a_made_up_grade(self):
+        for ending in ({"error": "VerifierTimeoutError"}, {"rewards": {"reward": 0}, "tests": None}):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(self.attached(), [ending] * 5, 4)
+                self.assertEqual(len(ran), agents.MAX_TRIES)
+                self.assertEqual(len(set(ran)), len(ran))
+                self.assertTrue(all((path / "job.json").is_file() for path in ran), "both tries are kept")
+                self.assertEqual(len(list((self.work / "out/private").glob("report-*.json"))), 3)
+                self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"], r["summary"]["tries_used_up"]) for r in reports],
+                                 [("incomplete", None, 0, 0)] + [("incomplete", None, 1, 1)] * 3)
+
+    def test_trials_from_two_attached_servers_never_share_a_score(self):
+        anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
+        fail = {"error": "VerifierTimeoutError"}
+        for label, seen, stopped in (("the same server", [self.IDENTIFIED] * 2, None), ("another model", [self.IDENTIFIED, dict(self.IDENTIFIED, served_model_sha256="x")], "server_cannot"),
+                                     ("another context", [self.IDENTIFIED, dict(self.IDENTIFIED, context_tokens_per_slot=32768)], "server_cannot"),
+                                     ("a server that does not say who it is", [anonymous] * 2, "server_cannot")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{}, fail], 2, seen)
+                self.assertEqual((reports[0]["summary"]["graded"], reports[0]["state"]), (1, "incomplete"))
+                self.assertEqual((reports[1]["state"], len(ran)), ("incomplete", 2) if stopped else ("complete", 3))
+                self.assertTrue((reports[1]["stopped_by"] or "").startswith(stopped or ""))
+        for label, after in (("model", dict(self.IDENTIFIED, served_model_sha256="x")), ("context", dict(self.IDENTIFIED, context_tokens_per_slot=32768))):
+            with self.subTest("swapped while running: " + label), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                _ran, reports = self.whole_runs(self.attached(), [], 1, after=after)
+                self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"]), ("server_changed_during_the_run", []))
+
+    def test_another_model_under_the_same_name_is_noticed_if_the_server_tells(self):
+        _ran, reports = self.whole_runs(self.attached(), [], 1, listed=["q8", "q2"])
+        self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"]), ("server_changed_during_the_run", []))
+        listing = {"data": [{"id": "m", "root": "/models/q8", "created": 1}]}
+        with mock.patch.object(lane, "_http_json", side_effect=lambda _url: listing):
+            first = agents._listed("b", {"model_name": "m"})
+            listing = {"data": [{"id": "m", "root": "/models/q8", "created": 2}]}
+            self.assertEqual(agents._listed("b", {"model_name": "m"}), first)
+            listing = {"data": [{"id": "m", "root": "/models/q2", "created": 2}]}
+            self.assertNotEqual(agents._listed("b", {"model_name": "m"}), first)
+
+    def test_a_gpu_line_from_an_earlier_attempt_proves_nothing(self):
+        private = self.work / "private"
+        (private / "home").mkdir(parents=True)
+        deadline = agents.time.monotonic() + 30
+
+        def start(request):
+            with lane._Stop() as stop, agents._server(agents.validate_request(request), private, stop, deadline) as (_base, _process, seen):
+                return seen["gpu_layers_offloaded"]
+        self.assertEqual(start(agent_request(self.work)), 10)
+        with self.assertRaisesRegex(lane.HarnessError, "any layer runs on the GPU"):
+            start(agent_request(self.work, no_gpu=True))
+
+    def test_one_run_on_a_server_that_does_not_identify_itself_is_fine(self):
+        anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
+        _ran, reports = self.whole_runs(self.attached(), [], 1, [anonymous])
+        self.assertEqual((reports[0]["state"], reports[0]["reported_server"]["context_tokens_for_the_agent"]), ("complete", 131072))
+
+    def test_an_unknown_token_count_is_never_taken_for_zero(self):
+        for tokens in (None, -1, True, 5.0, "5"):
+            with self.subTest(tokens=tokens), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"tokens": tokens}], 3)
+                self.assertEqual([(r["state"], r["stopped_by"], r["summary"]["passed"]) for r in reports], [("incomplete", "output_tokens_unknown", None)] * 3)
+                self.assertEqual(len(ran), 1, "no further work once the budget is unknown")
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            self.assertEqual(self.whole_runs(self.attached(), [{"tokens": 0}], 1)[1][0]["state"], "complete")
+
+    def test_trials_from_two_gpus_never_share_a_score(self):
+        fail = {"error": "VerifierTimeoutError"}
+        for machines, state in (([["RTX 4090"], ["RTX 4090"]], "complete"), ([["RTX 4090"], ["RTX 3060"]], "incomplete")):
+            with self.subTest(machines=machines), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                _ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{}, fail], 2, machines=list(machines))
+                self.assertEqual((reports[1]["state"], reports[1]["stopped_by"]), (state, None if state == "complete" else "machine_changed_since_the_earlier_attempt"))
+
+    def test_a_grade_that_arrives_together_with_a_stop_is_kept(self):
+        calls = []
+
+        def pressure():  # calm at the start and before the first task, critical once it has ended
+            calls.append(1)
+            return {"pressure_level": 1 if len(calls) in (1, 2) or len(calls) > 5 else 4}
+        ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"rewards": {"reward": 0}}], 2, pressure=pressure)
+        self.assertEqual((reports[0]["stopped_by"], [row["passed"] for row in reports[0]["trials"]]), ("memory_pressure_critical", [False]))
+        self.assertEqual((reports[1]["state"], reports[1]["summary"]["passed"], len(ran), reports[1]["summary"]["interrupted_tries"]), ("complete", 1, 2, 0))
+
+    def test_a_finished_report_keeps_the_docker_host_it_was_made_on(self):
+        self.whole_runs(self.attached(), [], 1)
+        with mock.patch.dict(os.environ):
+            _ran, again = self.whole_runs_resumed(docker={"emulated": True})
+        self.assertFalse(again["docker"]["emulated"])
+
+    def test_a_killed_runner_leaves_its_try_on_record(self):
+        out = self.work / "out"
+        on_disk, real = [], agents.write_json_atomic
+        with mock.patch.object(agents, "write_json_atomic", side_effect=lambda path, value, **k: (real(path, value, **k), on_disk.append(json.dumps(value)) if path.endswith("run.json") else None)), \
+                self.assertRaises(SystemExit):
+            self.whole_runs(self.attached(), [], 1, killed=True)
+        marked = next(json.loads(text) for text in reversed(on_disk) if json.loads(text)["trying"])
+        self.assertEqual(marked["trying"], {"task": TASK["name"], "trial": 0})
+        (out / "run.json").write_text(json.dumps(marked))  # what the disk holds if nothing ran after the kill
+        ran, after = self.whole_runs_resumed()
+        self.assertEqual((ran, after["state"], after["stopped_by"], after["summary"]["interrupted_tries"], after["summary"]["passed"]), ([], "incomplete", "output_tokens_unknown", 1, None))
+
+    def generate(self, request, tokens):
+        """What llama-server logs for one reply under the requested sampler."""
+        log = self.work / "out/private/server.log"
+        settings = {("temp" if name == "temperature" else name): value for name, value in lane.sampler(agents._as_panel(request)).items()}
+        with log.open("a") as handle:
+            handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / %d tokens\n" % (
+                ", ".join("%s = %s" % item for item in settings.items()), tokens))
+
+    def test_tokens_logged_just_before_a_kill_are_charged(self):
+        request = agent_request(self.work, limits={"total_output_tokens": 6})
+        with self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+        self.generate(request, 9)
+        ran, reports = self.whole_runs(request, [], 2, resumed=True)
+        self.assertEqual((ran, [(r["state"], r["stopped_by"], r["summary"]["passed"]) for r in reports]), ([], [("incomplete", "output_token_limit", None)] * 2))
+        self.assertEqual(lane._load(self.work / "out/run.json")["output_tokens"], 9)
+
+    def test_a_reply_cut_short_is_charged_at_its_maximum(self):
+        for label, first, options in (("killed", [], {"killed": True}), ("out of time", [{"error": "AgentTimeoutError", "rewards": {"reward": 0}}], {}), ("container failed", [{"error": "VerifierTimeoutError"}], {})):
+            for limit, stopped in ((9 + 512, False), (9 + 511, True)):  # 9 tokens logged and one reply of at most 512 unaccounted for
+                with self.subTest(label, limit=limit), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    request = agent_request(self.work, trials=2, limits={"total_output_tokens": limit})
+                    with contextlib.suppress(SystemExit), mock.patch.object(agents, "read_trial", side_effect=lambda *a, real=agents.read_trial: (self.generate(request, 9) if len(written) == 0 else None, written.append(1), real(*a))[2]):
+                        written = []
+                        self.whole_runs(request, list(first), 1, **options)
+                    if options:
+                        self.generate(request, 9)
+                    with mock.patch.object(agents, "_evidence_problem", return_value=None):
+                        _ran, reports = self.whole_runs(request, [], 1, resumed=True)
+                    self.assertEqual(reports[0]["stopped_by"] == "output_token_limit", stopped, reports[0]["summary"])
+                    self.assertEqual(reports[0]["summary"]["unlogged_tokens_at_most"], 512)
+
+    def test_a_shorter_server_log_means_the_count_is_unknown(self):
+        request = agent_request(self.work)
+        with self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+        self.generate(request, 9)
+        record = lane._load(self.work / "out/run.json")
+        (self.work / "out/run.json").write_text(json.dumps(dict(record, output_tokens=50)))
+        self.assertEqual(self.whole_runs(request, [], 1, resumed=True)[1][0]["stopped_by"], "output_tokens_unknown")
+
+    def test_a_long_docker_command_keeps_time_and_can_time_out(self):
+        ticks = []
+        with mock.patch.dict(os.environ, {"PATH": str(self.work) + os.pathsep + os.environ["PATH"]}):
+            (self.work / "docker").write_text("#!/bin/sh\nsleep $1\necho done\n")
+            (self.work / "docker").chmod(0o755)
+            self.assertEqual(agents.docker("2", timeout=10, tick=lambda: ticks.append(1)), "done")
+            self.assertGreaterEqual(len(ticks), 1)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                agents.docker("30", timeout=1)
+
+    def test_resuming_a_finished_run_cannot_take_its_score_away(self):
+        _ran, reports = self.whole_runs(self.attached(), [], 1)
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 4}):
+            ran, again = self.whole_runs_resumed()
+        self.assertEqual((ran, again["state"], again["summary"]), ([], "complete", reports[0]["summary"]))
+
+    def test_another_lanes_folder_is_refused_untouched(self):
+        (self.work / "out").mkdir()
+        (self.work / "out/run.json").write_text(json.dumps({"identity": {}, "state": "complete"}))
+        with self.assertRaisesRegex(lane.HarnessError, "another kind of run"):
+            agents.run(self.attached(), self.work / "out", self.work / "cache", resume=True)
+
+    def test_a_graded_trial_is_final(self):
+        ran, reports = self.whole_runs(self.attached(), [{"rewards": {"reward": 0}}], 2)
+        self.assertEqual((len(ran), [(r["state"], r["summary"]["passed"]) for r in reports]), (1, [("complete", 0)] * 2))
+
+    def test_the_token_limit_covers_attached_servers_and_the_last_task(self):
+        ran, reports = self.whole_runs(self.attached(total_output_tokens=4), [], 2)  # the stand-in agent reports 5
+        self.assertEqual([(r["state"], r["stopped_by"], r["summary"]["passed"], r["summary"]["graded"]) for r in reports], [("incomplete", "output_token_limit", None, 1)] * 2)
+        self.assertEqual((len(ran), lane._load(self.work / "out/run.json")["output_tokens"]), (1, 5))
+
+    def test_images_are_left_as_they_were(self):
+        for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, []), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
+                                            (False, "sha256:old", [("tag", "sha256:old", "t:1"), ("rmi", "t@x")])):
+            calls = []
+            with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""), mock.patch.object(agents, "_image_id", return_value="sha256:same"):
+                agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": was_here, "tag_was": tag_was})
+            self.assertEqual(calls, expected)
+        agents.put_back(None)
+        calls = []
+        with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""), mock.patch.object(agents, "_image_id", side_effect=lambda name: name):
+            agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": True, "tag_was": "sha256:old"})
+        self.assertEqual(calls, [], "the user moved the name since")
+
+    def test_an_attached_server_must_say_how_big_its_context_is(self):
+        for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):
+            with mock.patch.object(lane, "_http_json", return_value=listing):
+                if expected:
+                    self.assertEqual(agents._reported_context("b", {"model_name": "m"}), expected)
+                else:
+                    with self.assertRaisesRegex(lane.HarnessError, "does not report its context"):
+                        agents._reported_context("b", {"model_name": "m"})
+
+    def test_only_docker_itself_can_say_an_image_is_absent(self):
+        for code, out, err, expected in ((0, "sha256:a\n", "", "sha256:a"), (1, "", "Error response from daemon: No such image: x", None), (1, "", "Error: No such image: x", None)):
+            with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=code, stdout=out, stderr=err)):
+                self.assertEqual(agents._image_id("x"), expected)
+        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="Cannot connect to the Docker daemon")):
+            with self.assertRaises(lane.HarnessError):
+                agents._image_id("x")
+
+    def test_docker_must_be_big_enough(self):
+        info = {"OSType": "linux", "Architecture": "aarch64", "NCPU": 2, "MemTotal": 4 * 2**30, "ServerVersion": "29"}
+        with mock.patch.object(agents, "docker", return_value=json.dumps(info)):
+            self.assertTrue(agents.check_docker([{"cpus": 2, "memory_mb": 4200}])["emulated"])
+            for need in ({"cpus": 4, "memory_mb": 1}, {"cpus": 1, "memory_mb": 8192}):
+                with self.assertRaisesRegex(lane.HarnessError, "needs more"):
+                    agents.check_docker([need])
+
+    def test_this_machines_public_addresses_are_listed_for_the_guard(self):
+        listing = [{"addr_info": [{"local": "192.168.1.5", "prefixlen": 24}, {"local": "8.8.4.4", "prefixlen": 24}, {"local": "2a00:1450::5", "prefixlen": 64}, {"local": "fe80::1", "prefixlen": 64}]}]
+        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(listing))):
+            self.assertEqual(agents.own_addresses(), {"INFERGRADE_HOST_V4": "127.0.0.2, 8.8.4.4", "INFERGRADE_HOST_V6": "2a00:1450::/64, ::1"})
+        with mock.patch.object(agents.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(agents.own_addresses(), {"INFERGRADE_HOST_V4": "127.0.0.2", "INFERGRADE_HOST_V6": "::1"})
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_AGENT_TASKS") == "1", "needs Docker on Linux and the prepared Harbor")
+class RealHarborTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work, self.cache = Path(temporary.name), lane.default_cache()
+        patcher = mock.patch.object(lane, "readiness_problem", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def left(self):
+        return [agents.docker(*command, "--filter", "label=" + agents._LABEL) for command in (("ps", "-aq"), ("network", "ls", "-q"))]
+
+    def test_the_guard_blocks_this_machine_and_leaves_the_internet_open(self):
+        guard = lane._resources() / "agent_tasks/network-guard.yaml"
+        (self.work / "base.yaml").write_text("services:\n  main:\n    image: python:3.12-slim\n    command: [sleep, infinity]\n")
+        env = dict(os.environ, INFERGRADE_AGENT_RUN="guard-test", **agents.own_addresses())
+        compose = ["docker", "compose", "-p", "guard-test", "-f", str(self.work / "base.yaml")]
+        probe = "import socket,sys\ntry:\n socket.create_connection((sys.argv[1],int(sys.argv[2])),5); print('open')\nexcept OSError: print('closed')"
+
+        def reach(files):
+            try:
+                subprocess.run([*compose, *files, "up", "-d", "--wait"], env=env, check=True, capture_output=True, text=True)
+                gateway = agents.docker("network", "inspect", "guard-test_default", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+                with socket.socket() as listener:  # on this machine, at the address its containers see
+                    listener.bind((gateway, 0))
+                    listener.listen()
+                    places = ((gateway, str(listener.getsockname()[1])), ("1.1.1.1", "443"), ("pypi.org", "443"))
+                    results = [subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c", probe, *place], env=env, capture_output=True, text=True).stdout.strip() for place in places]
+                flush = subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c",
+                                        "print(next(l for l in open('/proc/self/status') if l.startswith('CapEff')))"], env=env, capture_output=True, text=True).stdout
+                return results, int(flush.split()[1], 16) >> 12 & 3  # bits 12 and 13 are NET_ADMIN and NET_RAW
+            finally:
+                subprocess.run([*compose, *files, "down", "-t", "1"], env=env, capture_output=True)
+
+        self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
+        self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
+
+    def test_reference_solutions_still_pass_behind_the_guard(self):
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "harbor"), self.cache)
+        dataset = agents.fetch_tasks(home, PINS["source"])
+        for task in (TASK, next(task for task in PINS["tasks"] if task["name"] == "regex-log")):
+            jobs = self.work / task["name"]
+            (self.work / "home").mkdir(exist_ok=True)
+            jobs.mkdir()
+            agents.pull(task, 600)
+            job = agents.job_config(agents.validate_request(agent_request(self.work)), task, dataset, lane._resources() / "agent_tasks/network-guard.yaml", jobs, "http://127.0.0.1:9/v1", 32768)
+            (jobs / "job.json").write_text(json.dumps({**job, "agents": [{"name": "oracle"}]}))
+            done = subprocess.run([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env=agents.environment(home, self.work / "home", "oracle"),
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=str(self.work))
+            result = [lane._load(path) for path in (jobs / "job").glob("*/result.json")]
+            self.assertEqual([row["verifier_result"] for row in result], [{"rewards": {"reward": 1.0}}], (done.stdout + done.stderr)[-3000:])
+            self.assertEqual(lane._load(next((jobs / "job").glob("*/lock.json")))["task"]["digest"], task["digest"])
+
+    def test_interrupt_resume_and_one_graded_outcome(self):
+        request, out = agent_request(self.work, delay=3), self.work / "out"
+        threading.Thread(target=lambda: (self.wait_for_request(request), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+        first = agents.run(request, out, self.cache, say=lambda line: print(line, file=sys.stderr))
+        self.assertEqual((first["state"], first["stopped_by"], first["trials"]), ("incomplete", "interrupted", []))
+        self.assertEqual(self.left(), ["", ""])
+        second = agents.run(request, out, self.cache, resume=True, say=lambda line: print(line, file=sys.stderr))
+        logs = [path.read_text()[-3000:] for path in out.glob("private/*-0/harbor.log")]
+        self.assertEqual((second["state"], second["stopped_by"], second["summary"]["passed"]), ("complete", None, 0), (second, logs))
+        row = second["trials"][0]
+        self.assertEqual((row["status"], row["turns"], second["attempts"], second["docker"]["emulated"]), ("graded", 2, 2, False))
+        self.assertGreater(row["server_output_tokens"], 0)
+        self.assertEqual(agents.docker("images", "-q", TASK["image"]), "", "the image was not here before, so it is gone again")
+        self.assertGreater(row["unreadable_replies"], 0)
+        self.assertEqual(self.left(), ["", ""])
+        self.assertNotIn(str(self.work), json.dumps(second))
+
+    def wait_for_request(self, request):
+        path = Path(request["model"]["path"] + ".requests")
+        while not path.exists():
+            time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    unittest.main()
