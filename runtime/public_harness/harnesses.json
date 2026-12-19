@@ -158,6 +158,19 @@
           "size_bytes": 421502
         }
       }
+    },
+    "super_gpqa": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/m-a-p/SuperGPQA",
+      "commit": "4430d4458112c7d4497fdcf94d7cc223313d6acf",
+      "license": "ODC-BY-1.0",
+      "base_url": "https://huggingface.co/datasets/m-a-p/SuperGPQA/resolve/4430d4458112c7d4497fdcf94d7cc223313d6acf/",
+      "files": {
+        "SuperGPQA-all.jsonl": {
+          "sha256": "28b998e70205ee95e540317b5adc06a06552a3961fb50b153df126b833f7a910",
+          "size_bytes": 23957124
+        }
+      }
     }
   }
 }
