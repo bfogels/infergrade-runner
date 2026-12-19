@@ -76,7 +76,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
 # Matched against running programs, not against text that merely mentions them.
-_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai"}
+_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf"}
 _SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
 _HEARTBEAT_SECONDS = 2.0
@@ -308,6 +308,7 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope") 
                   for name, scorer in spec["scorers"].items() for rel, pin in scorer["files"].items()]
         wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
                    for item in spec.get("nltk_data", [])]
+        wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             for (target, *_rest), data in zip(wanted, pool.map(lambda entry: _download(*entry[1:]), wanted)):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -394,6 +395,9 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
             path = home / "scorers" / name / rel
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
                 raise HarnessError("the %s scorer was modified: %s" % (name, rel))
+    for item in spec.get("files", []):
+        if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
+            raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
     for repository, pin in spec.get("datasets", {}).items():
         if datasets:
             _verify_dataset(home, repository, pin)
@@ -523,10 +527,11 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def server_command(request: Mapping[str, Any], port: int) -> List[str]:
+def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
+    """`context_tokens` is per slot. llama-server takes the total."""
     server = request["server"]
     return [server["binary"], "-m", request["model"]["path"], "--alias", request["model"]["label"],
-            "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"]), "-np", "1",
+            "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"] * slots), "-np", str(slots),
             "-ngl", str(server["gpu_layers"]), "--fit", "off", "--jinja", "--reasoning-format", "deepseek",
             "--no-cache-prompt", "--cache-ram", "0", "--no-ui", "--verbosity", "4"]
 
@@ -590,13 +595,13 @@ def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], ca
     return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed) if changed else None
 
 
-def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]:
+def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: int = 1) -> Optional[str]:
     """Refuse a managed server whose reported settings are not the requested ones."""
     server = request["server"]
     if server["mode"] != "managed":
         return None
-    if seen["context_tokens_per_slot"] != server["context_tokens"] or seen["slots"] != 1:
-        return "the server did not confirm the requested context size and single slot"
+    if seen["context_tokens_per_slot"] != server["context_tokens"] or seen["slots"] != slots:
+        return "the server did not confirm the requested context size and slots"
     if not seen["chat_template_sha256"]:
         return "the server did not report the model's chat template"
     if server["gpu_layers"] > 0 and not seen["gpu_layers_offloaded"]:
@@ -976,6 +981,13 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
         return _run_locked(request, output, cache, resume, say, poll_seconds)
 
 
+def check_files(request: Mapping[str, Any]) -> None:
+    for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
+                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
+        if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
+            raise HarnessError("the %s is missing or is not the requested file" % where)
+
+
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                 say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
@@ -992,10 +1004,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if previous and previous["state"] == "complete":
         raise HarnessError("this run is already complete")
     if managed:
-        for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
-                                    ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
-            if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
-                raise HarnessError("the %s is missing or is not the requested file" % where)
+        check_files(request)
     port = None if not managed else previous["identity"]["port"] if previous else _free_port()
     identity = _identity(request, panel, harness, port)
     if previous and previous["identity"] != identity:
@@ -1296,7 +1305,7 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
-    ready.add_argument("--harness", choices=("evalscope", "inspect", "all"), default="all")
+    ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)

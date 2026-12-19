@@ -88,6 +88,33 @@
           }
         }
       }
+    },
+    "aiperf": {
+      "packages": [
+        {
+          "name": "aiperf",
+          "version": "0.15.0",
+          "files_sha256": "57aaf881a8c1b7fb329d6a25fd86f5824306d4489bfe3f7bcf4bbc22c28c6a71"
+        }
+      ],
+      "lock_file": "aiperf-0.15.0.lock.txt",
+      "lock_sha256": "93374216f563745a4abd2219315793f11b0cd7ff66a8a0d386a9a05d795aefe1",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "files": [
+        {
+          "path": "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790",
+          "url": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+          "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+          "max_bytes": 3613922
+        }
+      ]
     }
   },
   "scorers": {

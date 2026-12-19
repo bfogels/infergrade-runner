@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, public_harness
+from infergrade import __version__, endpoint_performance, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -66,6 +66,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 
 ADVANCED_COMMANDS = {
+    "endpoint-performance",
     "public-benchmark",
     "run",
     "private-history",
@@ -479,6 +480,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     public_harness.add_arguments(harness_parser)
 
+    performance_parser = subparsers.add_parser(
+        "endpoint-performance",
+        help=_command_help("endpoint-performance", "Experimental: time a local model server under a fixed load.", show_advanced),
+    )
+    endpoint_performance.add_arguments(performance_parser)
+
     return parser
 
 
@@ -754,6 +761,9 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "public-benchmark":
         return public_harness.command(args)
+
+    if args.command == "endpoint-performance":
+        return endpoint_performance.command(args)
 
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
