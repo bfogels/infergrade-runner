@@ -168,10 +168,13 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
 
-    def test_only_error_type_names_leave_the_clients_log(self):
-        log = self.folder / "client.log"
-        log.write_text("run --model-names '/Users/someone/m'\nquestion: what is a secret?\nConnectionError: x\n  ProxyError at /tmp/y\nConnectionError\n")
-        self.assertEqual(perf.client_errors(log), ["ConnectionError", "ProxyError"])
+    def test_only_known_error_names_leave_the_client(self):
+        (self.folder / "client.log").write_text("--model-names '/Users/someone/AcmeSecretError'\nProjectFalconTimeout?\nConnectionError: x\n")
+        level = self.folder / "load-1"
+        level.mkdir()
+        errors = ({"type": "Bad Request", "code": 400}, {"type": "TimeoutError"}, {"type": "/tmp/secret"}, None)
+        (level / "profile_export.jsonl").write_text("".join(json.dumps({"error": error}) + "\n" for error in errors))
+        self.assertEqual(perf.client_errors(self.folder), ["ConnectionError", "HTTP 400", "TimeoutError", "other"])
         self.assertEqual(perf.client_errors(self.folder / "absent"), [])
 
     def test_percentile_counts_every_request(self):

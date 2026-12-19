@@ -183,10 +183,25 @@ def client_seconds(output: Path) -> float:
     return 0.0
 
 
-def client_errors(log: Path) -> List[str]:
-    """Names of error types in the client's log. The log itself can hold prompts, paths and the model name, so it stays private."""
-    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-    return sorted(set(re.findall(r"\b[A-Z][A-Za-z]{2,40}(?:Error|Exception|Timeout)\b", text)))[:20]
+# Error types worth naming when the client fails before any request. Anything else in its log stays private.
+_KNOWN_ERRORS = re.compile(r"\b(ConnectionError|ProxyError|TimeoutError|PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
+                           r"MemoryError|ZMQError|OSError|ValueError|KeyError|RuntimeError|ValidationError|ServiceError|SSLError)\b")
+
+
+def client_errors(private: Path) -> List[str]:
+    """Why requests failed: the type and HTTP code of each failed request, and known error types from the client's log.
+
+    The log itself can hold prompts, paths and the model name, so nothing else is taken from it.
+    """
+    found = set()
+    for path in private.glob("load-*/profile_export.jsonl"):
+        for error in (row.get("error") for row in lane._jsonl(path)):
+            if isinstance(error, dict):
+                code, name = error.get("code"), str(error.get("type"))
+                found.add("HTTP %d" % code if type(code) is int else name if re.fullmatch(r"[A-Z][A-Za-z]{2,40}", name) else "other")
+    log = private / "client.log"
+    found.update(_KNOWN_ERRORS.findall(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""))
+    return sorted(found)
 
 
 def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
@@ -337,7 +352,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
-            "client_errors": client_errors(private / "client.log") if reason else None}
+            "client_errors": client_errors(private) if reason else None}
         write_json_atomic(str(output / "report.json"), report)
         return report
 
