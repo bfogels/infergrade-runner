@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -342,7 +343,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
-        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "trials": [], "set_aside": [], "image": None}
+        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "docker": None, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
@@ -353,22 +354,24 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         previous = output / "report.json"
         if previous.exists():
             previous.rename(private / ("report-%s.json" % uuid.uuid4().hex))
-        reason = _run_trials(request, record, pins, dataset, guard, home, output, offered.get("architecture"), say)
+        if not record["complete"]:  # a finished run keeps the facts it was made with
+            record["docker"] = offered
+        reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
-    summary = summarize(record["trials"], schedule, record["set_aside"])
+    summary = {**summarize(record["trials"], schedule, record["set_aside"]), "interrupted_tries": record["interrupted_tries"]}
     complete = reason is None and summary["graded"] == schedule
     if not complete:
         summary.update(passed=None, rate=None, wilson_95=None)
     report = {"report_version": REPORT_VERSION, "experimental": True, "publishable": False, "state": "complete" if complete else "incomplete", "stopped_by": reason,
               "evidence_tier": "managed_local_run" if request["server"]["mode"] == "managed" else "community_observation", "benchmark": pins["benchmark"],
-              "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "docker": offered, "attempts": record["attempts"],
+              "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
               "wall_seconds": round(record["wall_seconds"], 1), "machine_before": before, "machine_after": lane.machine_sample(), "summary": summary, "trials": record["trials"], "set_aside": record["set_aside"]}
     write_json_atomic(str(output / "report.json"), report)
     return report
 
 
 def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mapping[str, Any], dataset: Path, guard: Path, home: Path, output: Path,
-                docker_kind: Optional[str], say: Callable[[str], None]) -> Optional[str]:
+                say: Callable[[str], None]) -> Optional[str]:
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
@@ -410,9 +413,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             if problem:
                 say(problem)
                 return "server_cannot_be_matched_to_the_earlier_attempt"
-            if any(session["asked"] and session["docker"] != docker_kind for session in record["sessions"]):
-                return "docker_changed_since_the_earlier_attempt"
-            session = {"server": seen, "server_after": None, "context_tokens": context, "asked": False, "docker": docker_kind,
+            machine = {**this_machine(), "docker_architecture": record["docker"].get("architecture")}
+            if any(session["asked"] and session["machine"] != machine for session in record["sessions"]):
+                return "machine_changed_since_the_earlier_attempt"
+            session = {"server": seen, "server_after": None, "context_tokens": context, "asked": False, "machine": machine,
                        "listed_sha256": None if managed else _listed(base, request["server"])}
             record["sessions"].append(session)
             record["server"], env = {**seen, "context_tokens_for_the_agent": context}, environment(home, private / "home", record["run_id"])
@@ -456,27 +460,36 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                         record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
                     else:
                         record["output_tokens"] += outcome["output_tokens"]
-                if reason:
+                if reason and outcome["status"] != "graded":
+                    record["interrupted_tries"] += 1
                     return reason
-                over(process, stop)
-                if not managed:
-                    reason = _swapped(base, panel, request["server"], session)
-                    if reason:
-                        return reason
+                reason = over(process, stop) or reason  # graded in the same second as a stop: it counts, and is never run again
+                swapped = None if managed else _swapped(base, panel, request["server"], session)
+                if swapped:
+                    return swapped
                 row = {"task": task["name"], "trial": trial, **outcome, "unreadable_replies": unreadable_replies(jobs / "job"),
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None}
                 if managed and row["status"] == "graded":
-                    reason = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
-                    if reason:
-                        return reason
+                    unproven = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
+                    if unproven:
+                        return unproven
                 record["trials"].append(row)
                 save()
                 say("   %s, %s" % ("passed" if row["passed"] else "not passed" if row["status"] == "graded" else "no result", row["ending"]))
+                if reason:
+                    return reason
             reason = over(process, stop)  # a limit passed in the last task counts too
             record["complete"] = reason is None and all(row["status"] == "graded" for row in record["trials"])
             return reason
     finally:
         save()
+
+
+def this_machine() -> Dict[str, Any]:
+    """What decides speed, and with it how many tasks run out of time."""
+    gpus = lane._output("nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader").splitlines()
+    return {"system": platform.system(), "architecture": platform.machine(), "cpus": os.cpu_count(), "gpus": [line.strip() for line in gpus if line.strip()],
+            "chip": lane._output("sysctl", "-n", "machdep.cpu.brand_string").strip() or None, "visible_gpus": os.environ.get("CUDA_VISIBLE_DEVICES")}
 
 
 def _swapped(base: str, panel: Mapping[str, Any], server: Mapping[str, Any], session: Dict[str, Any]) -> Optional[str]:

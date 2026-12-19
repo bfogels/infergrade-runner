@@ -123,7 +123,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -141,7 +141,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", None, now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -149,13 +149,16 @@ class AccountingTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(module, name, return_value=value))
             stack.enter_context(mock.patch.object(agents, "_server", server))
             stack.enter_context(mock.patch.object(lane, "observe_server", side_effect=lambda *_args: after or now[0]))
+            stack.enter_context(mock.patch.object(agents, "this_machine", side_effect=lambda: {"gpus": machines.pop(0) if machines else []}))
+            if pressure:
+                stack.enter_context(mock.patch.object(lane, "machine_sample", side_effect=pressure))
             stack.enter_context(mock.patch.object(agents, "_listed", side_effect=lambda *_args: listed.pop(0) if listed else "same"))
             stack.enter_context(mock.patch.object(agents, "_reported_context", side_effect=lambda *_args: now[0]["vllm"]))
             stack.enter_context(mock.patch.object(lane, "leashed", harbor))
             return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=resumed or n > 0) for n in range(times)]
 
-    def whole_runs_resumed(self):
-        ran, reports = self.whole_runs(self.attached(), [], 1, resumed=True)
+    def whole_runs_resumed(self, **options):
+        ran, reports = self.whole_runs(self.attached(), [], 1, resumed=True, **options)
         return ran, reports[0]
 
     def attached(self, **limits):
@@ -229,6 +232,30 @@ class AccountingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.work = Path(folder)
             self.assertEqual(self.whole_runs(self.attached(), [{"tokens": 0}], 1)[1][0]["state"], "complete")
+
+    def test_trials_from_two_gpus_never_share_a_score(self):
+        fail = {"error": "VerifierTimeoutError"}
+        for machines, state in (([["RTX 4090"], ["RTX 4090"]], "complete"), ([["RTX 4090"], ["RTX 3060"]], "incomplete")):
+            with self.subTest(machines=machines), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                _ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{}, fail], 2, machines=list(machines))
+                self.assertEqual((reports[1]["state"], reports[1]["stopped_by"]), (state, None if state == "complete" else "machine_changed_since_the_earlier_attempt"))
+
+    def test_a_grade_that_arrives_together_with_a_stop_is_kept(self):
+        calls = []
+
+        def pressure():  # calm at the start and before the first task, critical once it has ended
+            calls.append(1)
+            return {"pressure_level": 1 if len(calls) in (1, 2) or len(calls) > 5 else 4}
+        ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"rewards": {"reward": 0}}], 2, pressure=pressure)
+        self.assertEqual((reports[0]["stopped_by"], [row["passed"] for row in reports[0]["trials"]]), ("memory_pressure_critical", [False]))
+        self.assertEqual((reports[1]["state"], reports[1]["summary"]["passed"], len(ran), reports[1]["summary"]["interrupted_tries"]), ("complete", 1, 2, 0))
+
+    def test_a_finished_report_keeps_the_docker_host_it_was_made_on(self):
+        self.whole_runs(self.attached(), [], 1)
+        with mock.patch.dict(os.environ):
+            _ran, again = self.whole_runs_resumed(docker={"emulated": True})
+        self.assertFalse(again["docker"]["emulated"])
 
     def test_resuming_a_finished_run_cannot_take_its_score_away(self):
         _ran, reports = self.whole_runs(self.attached(), [], 1)

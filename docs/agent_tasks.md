@@ -106,5 +106,10 @@ closed terminal they can stay behind until you run `--resume`.
 - The server keeps earlier prompts cached, unlike in the other lanes, because an agent
   sends its whole history again every turn.
 - The server's context must be at least 16,384 tokens larger than the longest reply.
+- A run can be resumed only on the same machine: GPU names, driver, CPU count and
+  Docker's architecture are compared.
+- **Not fixed or compared:** the test tools that the benchmark downloads while it runs,
+  other load on the machine, and whether the model obeyed the thinking switch. Any of
+  them can move a score.
 - A longer `time_multiplier` makes results incomparable with published ones.
 - 12 tasks measure cost. They say almost nothing about quality, and 30 say little.
