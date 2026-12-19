@@ -18,7 +18,8 @@ def option(name, default=None):
 
 MODEL = option("-m")
 BEHAVIOR = json.loads(open(MODEL, encoding="utf-8").read())
-CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")))
+SLOTS = int(option("-np", "1"))
+CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
 
 
@@ -38,6 +39,28 @@ def reply_to(prompt):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def stream(self):
+        """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
+        started, script = time.perf_counter(), BEHAVIOR.get("stream", [[0.02, "content", "Blue "], [0.04, "content", "sky."]])
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def send(choices, **extra):
+            self.wfile.write(("data: %s\n\n" % json.dumps({"id": "x", "object": "chat.completion.chunk", "created": 1,
+                                                          "model": "fake", "choices": choices, **extra})).encode())
+            self.wfile.flush()
+
+        send([{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}])
+        for seconds, field, text in script:
+            time.sleep(max(0, seconds - (time.perf_counter() - started)))
+            send([{"index": 0, "delta": {field: text}, "finish_reason": None}])
+        send([{"index": 0, "delta": {}, "finish_reason": "stop"}])
+        thinking = sum(field != "content" for _, field, _ in script)
+        send([], usage={"prompt_tokens": 5, "completion_tokens": len(script), "total_tokens": 5 + len(script),
+                        "completion_tokens_details": {"reasoning_tokens": thinking}})
+        self.wfile.write(b"data: [DONE]\n\n")
+
     def answer(self, payload, code=200):
         data = json.dumps(payload).encode()
         self.send_response(code)
@@ -48,7 +71,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/props":
-            self.answer({"build_info": BEHAVIOR.get("build", "fake"), "total_slots": 1, "chat_template": "{{ messages }}",
+            self.answer({"build_info": BEHAVIOR.get("build", "fake"), "total_slots": SLOTS, "chat_template": "{{ messages }}",
                          "default_generation_settings": {"n_ctx": CONTEXT}} if BEHAVIOR.get("identifies", True) else {})
         elif self.path == "/v1/models":
             self.answer({"data": [{"id": "fake", "created": time.time(), "meta": {"size": BEHAVIOR.get("size", 1)}}]})
@@ -67,6 +90,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         time.sleep(BEHAVIOR.get("delay", 0))
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
+        if body.get("stream"):
+            return self.stream()
         prompt = body["messages"][-1]["content"]
         message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)

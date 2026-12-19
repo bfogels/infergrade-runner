@@ -9,8 +9,10 @@ on:
     paths:
       - ".github/workflows/public-harness.yml"
       - "runtime/public_harness/**"
-      - "python/runner-core/src/infergrade/public_harness.py"
+      - "python/runner-core/src/infergrade/public_harness*.py"
+      - "python/runner-core/src/infergrade/endpoint_performance.py"
       - "python/runner-core/tests/test_public_harness*.py"
+      - "python/runner-core/tests/test_endpoint_performance.py"
       - "python/runner-core/tests/fake_llama_server.py"
 
 permissions:
@@ -22,7 +24,7 @@ concurrency:
 
 jobs:
   real-harness:
-    name: Locked EvalScope on Linux
+    name: Locked harnesses on Linux
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -36,4 +38,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 -m infergrade.cli public-benchmark prepare
-      - run: python3 -B -m unittest -v test_public_harness_real
+      - run: python3 -B -m unittest -v test_public_harness_real test_endpoint_performance

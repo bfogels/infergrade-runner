@@ -12,6 +12,9 @@ incremental changes only — see the git history.
   panels) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
+- Adds the experimental `endpoint-performance` command. It times a local model
+  server with unmodified NVIDIA AIPerf, separates the first answer from the first
+  token, and counts every request that failed or never answered.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build
