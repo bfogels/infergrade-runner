@@ -24,6 +24,8 @@ overrides:
   generation_preset: model_chat_template_v1
 ```
 
+Selecting both runs the full samples. For a quick check that a setup works, add `tier: canary`.
+
 Runner refuses any other preset or execution mode before it downloads or loads a model,
 because the model would be sent raw text instead of its own chat format
 ([model_chat_template.md](model_chat_template.md)).

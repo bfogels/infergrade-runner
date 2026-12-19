@@ -125,12 +125,13 @@ def score_ifstruct(scorer, rows, replies):
     results = []
     for row, reply in zip(rows, replies):
         try:
+            # The validator lists errors in no fixed order, so they are sorted to keep output reproducible.
             outcome = scorer.validate_response(
                 response=reply, json_schema=row["json_schema"], top_level_count=row["top_level_count"],
                 require_no_commentary=row["require_no_commentary"], output_format=row["output_format"],
                 top_level_key=row["top_level_key"], require_wrapper_key=row["require_wrapper_key"],
                 require_code_block=row["require_code_block"])
-            passed, errors, failed = bool(outcome.passed), [str(item)[:300] for item in outcome.errors[:20]], False
+            passed, errors, failed = bool(outcome.passed), sorted(str(item)[:300] for item in outcome.errors)[:20], False
         except Exception as exc:
             passed, errors, failed = False, ["validator raised " + type(exc).__name__], True
         results.append({"correct": passed, "errors": errors, "output_format": row["output_format"],

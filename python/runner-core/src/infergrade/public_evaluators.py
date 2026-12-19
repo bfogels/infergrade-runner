@@ -15,7 +15,7 @@ from infergrade.model_chat_template import MODEL_CHAT_TEMPLATE_PRESET
 
 RECEIPT_NAME = "infergrade-public-evaluators-receipt.json"
 # Update both together, from scripts/prepare_public_evaluators.py, when a pinned scorer changes.
-RECEIPT_SHA256 = "ee29e65f9ed08ba8989151bcf25792b137b83a331571b65556f27b3326f2489d"
+RECEIPT_SHA256 = "fa911e8bd991260b4706b4221608bf3eb46037767be6d0b4f20c87779900500e"
 MANIFEST_SHA256 = "9211fceb103a73bcfaecddb3c7a37eeaab181654c1dfe17aec37e0f25caa2636"
 
 IFBENCH, IFSTRUCT = "ifbench_v1", "ifstruct_v1"
@@ -146,11 +146,11 @@ def unsupported_reason(request, benchmark_ids):
     selected = [item for item in benchmark_ids if item in PROTOCOL_IDS]
     if not selected or request.simulate:
         return None
-    names = " and ".join(selected)
+    names, needs = " and ".join(selected), "needs" if len(selected) == 1 else "need"
     if request.execution_mode != "local_native" or request.backend != "llama.cpp":
-        return ("%s needs the llama.cpp backend in execution mode local_native, because other modes send the model "
-                "raw text. Change the execution mode or remove the check." % names)
+        return ("%s %s the llama.cpp backend in execution mode local_native, because other modes send the model "
+                "raw text. Change the execution mode or remove the check." % (names, needs))
     if request.generation_preset != MODEL_CHAT_TEMPLATE_PRESET:
-        return ("%s needs generation preset %s, so the model is asked in its own chat format. The requested preset is "
-                "%s." % (names, MODEL_CHAT_TEMPLATE_PRESET, request.generation_preset or "the default"))
+        return ("%s %s generation preset %s, so the model is asked in its own chat format. The requested preset is "
+                "%s." % (names, needs, MODEL_CHAT_TEMPLATE_PRESET, request.generation_preset or "the default"))
     return None

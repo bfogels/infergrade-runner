@@ -7,15 +7,20 @@ Everything else uses tiny made-up replies and needs no bundle.
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import pathlib
 import re
+import struct
 import tempfile
 import types
 import unittest
+from contextlib import ExitStack
 from unittest import mock
 
 from infergrade import native_evaluators, native_ifeval, public_evaluators
+from infergrade.adapters.llama_cpp import LlamaCppAdapter
+from infergrade.artifacts import ResolvedArtifact
 from infergrade.benchmark_catalog import load_capability_catalog, resolve_request_selection
 from infergrade.capabilities import (
     CAPABILITY_BENCHMARKS,
@@ -26,7 +31,7 @@ from infergrade.capabilities import (
     execute_capability_suite,
 )
 from infergrade.capability_scoring import score_for_use_case
-from infergrade.models import RunRequest
+from infergrade.models import DeploymentExecution, FidelityExecution, RunRequest
 from infergrade.runner import run_infergrade
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -35,6 +40,12 @@ PRESET = "model_chat_template_v1"
 MANIFEST = json.loads((ROOT / "runtime/public_evaluators.json").read_text(encoding="utf-8"))
 TEMPLATE = {"chat_template_id": "gguf:" + "a" * 64,
             "thinking": {"requested": "off", "reasoning_content_chars": 0, "inline_think_tags": 0}}
+
+
+DEPLOYMENT = {
+    "ttft_p50_ms": 100.0, "ttft_p95_ms": 110.0, "latency_p50_ms": 400.0, "latency_p95_ms": 450.0,
+    "decode_tokens_per_second_p50": 50.0, "decode_tokens_per_second_p95": 48.0, "request_throughput_per_minute": 150.0,
+    "peak_vram_mb": 0.0, "load_time_ms": 250.0, "oom_or_failure_rate": 0.0, "deployment_confidence": 0.5}
 
 
 def sha(data):
@@ -52,8 +63,8 @@ BOOTSTRAP = load("public_evaluators_bootstrap", ROOT / "runtime/public_evaluator
 
 
 def request(**changes):
-    values = {"model": "fixture/model", "backend": "llama.cpp", "use_case": "general_assistant", "tier": "canary",
-              "capability": "auto", "execution_mode": "local_native", "simulate": False,
+    values = {"model": "fixture/model", "backend": "llama.cpp", "use_case": "general_assistant",
+              "tier": "canary", "tier_was_explicit": True, "capability": "auto", "execution_mode": "local_native", "simulate": False,
               "generation_preset": PRESET, "benchmark_check_ids": list(NEW)}
     values.update(changes)
     return RunRequest(**values)
@@ -367,6 +378,121 @@ class FakeAdapter:
         text, cut = self.reply(prompt)
         return {"text": text, "status": "completed", "output_tokens": max_tokens if cut else 5,
                 "output_token_budget": max_tokens, "token_budget_exhausted": cut, **copy.deepcopy(TEMPLATE)}
+
+
+class FullRunTests(unittest.TestCase):
+    """The whole run_infergrade path with the real adapter; only the model server and the scorers' data are made up."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        key, text = b"tokenizer.chat_template", b"{{ messages[0].content }}"
+        self.model = self.folder / "model.gguf"
+        self.model.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
+                               + struct.pack("<IQ", 8, len(text)) + text)
+        self.template_id = "gguf:" + sha(text)
+        self.rows = {
+            "ifbench_v1": [{"key": str(index), "prompt": "bench %d" % index, "instruction_id_list": ["good"],
+                            "kwargs": [{}]} for index in range(25)],
+            "ifstruct_v1": [{"seed": index, "prompt": "struct %d" % index, "json_schema": {}, "top_level_count": 1,
+                             "require_no_commentary": False, "output_format": "json", "top_level_key": None,
+                             "require_wrapper_key": False, "require_code_block": False} for index in range(20)]}
+
+    def run_evaluator(self, benchmark_id, command, output_dir, limit=None, expected_identity=None):
+        output = pathlib.Path(output_dir)
+        scorer = ScoringTests.FakeIFBench() if benchmark_id == "ifbench_v1" else types.SimpleNamespace(
+            validate_response=lambda response, **_: types.SimpleNamespace(passed=response == "good", errors=[]))
+        with mock.patch.object(BOOTSTRAP, "load_rows", side_effect=self.rows.get), \
+                mock.patch.object(BOOTSTRAP, "load_scorer", return_value=scorer):
+            if command == "prepare":
+                BOOTSTRAP.prepare(benchmark_id, output, limit)
+            else:
+                BOOTSTRAP.evaluate(benchmark_id, output, output)
+        return {"protocol_id": public_evaluators.PROTOCOL_IDS[benchmark_id], "bundle_receipt_sha256": "b" * 64}
+
+    def mmlu_container(self, _image, folder, args):
+        folder = pathlib.Path(folder)
+        if args[0] == "prepare":
+            BOOTSTRAP.write_jsonl(folder / "cases.jsonl", [
+                {"case_id": "m%d" % index, "task_id": "m%d" % index, "answer": "A", "category": "math",
+                 "prompt": "Question %d?\nA. yes\nB. no\nFinal answer letter:" % index} for index in range(25)])
+            BOOTSTRAP.write_json(folder / "benchmark_metadata.json", {"case_count": 25, "selection_sha256": "c" * 64})
+            return
+        BOOTSTRAP.write_json(folder / "summary.json", {
+            "benchmark_id": "mmlu_pro_reference_v1", "status": "completed", "case_count": 25,
+            "scoring_policy": "exact_multiple_choice_letter_accuracy_v4",
+            "primary_metric": {"name": "accuracy", "value": 1.0}, "metrics": {"correct_count": 25, "total_count": 25}})
+
+    def reply(self, http_request, *_args, **_kwargs):
+        prompt = json.loads(http_request.data)["messages"][-1]["content"]
+        if prompt == "bench 3":  # All of the budget goes to thinking the server keeps out of the answer.
+            events = [{"delta": {"reasoning_content": "hmm " * 50}}, {"delta": {}, "finish_reason": "length"}]
+        else:
+            events = [{"delta": {"content": "A" if "answer letter" in prompt else "good"}},
+                      {"delta": {}, "finish_reason": "length" if prompt == "struct 4" else "stop"}]
+        return io.BytesIO(b"".join(b"data: " + json.dumps({"choices": [event]}).encode() + b"\n" for event in events)
+                          + b"data: [DONE]\n")
+
+    def run_checks(self, *checks):
+        adapter = LlamaCppAdapter()
+        output = self.folder / ("run-%d" % len(checks))
+        selections = {name: {len(rows): sha("\n".join(sorted(str(row["key" if name == "ifbench_v1" else "seed"])
+                                                              for row in rows)))} for name, rows in self.rows.items()}
+        patches = [
+            mock.patch("infergrade.runner.get_adapter", return_value=adapter),
+            mock.patch("infergrade.runner.capture_environment", return_value={"accelerator_type": "metal"}),
+            mock.patch("infergrade.runner.resolve_quant_artifact", return_value=ResolvedArtifact(
+                original_uri="local", resolved_path=str(self.model), sha256="0" * 64, filename="model.gguf", cache_hit=True,
+                source_kind="local", cache_dir=None, download_url=None, size_bytes=self.model.stat().st_size)),
+            mock.patch("infergrade.runner.resolve_runtime_lock", return_value=None),
+            mock.patch.object(adapter, "resolve_version", return_value="version: 1"),
+            mock.patch.object(adapter, "runtime_metadata", return_value={}),
+            mock.patch.object(adapter, "preflight_model"),
+            mock.patch.object(adapter, "run_fidelity", return_value=FidelityExecution(state="not_yet_measured")),
+            mock.patch.object(adapter, "run_deployment_profile", return_value=DeploymentExecution(
+                profile_id="interactive_chat_v1", metrics=DEPLOYMENT, status="completed")),
+            mock.patch.object(adapter, "_ensure_capability_server_session", return_value={"base_url": "http://127.0.0.1:1"}),
+            mock.patch("infergrade.adapters.llama_cpp._open_server_request", side_effect=self.reply),
+            mock.patch("infergrade.capabilities._run_capability_container", side_effect=self.mmlu_container),
+            mock.patch("infergrade.capabilities.container_image_identity", return_value={"container_image_id": "sha256:" + "d" * 64}),
+            mock.patch("infergrade.public_evaluators.preflight", return_value={"protocol_id": "p"}),
+            mock.patch("infergrade.public_evaluators.run_evaluator", side_effect=self.run_evaluator),
+            mock.patch.dict(public_evaluators.SELECTIONS, selections),
+        ]
+        with ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            run_infergrade(request(output_dir=str(output), benchmark_check_ids=list(checks), quant_artifact=str(self.model)),
+                           emit_progress=lambda _message: None)
+        return output, {path.parent.name: json.loads(path.read_text()) for path in output.rglob("capability/*/summary.json")}
+
+    def test_a_reply_with_only_hidden_thinking_is_a_miss_and_the_run_survives(self):
+        output, summaries = self.run_checks(*NEW)
+        bench, struct_summary = summaries["ifbench_v1"], summaries["ifstruct_v1"]
+        self.assertEqual((bench["metrics"]["correct_count"], bench["metrics"]["total_count"]), (24, 25))
+        self.assertEqual(bench["primary_metric"]["value"], 0.96)
+        self.assertEqual((bench["metrics"]["truncated_reply_count"], bench["metrics"]["truncated_correct_count"]), (1, 0))
+        self.assertEqual(bench["reply_protocol"]["replies_with_hidden_thinking"], 1)
+        self.assertEqual(bench["reply_protocol"]["chat_template_ids"], [self.template_id])
+        # A cut-off reply that still passes stays a pass, and is counted where the score is shown.
+        self.assertEqual((struct_summary["metrics"]["correct_count"], struct_summary["metrics"]["truncated_correct_count"]), (20, 1))
+        manifest = json.loads((output / "manifest.json").read_text())
+        self.assertTrue(manifest["files"])
+        for name in NEW:
+            artifact = json.loads((output / "artifacts/capability" / name / "capability_run.json").read_text())
+            states = [task["state"] for task in artifact["tasks"]]
+            self.assertEqual(states.count("failed"), 1 if name == "ifbench_v1" else 0)
+            self.assertEqual(artifact["summary"]["reply_protocol"], summaries[name]["reply_protocol"])
+
+    def test_runs_beside_mmlu_pro(self):
+        output, summaries = self.run_checks(*NEW, "mmlu_pro_reference_v1")
+        self.assertEqual(set(summaries), {*NEW, "mmlu_pro_reference_v1"})
+        self.assertEqual(summaries["mmlu_pro_reference_v1"]["metrics"]["correct_count"], 25)
+        self.assertEqual(summaries["ifbench_v1"]["metrics"]["correct_count"], 24)
+        rows = BOOTSTRAP.read_jsonl(output / "artifacts/capability/mmlu_pro_reference_v1/predictions.jsonl")
+        self.assertEqual({row["chat_template_id"] for row in rows}, {self.template_id})
+        self.assertTrue(all(row["generation_constraint_receipt"] or row["generation_prompt_transform"] for row in rows))
 
 
 class EndToEndTests(unittest.TestCase):
