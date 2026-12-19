@@ -69,7 +69,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((report["state"], report["summary"]["scheduled"]), ("complete", 46))
         sent = self.requests(request)
         self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("user",)})
-        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL}
+        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL, "repetition_penalty", "samplers"}
         self.assertLessEqual(set().union(*sent), allowed)
         self.assertTrue(lane.rescore(self.work / "out", self.cache)["harness_regrade_identical"])
 
@@ -138,7 +138,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((len(ours), len(direct)), (30, 300))
         for body in ours:
             self.assertEqual(body, direct[json.dumps(body["messages"], sort_keys=True)])
-        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL}
+        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL, "repetition_penalty", "samplers"}
         self.assertLessEqual(set(ours[0]), allowed, "an unexpected request field")
         self.assertEqual((ours[0]["temperature"], ours[0]["seed"], ours[0]["chat_template_kwargs"]),
                          (0.0, 1, {"enable_thinking": False}))
