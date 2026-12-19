@@ -33,7 +33,8 @@
           "sha256": "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b",
           "max_bytes": 1539115
         }
-      ]
+      ],
+      "package_files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
     }
   },
   "scorers": {

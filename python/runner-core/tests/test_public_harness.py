@@ -27,7 +27,7 @@ FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
 DIGEST = "0" * 64
 # Answers the same command line as EvalScope and writes the same log layout.
 FAKE_HARNESS = r'''#!%s
-import json, os, sys, time, urllib.request
+import json, os, sys, time, urllib.request, urllib.error
 from pathlib import Path
 arg = lambda n: sys.argv[sys.argv.index(n) + 1]
 assert sys.argv[1:5] == ["-I", "-m", "evalscope.cli.cli", "eval"]
@@ -36,21 +36,24 @@ work, name = Path(arg("--work-dir")), arg("--datasets")
 rows = [json.loads(l) for l in (Path(json.loads(arg("--dataset-args"))[name]["local_path"]) / "default_train.jsonl").read_text().splitlines()]
 files = [work / kind / arg("--model-id") / (name + "_default.jsonl") for kind in ("predictions", "reviews")]
 for f in files: f.parent.mkdir(parents=True, exist_ok=True)
-done = {json.loads(l)["index"] for l in files[0].read_text().splitlines()} if files[0].exists() else set()
+done = {json.loads(l)["index"] for l in files[0].read_text().split("\n") if l} if files[0].exists() else set()
 if done: assert "--use-cache" in sys.argv
 for i, row in enumerate(rows):
     if i in done: continue
     body = dict(model="m", messages=[{"role": "user", "content": row["prompt"]}])
-    r = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(
-        arg("--api-url") + "/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})))
+    try:
+        r = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(
+            arg("--api-url") + "/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})))
+    except urllib.error.HTTPError as e:  # what EvalScope does with some 400 replies
+        r = {"choices": [{"finish_reason": "model_length", "message": {"content": e.read().decode()}}]}
     c = r["choices"][0]; m = c["message"]; content = m["content"]
     if m.get("reasoning_content"): content = [{"type": "reasoning", "reasoning": "hidden"}, {"type": "text", "text": content}]
-    out = {"usage": {"input_tokens": 5, "output_tokens": 60}, "time": 0.1, "error": None,
+    u = r.get("usage"); out = {"usage": u and {"input_tokens": 5, "output_tokens": u["completion_tokens"]}, "time": 0.1, "error": None,
            "choices": [{"message": {"content": content}, "stop_reason": {"length": "max_tokens"}.get(c["finish_reason"], c["finish_reason"])}]}
     with files[0].open("a") as f: f.write(json.dumps({"index": i, "model_output": out, "metadata": row,
-        "messages": [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": content}]}) + "\n")
+        "messages": [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": content}]}, ensure_ascii=False) + "\n")
 if Path(sys.argv[0]).with_name("fail").exists(): sys.exit(1)
-saved = {p["index"]: p for p in map(json.loads, files[0].read_text().splitlines())}
+saved = {p["index"]: p for p in map(json.loads, files[0].read_text().strip("\n").split("\n"))}
 files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messages"], "sample_score": {"sample_metadata": row, "score": {
     "status": "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
     for i, row in enumerate(rows)))
@@ -107,7 +110,7 @@ class RequestTests(unittest.TestCase):
 
     def test_values_outside_the_contract_are_refused(self):
         for path, value in ((("protocol",), "custom"), (("panel",), "../x"), (("model", "label"), "a/b"), (("model", "sha256"), "A" * 64),
-                            (("limits", "wall_seconds"), 0), (("limits", "wall_seconds"), True), (("server", "gpu_layers"), -1),
+                            (("limits", "wall_seconds"), 0), (("limits", "wall_seconds"), True), (("server", "gpu_layers"), -1), (("model", "path"), "/m-00001-of-00003.gguf"),
                             (("server", "mode"), "simulate"), (("request_version",), "v0")):
             request = copy.deepcopy(self.request)
             node = request
@@ -119,7 +122,7 @@ class RequestTests(unittest.TestCase):
 
     def test_attach_is_loopback_http_only(self):
         for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
-                    "http://10.0.0.2:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
+                    "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
             request = dict(self.request, model={"label": "m"}, server={"mode": "attach", "url": url, "model_name": "m"})
             with self.subTest(url), self.assertRaisesRegex(lane.HarnessError, "loopback"):
                 lane.validate_request(request)
@@ -155,7 +158,7 @@ class PinTests(unittest.TestCase):
         tree = ast.parse(Path(lane.__file__).read_text(encoding="utf-8"))
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
-        self.assertEqual(used, {"infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
+        self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
         command = lane.harness_command(Path("/h"), {"server": {}, "model": {"label": "m"}, "protocol": "paired_v1", "limits": {
             "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench"}, "u", Path("/d"), Path("/w"))
         dataset = json.loads(command[command.index("--dataset-args") + 1])
@@ -173,7 +176,9 @@ class PinTests(unittest.TestCase):
             info.mkdir()
             digest = lane.base64.urlsafe_b64encode(hashlib.sha256(b"x").digest()).rstrip(b"=").decode()
             (info / "RECORD").write_text("evalscope/a.py,sha256=%s,1\n" % digest)
-            pins = {"harnesses": {"evalscope": {"package": "evalscope", "version": "1.16.0", "lock_sha256": "l"}}, "scorers": {}}
+            listing = hashlib.sha256(("evalscope/a.py,sha256=%s\n" % digest).encode()).hexdigest()
+            pins = {"harnesses": {"evalscope": {"package": "evalscope", "version": "1.16.0", "lock_sha256": "l",
+                                                "package_files_sha256": listing}}, "scorers": {}}
             with self.assertRaisesRegex(lane.HarnessError, "not prepared"):
                 lane.verify_prepared(home, pins)
             (home / "ready.json").write_text("{}")
@@ -185,6 +190,19 @@ class PinTests(unittest.TestCase):
             (site / "evalscope/a.py").write_text("y")
             with self.assertRaisesRegex(lane.HarnessError, "modified"):
                 lane.verify_prepared(home, pins)
+            # Editing a file and its own checksum line together is caught too.
+            changed = lane.base64.urlsafe_b64encode(hashlib.sha256(b"y").digest()).rstrip(b"=").decode()
+            (info / "RECORD").write_text("evalscope/a.py,sha256=%s,1\n" % changed)
+            with self.assertRaisesRegex(lane.HarnessError, "file list differs"):
+                lane.verify_prepared(home, pins)
+
+    def test_source_packages_are_built_with_the_locked_setuptools(self):
+        lock = (lane._resources() / "evalscope-1.16.0.lock.txt").read_text()
+        entry = lane._lock_entry(lock, "setuptools")
+        self.assertRegex(entry, r"\Asetuptools==[\d.]+ \\\n    --hash=sha256:")
+        self.assertEqual(entry.count("=="), 1)
+        with self.assertRaisesRegex(lane.HarnessError, "no nothing"):
+            lane._lock_entry(lock, "nothing")
 
 
 class ReadinessTests(unittest.TestCase):
@@ -195,11 +213,14 @@ class ReadinessTests(unittest.TestCase):
         for level in (2, 4, None):
             self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
 
-    def test_recognizes_other_benchmarks(self):
-        for line, expected in (("/x/llama-server -m a", True), ("/v/bin/harbor run -p d", True), ("vim llama-server.md", False),
-                               ("python -m http.server", False)):
+    def test_recognizes_other_benchmarks_and_servers(self):
+        for line, managed, attached in (
+                ("/x/llama-server -m a", True, False), ("python -m vllm.entrypoints.openai.api_server", True, False),
+                ("/usr/bin/ollama runner --model x", True, False), ("/v/bin/mlx_lm.server --port 1", True, False),
+                ("/v/bin/harbor run -p d", True, True), ("python -I -m evalscope.cli.cli eval", True, True),
+                ("/x/llama-batched-bench -m a", True, True), ("vim llama-server.md", False, False), ("python -m http.server", False, False)):
             with self.subTest(line), mock.patch.object(lane, "_output", return_value="COMMAND\n%s\n" % line):
-                self.assertEqual(lane.competing_benchmark(), expected)
+                self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
 
 
 @unittest.skipIf(os.name == "nt", "the lane supports macOS and Linux")
@@ -272,7 +293,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.run_lane(request)["attempts"][0]["outcome"], "harness_failed")
         changed = copy.deepcopy(request)
         changed["limits"]["output_tokens_per_item"] = 128
-        with self.assertRaisesRegex(lane.HarnessError, "different generation, limits"):
+        with self.assertRaisesRegex(lane.HarnessError, "different generation, limits;"):
             self.run_lane(changed, resume=True)
         self.ready["version"] = "y"
         with self.assertRaisesRegex(lane.HarnessError, "different harness"):
@@ -375,6 +396,128 @@ class RunTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "complete run"):
             lane.rescore(self.out, self.work / "cache")
 
+    def attached(self, **behavior):
+        """A separately started server plus the request that attaches to it."""
+        managed = make_request(self.work, **behavior)
+        port = getattr(self, "port", None) or lane._free_port()
+        self.port = port
+        context = lane.leashed(lane.server_command(managed, port), lane._base_env({}), self.work / "own.log", self.work)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                lane._http_json("http://127.0.0.1:%d/health" % port)
+                break
+            time.sleep(0.05)
+        return context, dict(managed, model={"label": "mine"}, server={
+            "mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "/Users/someone/models/m.gguf"})
+
+    def test_server_errors_stored_as_replies_never_score(self):
+        _, request = self.attached(rejects="This model's maximum context length is 2048 tokens.")
+        report = self.run_lane(request)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["summary"]["graded"]), ("incomplete", None, 0))
+
+    def test_unknown_or_excessive_token_counts_never_score(self):
+        for tokens in (0, 5000):
+            with self.subTest(tokens=tokens):
+                report = self.run_lane(make_request(self.work, tokens=tokens))
+                self.assertEqual((report["state"], report["summary"]["scores"]), ("incomplete", None))
+                shutil.rmtree(self.out)
+
+    def interrupted(self, request):
+        timer = threading.Timer(1.2, os.kill, (os.getpid(), signal.SIGINT))
+        timer.start()
+        report = self.run_lane(request)
+        timer.cancel()
+        self.assertEqual(report["attempts"][-1]["outcome"], "interrupted")
+        self.assertGreater(report["summary"]["ungraded"], 0)
+        return report
+
+    def test_an_old_gpu_line_does_not_prove_the_gpu_is_used_now(self):
+        request = make_request(self.work, delay=0.4)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.interrupted(request)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), self.assertRaisesRegex(lane.HarnessError, "any layer runs on the GPU"):
+            self.run_lane(request, resume=True)
+
+    def test_replies_from_two_servers_are_never_joined(self):
+        for change, message in (({"build": "other"}, r"changed since the earlier attempt \(build\)"),
+                                ({"size": 2}, r"served_model_sha256"), ({"identifies": False}, "does not identify itself")):
+            with self.subTest(change):
+                first, request = self.attached(delay=0.4)
+                self.interrupted(request)
+                first.__exit__(None, None, None)
+                self.attached(**change)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.run_lane(request, resume=True)
+                self._cleanups.pop()[0](None, None, None)
+                shutil.rmtree(self.out)
+
+    def test_a_private_model_name_stays_out_of_the_report(self):
+        _, request = self.attached()
+        self.assertEqual(self.run_lane(request)["state"], "complete")
+        self.assertNotIn("someone", (self.out / "report.json").read_text() + (self.out / "run.json").read_text())
+
+    def test_time_used_before_a_kill_is_charged(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        record = json.loads((self.out / "run.json").read_text())
+        record["attempts"][0].update(outcome="running", wall_seconds=100.0)  # what a killed Runner leaves behind
+        (self.out / "run.json").write_text(json.dumps(record))
+        report = self.run_lane(request, resume=True)
+        self.assertEqual([(a["outcome"], a["wall_seconds"] >= 100) for a in report["attempts"]], [("killed", True), ("finished", False)])
+        record["attempts"][0]["wall_seconds"] = 120.0
+        (self.out / "run.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(lane.HarnessError, "already used up"):
+            self.run_lane(request, resume=True)
+
+    def test_spent_time_reaches_the_disk_during_the_run(self):
+        seen = []
+        real = lane.write_json_atomic
+
+        def spy(path, payload, **options):
+            if path.endswith("run.json"):
+                seen.append((payload["attempts"][-1]["outcome"], payload["attempts"][-1]["wall_seconds"]))
+            return real(path, payload, **options)
+
+        with mock.patch.object(lane, "write_json_atomic", side_effect=spy), mock.patch.object(lane, "_HEARTBEAT_SECONDS", 0.2):
+            self.run_lane(make_request(self.work, delay=0.2))
+        self.assertTrue([wall for outcome, wall in seen if outcome == "running" and wall > 0.2])
+
+    def test_a_second_process_cannot_use_a_stale_copy_of_the_run(self):
+        request = make_request(self.work, delay=0.2)
+        errors = []
+
+        def other():
+            time.sleep(0.6)
+            for cache in ("cache", "another-cache"):
+                try:
+                    lane.run(request, self.out, self.work / cache, resume=True)
+                except RuntimeError as error:
+                    errors.append(str(error))
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        report = self.run_lane(request)
+        thread.join()
+        self.assertEqual((report["state"], errors), ("complete", ["Another public benchmark run is active."] * 2))
+
+    def test_unusual_characters_and_a_cut_last_line_do_not_lose_or_block_a_run(self):
+        request = make_request(self.work, delay=0.4, prefix="a\u2028b\u2029c\u0085d ")
+        kept = self.interrupted(request)["summary"]["ungraded"]
+        log = self.out / "private/harness/predictions/stand-in/ifbench_default.jsonl"
+        log.write_bytes(log.read_bytes()[:-20])
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 4))
+        self.assertEqual(report["attempts"][1]["items_already_answered"], kept - 1)
+
+    def test_replies_the_server_log_cannot_account_for_never_score(self):
+        with mock.patch.object(lane.re, "findall", side_effect=lambda p, s, *f: [] if b"chat/completions" in (p if type(p) is bytes else b"")
+                               else __import__("re").compile(p).findall(s)):
+            report = self.run_lane(make_request(self.work))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]),
+                         ("incomplete", "server_log_does_not_account_for_every_reply"))
+
     def test_command_line_exit_codes(self):
         path = self.work / "request.json"
         args = ["public-benchmark", "run", "--request-file", str(path), "--output", str(self.out)]
@@ -388,6 +531,11 @@ class RunTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(cli.main(args), 0)
         self.assertEqual(json.loads(stdout.getvalue())["state"], "complete")
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(cli.main(["public-benchmark", "rescore", "--output", str(self.work / "nothing")]), 2)
+            (self.out / "report.json").write_text("[]")
+            self.assertEqual(cli.main(["public-benchmark", "rescore", "--output", str(self.out)]), 2)
+        self.assertNotIn("Traceback", stderr.getvalue())
 
 
 class AccountingTests(unittest.TestCase):
@@ -405,7 +553,7 @@ class AccountingTests(unittest.TestCase):
     def prediction(self, index, row=None, reply="x", **extra):
         row = row or self.rows[index]
         return json.dumps({"index": index, "metadata": row, "messages": self.messages(row, reply), "model_output": dict(
-            {"usage": {}, "choices": [{"message": {"content": reply}, "stop_reason": "stop"}]}, **extra)}) + "\n"
+            {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": reply}, "stop_reason": "stop"}]}, **extra)}) + "\n"
 
     def review(self, index, row=None, reply="x", status="success", value=1.0):
         row = row or self.rows[index]
@@ -429,6 +577,9 @@ class AccountingTests(unittest.TestCase):
             ("two grades", p(0) + p(1), both + r(0, value=0.0), ["duplicated", "graded"]),
             ("partial last line", p(0) + p(1)[:40], r(0), ["graded", "missing"]),
             ("harness error", p(0, error="timeout") + p(1), both, ["ungraded", "graded"]),
+            ("no choices", p(0, choices=[]) + p(1), both, ["ungraded", "graded"]),
+            ("server error as reply", p(0, usage=None, choices=[{"message": {"content": "x"}, "stop_reason": "model_length"}]) + p(1),
+             both, ["ungraded", "graded"]),
             ("failed grade", p(0) + p(1), r(0) + r(1, status="failed"), ["graded", "ungraded"]),
             ("fractional grade", p(0) + p(1), r(0) + r(1, value=0.5), ["graded", "ungraded"]),
         ):
@@ -458,6 +609,7 @@ class AccountingTests(unittest.TestCase):
         empty = {"items_with_reasoning": 0, "missing": 2, "duplicated": 0}
         self.assertEqual(lane.reasoning_verdict(seen, empty), "unknown")
         self.assertEqual(lane.reasoning_verdict(None, dict(empty, missing=0)), "unknown")
+        self.assertEqual(lane.reasoning_verdict(dict(seen, thinking_switch=None), dict(empty, missing=0)), "unknown")
 
 
 if __name__ == "__main__":
