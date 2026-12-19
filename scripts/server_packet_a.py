@@ -386,7 +386,7 @@ def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: O
     if [item["item_id"] for item in items] != pinned["item_ids"] or any(item["status"] != "graded" or not item["model_reply"] for item in items):
         return "the panel was not fully answered and graded"
     if not all(_positive(item["output_tokens"], item["input_tokens"], item["seconds"]) and item["output_tokens"] <= limits["output_tokens_per_item"]
-               and re.fullmatch(r"[0-9a-f]{64}", item["reply_sha256"]) for item in items):
+               and item["finish_reason"] in lane._ANSWERED and re.fullmatch(r"[0-9a-f]{64}", item["reply_sha256"]) for item in items):
         return "a panel item has no valid measurements"
     if not _same(lane.summarize(items, metrics), report["summary"]) or lane.reasoning_verdict(report["reported_server"], report["summary"]) != report["thinking"]["verdict"]:
         return "the panel's summary does not match its items"
