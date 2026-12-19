@@ -29,12 +29,28 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - name: Full rehearsal
-        run: python3 scripts/server_packet_a.py run --rehearse-cpu --output "$RUNNER_TEMP/packet"
+      - name: Kill the packet in the middle of the panel
+        run: |
+          python3 scripts/server_packet_a.py run --rehearse-cpu --output "$RUNNER_TEMP/packet" &
+          packet=$!
+          for _ in $(seq 900); do
+            if [ -f "$RUNNER_TEMP/packet/panel/run.json" ] || ! kill -0 "$packet"; then break; fi
+            sleep 1
+          done
+          sleep 45
+          kill -KILL "$packet"
+          sleep 10
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          test "$(jq -r .running.name "$RUNNER_TEMP/packet/packet.json")" = panel
+      - name: The same command finishes the packet
+        run: |
+          python3 scripts/server_packet_a.py run --rehearse-cpu --output "$RUNNER_TEMP/packet" | tee continued.txt
+          test "$(grep -c 'done earlier' continued.txt)" = 3
+          test "$(jq '.attempts | length' "$RUNNER_TEMP/packet/panel/report.json")" = 2
       - name: Check the returned archive offline
         run: |
-          python3 scripts/server_packet_a.py verify "$RUNNER_TEMP/packet/packet-a.tar.gz" | tee verdict.json
-          test "$(jq -r '.passed, .is_cuda_evidence' verdict.json | paste -sd' ')" = "true false"
+          python3 scripts/server_packet_a.py verify "$RUNNER_TEMP/packet/packet-a.tar.gz" --commit "$(git rev-parse HEAD)" | tee verdict.json
+          test "$(jq -r '.passed, .consistent_with_two_gpu_cuda' verdict.json | paste -sd' ')" = "true false"
       - name: Forced failure keeps a checkable archive
         run: |
           mkdir "$RUNNER_TEMP/failed" && cp -al "$RUNNER_TEMP/packet/assets" "$RUNNER_TEMP/failed/assets"
