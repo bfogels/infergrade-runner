@@ -2,8 +2,13 @@
   "schema_version": "infergrade.public_harnesses.experimental_v1",
   "harnesses": {
     "evalscope": {
-      "package": "evalscope",
-      "version": "1.16.0",
+      "packages": [
+        {
+          "name": "evalscope",
+          "version": "1.16.0",
+          "files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+        }
+      ],
       "lock_file": "evalscope-1.16.0.lock.txt",
       "lock_sha256": "a8f52eca4bbdb03aeebe92dcc767631146cad397839e6ab06a931847e4831bce",
       "python_min": [
@@ -34,11 +39,60 @@
           "max_bytes": 1539115
         }
       ],
-      "package_files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+      "builds_from_source": true
+    },
+    "inspect": {
+      "packages": [
+        {
+          "name": "inspect_ai",
+          "version": "0.3.298",
+          "files_sha256": "6245dd4de9be5f22c578cb4d6d16cd3eac734ca035eb858214bd12c8525d8a25"
+        },
+        {
+          "name": "inspect_evals",
+          "version": "0.30.0",
+          "files_sha256": "29bff7f7419e8e6875969e01ae6c0d0184bcd2a93a00c6b23e81d6d60967279c"
+        }
+      ],
+      "lock_file": "inspect-0.3.298.lock.txt",
+      "lock_sha256": "fc9d9a458ddc5bfdf438d9066668217448b1d21ae4353d72e489a3b0d85e7b1d",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "datasets": {
+        "TIGER-Lab/MMLU-Pro": {
+          "revision": "527feea0afed1de15a8c115abf7be4c912123315",
+          "license": "MIT",
+          "splits": [
+            "test",
+            "validation"
+          ],
+          "files": {
+            "data/test-00000-of-00001.parquet": "0e24a191921c2f453518a537a8b2117bd137e7714d4ef1565e9ba06c1ecb9ad8",
+            "data/validation-00000-of-00001.parquet": "139423c23722e480c807ac4a191409a710cfce4eba744c1d641cf88e730e2078"
+          }
+        },
+        "BBEH/bbeh": {
+          "revision": "08e07a803851822c04399782ece3c4a07ce419f9",
+          "license": "Apache-2.0",
+          "splits": [
+            "train"
+          ],
+          "files": {
+            "bbeh_data.json": "0ba5d1607221fcbd3a5fc2d6de69c21c43e61bc6867b47f2de2022623566d73d"
+          }
+        }
+      }
     }
   },
   "scorers": {
     "ifbench": {
+      "harness": "evalscope",
       "repository": "https://github.com/allenai/IFBench",
       "commit": "36e538d6c7fd293a810c662db36f2e359f87855d",
       "license": "Apache-2.0",
