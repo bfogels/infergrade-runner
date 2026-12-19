@@ -115,8 +115,11 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual((found["fresh"]["whole_reply_ms"], found["fresh"]["first_answer_ms"]["p95"]), ({"p50": 1000.0, "p95": None}, None), "a failed request is a miss, not a gap")
         self.assertIsNone(perf.by_kind([{"outcome": "answered"}], None, False))
         self.assertEqual(perf.unexpected_reuse(rows), 0, "a follow-up may reuse, the others may not")
-        rows[0]["reused_prompt_tokens"], rows[2]["reused_prompt_tokens"], rows[3]["reused_prompt_tokens"] = 26, 25, None
+        rows[0]["reused_prompt_tokens"], rows[2]["reused_prompt_tokens"], rows[1]["reused_prompt_tokens"] = 26, 25, None
         self.assertEqual(perf.unexpected_reuse(rows), 1)
+        rows[3]["reused_prompt_tokens"] = None
+        self.assertIsNone(perf.unexpected_reuse(rows), "a server that does not report reuse was not checked")
+        self.assertIsNone(perf.unexpected_reuse([{"kind": "first", "outcome": "missing"}]))
 
 
 class AccountingTests(unittest.TestCase):

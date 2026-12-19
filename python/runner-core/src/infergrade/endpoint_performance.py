@@ -334,9 +334,12 @@ def by_kind(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: b
             for kind, part in parts.items()} or None
 
 
-def unexpected_reuse(rows: List[Mapping[str, Any]]) -> int:
-    """First questions and new documents that the server had partly read before. Their times are then too good."""
-    return sum((row.get("reused_prompt_tokens") or 0) > REUSED_TOO_MUCH * (row.get("prompt_tokens") or 0) for row in rows if row.get("kind") in ("first", "fresh"))
+def unexpected_reuse(rows: List[Mapping[str, Any]]) -> Optional[int]:
+    """First questions and new documents that the server had partly read before. Their times are then too good. None if the server did not say."""
+    new = [row for row in rows if row.get("kind") in ("first", "fresh")]
+    if _total(new, "reused_prompt_tokens") is None or _total(new, "prompt_tokens") is None:
+        return None
+    return sum(row["reused_prompt_tokens"] > REUSED_TOO_MUCH * row["prompt_tokens"] for row in new if row["outcome"] == "answered")
 
 
 def level_problem(summary: Mapping[str, Any], exit_code: int) -> Optional[str]:

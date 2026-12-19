@@ -53,7 +53,9 @@ is graded: this says how fast answers come, not whether they are right.
 requests. Null means it did not report them for every one; vLLM reports reuse only when prompt
 token details are switched on. The random mark keeps a level from reusing an earlier one.
 `unexpected_reuse` counts first questions and fresh documents of which the server had read over
-a quarter before. Above 0, do not use the level: a server with `--cache-reuse` can do this.
+a quarter before. Null means the server did not say, so nothing was checked. Above 0, look into
+the level before using it: a server with `--cache-reuse` gets an unfair head start, while a chat
+template with a long built-in system prompt is harmless, because every request shares it.
 
 MTRAG asks to be cited: Katsis et al., *MTRAG: A Multi-Turn Conversational Benchmark for
 Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
@@ -70,8 +72,8 @@ Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
 - **`whole_reply_ms`** is the time to the last piece of text, with the same rule for misses. It
   depends on how much the model writes, so compare it together with `tokens` and
   `hit_token_cap`: a setup that stops early looks faster.
-- **`context_full`** counts replies cut off before `max_tokens` because the context was full.
-  They are failures.
+- **`context_full`** counts replies cut off before `max_tokens`, usually because the context was
+  full. They are failures.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
   from the first request until the client is done with the last one, including requests
   that stalled and then failed.
