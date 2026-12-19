@@ -920,22 +920,12 @@ mod tests {
             .expect("channels")
             .iter()
             .any(|entry| entry["channel"] == "infergrade_stable"));
+        let default_release = list["default_release"].as_str().expect("default release");
         assert!(list["runtimes"]
             .as_array()
             .expect("runtime entries")
             .iter()
-            .any(|entry| {
-                entry["runtime_id"] == "llama-cpp-b9050-macos-arm64-metal"
-                    && entry["channel"] == "infergrade_stable"
-            }));
-        assert!(list["runtimes"]
-            .as_array()
-            .expect("runtime entries")
-            .iter()
-            .any(|entry| {
-                entry["runtime_id"] == "llama-cpp-b9994-macos-arm64-metal"
-                    && entry["channel"] == "reviewed_candidate"
-            }));
+            .any(|entry| entry["upstream"]["tag"] == default_release));
 
         let channels = command_runtime(&["channels".to_string()]).expect("runtime channels");
         assert_eq!(channels["runtime_family"], "llama.cpp");
@@ -951,6 +941,7 @@ mod tests {
         assert!(status["selected_runtime"].get("status").is_some());
         assert!(status["recommended_runtime"].get("runtime_id").is_some());
         assert_eq!(status["update_policy"]["automatic_updates"], false);
+        assert!(status["runtime_update"]["status"].is_string());
     }
 
     #[test]

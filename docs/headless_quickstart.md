@@ -37,6 +37,10 @@ them. Container mode and simulation do not trigger native runtime downloads.
 
 ## Runtime and failure behavior
 
+Current Linux installs use InferGrade's portable glibc 2.28 builds of llama.cpp
+v1.2.0 (see `gpu_support.md`). The rest of this section records how the earlier
+v0.6.0 (b11429) Ubuntu 22 builds were validated.
+
 Ubuntu 22.04 supplies glibc 2.35. The upstream b11429 CUDA archive requires
 `GLIBC_2.38`, so it must be rejected before downloading on that host. The
 Ubuntu 22 build pins upstream commit `d81235049384534c167caea52b85a694f6103d14`
