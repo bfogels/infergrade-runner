@@ -394,6 +394,8 @@ Optional fields:
 - `execution_mode`
 - `output_dir`
 - `upload`
+- `deployment_warmup_runs`
+- `deployment_measured_runs`
 - `capability`
 
 ### `overrides`
@@ -409,10 +411,14 @@ Allowed fields:
 - `warmup_runs`
 - `measured_runs`
 
-The last four are accepted but have **no effect** in the current Runner. Use `run.deployment_warmup_runs` and
-`run.deployment_measured_runs` for deployment repeats; there is no request setting for the chat template.
-`infergrade run` and `infergrade doctor` print a warning on standard error for every field in a request file that
-they will not act on, and name the right section when a setting is misplaced.
+The last four are accepted but have **no effect** in the current Runner. Use `run.deployment_warmup_runs` (0 to 5)
+and `run.deployment_measured_runs` (1 to 20) for deployment repeats. There is no dedicated setting for the chat
+template.
+
+Commands that take `--request-file` print a warning on standard error for each field they will not act on, and name
+the right place when a setting is misplaced. Nothing is rejected, and values are never printed. Not checked: names
+inside `runtime.runtime_selector`, `artifacts.quantized_weights.source` and `ontology_hints`, and the descriptive
+fields `metadata.tags`, `cost.notes` and `cost.job_cost_usd`.
 
 Rule:
 

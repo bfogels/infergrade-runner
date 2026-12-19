@@ -74,32 +74,75 @@ class IgnoredRequestFieldTests(unittest.TestCase):
         sections = {name: Recorder() for name in request.REQUEST_FIELDS_READ if "." not in name}
         sections["run"].update(model="m", backend="llama.cpp")
         sections["artifacts"]["quantized_weights"] = weights
-        request.request_from_dict(dict(sections))
+        outer = Recorder(sections)
+        request.request_from_dict(outer)
+        top_level = {name for name in request.REQUEST_FIELDS_READ if "." not in name}
+        self.assertEqual(outer.asked - {"request", "run_config_id"}, top_level | {"ontology_hints"})
         sections["artifacts.quantized_weights"] = weights
         self.assertEqual({name: section.asked for name, section in sections.items()}, request.REQUEST_FIELDS_READ)
 
+    def test_resume_is_read_and_then_overwritten_by_the_command_line(self):
+        data = document()
+        data["run"]["resume"] = True
+        self.assertEqual(request.ignored_request_fields(data),
+                         ["run.resume has no effect in a request file; pass --resume"])
+        loaded, _, err = self.load(data)
+        self.assertFalse(loaded.resume)
+        self.assertIn("pass --resume", err)
+
+    def test_names_cannot_drive_the_terminal_and_values_are_never_printed(self):
+        data = document()
+        data["run"]["\u001b[2J\u0007\nwarning: fake\u202e\u009b"] = "SECRET-VALUE"
+        data["run"]["x" * 500] = 1
+        lines = request.ignored_request_fields(data)
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertTrue(line.isprintable())
+            self.assertLess(len(line), 120)
+            self.assertNotIn("SECRET", line)
+
+    def test_a_setting_at_the_top_level_is_told_where_it_belongs(self):
+        self.assertEqual(request.ignored_request_fields(document(generation_preset="x")),
+                         ["generation_preset has no effect; it is read from overrides.generation_preset"])
+
+    def test_a_name_with_two_homes_names_both(self):
+        data = document()
+        data["run"]["source"] = "x"
+        self.assertEqual(request.ignored_request_fields(data), [
+            "run.source has no effect; it is read from artifacts.quantized_weights.source or cost.source"])
+
+    def test_settings_beside_a_wrapped_request_are_named(self):
+        data = {"run_config_id": "r", "overrides": {"generation_preset": "x"}, "metadata": {}, "request": document()}
+        self.assertEqual(request.ignored_request_fields(data),
+                         ["overrides beside request has no effect; put it inside request"])
+
     def test_shipped_examples_set_nothing_that_is_ignored(self):
-        folder = "schemas/examples"
+        folder = os.path.join(os.path.dirname(__file__), "..", "..", "..", "schemas", "examples")
         names = [name for name in sorted(os.listdir(folder)) if name.startswith("run_config") and name.endswith(".json")]
         self.assertTrue(names)
         for name in names:
             with open(os.path.join(folder, name), encoding="utf-8") as handle:
                 self.assertEqual(request.ignored_request_fields(json.load(handle)), [], name)
 
-    def test_the_command_line_warns_on_stderr_and_still_runs(self):
-        data = document()
-        data["run"]["generation_preset"] = "x"
+    def load(self, data, *command):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "request.json")
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(data, handle)
-            args = cli.build_parser().parse_args(["run", "--request-file", path])
+            args = cli.build_parser().parse_args([*(command or ("run",)), "--request-file", path])
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                loaded = cli._request_from_args(args)
-        self.assertEqual((loaded.model, out.getvalue()), ("m", ""))
-        self.assertEqual(err.getvalue(), "warning: request file: run.generation_preset has no effect; it is read from "
-                                         "overrides.generation_preset\n")
+                loaded = (cli._request_for_doctor if command else cli._request_from_args)(args)
+        return loaded, out.getvalue(), err.getvalue()
+
+    def test_the_command_line_warns_on_stderr_and_still_runs(self):
+        data = document()
+        data["run"]["generation_preset"] = "x"
+        for command in ((), ("doctor",)):
+            loaded, out, err = self.load(data, *command)
+            self.assertEqual((loaded.model, out), ("m", ""))
+            self.assertEqual(err, "warning: request file: run.generation_preset has no effect; it is read from "
+                                  "overrides.generation_preset\n")
 
 
 if __name__ == "__main__":

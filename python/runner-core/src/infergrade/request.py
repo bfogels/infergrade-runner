@@ -156,17 +156,27 @@ _DESCRIPTIVE_FIELDS = {"metadata.tags", "cost.notes", "cost.job_cost_usd"}
 _NOT_SETTINGS = {"spec_version", "ontology_hints"}
 
 
+def _printable(name: Any) -> str:
+    """A field name from someone's file, safe to print: no control or formatting characters, bounded length."""
+    text = "".join(ch if ch.isprintable() else "?" for ch in str(name))
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
 def ignored_request_fields(data: Dict[str, Any]) -> List[str]:
     """Say, one line per field, which settings in a request document this Runner will not act on.
 
     The loader reads fields by name and has never rejected others, so a misplaced or unsupported setting used to
-    vanish without a word while the run went ahead on defaults.
+    vanish without a word while the run went ahead on defaults. Field values are never repeated.
     """
-    if isinstance(data, dict) and "request" in data and "run_config_id" in data:
-        data = data["request"]
     if not isinstance(data, dict):
         return []
     lines: List[str] = []
+
+    def report(path: str, name: Any) -> None:
+        homes = sorted(home for home, names in REQUEST_FIELDS_READ.items() if name in names)
+        where = "; it is read from %s" % " or ".join("%s.%s" % (home, name) for home in homes) if homes else \
+            " in this Runner"
+        lines.append("%s has no effect%s" % (path, where))
 
     def check(section: str, value: Any) -> None:
         if not isinstance(value, dict):
@@ -175,17 +185,24 @@ def ignored_request_fields(data: Dict[str, Any]) -> List[str]:
             path = "%s.%s" % (section, name)
             if path in REQUEST_FIELDS_READ:
                 check(path, value[name])
-            if name in REQUEST_FIELDS_READ[section] or path in _DESCRIPTIVE_FIELDS:
-                continue
-            homes = sorted(home for home, names in REQUEST_FIELDS_READ.items() if name in names)
-            lines.append("%s has no effect%s" % (path, "; it is read from %s.%s" % (homes[0], name) if homes else
-                                                 " in this Runner"))
+            if path == "run.resume":
+                lines.append("run.resume has no effect in a request file; pass --resume")
+            elif name not in REQUEST_FIELDS_READ[section] and path not in _DESCRIPTIVE_FIELDS:
+                report("%s.%s" % (section, _printable(name)), name)
 
+    if "request" in data and "run_config_id" in data:
+        # A run config wraps the request. Settings left beside it are not merged into it.
+        for section in data:
+            if section in REQUEST_FIELDS_READ and section != "metadata":
+                lines.append("%s beside request has no effect; put it inside request" % section)
+        data = data["request"]
+        if not isinstance(data, dict):
+            return sorted(lines)
     for section, value in data.items():
-        if section in REQUEST_FIELDS_READ:
+        if section in REQUEST_FIELDS_READ and section != "artifacts.quantized_weights":
             check(section, value)
         elif section not in _NOT_SETTINGS:
-            lines.append("%s has no effect in this Runner" % section)
+            report(_printable(section), section)
     return sorted(lines)
 
 
