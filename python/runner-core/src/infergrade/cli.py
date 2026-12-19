@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, endpoint_performance, public_harness
+from infergrade import __version__, agent_tasks, endpoint_performance, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -66,6 +66,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 
 ADVANCED_COMMANDS = {
+    "agent-tasks",
     "endpoint-performance",
     "public-benchmark",
     "run",
@@ -486,6 +487,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     endpoint_performance.add_arguments(performance_parser)
 
+    agent_parser = subparsers.add_parser(
+        "agent-tasks",
+        help=_command_help("agent-tasks", "Experimental: run pinned Terminal-Bench tasks against a local model.", show_advanced),
+    )
+    agent_tasks.add_arguments(agent_parser)
+
     return parser
 
 
@@ -762,6 +769,8 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "public-benchmark":
         return public_harness.command(args)
 
+    if args.command == "agent-tasks":
+        return agent_tasks.command(args)
     if args.command == "endpoint-performance":
         return endpoint_performance.command(args)
 

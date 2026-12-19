@@ -1341,7 +1341,7 @@ def command(args: argparse.Namespace) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
         if args.harness_action == "prepare":
-            names = sorted(load_pins()["harnesses"]) if args.harness == "all" else [args.harness]
+            names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
                 prepare(cache, args.python, name)

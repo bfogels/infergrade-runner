@@ -1,0 +1,44 @@
+# Added to every agent task. The task shares the guard's network, and the guard refuses
+# every private, link-local and carrier address: this machine, its network and its cloud
+# metadata. The public Internet stays open, because many tasks and their tests install
+# packages. The task cannot change the rules, since only the guard may administer them.
+services:
+  guard:
+    image: gogost/gost@sha256:afc0137758ab4ce399d47a299f9abbacbf522b52a17e59cbb4b4e7a1a66e9196
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        nft -f - <<RULES
+        table inet guard {
+          chain out {
+            type filter hook output priority filter; policy accept;
+            oifname "lo" accept
+            ip daddr 127.0.0.0/8 accept
+            ct state established,related accept
+            ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } reject
+            ip6 daddr { ::/127, ::ffff:0:0/96, 64:ff9b::/96, fc00::/7, fe80::/10, ff00::/8 } reject
+          }
+        }
+        RULES
+        touch /tmp/guarded
+        exec sleep infinity
+    init: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    labels: ["infergrade.agent-run=${INFERGRADE_AGENT_RUN}"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/guarded"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  main:
+    network_mode: service:guard
+    depends_on:
+      guard:
+        condition: service_healthy
+    labels: ["infergrade.agent-run=${INFERGRADE_AGENT_RUN}"]
+networks:
+  default:
+    labels: ["infergrade.agent-run=${INFERGRADE_AGENT_RUN}"]
