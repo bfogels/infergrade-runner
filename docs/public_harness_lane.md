@@ -6,8 +6,14 @@ the server, calls the harness's own command line, reads its logs and counts
 outcomes. The harness writes every prompt and grades every reply.
 
 Results stay on this machine. They are not result bundles, feed no score and
-appear in no ranking. Today there is one panel: 30 fixed IFBench questions
-through EvalScope 1.16.0. Thirty questions test the machinery, not a model.
+appear in no ranking. These panels test the machinery and estimate cost. They are
+too small to compare models.
+
+| Panel | Benchmark | Harness | Items |
+|---|---|---|---|
+| `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
+| `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
+| `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
 
 ## Use it
 
@@ -18,8 +24,8 @@ infergrade public-benchmark run --request-file request.json --output runs/one --
 infergrade public-benchmark rescore --output runs/one
 ```
 
-`prepare` is the only step that uses the network. It installs the locked harness
-(about 675 MB, Python 3.11 to 3.13) under `~/.cache/infergrade/harness`, or
+`prepare` is the only step that uses the network. It installs both locked harnesses
+(about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
 `INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only.
 
 ```json
@@ -40,6 +46,20 @@ To use a server you already run, give `"model": {"label": "..."}` and
 Loopback only. Runner leaves that server running and labels the result
 `community_observation`.
 
+Two protocols:
+
+- `paired_v1` compares setups of one model. Greedy, thinking off, every other
+  sampler off.
+- `reference_v1` runs a model as its makers recommend. Thinking on, plus a sampler
+  quoted from the model card at a fixed revision. Settings the card does not
+  mention are switched off, not left to the server.
+
+```json
+"protocol": "reference_v1",
+"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95},
+            "source": "https://huggingface.co/<org>/<model>/blob/<commit>/README.md"}
+```
+
 Unknown fields are refused. There is no simulated mode.
 
 | Exit | Meaning |
@@ -52,10 +72,11 @@ Unknown fields are refused. There is no simulated mode.
 ## What is checked
 
 - **Same questions.** A panel is a list of item ids chosen by a written rule
-  before any model ran. Every saved reply and grade must carry the pinned item's
-  id and question, and each grade must be for the saved reply.
-- **Same harness.** On each run every EvalScope file is compared with a pinned copy
-  of the published package's file list, and the authors' scorer and data with fixed
+  before any model ran. Every saved reply must carry the pinned item's id and its
+  question, and each grade must be for the saved reply. For Inspect panels the
+  message sent must equal, byte for byte, what plain Inspect sends for that item.
+- **Same harness.** On each run every file of EvalScope, inspect-ai and inspect-evals is
+  compared with a pinned copy of the published package's file list, and the authors' scorer and data with fixed
   digests. Other dependencies are digest-checked when downloaded, not on each run.
 - **Same requests.** A test compares all 30 request bodies with a plain EvalScope
   call that loads the dataset itself. They are identical.
@@ -87,10 +108,19 @@ Unknown fields are refused. There is no simulated mode.
   also refuses to start beside another local model server. An attached run cannot
   tell which server is being measured, so other servers are your responsibility.
 
-`rescore` regrades the saved replies twice without a model server: with the
-harness, and with the benchmark authors' own code at a pinned commit. EvalScope
-carries its own version of the IFBench scorer, so agreement is worth checking.
-This proves the scoring of the saved text, not where the text came from.
+`rescore` grades the saved replies again without a model server.
+
+- **EvalScope panel:** by the harness, and by the benchmark authors' own code at a
+  pinned commit. EvalScope carries its own version of the IFBench scorer, so
+  agreement is worth checking.
+- **Inspect panels:** the whole upstream task runs again against a loopback stub that
+  can only repeat saved replies to exactly the same questions. A changed question
+  would get no answer, so this also checks the questions. No separate authors' scorer
+  is pinned, and the report says so.
+
+This proves the grading of the saved text, not where the text came from.
+
+An item the model left unanswered counts as wrong, as in both harnesses.
 
 ## Files
 
@@ -102,11 +132,16 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 
 ## Limits of this version
 
-- `paired_v1` only: greedy, thinking requested off. The report says what the
-  template and replies showed. `none_observed` is not proof that thinking was off.
+- The report says what the template and replies showed about thinking.
+  `none_observed` is not proof that thinking was off, and a model without a thinking
+  switch makes both protocols behave alike.
+- Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
+  for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
+  copy of its authors' code.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
   many generations the server logged, so discarded ones show up as a surplus.
+  Inspect makes up to three attempts with the same inner retries, so up to 9 requests.
 - On an attached server Runner cannot confirm which sampler was used. vLLM can also
   take defaults from the model's `generation_config.json`.
 - The log check reads llama-server's format at b13368. A build that logs differently
@@ -115,6 +150,8 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   beside it. Libraries stored elsewhere, as Homebrew does, are not covered. It is
   not matched to a managed Runner build.
 - Split GGUF files are refused.
+- A reply that is nothing but a data URI or an `attachment://` link stops an Inspect run
+  with an error, because Inspect stores such text differently in its log.
 - If only the small supervisor process beside the server is killed, the server
   keeps running and has to be stopped by hand.
 - No GPU placement evidence beyond the server's own report.
