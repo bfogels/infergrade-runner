@@ -120,12 +120,12 @@ def verify_bundle(root=None):
     return root, receipt, identity
 
 
-def _execute(root, receipt, args, timeout=300):
+def _execute(root, receipt, args, timeout=300, bootstrap=None):
     # Only OS runtime essentials survive. No HOME/PYTHONPATH/HF/API credentials,
     # proxy settings or host NLTK search paths are supplied to the evaluator.
     environment = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR') if key in os.environ}
     environment.update({'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'PYTHONNOUSERSITE': '1'})
-    command = [str(root / receipt['executable']), '-I', '-B', str(root / 'bootstrap.py')] + list(args)
+    command = [str(root / receipt['executable']), '-I', '-B', str(bootstrap or root / 'bootstrap.py')] + list(args)
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
     try:
         stdout, stderr = child.communicate(timeout=timeout)

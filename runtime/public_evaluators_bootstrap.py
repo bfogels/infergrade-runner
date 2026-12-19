@@ -1,0 +1,241 @@
+"""Isolated entry point for the official IFBench and IFStruct scorers.
+
+Runs under the interpreter of the verified native IFEval bundle and borrows its
+dependencies. The official scorer files are used unmodified. Model replies are
+data: nothing here executes them, opens a socket or starts a process.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import sys
+
+ROOT = Path(__file__).resolve().parent
+DATA = {"ifbench_v1": "data/IFBench_test.jsonl", "ifstruct_v1": "data/ifstruct_test.jsonl"}
+CASE_KEY = {"ifbench_v1": "key", "ifstruct_v1": "seed"}
+DISPLAY = {"ifbench_v1": "IFBench", "ifstruct_v1": "IFStruct"}
+
+
+def offline_audit(event, args):
+    if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"):
+        raise RuntimeError("public benchmark scorers are offline and cannot spawn commands")
+
+
+def reject_download(*args, **kwargs):
+    raise RuntimeError("public benchmark scorers use packaged language data; downloads are disabled")
+
+
+def load_scorer(benchmark_id, base):
+    """Import one official scorer with only packaged code and language data in reach."""
+    sys.dont_write_bytecode = True
+    folder = "ifbench" if benchmark_id == "ifbench_v1" else "ifstruct"
+    for path in (base / "dependencies", ROOT / "dependencies", ROOT / "source" / folder):
+        sys.path.insert(0, str(path))
+    sys.addaudithook(offline_audit)
+    if benchmark_id == "ifstruct_v1":
+        from ifstruct import validator
+        return validator
+    os.environ["NLTK_DATA"] = os.pathsep.join((str(ROOT / "nltk_data"), str(base / "nltk_data")))
+    import nltk
+    nltk.data.path[:] = [str(ROOT / "nltk_data"), str(base / "nltk_data")]
+    nltk.download = reject_download
+    import langdetect
+    langdetect.DetectorFactory.seed = 0
+    import evaluation_lib
+    return evaluation_lib
+
+
+def rank(key):
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+
+
+def load_rows(benchmark_id):
+    lines = (ROOT / DATA[benchmark_id]).read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def select(benchmark_id, limit):
+    """The rows with the lowest SHA-256 of their id, so a small tier is a fixed part of a large one."""
+    rows = load_rows(benchmark_id)
+    if not 0 < limit <= len(rows):
+        raise ValueError("unsupported sample size")
+    return sorted(rows, key=lambda row: rank(row[CASE_KEY[benchmark_id]]))[:limit]
+
+
+def selection_digest(benchmark_id, rows):
+    ids = sorted(str(row[CASE_KEY[benchmark_id]]) for row in rows)
+    return hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()
+
+
+def row_digest(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+
+
+def read_jsonl(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def prepare(benchmark_id, output, limit):
+    rows = select(benchmark_id, limit)
+    key = CASE_KEY[benchmark_id]
+    write_jsonl(output / "input_data.jsonl", rows)
+    write_jsonl(output / "cases.jsonl", [
+        {"case_id": str(row[key]), "prompt": row["prompt"], "scorer_input_sha256": row_digest(row)} for row in rows])
+    write_json(output / "benchmark_metadata.json", {
+        "benchmark_id": benchmark_id, "display_name": DISPLAY[benchmark_id], "case_count": len(rows),
+        "source_case_count": len(load_rows(benchmark_id)), "sample_policy": "lowest_sha256_of_case_id_v1",
+        "selection_digest_algorithm": "sorted_utf8_newline_sha256_v1",
+        "selection_sha256": selection_digest(benchmark_id, rows)})
+
+
+def score_ifbench(scorer, rows, replies):
+    """Strict first, then loose, as run_eval.py does: the strict pass also drops null arguments."""
+    inputs = [scorer.InputExample(key=row["key"], instruction_id_list=row["instruction_id_list"],
+                                  prompt=row["prompt"], kwargs=row["kwargs"]) for row in rows]
+    passes = {}
+    for name, check in (("strict", scorer.test_instruction_following_strict),
+                        ("loose", scorer.test_instruction_following_loose)):
+        passes[name] = []
+        for item, reply in zip(inputs, replies):
+            # The official code draws a random value for any argument an item leaves out.
+            random.seed(0)
+            try:
+                flags, failed = check(item, {item.prompt: reply}).follow_instruction_list, False
+            except Exception:
+                flags, failed = [False] * len(item.instruction_id_list), True
+            passes[name].append(([bool(flag) for flag in flags], failed))
+    return [{
+        "correct": all(loose), "strict_correct": all(strict), "strict_instruction_results": strict,
+        "loose_instruction_results": loose, "instruction_id_list": item.instruction_id_list,
+        "scorer_error": strict_failed or loose_failed,
+    } for item, (strict, strict_failed), (loose, loose_failed) in zip(inputs, passes["strict"], passes["loose"])]
+
+
+def score_ifstruct(scorer, rows, replies):
+    results = []
+    for row, reply in zip(rows, replies):
+        try:
+            outcome = scorer.validate_response(
+                response=reply, json_schema=row["json_schema"], top_level_count=row["top_level_count"],
+                require_no_commentary=row["require_no_commentary"], output_format=row["output_format"],
+                top_level_key=row["top_level_key"], require_wrapper_key=row["require_wrapper_key"],
+                require_code_block=row["require_code_block"])
+            passed, errors, failed = bool(outcome.passed), [str(item)[:300] for item in outcome.errors[:20]], False
+        except Exception as exc:
+            passed, errors, failed = False, ["validator raised " + type(exc).__name__], True
+        results.append({"correct": passed, "errors": errors, "output_format": row["output_format"],
+                        "require_wrapper_key": row["require_wrapper_key"], "scorer_error": failed})
+    return results
+
+
+def fraction(part, whole):
+    return round(part / float(whole or 1), 6)
+
+
+def evaluate(benchmark_id, base, output):
+    scorer = load_scorer(benchmark_id, base)
+    rows = read_jsonl(output / "input_data.jsonl")
+    key = CASE_KEY[benchmark_id]
+    predictions = {}
+    for item in read_jsonl(output / "predictions.jsonl"):
+        case_id = str(item["case_id"])
+        if case_id in predictions:
+            raise ValueError("a case has more than one reply")
+        predictions[case_id] = item
+    if set(predictions) - {str(row[key]) for row in rows}:
+        raise ValueError("replies do not match the prepared cases")
+    chosen = [predictions.get(str(row[key]), {}) for row in rows]
+    replies = [str(item.get("response") or "") for item in chosen]
+    results = (score_ifbench if benchmark_id == "ifbench_v1" else score_ifstruct)(scorer, rows, replies)
+    for row, item, reply, result in zip(rows, chosen, replies, results):
+        result.update(case_id=str(row[key]), response_sha256=hashlib.sha256(reply.encode("utf-8")).hexdigest(),
+                      truncated=item.get("token_budget_exhausted") is True)
+    total, correct = len(results), sum(item["correct"] for item in results)
+    metrics = {
+        "total_count": total, "correct_count": correct,
+        # A reply cut off by the token cap can still pass, so report both numbers beside the score.
+        "truncated_reply_count": sum(item["truncated"] for item in results),
+        "truncated_correct_count": sum(item["truncated"] and item["correct"] for item in results),
+        "scorer_error_count": sum(item["scorer_error"] for item in results),
+    }
+    if benchmark_id == "ifbench_v1":
+        flags = {name: [flag for item in results for flag in item[name + "_instruction_results"]]
+                 for name in ("strict", "loose")}
+        strict = sum(item["strict_correct"] for item in results)
+        metrics.update(prompt_loose_accuracy=fraction(correct, total), prompt_strict_correct_count=strict,
+                       prompt_strict_accuracy=fraction(strict, total), instruction_count=len(flags["loose"]),
+                       instruction_loose_accuracy=fraction(sum(flags["loose"]), len(flags["loose"])),
+                       instruction_strict_accuracy=fraction(sum(flags["strict"]), len(flags["strict"])))
+        primary = "prompt_loose_accuracy"
+    else:
+        metrics["pass_rate"] = fraction(correct, total)
+        for label, field, value in (("json", "output_format", "json"), ("yaml", "output_format", "yaml"),
+                                    ("wrapper_key", "require_wrapper_key", True),
+                                    ("bare_list", "require_wrapper_key", False)):
+            chosen_rows = [item for item in results if item[field] == value]
+            metrics[label + "_total_count"] = len(chosen_rows)
+            metrics[label + "_correct_count"] = sum(item["correct"] for item in chosen_rows)
+        primary = "pass_rate"
+    write_jsonl(output / "item_results.jsonl", results)
+    write_json(output / "summary.json", {
+        "benchmark_id": benchmark_id, "display_name": DISPLAY[benchmark_id], "status": "completed", "case_count": total,
+        "primary_metric": {"name": primary, "value": fraction(correct, total)}, "metrics": metrics,
+        "artifacts": {"item_results_path": "item_results.jsonl"}})
+
+
+def probe(benchmark_id, base):
+    """Prove the packaged scorer works here: a passing and a failing reply, with no network."""
+    manifest_bytes = (ROOT / "manifest.json").read_bytes()
+    scorer = load_scorer(benchmark_id, base)
+    if benchmark_id == "ifbench_v1":
+        import emoji
+        import importlib.metadata
+        import nltk
+        import syllapy
+        manifest = json.loads(manifest_bytes)
+        versions = {name: importlib.metadata.version(name) for name in ("emoji", "syllapy")}
+        ready = (versions == {name: manifest["packages"][name]["version"] for name in versions}
+                 and nltk.pos_tag(["Run"]) and nltk.corpus.stopwords.words("english") and syllapy.count("benchmark")
+                 and emoji.is_emoji("\U0001F600"))
+        row = {"key": "probe", "prompt": "probe", "instruction_id_list": ["count:numbers"], "kwargs": [{"N": 2}]}
+        good, bad = score_ifbench(scorer, [row, dict(row, kwargs=[{"N": 2}])], ["1 and 2", "none"])
+    else:
+        ready = True
+        row = {"json_schema": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "integer"}},
+               "required": ["a"]}}, "top_level_count": 1, "require_no_commentary": True, "output_format": "json",
+               "top_level_key": None, "require_wrapper_key": False, "require_code_block": False}
+        good, bad = score_ifstruct(scorer, [row, row], ['[{"a": 1}]', "no"])
+    if not ready or not good["correct"] or bad["correct"] or good["scorer_error"] or bad["scorer_error"]:
+        raise RuntimeError("packaged scorer probe failed")
+    print(json.dumps({"python_version": sys.version.split()[0], "case_count": len(load_rows(benchmark_id)),
+                      "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest()}))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("probe", "prepare", "evaluate"))
+    parser.add_argument("--benchmark", required=True, choices=sorted(DATA))
+    parser.add_argument("--base", required=True, type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--limit", type=int)
+    args = parser.parse_args()
+    if args.command == "probe":
+        probe(args.benchmark, args.base)
+    elif args.command == "prepare":
+        prepare(args.benchmark, args.output_dir, args.limit)
+    else:
+        evaluate(args.benchmark, args.base, args.output_dir)
+
+
+if __name__ == "__main__":
+    main()

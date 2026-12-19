@@ -1,0 +1,156 @@
+"""Offline custody of the official IFBench and IFStruct scorers.
+
+The bundle is data plus pure Python: no interpreter and no compiled code. It
+runs under the native IFEval bundle's interpreter and dependencies, so both are
+verified before each use. Because its contents are the same on every platform,
+the receipt is pinned here rather than generated while packaging.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from infergrade import native_ifeval
+from infergrade.model_chat_template import MODEL_CHAT_TEMPLATE_PRESET
+
+RECEIPT_NAME = "infergrade-public-evaluators-receipt.json"
+# Update both together, from scripts/prepare_public_evaluators.py, when a pinned scorer changes.
+RECEIPT_SHA256 = "ee29e65f9ed08ba8989151bcf25792b137b83a331571b65556f27b3326f2489d"
+MANIFEST_SHA256 = "9211fceb103a73bcfaecddb3c7a37eeaab181654c1dfe17aec37e0f25caa2636"
+
+IFBENCH, IFSTRUCT = "ifbench_v1", "ifstruct_v1"
+PROTOCOL_IDS = {
+    IFBENCH: "ifbench_official_scorer_native_v1",
+    IFSTRUCT: "ifstruct_official_validator_native_v1",
+}
+SOURCE_CASE_COUNTS = {IFBENCH: 300, IFSTRUCT: 2000}
+# Digest of the sorted case ids for every reviewed sample size.
+SELECTIONS = {
+    IFBENCH: {
+        25: "ce727a12f9d93e588e4254f565e1a86e2449cd480e4ce4799238dacb28910c08",
+        300: "25ed22988cb9684a8de9fc74c603e79ef44792f0e3bfd4c3b9e74c2e2a301c87",
+    },
+    IFSTRUCT: {
+        20: "c9b19c842fcdf414f68a3e609709200026bff7bed22ddf56bed59201987f886a",
+        200: "c3c0646997a6af39d2b0321a255e91ce5352519373059ea4b5ce94fc1465e2be",
+    },
+}
+
+
+def bundle_root() -> Path:
+    explicit = os.environ.get("INFERGRADE_PUBLIC_EVALUATORS_BUNDLE")
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    return native_ifeval.bundle_root().parent / "public-evaluators"
+
+
+def verify_bundle(root=None) -> Path:
+    """Check every packaged file against the receipt pinned in Runner."""
+    root = Path(root or bundle_root()).resolve()
+    path = root / RECEIPT_NAME
+    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise ValueError("packaged public benchmark scorers are missing")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != RECEIPT_SHA256:
+        raise ValueError("packaged public benchmark scorers differ from the reviewed release")
+    receipt = json.loads(raw)
+    files = receipt["files"]
+    if receipt["manifest_sha256"] != MANIFEST_SHA256 or files.get("manifest.json") != MANIFEST_SHA256:
+        raise ValueError("public benchmark scorer manifest differs from the reviewed pin")
+    found = set()
+    for candidate in root.rglob("*"):
+        if candidate.is_symlink():
+            raise ValueError("packaged public benchmark scorers contain a link")
+        if candidate.is_file():
+            found.add(candidate.relative_to(root).as_posix())
+    if found != set(files) | {RECEIPT_NAME}:
+        raise ValueError("packaged public benchmark scorers have added or missing files")
+    for name, expected in files.items():
+        if native_ifeval._digest(root.joinpath(*native_ifeval._relative(name).parts)) != expected:
+            raise ValueError("a packaged public benchmark scorer file failed verification")
+    return root
+
+
+def _verified(benchmark_id):
+    base, base_receipt, base_identity = native_ifeval.verify_bundle()
+    root = verify_bundle()
+    identity = {
+        "protocol_id": PROTOCOL_IDS[benchmark_id],
+        "manifest_sha256": MANIFEST_SHA256,
+        "bundle_receipt_sha256": RECEIPT_SHA256,
+        "python_version": base_identity["python_version"],
+        "target": base_identity["target"],
+        "interpreter_sha256": base_identity["interpreter_sha256"],
+        "base_bundle_receipt_sha256": base_identity["bundle_receipt_sha256"],
+    }
+    return base, base_receipt, root, identity
+
+
+def _execute(base, base_receipt, root, command, benchmark_id, extra=(), timeout=300):
+    args = [command, "--benchmark", benchmark_id, "--base", str(base), *extra]
+    return native_ifeval._execute(base, base_receipt, args, timeout=timeout, bootstrap=root / "bootstrap.py")
+
+
+def preflight(benchmark_id):
+    base, base_receipt, root, identity = _verified(benchmark_id)
+    probe = json.loads(_execute(base, base_receipt, root, "probe", benchmark_id, timeout=60))
+    if (probe.get("python_version") != identity["python_version"]
+            or probe.get("case_count") != SOURCE_CASE_COUNTS[benchmark_id]
+            or probe.get("manifest_sha256") != MANIFEST_SHA256):
+        raise ValueError("public benchmark scorer probe failed")
+    return identity
+
+
+def run_evaluator(benchmark_id, command, output_dir, limit=None, expected_identity=None):
+    if command not in ("prepare", "evaluate"):
+        raise ValueError("unsupported native evaluator command")
+    base, base_receipt, root, identity = _verified(benchmark_id)
+    if expected_identity is not None and identity != expected_identity:
+        raise ValueError("public benchmark scorer changed after case preparation")
+    extra = ["--output-dir", str(Path(output_dir).resolve())]
+    if command == "prepare":
+        if limit not in SELECTIONS[benchmark_id]:
+            raise ValueError("unreviewed sample size for %s" % benchmark_id)
+        extra += ["--limit", str(limit)]
+    _execute(base, base_receipt, root, command, benchmark_id, extra)
+    return identity
+
+
+def prepared_input_receipt(benchmark_id, output_dir, expected_count):
+    """Seal exact scorer inputs before generation and verify them before scoring."""
+    expected = SELECTIONS[benchmark_id].get(expected_count)
+    if expected is None:
+        raise ValueError("unreviewed sample size for %s" % benchmark_id)
+    output = Path(output_dir)
+    key = "key" if benchmark_id == IFBENCH else "seed"
+    metadata = json.loads((output / "benchmark_metadata.json").read_bytes())
+    inputs = [json.loads(line) for line in (output / "input_data.jsonl").read_text(encoding="utf-8").splitlines()]
+    cases = [json.loads(line) for line in (output / "cases.jsonl").read_text(encoding="utf-8").splitlines()]
+    ids = [str(row[key]) for row in inputs]
+    selected = hashlib.sha256("\n".join(sorted(ids)).encode("utf-8")).hexdigest()
+    if (len(set(ids)) != expected_count or len(ids) != expected_count or selected != expected
+            or metadata.get("case_count") != expected_count or metadata.get("selection_sha256") != expected):
+        raise ValueError("prepared %s cases differ from the reviewed sample" % benchmark_id)
+    bound = [{"case_id": str(row[key]), "prompt": row["prompt"], "scorer_input_sha256": hashlib.sha256(json.dumps(
+        row, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()} for row in inputs]
+    if cases != bound:
+        raise ValueError("prepared %s cases are not bound to their scorer inputs" % benchmark_id)
+    return {
+        "input_files_sha256": {name: native_ifeval._digest(output / name)
+                               for name in ("cases.jsonl", "input_data.jsonl", "benchmark_metadata.json")},
+        "case_count": expected_count, "selection_sha256": selected}
+
+
+def unsupported_reason(request, benchmark_ids):
+    """Why these checks cannot run as requested, or None. They are scored only on chat-format replies."""
+    selected = [item for item in benchmark_ids if item in PROTOCOL_IDS]
+    if not selected or request.simulate:
+        return None
+    names = " and ".join(selected)
+    if request.execution_mode != "local_native" or request.backend != "llama.cpp":
+        return ("%s needs the llama.cpp backend in execution mode local_native, because other modes send the model "
+                "raw text. Change the execution mode or remove the check." % names)
+    if request.generation_preset != MODEL_CHAT_TEMPLATE_PRESET:
+        return ("%s needs generation preset %s, so the model is asked in its own chat format. The requested preset is "
+                "%s." % (names, MODEL_CHAT_TEMPLATE_PRESET, request.generation_preset or "the default"))
+    return None

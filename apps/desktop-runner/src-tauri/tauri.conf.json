@@ -40,7 +40,8 @@
       "../../../python/runner-core/src": "runner-core/src",
       "../../../schemas": "schemas",
       "desktop-python": "python-runtime",
-      "native-ifeval": "native-ifeval"
+      "native-ifeval": "native-ifeval",
+      "public-evaluators": "public-evaluators"
     },
     "category": "DeveloperTool",
     "shortDescription": "Local companion app for InferGrade Hub runs",

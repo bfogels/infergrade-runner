@@ -1,5 +1,6 @@
 import ast
 import filecmp
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
 )
 from infergrade.generation_policies import resolve_generation_policy
 from infergrade.model_chat_template import reply_cap, summarize_replies
+from infergrade.native_evaluators import EVALUATORS
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
     SORTED_UTF8_NEWLINE_SHA256_V1,
@@ -138,6 +140,8 @@ DEFAULT_CAPABILITY_IMAGES = {
         _released_capability_image("infergrade-repository-edit"),
     ),
 }
+# Scored on free-form text: one empty reply is a wrong answer, and mostly empty replies are not a score.
+VISIBLE_RESPONSE_BENCHMARKS = {"ifeval", "ifbench_v1", "ifstruct_v1"}
 MULTIPLE_CHOICE_REFERENCE_IDS = {
     "mmlu_pro_reference_v1",
     "gpqa_diamond_reference_v1",
@@ -174,6 +178,30 @@ CAPABILITY_BENCHMARKS: Dict[str, CapabilityBenchmarkSpec] = {
         container_image=DEFAULT_CAPABILITY_IMAGES["ifeval"],
         case_limits={"canary": 25, "standard": 100, "gold": 541},
         binomial_success_count_field="prompt_strict_correct_count",
+        binomial_observation_count_field="total_count",
+        binomial_observation_unit="prompt",
+    ),
+    "ifbench_v1": CapabilityBenchmarkSpec(
+        benchmark_id="ifbench_v1",
+        display_name="IFBench",
+        benchmark_kind="instruction_following",
+        primary_metric_name="prompt_loose_accuracy",
+        generation_max_tokens=2048,
+        execution_mode="native_evaluator",
+        case_limits={"canary": 25, "standard": 300, "gold": 300},
+        binomial_success_count_field="correct_count",
+        binomial_observation_count_field="total_count",
+        binomial_observation_unit="prompt",
+    ),
+    "ifstruct_v1": CapabilityBenchmarkSpec(
+        benchmark_id="ifstruct_v1",
+        display_name="IFStruct",
+        benchmark_kind="structured_output",
+        primary_metric_name="pass_rate",
+        generation_max_tokens=2048,
+        execution_mode="native_evaluator",
+        case_limits={"canary": 20, "standard": 200, "gold": 200},
+        binomial_success_count_field="correct_count",
         binomial_observation_count_field="total_count",
         binomial_observation_unit="prompt",
     ),
@@ -363,6 +391,21 @@ CAPABILITY_BENCHMARKS: Dict[str, CapabilityBenchmarkSpec] = {
     ),
 }
 
+
+PUBLIC_BENCHMARK_SOURCES = {
+    "ifbench_v1": {
+        "scorer_revision": "github_allenai_IFBench_36e538d6c7fd293a810c662db36f2e359f87855d",
+        "dataset_revision": "hf_allenai_IFBench_test_ed7c12452594b7028b15807b86d3938150b663ae",
+        "supported_claim": "Official IFBench prompt-level loose outcomes on this observed setup, with thinking requested off.",
+        "unsupported_claim": "General assistant quality, or a ranking of neighbouring quants of one model.",
+    },
+    "ifstruct_v1": {
+        "scorer_revision": "github_Liquid4All_ifstruct_73e03a6d3a8508357ba430675a106d4887abedf3",
+        "dataset_revision": "hf_LiquidAI_ifstruct-v1.0_2e342ca5f2673fb1287411fdbadcdfde82b35682",
+        "supported_claim": "Official IFStruct pass or fail on a fixed 200 of its 2,000 prompts on this observed setup.",
+        "unsupported_claim": "Correct or useful content: IFStruct checks structure only.",
+    },
+}
 
 CAPABILITY_SUITES: Dict[str, Dict[str, tuple]] = {
     "agentic_coding": {
@@ -999,14 +1042,14 @@ def _visible_response_output_shape_gate(
     predictions: List[Dict[str, Any]],
     summary: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Quarantine IFEval only when missing visible responses are systemic.
+    """Quarantine a free-form check only when missing visible responses are systemic.
 
     An isolated empty response remains a strict wrong answer. A run where most
     responses contain no scorer-visible text is instead evidence of a broken
     model/template/runtime completion path and must not become a capability
     score.
     """
-    if spec.benchmark_id != "ifeval":
+    if spec.benchmark_id not in VISIBLE_RESPONSE_BENCHMARKS:
         return {"status": "not_applicable", "policy_id": "visible_response_output_shape_gate_v1"}
     evaluated_count = len(predictions)
     empty_response_count = len(
@@ -1149,7 +1192,7 @@ def _stateful_tool_loop_output_shape_gate(
 def _output_shape_policy_id(spec: CapabilityBenchmarkSpec) -> Optional[str]:
     if spec.benchmark_id in MULTIPLE_CHOICE_REFERENCE_IDS:
         return "multiple_choice_output_shape_gate_v2"
-    if spec.benchmark_id == "ifeval":
+    if spec.benchmark_id in VISIBLE_RESPONSE_BENCHMARKS:
         return "visible_response_output_shape_gate_v1"
     if spec.benchmark_id == "repository_edit_smoke_v1":
         return "repository_edit_output_shape_gate_v1"
@@ -1599,7 +1642,11 @@ def execute_capability_suite(
             write_json(os.path.join(benchmark_dir, "summary.json"), summary)
             capability_run_path = None
             if spec.execution_mode == "native_evaluator":
-                capability_run_path = _write_ifeval_capability_run_artifact(request, spec, benchmark_dir, cases, predictions, summary)
+                write_artifact = (
+                    _write_ifeval_capability_run_artifact if spec.benchmark_id == "ifeval"
+                    else _write_public_capability_run_artifact
+                )
+                capability_run_path = write_artifact(request, spec, benchmark_dir, cases, predictions, summary)
             elif spec.execution_mode == "native":
                 capability_run_path = _write_native_capability_run_artifact(
                     request=request,
@@ -2240,6 +2287,97 @@ def _write_ifeval_capability_run_artifact(request, spec, benchmark_dir, cases, p
     errors = validate_current_capability_run_artifact(artifact)
     if errors:
         raise ValueError("Invalid native IFEval capability artifact: " + "; ".join(errors))
+    path = os.path.join(benchmark_dir, "capability_run.json")
+    write_json(path, artifact)
+    return path
+
+
+def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, predictions, summary):
+    """Bind one official IFBench or IFStruct outcome to each generated reply."""
+    metadata = read_json(os.path.join(benchmark_dir, "benchmark_metadata.json"))
+    receipt = read_json(os.path.join(benchmark_dir, "native_evaluator_receipt.json"))
+    results = _read_jsonl(os.path.join(benchmark_dir, "item_results.jsonl"))
+    source = PUBLIC_BENCHMARK_SOURCES[spec.benchmark_id]
+    protocol_id = EVALUATORS[spec.benchmark_id].protocol_id
+    if len(cases) != spec.case_limits.get(request.tier) or len(results) != len(cases):
+        raise ValueError("%s result denominator differs from selected cases" % spec.display_name)
+    predictions_by_id = {str(item.get("case_id")): item for item in predictions}
+    blocked = (summary.get("output_shape_gate") or {}).get("status") == "blocked"
+    tasks = []
+    for case, result in zip(cases, results):
+        case_id = str(case["case_id"])
+        prediction = predictions_by_id.get(case_id, {})
+        response = str(prediction.get("response") or "")
+        if (result.get("case_id") != case_id or type(result.get("correct")) is not bool
+                or result.get("response_sha256") != hashlib.sha256(response.encode("utf-8")).hexdigest()):
+            raise ValueError("%s scoring output does not bind to the generated replies" % spec.display_name)
+        completed = prediction.get("generation_status") == "completed"
+        qualified = completed and not blocked
+        tasks.append({
+            "task_id": case_id, "task_family": spec.benchmark_kind,
+            "state": "scored" if qualified else ("not_comparable" if completed else "failed"),
+            "score": float(result["correct"]) if qualified else None,
+            "score_dimension": spec.benchmark_kind, "scorer_type": "metric_only" if qualified else None,
+            "scoring_policy": protocol_id if qualified else None,
+            "output_artifact": "predictions.jsonl#" + case_id,
+            "error_class": None if qualified else (
+                "systemic_output_protocol_mismatch" if completed
+                else prediction.get("generation_failure_kind") or "generation_failed"),
+            "raw_outcome": {key: value for key, value in result.items() if key not in ("case_id", "response_sha256")},
+            **_task_performance_fields(prediction),
+        })
+    metrics = dict(summary.get("metrics") or {})
+    if (metrics.get("total_count") != len(cases)
+            or metrics.get("correct_count") != sum(item["correct"] for item in results)):
+        raise ValueError("%s summary differs from its item results" % spec.display_name)
+    score = _benchmark_primary_metric_value(summary)
+    state = _capability_artifact_state(summary.get("status"), score, summary.get("generation_failure_severity"))
+    artifact = {
+        "artifact_spec_version": CAPABILITY_RUN_ARTIFACT_SPEC_VERSION,
+        "artifact_kind": "capability_run",
+        "capability_run_id": "caprun_%s_%s" % (
+            spec.benchmark_id, stable_hash({"model": request.model, "summary": summary}, length=10)),
+        "created_at": utcnow_iso(),
+        "runner": {"name": "infergrade-runner", "version": __version__, "contract_version": _CONTRACT_VERSION},
+        "evidence": {"lane": "reference", "surface": "local_assistant_capability", "grade": "thin_local_sample",
+                     "experimental": True, "confidence_label": "thin_local_sample"},
+        "subject": {
+            "model": {"model": request.model, "quant_artifact": request.quant_artifact,
+                      "quant_artifact_sha256": request.quant_artifact_sha256},
+            "runtime": {"backend": request.backend, "execution_mode": request.execution_mode},
+            "hardware": {"source": "run_bundle_environment"},
+            "generation_preset": {"generation_preset_id": request.generation_preset,
+                                  "max_tokens": spec.generation_max_tokens}},
+        "protocol": {
+            "task_family": spec.benchmark_kind,
+            "fixture_revision": "%s_%s" % (spec.benchmark_id, metadata["selection_sha256"]),
+            "source_fixture_revision": source["scorer_revision"], "dataset_revision": source["dataset_revision"],
+            "selection_digest_algorithm": SORTED_UTF8_NEWLINE_SHA256_V1,
+            "selection_sha256": receipt["selection_sha256"],
+            "case_count": len(cases), "benchmark_tier": request.tier, "scorer_type": "metric_only",
+            "scoring_policy": protocol_id, "repetitions": 1, "native_evaluator": dict(summary["native_evaluator"])},
+        "summary": {
+            "state": state, "score": score if state in ("scored", "partial") else None,
+            "score_dimension": spec.benchmark_kind, **_native_artifact_task_counts(tasks),
+            "official_metrics": metrics, "output_shape_gate": dict(summary.get("output_shape_gate") or {}),
+            **({"reply_protocol": summary["reply_protocol"]} if summary.get("reply_protocol") else {}),
+            **_artifact_summary_performance(summary.get("task_performance")),
+            **({"score_uncertainty": summary["primary_metric_uncertainty"]}
+               if summary.get("primary_metric_uncertainty") else {})},
+        "tasks": tasks,
+        "artifacts": {
+            "manifest": "capability_run.json", "raw_outputs": ["predictions.jsonl"],
+            "scoring_outputs": ["item_results.jsonl", "summary.json"],
+            "supporting_files": ["cases.jsonl", "input_data.jsonl", "benchmark_metadata.json",
+                                 "native_evaluator_receipt.json"]},
+        "claim_boundary": {
+            "supported_claims": [source["supported_claim"]],
+            "unsupported_claims": [source["unsupported_claim"],
+                                   "Published scores made with thinking on, another sample or another prompt format."]},
+    }
+    errors = validate_current_capability_run_artifact(artifact)
+    if errors:
+        raise ValueError("Invalid %s capability artifact: %s" % (spec.display_name, "; ".join(errors)))
     path = os.path.join(benchmark_dir, "capability_run.json")
     write_json(path, artifact)
     return path
@@ -3976,10 +4114,10 @@ def _planned_benchmark_ids(execution: CapabilityExecution, suite: Optional[Dict[
 
 def _prepare_benchmark_cases(spec: CapabilityBenchmarkSpec, benchmark_dir: str, tier: str) -> None:
     if spec.execution_mode == "native_evaluator":
-        from infergrade.native_ifeval import preflight, run_evaluator, prepared_input_receipt
-        preflight()
-        identity = run_evaluator("prepare", benchmark_dir, spec.case_limits.get(tier))
-        write_json(os.path.join(benchmark_dir, "native_evaluator_receipt.json"), {"native_evaluator": identity, **prepared_input_receipt(benchmark_dir, spec.case_limits.get(tier))})
+        evaluator = EVALUATORS[spec.benchmark_id]
+        evaluator.preflight()
+        identity = evaluator.run("prepare", benchmark_dir, spec.case_limits.get(tier))
+        write_json(os.path.join(benchmark_dir, "native_evaluator_receipt.json"), {"native_evaluator": identity, **evaluator.input_receipt(benchmark_dir, spec.case_limits.get(tier))})
         return
     if spec.execution_mode == "native":
         _prepare_native_benchmark_cases(spec, benchmark_dir, tier)
@@ -4020,15 +4158,15 @@ def _evaluate_benchmark(
     expected_count: Optional[int],
 ) -> Dict[str, Any]:
     if spec.execution_mode == "native_evaluator":
-        from infergrade.native_ifeval import PROTOCOL_ID, run_evaluator, prepared_input_receipt
+        evaluator = EVALUATORS[spec.benchmark_id]
         prepared = read_json(os.path.join(benchmark_dir, "native_evaluator_receipt.json"))
-        if prepared_input_receipt(benchmark_dir, expected_count) != {key:prepared.get(key) for key in ("input_files_sha256", "case_count", "selection_sha256")}:
-            raise ValueError("native IFEval inputs changed after generation")
-        identity = run_evaluator("evaluate", benchmark_dir, expected_identity=prepared.get("native_evaluator"))
+        if evaluator.input_receipt(benchmark_dir, expected_count) != {key:prepared.get(key) for key in ("input_files_sha256", "case_count", "selection_sha256")}:
+            raise ValueError("native %s inputs changed after generation" % spec.display_name)
+        identity = evaluator.run("evaluate", benchmark_dir, expected_identity=prepared.get("native_evaluator"))
         if identity != prepared.get("native_evaluator"):
-            raise ValueError("native IFEval evaluator changed after case preparation")
+            raise ValueError("native %s evaluator changed after case preparation" % spec.display_name)
         summary = read_json(os.path.join(benchmark_dir, "summary.json"))
-        summary["scoring_policy"] = PROTOCOL_ID
+        summary["scoring_policy"] = evaluator.protocol_id
         summary["native_evaluator"] = identity
         return summary
     if spec.execution_mode == "native":
@@ -4605,7 +4743,7 @@ def _generate_predictions(
                     error = normalization["error"]
                     generation_failure_kind = "model_output"
             if (
-                spec.benchmark_id == "ifeval"
+                spec.benchmark_id in VISIBLE_RESPONSE_BENCHMARKS
                 and status == "completed"
                 and not str(text or "").strip()
             ):
@@ -4676,7 +4814,7 @@ def _generate_predictions(
             record["completion_normalization"] = normalization
         elif spec.benchmark_id == "repository_edit_smoke_v1":
             record["benchmark_prompt_transform"] = "repository_unified_diff_only_v1"
-        if spec.benchmark_kind in {"instruction_following", "multiturn_instruction_retention"}:
+        if spec.benchmark_kind in {"instruction_following", "structured_output", "multiturn_instruction_retention"}:
             record["prompt"] = case["prompt"]
             record["response"] = text
         else:

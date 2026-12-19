@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Adds two public instruction benchmarks, scored by their authors' unmodified code:
+  IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
+  diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have
+  no weight in any score. Replies cut off by the token cap are counted beside the
+  score. Existing scores and default selections are unchanged.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
