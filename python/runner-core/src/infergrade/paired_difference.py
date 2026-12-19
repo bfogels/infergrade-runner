@@ -64,7 +64,7 @@ def score_interval(gains: int, losses: int, items: int, alpha: float = 0.05) -> 
     return edge(-1.0, 1), edge(1.0, -1)
 
 
-def clustered_interval(differences: Mapping[str, Sequence[float]], alpha: float = 0.05, *, resamples: int = 4000,
+def clustered_interval(differences: Mapping[str, Sequence[float]], alpha: float = 0.05, *, resamples: Optional[int] = None,
                        seed: int = 20261219) -> Interval:
     """Interval for the mean per-item difference when items come in groups.
 
@@ -74,11 +74,12 @@ def clustered_interval(differences: Mapping[str, Sequence[float]], alpha: float 
     """
     if not 0 < alpha < 1:
         raise ValueError("alpha must be between 0 and 1")
+    resamples = max(4000, math.ceil(40 / alpha)) if resamples is None else resamples
     if resamples * alpha / 2 < 20:
         raise ValueError("this confidence level needs at least %d resamples" % math.ceil(40 / alpha))
     groups = [list(values) for _, values in sorted(differences.items())]
-    if any(not group for group in groups):
-        raise ValueError("every group needs at least one item")
+    if not groups or any(not group or not all(math.isfinite(value) for value in group) for group in groups):
+        raise ValueError("every group needs at least one item, and every value must be a number")
     if sum(any(value != 0 for value in group) for group in groups) < MIN_CHANGED_GROUPS:
         raise TooFewChanges("fewer than %d groups changed" % MIN_CHANGED_GROUPS)
     sums, sizes = [math.fsum(group) for group in groups], [len(group) for group in groups]
@@ -121,9 +122,10 @@ def transfer_interval(here: Mapping[str, int], there: Mapping[str, int], alpha: 
 
 
 def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alpha: float = 0.05, power: float = 0.8) -> Optional[int]:
-    """Items for "no damage" to be the answer this often, if the true difference is `difference`.
+    """Items for "no damage" to be the answer about this often, if the true difference is `difference`.
 
-    None if that difference is itself at or beyond the margin: no panel would clear it.
+    A planning estimate. Below about 3% flips it is optimistic, because one flip then moves
+    the interval a lot. None if that difference is itself at or beyond the margin: no panel would clear it.
     """
     if not 0 <= flip_rate <= 1 or not 0 < margin < 1 or not -1 <= difference <= 1:
         raise ValueError("flip_rate, margin and difference must be fractions")
@@ -165,10 +167,11 @@ def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0
     """The whole answer for one capability with independent pass/fail items."""
     answer = _answer(score_interval(gains, losses, items, alpha), (gains - losses) / items, margin, alpha)
     rate = (gains + losses) / items
+    plausible = min(1.0, max(rate, 3 / items))  # no flips seen still allows a flip rate of about 3 / items
     plans: Dict[str, Optional[int]] = {"if_nothing_really_changed": None, "if_this_difference_is_real": None}
     if answer["verdict"] == "unresolved":
         for name, difference in zip(plans, (0.0, answer["difference"])):
-            needed = items_to_clear(rate, margin, difference, alpha)
+            needed = items_to_clear(plausible, margin, difference, alpha)
             plans[name] = needed if needed is not None and needed > items else None  # a smaller number explains nothing
     return {"items": items, "gains": gains, "losses": losses, "flip_rate": rate, **answer, "items_to_clear": plans}
 
@@ -178,13 +181,17 @@ def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, al
 
     Resampled intervals run narrow, so this one is built with half the error budget.
     """
-    values = [value for group in differences.values() for value in group]
-    reason = None
+    if not 0 < margin < 1:
+        raise ValueError("margin must be a fraction above 0")
+    values, reason = [value for group in differences.values() for value in group], None
     try:
         interval: Optional[Interval] = clustered_interval(differences, alpha / 2, **options)
     except TooFewChanges as error:
         interval, reason = None, str(error)
-    return {"groups": len(differences), "items": len(values), **_answer(interval, math.fsum(values) / len(values), margin, alpha),
+    if interval and any(value not in (-1, 0, 1) for value in values) and interval[0] > -margin and len(differences) < fewest_items(margin, alpha):
+        # Continuous scores can collapse completely on a few items that a small panel never samples.
+        interval, reason = None, "fewer than %d groups cannot rule out a rare collapse" % fewest_items(margin, alpha)
+    return {"groups": len(differences), "items": len(values), **_answer(interval, math.fsum(values) / len(values), margin, alpha / 2),
             "no_interval_because": reason}
 
 

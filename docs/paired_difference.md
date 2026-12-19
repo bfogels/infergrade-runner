@@ -16,8 +16,9 @@ There is no default margin. Fix it before the run.
 - `change_detected` is `gain`, `loss` or null, whatever the margin says. So a loss that
   is certain but may be smaller than the margin reads `unresolved` with `loss`.
 - `items_to_clear` gives two plans for an unresolved result: if nothing really
-  changed, and if the observed difference is real. Null means more items would not
-  explain the result, or could not clear the margin.
+  changed, and if the observed difference is real. These are planning estimates for 80%
+  power, optimistic below about 3% flips. Null means more items would not explain the
+  result, or could not clear the margin.
 
 ## Which function
 
@@ -48,15 +49,16 @@ stay out of recommendations.
 | 80 | Together, 8% gains, 11% losses | 2.2% | 5% | 800 |
 | 200 | Together, 8% gains, 11% losses | 2.8% | 0% | 500 |
 | 40 | Items flip separately, 5% gains, 8% losses | 1.9% | 0% | 800 |
-| 80 | Continuous, 5% of items collapse by 0.6 | 1.8% | 0% | 800 |
-| 30 | Continuous, 5% of items collapse by 0.6 | **22.5%** | 0% | 800 |
 
 - Resampled intervals run narrow, so grouped verdicts use half the error budget.
-  Without that, the second and third rows were 3.9% and 4.9%.
+  Without that, the second and third rows were 3.9% and 4.9%. A reviewer's wider scan of
+  about 60 cases found at most about 2.2% on either side.
 - With fewer than 10 changed groups there is no interval and the answer is
-  unresolved. Resampling would often miss one kind of change altogether.
-- **Do not use it for continuous scores with few groups.** If a rare collapse is
-  possible, as in long-context recall, plan for at least 80.
+  unresolved. If only 1% of groups change, that takes about 1,000 groups, so an
+  80-problem SciCode panel will often stay unresolved.
+- **Continuous scores can collapse on a few items that a small panel never samples.**
+  With 3% of items dropping from 1 to 0, 80 groups would be wrongly cleared 8.8% of the
+  time. So a continuous panel below 125 groups, at a 3-point margin, is never cleared.
 
 ## Limits
 
@@ -65,7 +67,8 @@ stay out of recommendations.
   helped. They can only show a large loss.
 - `transfer_interval` assumes nothing about how the two machines are related, because
   rare opposite changes may not show in any panel. The price is width. Showing that a
-  3-point comparison transfers takes about 350 items if nothing flips on either machine,
-  1,200 at a 5% flip rate and 2,300 at 10%.
+  3-point comparison transfers, 80% of the time when it truly does, takes about 2,300
+  items at a 5% flip rate and 4,400 at 10% if the machines are independent. It takes fewer
+  if the same items flip on both, and at least 330 if nothing flips.
 - These intervals cover item sampling only. They say nothing about run-to-run noise,
   which needs a repeat of the identical setup.

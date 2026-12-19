@@ -74,7 +74,7 @@ class PairedDifferenceTests(unittest.TestCase):
         self.assertEqual((paired.fewest_items(0.03), paired.items_to_clear(0.01, 0.03)), (125, 125))
         self.assertIsNone(paired.items_to_clear(0.1, 0.03, difference=-0.03))
         small = paired.compare(0, 0, 28, 0.03)
-        self.assertEqual((small["verdict"], small["items_to_clear"]["if_nothing_really_changed"]), ("unresolved", 125))
+        self.assertEqual((small["verdict"], small["items_to_clear"]["if_nothing_really_changed"]), ("unresolved", 935))
         # 1,000 items and a 2 point loss: "1,001 would settle it" was nonsense.
         lossy = paired.compare(45, 65, 1000, 0.03)["items_to_clear"]
         self.assertIsNone(lossy["if_nothing_really_changed"])
@@ -112,16 +112,28 @@ class PairedDifferenceTests(unittest.TestCase):
         def groups(gains, losses, count, size=1):
             return {str(n): [1 if n < gains else -1 if n < gains + losses else 0] * size for n in range(count)}
 
-        for gains, losses, count, size in ((1, 0, 20, 1), (2, 1, 80, 1), (0, 2, 80, 1), (1, 0, 20, 4), (0, 0, 50, 2), (12, 0, 12, 1)):
+        for gains, losses, count, size in ((1, 0, 20, 1), (2, 1, 80, 1), (0, 2, 80, 1), (4, 1, 80, 1), (1, 0, 20, 4), (0, 0, 50, 2), (12, 0, 12, 1)):
             answer = paired.compare_groups(groups(gains, losses, count, size), 0.03)
             with self.subTest((gains, losses, count)):
                 self.assertEqual((answer["verdict"], answer["interval"]), ("unresolved", None))
                 self.assertTrue(answer["no_interval_because"])
         changed = paired.compare_groups(groups(12, 40, 200, 2), 0.03)
         self.assertEqual((changed["verdict"], changed["change_detected"]), ("damage_beyond_margin", "loss"))
-        for options in ({"alpha": 1.5}, {"alpha": 1e-4}):
+        for options in ({"alpha": 1.5}, {"alpha": 1e-3, "resamples": 4000}):
             with self.assertRaises(ValueError):
                 paired.clustered_interval(groups(12, 12, 60), **options)
+        shared = paired.compare_groups(groups(12, 12, 60), 0.03, alpha=paired.family_alpha(10))
+        self.assertAlmostEqual(shared["confidence"], 0.9975)
+        for bad, margin in (({}, 0.03), ({"a": []}, 0.03), ({"a": [float("nan")]}, 0.03), (groups(1, 0, 20), 0)):
+            with self.assertRaises(ValueError):
+                paired.compare_groups(bad, margin)
+
+    def test_a_small_panel_cannot_rule_out_a_rare_collapse(self):
+        rng = random.Random(3)
+        for count, verdict in ((80, "unresolved"), (130, "no_damage_beyond_margin")):
+            scores = {str(n): [rng.gauss(0, 0.02)] for n in range(count)}
+            with self.subTest(count):
+                self.assertEqual(paired.compare_groups(scores, 0.03)["verdict"], verdict)
 
     def test_grouped_losses_at_the_margin_are_rarely_called_safe(self):
         rng, runs = random.Random(5), 200
