@@ -857,7 +857,7 @@ class LlamaCppAdapter(BaseAdapter):
                 prompt=prompt,
                 max_tokens=max_tokens,
                 answer_constraint=answer_constraint,
-                transcript=transcript,
+                **({"transcript": True} if transcript else {}),
             )
         effective_prompt, prompt_transform = _prepare_llama_prompt(request, prompt)
         if request.execution_mode == "local_native":
