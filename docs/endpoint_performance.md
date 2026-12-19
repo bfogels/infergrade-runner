@@ -32,16 +32,29 @@ server running and labels the result `community_observation`. A run cannot be re
 
 - **First answer** is the time to the first visible answer text, not the first
   token. A model that thinks for three seconds first has a three-second first answer.
-- **Every scheduled request counts.** Failed requests, empty replies and replies that
-  only think are misses. If the 95th percentile falls on one of them it is null, not
-  quietly computed from the rest.
-- **On time** means an answer within `first_answer_target_ms`. The rate per second
-  runs from the first request to the last finished one.
-- **Checked against the stream.** AIPerf's time must be within 5 ms of the raw stream
-  events, and each request must carry the requested settings. Otherwise timing is
-  withheld.
-- **Withheld for inline thinking.** If a server puts thinking inside the answer text,
-  nobody can tell when the answer began, so no first-answer time is given.
+- **Every scheduled request counts.** Failed requests, streams that end without saying
+  they finished, replies over the token limit, empty replies and replies that only think
+  are misses. If the 95th percentile falls on one of them it is null, not quietly
+  computed from the rest.
+- **On time** means an answer within `first_answer_target_ms`. The rate per second runs
+  from the first request to the last finished one. A request that times out lasts until
+  its timeout.
+- **Checked against the stream.** AIPerf must pick the same first visible text as the raw
+  stream, within 5 ms, and each request must carry the planned prompt and settings. Both
+  times come from AIPerf's own clock, so this checks the choice of event, not the clock.
+- **Withheld when thinking cannot be told apart.** That is if known markers such as
+  `<think>` or `[THINK]` appear in the answer, or if thinking was requested and the server
+  did not report it separately. Markers that are not on the list would go unnoticed.
+- **`peak_in_flight`** is the most requests open at once, so a load that was never reached
+  is visible.
+- **Sampler.** For a managed server, the report is complete only if the server's log shows
+  the requested sampler and a generation for every reply.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every level ran and every request is accounted for, including failed ones |
+| 2 | Refused, or an unusable file; no report |
+| 3 | Stopped early, or the client's records are incomplete or disagree with the stream |
 
 ## Limits
 
@@ -50,4 +63,7 @@ server running and labels the result `community_observation`. A run cannot be re
 - On an attached server the sampler and GPU use cannot be confirmed.
 - Load levels run once, in order, on one server start. Comparing two setups needs
   repeats in alternating order.
+- There is no warm-up, so the first level includes a cold start. Levels reuse the same
+  prompts. A managed server has prompt caching off, but an attached one may answer later
+  levels faster because of it.
 - No GPU memory, use or power is recorded yet.

@@ -30,6 +30,9 @@ LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
 # AIPerf's first-answer time may differ from the raw stream events by at most this much.
 CLOCK_TOLERANCE_MS = 5.0
 _NS = 1_000_000
+OUTCOMES = ("answered", "no_answer", "failed", "missing", "timing_disagrees")
+# Ways models mark thinking inside the answer text. Others exist; see the docs.
+THINKING_MARKERS = ("<think", "</think", "[think]", "[/think]", "<reasoning>", "<|channel|>", "<seed:think>", "\u25c1think\u25b7")
 
 
 def validate_request(payload: Any) -> Dict[str, Any]:
@@ -54,6 +57,8 @@ def validate_request(payload: Any) -> Dict[str, Any]:
             raise lane.HarnessError("limits.%s must be between %d and %d" % (name, low, high))
     if request.get("first_answer_target_ms", 1) < 1:
         raise lane.HarnessError("first_answer_target_ms must be above 0")
+    if request["server"].get("mode") == "attach" and not str(request["server"].get("url", "")).rstrip("/").endswith("/v1"):
+        raise lane.HarnessError("server.url must end in /v1")
     # Model and server follow the benchmark lane's rules, so check them with its own code.
     checked = lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": WORKLOADS[request["workload"]],
                                      "protocol": "paired_v1", "model": request["model"], "server": request["server"],
@@ -82,56 +87,80 @@ def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: P
 
 
 def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
-    """First visible answer text in the raw stream, and whether thinking was mixed into it."""
-    first, text, thinking = None, [], False
+    """What the raw stream shows: first visible answer text, how it ended, and the server's token count."""
+    first, text, thinking, finish, usage = None, [], False, None, {}
     for response in raw.get("responses") or []:
         for packet in response.get("packets") or []:
-            with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError, IndexError):
-                delta = json.loads(packet["value"])["choices"][0]["delta"]
-                thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
-                if delta.get("content"):
-                    first = first if first is not None else (response["perf_ns"] - raw["start_perf_ns"]) / _NS
-                    text.append(delta["content"])
-    answer = "".join(text)
-    return {"first_answer_ms": first, "inline_thinking": "<think>" in answer or "</think>" in answer,
-            "separate_thinking": thinking, "blank": not answer.strip()}
+            with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+                event = json.loads(packet["value"])
+                usage = event.get("usage") or usage
+                for choice in event.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    finish = choice.get("finish_reason") or finish
+                    thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
+                    if delta.get("content"):
+                        if first is None and delta["content"].strip():
+                            first = (response["perf_ns"] - raw["start_perf_ns"]) / _NS
+                        text.append(delta["content"])
+    answer = "".join(text).lower()
+    details = usage.get("completion_tokens_details") or {}
+    return {"first_answer_ms": first, "finish_reason": finish, "separate_thinking": thinking,
+            "inline_thinking": any(marker in answer for marker in THINKING_MARKERS),
+            "tokens": usage.get("completion_tokens"), "thinking_tokens": details.get("reasoning_tokens")}
 
 
-def account(output: Path, scheduled: int, sent: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """One row per scheduled request. Anything without an answer stays in the count."""
-    records = {row["metadata"]["session_num"]: row for row in lane._jsonl(output / "profile_export.jsonl")
-               if row.get("metadata", {}).get("benchmark_phase") == "profiling"}
-    raws = {row["metadata"]["session_num"]: row for row in lane._jsonl(output / "profile_export_raw.jsonl")
-            if row.get("metadata", {}).get("benchmark_phase") == "profiling"}
-    if (set(records) | set(raws)) - set(range(scheduled)):
-        raise lane.HarnessError("the client recorded requests that were never scheduled")
+def _by_request(path: Path, scheduled: int) -> Dict[int, Dict[str, Any]]:
+    found: Dict[int, Dict[str, Any]] = {}
+    for row in lane._jsonl(path):
+        if row.get("metadata", {}).get("benchmark_phase") != "profiling":
+            continue
+        number = row["metadata"]["session_num"]
+        if number in found or not 0 <= number < scheduled:
+            raise lane.HarnessError("the client recorded a request twice, or one that was never scheduled")
+        found[number] = row
+    return found
+
+
+def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) -> List[Dict[str, Any]]:
+    """One row per scheduled request. Anything without a complete, visible answer stays in the count."""
+    scheduled, sent = request["load"]["requests_per_level"], request_body(request)
+    timeout_ns = request["limits"]["request_timeout_seconds"] * 1_000_000_000
+    records = _by_request(output / "profile_export.jsonl", scheduled)
+    raws = _by_request(output / "profile_export_raw.jsonl", scheduled)
     rows = []
     for number in range(scheduled):
         record, raw = records.get(number), raws.get(number)
         row: Dict[str, Any] = {"request": number, "outcome": "missing", "first_answer_ms": None}
-        if record and raw:
-            metrics, seen = record.get("metrics") or {}, _events(raw)
-
-            def value(name: str) -> Optional[float]:
-                found = metrics.get(name)
-                return found.get("value") if isinstance(found, dict) else None
-
-            if any((raw.get("payload") or {}).get(key) != wanted for key, wanted in sent.items()):
-                raise lane.HarnessError("request %d was not sent with the requested settings" % number)
-            reported = value("time_to_first_output_token")
-            row.update(outcome="answered", first_token_ms=value("time_to_first_token"), total_ms=value("request_latency"),
-                       output_tokens=value("output_token_count"), thinking_tokens=value("reasoning_token_count"),
-                       started_ns=record["metadata"].get("request_start_ns"), ended_ns=record["metadata"].get("request_end_ns"),
-                       inline_thinking=seen["inline_thinking"], separate_thinking=seen["separate_thinking"])
-            if record.get("error") or record["metadata"].get("was_cancelled") or raw.get("status") != 200:
-                row["outcome"] = "failed"
-            elif seen["first_answer_ms"] is None or seen["blank"]:
-                row["outcome"] = "no_answer"
-            elif reported is None or abs(reported - seen["first_answer_ms"]) > CLOCK_TOLERANCE_MS:
-                row["outcome"] = "timing_disagrees"
-            else:
-                row["first_answer_ms"] = reported
         rows.append(row)
+        if not record:
+            continue
+        metadata, error = record["metadata"], record.get("error")
+        started, ended = metadata.get("request_start_ns"), metadata.get("request_end_ns")
+        if error and started and "timeout" in json.dumps(error).lower():
+            ended = max(ended or 0, started + timeout_ns)  # the client logs the last event, not the time it gave up
+        row.update(started_ns=started, ended_ns=ended)
+        if error or metadata.get("was_cancelled"):
+            row["outcome"] = "failed"
+            continue
+        if not raw:
+            continue
+        payload, seen = raw.get("payload") or {}, _events(raw)
+        if any(payload.get(key) != wanted for key, wanted in sent.items()) \
+                or payload.get("messages") != [{"role": "user", "content": prompts[number % len(prompts)]}]:
+            raise lane.HarnessError("request %d was not sent as requested" % number)
+        metrics = record.get("metrics") or {}
+        reported, first_token, total = [(metrics.get(name) or {}).get("value") for name in
+                                        ("time_to_first_output_token", "time_to_first_token", "request_latency")]
+        row.update({key: seen[key] for key in ("finish_reason", "separate_thinking", "inline_thinking", "tokens", "thinking_tokens")},
+                   first_token_ms=first_token, total_ms=total)
+        if raw.get("status") != 200 or not seen["finish_reason"] or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
+            row["outcome"] = "failed"  # an error, a stream cut short, or an ignored token limit
+        elif seen["first_answer_ms"] is None:
+            row["outcome"] = "no_answer"
+        elif reported is None or abs(reported - seen["first_answer_ms"]) > CLOCK_TOLERANCE_MS:
+            row["outcome"] = "timing_disagrees"
+        else:
+            row.update(outcome="answered", first_answer_ms=reported)
     return rows
 
 
@@ -142,18 +171,36 @@ def percentile(values: Sequence[Optional[float]], share: float) -> Optional[floa
     return None if math.isinf(found) else found
 
 
-def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int]) -> Dict[str, Any]:
-    count = {name: sum(row["outcome"] == name for row in rows) for name in
-             ("answered", "no_answer", "failed", "missing", "timing_disagrees")}
-    starts = [row["started_ns"] for row in rows if row.get("started_ns")]
-    ends = [row["ended_ns"] for row in rows if row.get("ended_ns")]
+def peak_in_flight(rows: Sequence[Mapping[str, Any]]) -> int:
+    """The most requests open at one moment, so a load that was never reached is visible."""
+    edges = [(row["started_ns"], 1) for row in rows if row.get("started_ns") and row.get("ended_ns")]
+    edges += [(row["ended_ns"], -1) for row in rows if row.get("started_ns") and row.get("ended_ns")]
+    open_now = most = 0
+    for _, step in sorted(edges):
+        open_now += step
+        most = max(most, open_now)
+    return most
+
+
+def _total(rows: Sequence[Mapping[str, Any]], name: str) -> Optional[int]:
+    """None if any answered request did not report it. Unknown is not zero."""
+    values = [row.get(name) for row in rows if row["outcome"] == "answered"]
+    return None if not values or None in values else sum(values)
+
+
+def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: bool = False) -> Dict[str, Any]:
+    count = {name: sum(row["outcome"] == name for row in rows) for name in OUTCOMES}
+    starts, ends = ([row[key] for row in rows if row.get(key)] for key in ("started_ns", "ended_ns"))
     seconds = (max(ends) - min(starts)) / 1e9 if starts and ends else None
-    result: Dict[str, Any] = {"scheduled": len(rows), **count, "seconds_to_drain": seconds,
-                              "output_tokens": sum(row.get("output_tokens") or 0 for row in rows),
-                              "thinking_tokens": sum(row.get("thinking_tokens") or 0 for row in rows),
+    answered = [row for row in rows if row["outcome"] == "answered"]
+    result: Dict[str, Any] = {"scheduled": len(rows), **count, "hit_token_cap": sum(row.get("finish_reason") == "length" for row in answered),
+                              "peak_in_flight": peak_in_flight(rows), "seconds_to_drain": seconds,
+                              "tokens": _total(rows, "tokens"), "thinking_tokens": _total(rows, "thinking_tokens"),
                               "first_answer_ms": None, "withheld": None}
     if any(row.get("inline_thinking") for row in rows):
         result["withheld"] = "replies mix thinking into the answer text, so the first answer cannot be timed"
+    elif thinking and not all(row["separate_thinking"] for row in answered):
+        result["withheld"] = "thinking was requested but not reported separately, so the first text may not be an answer"
     elif count["timing_disagrees"] or count["missing"]:
         result["withheld"] = "the client's records are incomplete or disagree with the raw stream"
     else:
@@ -164,6 +211,15 @@ def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int]) -> Dict[s
             result.update(target_ms=target_ms, on_time=on_time, on_time_share=on_time / len(rows),
                           on_time_per_second=on_time / seconds if seconds else None)
     return result
+
+
+def level_problem(summary: Mapping[str, Any], exit_code: int) -> Optional[str]:
+    """The client can exit 0 without sending anything, and non-zero because every request failed."""
+    if summary["missing"]:
+        return "client_records_incomplete"
+    if summary["timing_disagrees"]:
+        return "timing_disagrees"
+    return "client_failed" if exit_code and summary["failed"] < summary["scheduled"] else None
 
 
 def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
@@ -190,7 +246,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         (private / "home").mkdir(mode=0o700)
         rows = lane.panel_rows(panel, (prompts_home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
         prompts = private / "prompts.jsonl"
-        prompts.write_text("".join(json.dumps({"text": row["prompt"]}) + "\n" for row in rows), encoding="utf-8")
+        texts = [row["prompt"] for row in rows]
+        prompts.write_text("".join(json.dumps({"text": text}) + "\n" for text in texts), encoding="utf-8")
         port = lane._free_port() if managed else None
         base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
         log, started, reason, seen = private / "server.log", time.monotonic(), None, None
@@ -202,7 +259,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                                                            lane._base_env({"HOME": str(private / "home")}), log, private))
                 say("loading the model")
             lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop,
-                             min(deadline, time.monotonic() + 600), lambda: None)
+                             min(deadline, time.monotonic() + (600 if managed else 10)), lambda: None)
             seen = lane.observe_server(base, request, log if managed else None)
             problem = lane.setting_problem(request, seen, slots)
             if problem:
@@ -211,18 +268,22 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 say("%d at a time" % concurrency)
                 folder, pressure = private / ("load-%d" % concurrency), 0
                 with lane.leashed(client_command(home, request, base[:-3], prompts, folder, concurrency),
-                                  lane.harness_env(home, private / "home"), private / "client.log", private) as child:
+                                  lane.harness_env(home, private / "home", {"AIPERF_DATASET_MMAP_BASE_PATH": str(private / "home")}),
+                                  private / "client.log", private) as child:
                     while child.poll() is None and reason is None:
                         time.sleep(0.5)
                         pressure = max(pressure, lane.machine_sample()["pressure_level"] or 0)
                         reason = stop.reason or ("server_exited" if managed and process.poll() is not None else None) \
                             or ("wall_time_limit" if time.monotonic() > deadline else None) \
                             or ("memory_pressure_critical" if pressure == 4 else None)
-                if reason is None and child.returncode:
-                    reason = "client_failed"
-                requests = account(folder, request["load"]["requests_per_level"], request_body(request))
-                levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None,
-                               "summary": summarize(requests, request.get("first_answer_target_ms")), "requests": requests})
+                requests = account(folder, request, texts)
+                summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"])
+                levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary, "requests": requests})
+                reason = reason or level_problem(summary, child.returncode)
+                if managed and reason is None:
+                    sent = [{"model_reply": True, "output_tokens": row["tokens"]} for level in levels for row in level["requests"]
+                            if row["outcome"] in ("answered", "no_answer")]
+                    reason = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(log), sent)
                 if reason:
                     break
             after = lane.observe_server(base, request, log if managed else None) if reason is None else None
@@ -236,7 +297,9 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                         "first_answer_target_ms": request.get("first_answer_target_ms"), "body": request_body(request),
                         "model": {key: value for key, value in request["model"].items() if key != "path"},
                         "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")},
+                        "model_name_sha256": lane._digest(request["server"]["model_name"]) if not managed else None,
                         "slots": slots if managed else None},
+            "sampler_confirmed_by_server_log": managed and reason is None,
             "workload_sha256": panel["rows_sha256"], "client": client, "reported_server": seen,
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),

@@ -17,7 +17,7 @@ from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from test_public_harness import make_request
 
-SENT = {"temperature": 0.0}
+REQUEST = {"load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
 
 
 def performance_request(work, requests=6, levels=(1, 2), target=2000, thinking=False, **behavior):
@@ -36,7 +36,8 @@ class ValidationTests(unittest.TestCase):
             for path, value in ((("load", "concurrency"), [2, 1]), (("load", "concurrency"), []), (("load", "concurrency"), [1, 99]),
                                 (("load", "requests_per_level"), 1), (("load", "extra"), 1), (("reply", "thinking"), "yes"),
                                 (("workload",), "mine"), (("first_answer_target_ms",), 0), (("limits", "wall_seconds"), 1),
-                                (("server", "gpu_layers"), -1), (("simulate",), True)):
+                                (("server", "gpu_layers"), -1), (("simulate",), True),
+                                (("server",), {"mode": "attach", "url": "http://127.0.0.1:8000", "model_name": "m"})):
                 request = copy.deepcopy(good)
                 node = request
                 for key in path[:-1]:
@@ -57,24 +58,30 @@ class AccountingTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
 
-    def rows(self, *requests, scheduled=None):
+    def rows(self, *requests, scheduled=None, duplicate=False):
         """Each request: (events, overrides). Events are (milliseconds, field, text)."""
+        request = dict(REQUEST, load={"requests_per_level": scheduled or len(requests)})
         records, raws = [], []
         for number, (events, extra) in enumerate(requests):
             if events is None:
                 continue
-            meta = {"session_num": number, "benchmark_phase": "profiling", "request_start_ns": 0, "request_end_ns": 10 ** 9}
+            meta = {"session_num": number, "benchmark_phase": "profiling", "request_start_ns": 1 + number * 10 ** 9,
+                    "request_end_ns": 1 + number * 10 ** 9 + extra.get("seconds", 1) * 10 ** 9}
             answers = [ms for ms, field, text in events if field == "content" and text]
-            metrics = {"request_latency": {"value": 1000.0}, "output_token_count": {"value": len(answers)}}
+            metrics = {"request_latency": {"value": 1000.0}}
             if answers:
                 metrics["time_to_first_output_token"] = {"value": answers[0] + extra.get("drift", 0)}
             records.append({"metadata": dict(meta, was_cancelled=extra.get("cancelled", False)), "metrics": metrics, "error": extra.get("error")})
-            raws.append({"metadata": meta, "start_perf_ns": 0, "status": extra.get("status", 200), "payload": extra.get("payload", SENT),
-                         "responses": [{"perf_ns": ms * 10 ** 6, "packets": [{"value": json.dumps({"choices": [{"delta": {field: text}}]})}]}
-                                       for ms, field, text in events] + [{"perf_ns": 1, "packets": [{"value": "[DONE]"}]}]})
+            last = {"choices": [{"delta": {}, "finish_reason": extra.get("finish", "stop")}], "usage": extra.get("usage", {"completion_tokens": 2})}
+            payload = {**perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
+            if extra.get("raw", True):
+                raws.append({"metadata": meta, "start_perf_ns": 0, "status": extra.get("status", 200), "payload": payload,
+                             "responses": [{"perf_ns": ms * 10 ** 6, "packets": [{"value": json.dumps({"choices": [{"delta": {field: text}}]})}]}
+                                           for ms, field, text in events] + [{"perf_ns": 1, "packets": [{"value": json.dumps(last)}, {"value": "[DONE]"}]}]})
+        records += records[:1] if duplicate else []
         (self.folder / "profile_export.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reversed(records)))
         (self.folder / "profile_export_raw.jsonl").write_text("".join(json.dumps(r) + "\n" for r in raws))
-        return perf.account(self.folder, scheduled or len(requests), SENT)
+        return perf.account(self.folder, request, ["q0", "q1", "q2"])
 
     ANSWER = [(0, "content", ""), (200, "content", "Blue")]
 
@@ -82,9 +89,11 @@ class AccountingTests(unittest.TestCase):
         rows = self.rows((self.ANSWER, {}), ([(300, "reasoning_content", "hm"), (3000, "content", "Blue")], {}),
                          ([(300, "reasoning_content", "hm")], {}), ([], {}), (self.ANSWER, {"error": {"type": "x"}}),
                          (self.ANSWER, {"status": 500}), (self.ANSWER, {"cancelled": True}), ([(200, "content", "  ")], {}),
-                         (self.ANSWER, {"drift": 100}), (None, {}))
+                         (self.ANSWER, {"drift": 100}), (None, {}), (self.ANSWER, {"finish": None}),
+                         (self.ANSWER, {"usage": {"completion_tokens": 65}}), (self.ANSWER, {"error": {"type": "x"}, "raw": False}))
         self.assertEqual([row["outcome"] for row in rows], ["answered", "answered", "no_answer", "no_answer", "failed", "failed",
-                                                            "failed", "no_answer", "timing_disagrees", "missing"])
+                                                            "failed", "no_answer", "timing_disagrees", "missing", "failed",
+                                                            "failed", "failed"])
         self.assertEqual([row["first_answer_ms"] for row in rows][:3], [200, 3000, None])
         self.assertTrue(rows[1]["separate_thinking"])
 
@@ -98,17 +107,50 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(summary["first_answer_ms"], {"p50": None, "p95": None})
 
     def test_timing_is_withheld_when_it_cannot_be_trusted(self):
-        for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), (self.ANSWER, {"drift": 50}), (None, {})):
+        blank_first = [(20, "content", "\n\n"), (300, "reasoning_content", "hm"), (3000, "content", "Blue")]
+        for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), ([(24, "content", "[THINK]hm[/THINK] Blue")], {}),
+                        (blank_first, {}), (self.ANSWER, {"drift": 50}), (None, {})):
             summary = perf.summarize(self.rows((self.ANSWER, {}), request), 2000)
             self.assertIsNotNone(summary["withheld"])
             self.assertIsNone(summary["first_answer_ms"])
             self.assertNotIn("on_time", summary)
 
-    def test_changed_settings_and_unscheduled_requests_are_refused(self):
-        with self.assertRaisesRegex(lane.HarnessError, "requested settings"):
-            self.rows((self.ANSWER, {"payload": {"temperature": 1}}))
-        with self.assertRaisesRegex(lane.HarnessError, "never scheduled"):
-            self.rows((self.ANSWER, {}), (self.ANSWER, {}), scheduled=1)
+    def test_untagged_thinking_is_not_taken_for_an_answer(self):
+        """Thinking was requested, the server reports none, and the text may be all thinking."""
+        rows = self.rows((self.ANSWER, {"finish": "length"}))
+        self.assertIsNone(perf.summarize(rows, 2000)["withheld"])
+        self.assertIn("not reported separately", perf.summarize(rows, 2000, thinking=True)["withheld"])
+        self.assertEqual(perf.summarize(rows, 2000)["hit_token_cap"], 1)
+
+    def test_a_timeout_lasts_until_the_client_gave_up(self):
+        timeout = {"error": {"type": "RequestTimeoutError"}, "seconds": 0}
+        summary = perf.summarize(self.rows((self.ANSWER, {}), (self.ANSWER, timeout)), 2000)
+        self.assertEqual(summary["seconds_to_drain"], 6.0)  # second request starts at 1 s and waits 5 s
+        self.assertAlmostEqual(summary["on_time_per_second"], 1 / 6)
+
+    def test_load_and_tokens_are_reported_only_if_known(self):
+        rows = self.rows((self.ANSWER, {"seconds": 3}), (self.ANSWER, {"seconds": 3}), (self.ANSWER, {"usage": {}}))
+        summary = perf.summarize(rows, None)
+        self.assertEqual((summary["peak_in_flight"], summary["tokens"], summary["thinking_tokens"]), (3, None, None))
+
+    def test_a_client_that_did_nothing_is_not_a_complete_run(self):
+        def problem(exit_code, *requests):
+            return perf.level_problem(perf.summarize(self.rows(*requests), None), exit_code)
+
+        failed = (self.ANSWER, {"error": {"type": "x"}})
+        self.assertEqual(problem(0, (None, {}), (None, {})), "client_records_incomplete")
+        self.assertEqual(problem(0, (self.ANSWER, {"drift": 50})), "timing_disagrees")
+        self.assertEqual(problem(1, failed, (self.ANSWER, {})), "client_failed")
+        self.assertIsNone(problem(1, failed, failed))  # every request failed: a result, not a broken client
+        self.assertIsNone(problem(0, (self.ANSWER, {})))
+
+    def test_changed_requests_duplicates_and_strangers_are_refused(self):
+        for change in ({"temperature": 1}, {"messages": [{"role": "user", "content": "other"}]}):
+            with self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
+                self.rows((self.ANSWER, {"payload": change}))
+        for options in ({"scheduled": 1}, {"duplicate": True}):
+            with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
+                self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
 
     def test_percentile_counts_every_request(self):
         self.assertEqual(perf.percentile([1, 2, 3, 4], 0.5), 2)
@@ -135,10 +177,19 @@ class RealClientTests(unittest.TestCase):
         self.assertEqual((report["state"], report["evidence_tier"], report["request"]["slots"]), ("complete", "managed_local_run", 2))
         self.assertEqual([(level["concurrency"], level["summary"]["answered"], level["summary"]["on_time"]) for level in report["levels"]],
                          [(1, 6, 6), (2, 6, 6)])
+        self.assertEqual([level["summary"]["peak_in_flight"] for level in report["levels"]], [1, 2])
+        self.assertTrue(report["sampler_confirmed_by_server_log"])
         text = (self.work / "out/report.json").read_text()
         self.assertNotIn(str(self.work), text)
         self.assertNotIn("Blue", text)
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout)
+
+    def test_cut_streams_are_failures_and_a_silent_client_is_not_complete(self):
+        cut = self.run_perf(performance_request(self.work, requests=2, levels=(1,), cut=True))
+        self.assertEqual((cut["levels"][0]["summary"]["failed"], cut["levels"][0]["summary"]["on_time"]), (2, 0))
+        with mock.patch.object(perf, "client_command", return_value=["true"]):
+            silent = perf.run(performance_request(self.work, requests=2, levels=(1,)), self.work / "silent", lane.default_cache())
+        self.assertEqual((silent["state"], silent["stopped_by"]), ("incomplete", "client_records_incomplete"))
 
     def test_thinking_first_then_an_answer_at_three_seconds_on_an_attached_server(self):
         request = performance_request(self.work, requests=2, levels=(1,), thinking=True,

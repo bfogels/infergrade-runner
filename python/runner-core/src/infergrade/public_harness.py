@@ -76,7 +76,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
 # Matched against running programs, not against text that merely mentions them.
-_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai"}
+_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf"}
 _SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
 _HEARTBEAT_SECONDS = 2.0

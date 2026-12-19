@@ -45,9 +45,24 @@ def reply_to(prompt):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def stream(self):
+    def log_generation(self, body, tokens):
+        # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+        sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
+                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
+        chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
+            "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
+        print(SAMPLER.format(chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+            "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
+            "top_k", "top_p", "min_p", "repeat_last_n")}))
+        print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
+        if not BEHAVIOR.get("silent"):
+            print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
+        print("0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0", flush=True)
+
+    def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
         started, script = time.perf_counter(), BEHAVIOR.get("stream", [[0.02, "content", "Blue "], [0.04, "content", "sky."]])
+        self.log_generation(body, len(script))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -61,6 +76,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for seconds, field, text in script:
             time.sleep(max(0, seconds - (time.perf_counter() - started)))
             send([{"index": 0, "delta": {field: text}, "finish_reason": None}])
+        if BEHAVIOR.get("cut"):  # ends cleanly, but without saying it finished
+            return
+        if BEHAVIOR.get("stalls"):
+            time.sleep(BEHAVIOR["stalls"])
         send([{"index": 0, "delta": {}, "finish_reason": "stop"}])
         thinking = sum(field != "content" for _, field, _ in script)
         send([], usage={"prompt_tokens": 5, "completion_tokens": len(script), "total_tokens": 5 + len(script),
@@ -97,24 +116,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
-            return self.stream()
+            return self.stream(body)
         prompt = body["messages"][-1]["content"]
         message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         if BEHAVIOR.get("thinks"):
             message["reasoning_content"] = "hidden"
-        # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
-        sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
-                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
-        chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
-            "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
-            "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
-            "top_k", "top_p", "min_p", "repeat_last_n")}))
-        print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
-        if not BEHAVIOR.get("silent"):
-            print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % (tokens or 60))
-        print("0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0", flush=True)
+        self.log_generation(body, tokens or 60)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
