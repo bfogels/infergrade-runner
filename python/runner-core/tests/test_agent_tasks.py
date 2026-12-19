@@ -123,13 +123,15 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
         @contextlib.contextmanager
         def harbor(_command, _env, log, _cwd):
             ran.append(log.parent)
+            if killed:
+                raise SystemExit  # as a kill would: nothing after this line runs, not even the final save
             self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
             yield mock.Mock(poll=lambda: 0)
 
@@ -256,6 +258,18 @@ class AccountingTests(unittest.TestCase):
         with mock.patch.dict(os.environ):
             _ran, again = self.whole_runs_resumed(docker={"emulated": True})
         self.assertFalse(again["docker"]["emulated"])
+
+    def test_a_killed_runner_leaves_its_try_on_record(self):
+        out = self.work / "out"
+        on_disk, real = [], agents.write_json_atomic
+        with mock.patch.object(agents, "write_json_atomic", side_effect=lambda path, value, **k: (real(path, value, **k), on_disk.append(json.dumps(value)) if path.endswith("run.json") else None)), \
+                self.assertRaises(SystemExit):
+            self.whole_runs(self.attached(), [], 1, killed=True)
+        marked = next(json.loads(text) for text in reversed(on_disk) if json.loads(text)["trying"])
+        self.assertEqual(marked["trying"], {"task": TASK["name"], "trial": 0})
+        (out / "run.json").write_text(json.dumps(marked))  # what the disk holds if nothing ran after the kill
+        ran, after = self.whole_runs_resumed()
+        self.assertEqual((ran, after["state"], after["stopped_by"], after["summary"]["interrupted_tries"], after["summary"]["passed"]), ([], "incomplete", "output_tokens_unknown", 1, None))
 
     def test_resuming_a_finished_run_cannot_take_its_score_away(self):
         _ran, reports = self.whole_runs(self.attached(), [], 1)

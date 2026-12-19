@@ -343,7 +343,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
-        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "docker": None, "trials": [], "set_aside": [], "image": None}
+        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "trying": None, "docker": None, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
@@ -383,6 +383,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     record["trials"] = [row for row in record["trials"] if row not in again]
     record["set_aside"] += again
     done = {(row["task"], row["trial"]) for row in record["trials"]}
+    if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
+        record["interrupted_tries"] += 1
+        record["tokens_unknown"] = record["tokens_unknown"] or not managed
+        record["trying"] = None
     if record["complete"]:  # nothing is left, and every limit already held
         return None
 
@@ -440,8 +444,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                         pull(task, min(1800, deadline - time.monotonic()), note)
                     except (lane.HarnessError, subprocess.SubprocessError):
                         return stop.reason or "a_task_image_could_not_be_fetched"
-                    session["asked"] = True
-                    save()
+                    session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial}
+                    save()  # before anything is asked, so that even a killed Runner leaves this try on record
                     with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child:
                         while child.poll() is None and reason is None:
                             time.sleep(1.0)
@@ -455,6 +459,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     outcome = read_trial(jobs / "job", task)
                 except (OSError, ValueError, KeyError, TypeError):  # cut off while it was being written
                     outcome = {"status": "ungraded", "passed": None, "ending": "no_result"}
+                record["trying"] = None  # reaches the disk together with the outcome, never before it
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
                     if outcome.get("output_tokens") is None:
                         record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
@@ -485,11 +490,21 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         save()
 
 
+def _chip() -> Optional[str]:
+    if platform.system() == "Darwin":
+        return lane._output("sysctl", "-n", "machdep.cpu.brand_string").strip() or None
+    with contextlib.suppress(OSError):
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("model name"):
+                return line.partition(":")[2].strip()
+    return None
+
+
 def this_machine() -> Dict[str, Any]:
     """What decides speed, and with it how many tasks run out of time."""
     gpus = lane._output("nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader").splitlines()
     return {"system": platform.system(), "architecture": platform.machine(), "cpus": os.cpu_count(), "gpus": [line.strip() for line in gpus if line.strip()],
-            "chip": lane._output("sysctl", "-n", "machdep.cpu.brand_string").strip() or None, "visible_gpus": os.environ.get("CUDA_VISIBLE_DEVICES")}
+            "chip": _chip(), "visible_gpus": os.environ.get("CUDA_VISIBLE_DEVICES")}
 
 
 def _swapped(base: str, panel: Mapping[str, Any], server: Mapping[str, Any], session: Dict[str, Any]) -> Optional[str]:
