@@ -627,6 +627,12 @@ export function shouldAppendAssignmentEventLog(previousType = "", nextType = "")
   return nextType !== "assignment_idle" || previousType !== "assignment_idle";
 }
 
+/** Text for "a newer pinned llama.cpp is waiting", or "" when there is nothing to say. */
+export function runtimeUpdateNotice(plan) {
+  const update = plan?.runtime_update;
+  return update?.status === "available" && typeof update.message === "string" ? update.message : "";
+}
+
 export function desktopReadinessPresentation({
   paired = false,
   listening = false,

@@ -115,7 +115,7 @@ jobs:
           cd runtime
           sha256sum -c SHA256SUMS
           mkdir extracted
-          tar -xzf llama-b11429-bin-glibc228-*-x64.tar.gz -C extracted
+          tar -xzf llama-b*-bin-glibc228-*-x64.tar.gz -C extracted
           set -- extracted/*/
           [ "$#" -eq 1 ] && [ -d "$1" ] || { echo "expected one extracted directory" >&2; exit 1; }
           dir=${1%/}

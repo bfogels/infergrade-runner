@@ -60,6 +60,24 @@ jobs:
             --release-json runtime-intake/latest-release.json \
             --output runtime-intake/latest-release.json
 
+      # The releases list is almost all nightlies, so find stable releases by tag.
+      # Thirty covers most of a year, and a default that old is due either way.
+      - name: Fetch stable release dates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/ggml-org/llama.cpp/git/matching-refs/tags/v --jq '.[].ref' \
+            | sed -nE 's#^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 30 \
+            | while read -r tag; do
+                # Some tags have no release. Any other failure must stop the run:
+                # a missing date can make an overdue update look current.
+                if ! gh api "repos/ggml-org/llama.cpp/releases/tags/${tag}" \
+                  --jq '{tag_name, published_at, draft}' 2> runtime-intake/lookup-error.txt; then
+                  grep -q 'HTTP 404' runtime-intake/lookup-error.txt || { cat runtime-intake/lookup-error.txt >&2; exit 1; }
+                fi
+              done | jq -s 'map(select(.tag_name))' > runtime-intake/stable-releases.json
+
       - name: Read inspected release tag
         id: upstream
         shell: bash
@@ -113,6 +131,15 @@ jobs:
             --canary-id minicpm5_tokenizer \
             --output runtime-intake/archive-receipts/minicpm5-tokenizer.json
 
+      - name: Run current-model architecture canary
+        if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0') && steps.archive-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/verify_llama_cpp_model_canary.py \
+            --runtime-dir runtime-intake/ubuntu-runtime \
+            --archive-receipt runtime-intake/archive-receipts/ubuntu-x64.json \
+            --canary-id lfm3_recent \
+            --output runtime-intake/archive-receipts/lfm3-recent.json
+
       - name: Validate pins and build evidence-scoped intake report
         shell: bash
         run: |
@@ -127,6 +154,7 @@ jobs:
           done
           for receipt in \
             runtime-intake/archive-receipts/legacy-control.json \
+            runtime-intake/archive-receipts/lfm3-recent.json \
             runtime-intake/archive-receipts/minicpm5-tokenizer.json; do
             if [[ -f "${receipt}" ]]; then
               receipt_args+=(--model-canary-receipt "${receipt}")
@@ -134,9 +162,11 @@ jobs:
           done
           python3 scripts/check_llama_cpp_runtime_policy.py \
             --latest-release-json runtime-intake/latest-release.json \
+            --stable-releases-json runtime-intake/stable-releases.json \
             "${receipt_args[@]}" \
             --report-json runtime-intake/report.json \
-            --report-markdown runtime-intake/report.md
+            --report-markdown runtime-intake/report.md \
+            --issue-markdown runtime-intake/update-due.md
           cat runtime-intake/report.md >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload intake report
@@ -145,8 +175,10 @@ jobs:
           name: llama-cpp-runtime-intake-${{ github.run_id }}
           path: |
             runtime-intake/latest-release.json
+            runtime-intake/stable-releases.json
             runtime-intake/report.json
             runtime-intake/report.md
+            runtime-intake/update-due.md
             runtime-intake/archive-receipts/
           retention-days: 14
 
@@ -157,7 +189,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             platform: macos-arm64
           - os: ubuntu-latest
             platform: ubuntu-x64
@@ -288,6 +320,7 @@ jobs:
           canary_args=()
           for receipt in \
             runtime-intake/evidence/archive-receipts/legacy-control.json \
+            runtime-intake/evidence/archive-receipts/lfm3-recent.json \
             runtime-intake/evidence/archive-receipts/minicpm5-tokenizer.json; do
             if [[ -f "${receipt}" ]]; then
               canary_args+=(--model-canary-receipt "${receipt}")
