@@ -1,0 +1,112 @@
+name: Runtime Catalog Served Check
+
+# The daily monitor reads the files on main and failed for months without anyone
+# being told. This checks what production actually serves, installs from it with
+# the Runner CLI, and keeps one issue open while either needs an owner. Nothing
+# here signs, publishes or reads a secret. Only the last job may write, and only
+# issues; it checks out no code.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11 9 * * *"
+
+permissions: {}
+
+concurrency:
+  group: runtime-catalog-served-check
+  cancel-in-progress: false
+
+jobs:
+  served:
+    name: Verify the served catalog
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Fetch, verify and report expiry
+        run: |
+          set -euo pipefail
+          python3 -I -B scripts/check_served_runtime_catalog.py --output-dir served-check \
+            --warning-days 14 --critical-days 7 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: served-check
+          path: served-check/
+          if-no-files-found: error
+          retention-days: 14
+
+  clean-install:
+    name: Clean install and rollback
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - run: cargo build --locked -p infergrade-runner-cli
+      - name: Install from the public catalog into an empty cache, then roll back
+        run: |
+          python3 -I -B scripts/smoke_runtime_catalog_install.py \
+            --cli target/debug/infergrade-runner --output "$RUNNER_TEMP/catalog-install"
+
+  track:
+    name: Keep one tracking issue
+    needs: [served, clean-install]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Download the report
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: served-check
+          path: served-check/
+      - name: Open, refresh or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Signed runtime catalog needs attention
+          SERVED: ${{ needs.served.result }}
+          INSTALL: ${{ needs.clean-install.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          number="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
+          if [[ "$SERVED" == success && "$INSTALL" == success && ! -f served-check/alert.md ]]; then
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "The served catalog verifies, is not near expiry, and installs cleanly: $RUN_URL"
+            fi
+            exit 0
+          fi
+          {
+            if [[ -f served-check/alert.md ]]; then cat served-check/alert.md; fi
+            if [[ ! -f served-check/report.json ]]; then echo "The served-catalog check did not complete ($SERVED)."; fi
+            if [[ "$INSTALL" != success ]]; then echo "The clean install check did not pass ($INSTALL)."; fi
+            echo
+            echo "Run: $RUN_URL"
+          } > body.md
+          if [[ -n "$number" ]]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi

@@ -162,6 +162,13 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
   At 14 days or less the report shows a warning while the check stays green.
   Schedule review of that report and begin renewal during this window. At
   seven days or less the check fails, including while awaiting a replacement.
+- `.github/workflows/runtime-catalog-served-check.yml` checks what production
+  serves, not the copy on main. Every day it fetches the four public files,
+  verifies the chain against the pinned root, compares the bytes with main,
+  installs a catalog build into an empty cache on macOS and rolls it back. It
+  keeps one GitHub issue open from 14 days before the first expiry, or while
+  verification, the install or the rollback fails, and closes it once all pass.
+  It has no signing access.
 - Use the protected release procedure above to renew the catalog. Only the
   manual release workflow signs metadata. The two online signing jobs retain
   separate keys. An expired snapshot requires a fresh snapshot and timestamp.
@@ -171,6 +178,48 @@ when the operator's `PATH` contains an older OpenSSL or LibreSSL first.
   before staging a replacement and stop if the proposed version was used.
 - Confirm the served role digests after the coordinated import and deployment.
   Monitoring the repository does not establish what clients receive.
+
+## Why generation 8 lapsed
+
+Generation 8 went live on July 22, 2026 with a timestamp good until August 20
+and a snapshot good until October 20. A scheduled job signed new timestamps
+every day, but only as workflow artifacts. Nobody imported and deployed them,
+so clients never received one. The later monitor failed daily, and a failed
+scheduled run opened no issue.
+
+The policy still needs a person. A timestamp may live at most 31 days and each
+renewal is signed, imported and deployed by hand, so someone must do this about
+once a month. Automating timestamp-only renewal, or allowing a longer timestamp
+lifetime, is an open decision for the repository owner.
+
+## Renewal runbook
+
+| Step | Owner |
+| --- | --- |
+| Watch the tracking issue, stage and review the renewal | Any maintainer |
+| Merge the staged source to `main` | Repository owner |
+| Approve `runtime-catalog-release` (targets and snapshot keys) | Repository owner |
+| Approve `runtime-catalog-timestamp` (timestamp key) | Repository owner |
+| Import into Runner and Hub, deploy Hub | Repository owner |
+| Root keys | Repository owner, offline. Not used in a renewal. |
+
+1. Stage it within a few days of signing:
+   `python3 scripts/stage_runtime_catalog_renewal.py`. It advances only the
+   snapshot and timestamp, skips unavailable versions, runs the keyless
+   preflight and prints the last moment the timestamp can still be signed.
+2. Review and merge that one-file change to `main`. This reserves the versions.
+   If the signing window passes after that, run the script again.
+3. Dispatch `runtime-catalog-release.yml` from `main` and approve both
+   environments. Download `runtime-catalog-generation-<run id>` and check
+   `SHA256SUMS`.
+4. Rehearse on a Mac before publishing, using an empty cache:
+   `python3 scripts/smoke_runtime_catalog_install.py --cli <infergrade-runner>
+   --output <new folder> --catalog-dir <generation folder>`.
+5. Import the four role files into `runtime/catalog/signed/` in Runner and Hub,
+   with the trust projection, and set the source back to `active`. Deploy Hub.
+6. Wait for the five-minute cache, then dispatch
+   `runtime-catalog-served-check.yml`. The renewal is finished when it passes
+   and the tracking issue closes.
 
 ## Renewing the generation 8 snapshot and timestamp
 
