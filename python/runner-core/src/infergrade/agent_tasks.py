@@ -142,7 +142,10 @@ def put_back(image: Optional[Mapping[str, Any]]) -> None:
     if not image:
         return
     with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
-        if image["tag_was"]:
+        now = _image_id(image["tag"])
+        if now is None or now != _image_id(image["pinned"]):
+            pass  # someone gave the name to another image since, so it is no longer ours to move
+        elif image["tag_was"]:
             docker("tag", image["tag_was"], image["tag"])
         elif not image["was_here"]:  # else it was here without a name, and removing the new name would delete it
             docker("rmi", image["tag"])
@@ -310,6 +313,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
         record_path, private = output / "run.json", output / "private"
         earlier = lane._load(record_path) if record_path.is_file() else None
+        if earlier and not {"run_id", "image", "sessions"} <= set(earlier):
+            raise lane.HarnessError("this folder holds another kind of run")
         if bool(earlier) != resume:
             raise lane.HarnessError("there is no earlier run to resume in this folder" if resume else "this folder already holds a run; resume it or choose a new folder")
         if earlier:  # before any refusal, so nothing of a killed run stays behind
@@ -331,7 +336,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
-        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "trials": [], "set_aside": [], "image": None}
+        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
@@ -369,6 +374,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     record["trials"] = [row for row in record["trials"] if row not in again]
     record["set_aside"] += again
     done = {(row["task"], row["trial"]) for row in record["trials"]}
+    if record["complete"]:  # nothing is left, and every limit already held
+        return None
 
     def save() -> None:
         record["wall_seconds"] = spent + time.monotonic() - started
@@ -389,10 +396,16 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     save()
     try:
         with lane._Stop() as stop, _server(request, private, stop, deadline) as (base, process, seen):
-            if record["server"] and lane._replaced(record["server"], seen):
-                return "server_changed_since_the_earlier_attempt"
-            record["server"] = seen
-            env, context = environment(home, private / "home", record["run_id"]), seen["context_tokens_per_slot"] or _reported_context(base, request["server"])
+            context = seen["context_tokens_per_slot"] or _reported_context(base, request["server"])
+            problem = lane.server_change(seen, record["sessions"], len(record["trials"]))
+            if not problem and any(session["asked"] and session["context_tokens"] != context for session in record["sessions"]):
+                problem = "the server's context size changed since the earlier attempt; start a new folder"
+            if problem:
+                say(problem)
+                return "server_cannot_be_matched_to_the_earlier_attempt"
+            session = {"server": seen, "server_after": None, "context_tokens": context, "asked": False}
+            record["sessions"].append(session)
+            record["server"], env = {**seen, "context_tokens_for_the_agent": context}, environment(home, private / "home", record["run_id"])
             for task, trial in schedule:
                 if (task["name"], trial) in done:
                     continue
@@ -413,6 +426,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                         pull(task, min(1800, deadline - time.monotonic()), note)
                     except (lane.HarnessError, subprocess.SubprocessError):
                         return stop.reason or "a_task_image_could_not_be_fetched"
+                    session["asked"] = True
+                    save()
                     with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child:
                         while child.poll() is None and reason is None:
                             time.sleep(1.0)
@@ -422,23 +437,43 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     clean_up(record["run_id"])
                     put_back(record["image"])
                     note(None)
+                outcome = read_trial(jobs / "job", task)
+                if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
+                    record["output_tokens"] += outcome.get("output_tokens") or 0
                 if reason:
                     return reason
                 over(process, stop)
-                row = {"task": task["name"], "trial": trial, **read_trial(jobs / "job", task), "unreadable_replies": unreadable_replies(jobs / "job"),
+                if not managed:
+                    reason = _swapped(base, panel, request["server"], session)
+                    if reason:
+                        return reason
+                row = {"task": task["name"], "trial": trial, **outcome, "unreadable_replies": unreadable_replies(jobs / "job"),
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None}
                 if managed and row["status"] == "graded":
                     reason = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
                     if reason:
                         return reason
-                if not managed:  # no server log to count from, so the agent's own number is charged
-                    record["output_tokens"] += row.get("output_tokens") or 0
                 record["trials"].append(row)
                 save()
                 say("   %s, %s" % ("passed" if row["passed"] else "not passed" if row["status"] == "graded" else "no result", row["ending"]))
-            return over(process, stop)  # a limit passed in the last task counts too
+            reason = over(process, stop)  # a limit passed in the last task counts too
+            record["complete"] = reason is None and all(row["status"] == "graded" for row in record["trials"])
+            return reason
     finally:
         save()
+
+
+def _swapped(base: str, panel: Mapping[str, Any], server: Mapping[str, Any], session: Dict[str, Any]) -> Optional[str]:
+    """Whether the attached server still is the one this session started with."""
+    try:
+        after = lane.observe_server(base, panel, None)
+        context = after["context_tokens_per_slot"] or _reported_context(base, server)
+    except (lane.HarnessError, OSError, ValueError, KeyError, TypeError):
+        return "server_gone"
+    if lane._replaced(session["server"], after) or context != session["context_tokens"]:
+        session["server_after"] = after
+        return "server_changed_during_the_run"
+    return None
 
 
 def _reported_context(base: str, server: Mapping[str, Any]) -> int:

@@ -120,7 +120,10 @@ class AccountingTests(unittest.TestCase):
         for path in (out / "report.json", trial / "sentinel"):
             self.assertEqual(path.read_text(), "keep")
 
-    def whole_runs(self, request, endings, times):
+    IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
+                  "gpu_layers_offloaded": None, "gpu_layers_total": None}
+
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -130,19 +133,29 @@ class AccountingTests(unittest.TestCase):
             self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
             yield mock.Mock(poll=lambda: 0)
 
+        servers = list(seen or [self.IDENTIFIED] * times)
+        now = []
+
         @contextlib.contextmanager
         def server(*_args):
-            yield "http://127.0.0.1:1/v1", None, {"context_tokens_per_slot": 65536}
+            now[:] = [servers.pop(0)]
+            yield "http://127.0.0.1:1/v1", None, now[0]
 
         patches = {agents: {"fetch_tasks": self.work, "check_docker": {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
-                   lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False, "_replaced": False}}
+                   lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
                 for name, value in values.items():
                     stack.enter_context(mock.patch.object(module, name, return_value=value))
             stack.enter_context(mock.patch.object(agents, "_server", server))
+            stack.enter_context(mock.patch.object(lane, "observe_server", side_effect=lambda *_args: after or now[0]))
+            stack.enter_context(mock.patch.object(agents, "_reported_context", side_effect=lambda *_args: now[0]["vllm"]))
             stack.enter_context(mock.patch.object(lane, "leashed", harbor))
-            return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=n > 0) for n in range(times)]
+            return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=resumed or n > 0) for n in range(times)]
+
+    def whole_runs_resumed(self):
+        ran, reports = self.whole_runs(self.attached(), [], 1, resumed=True)
+        return ran, reports[0]
 
     def attached(self, **limits):
         return dict(agent_request(self.work, limits=limits), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
@@ -159,6 +172,41 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"], r["summary"]["tries_used_up"]) for r in reports],
                                  [("incomplete", None, 0, 0)] + [("incomplete", None, 1, 1)] * 3)
 
+    def test_trials_from_two_attached_servers_never_share_a_score(self):
+        anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
+        fail = {"error": "VerifierTimeoutError"}
+        for label, seen, stopped in (("the same server", [self.IDENTIFIED] * 2, None), ("another model", [self.IDENTIFIED, dict(self.IDENTIFIED, served_model_sha256="x")], "server_cannot"),
+                                     ("another context", [self.IDENTIFIED, dict(self.IDENTIFIED, context_tokens_per_slot=32768)], "server_cannot"),
+                                     ("a server that does not say who it is", [anonymous] * 2, "server_cannot")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{}, fail], 2, seen)
+                self.assertEqual((reports[0]["summary"]["graded"], reports[0]["state"]), (1, "incomplete"))
+                self.assertEqual((reports[1]["state"], len(ran)), ("incomplete", 2) if stopped else ("complete", 3))
+                self.assertTrue((reports[1]["stopped_by"] or "").startswith(stopped or ""))
+        for label, after in (("model", dict(self.IDENTIFIED, served_model_sha256="x")), ("context", dict(self.IDENTIFIED, context_tokens_per_slot=32768))):
+            with self.subTest("swapped while running: " + label), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                _ran, reports = self.whole_runs(self.attached(), [], 1, after=after)
+                self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"]), ("server_changed_during_the_run", []))
+
+    def test_one_run_on_a_server_that_does_not_identify_itself_is_fine(self):
+        anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
+        _ran, reports = self.whole_runs(self.attached(), [], 1, [anonymous])
+        self.assertEqual((reports[0]["state"], reports[0]["reported_server"]["context_tokens_for_the_agent"]), ("complete", 131072))
+
+    def test_resuming_a_finished_run_cannot_take_its_score_away(self):
+        _ran, reports = self.whole_runs(self.attached(), [], 1)
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 4}):
+            ran, again = self.whole_runs_resumed()
+        self.assertEqual((ran, again["state"], again["summary"]), ([], "complete", reports[0]["summary"]))
+
+    def test_another_lanes_folder_is_refused_untouched(self):
+        (self.work / "out").mkdir()
+        (self.work / "out/run.json").write_text(json.dumps({"identity": {}, "state": "complete"}))
+        with self.assertRaisesRegex(lane.HarnessError, "another kind of run"):
+            agents.run(self.attached(), self.work / "out", self.work / "cache", resume=True)
+
     def test_a_graded_trial_is_final(self):
         ran, reports = self.whole_runs(self.attached(), [{"rewards": {"reward": 0}}], 2)
         self.assertEqual((len(ran), [(r["state"], r["summary"]["passed"]) for r in reports]), (1, [("complete", 0)] * 2))
@@ -172,10 +220,14 @@ class AccountingTests(unittest.TestCase):
         for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, []), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
                                             (False, "sha256:old", [("tag", "sha256:old", "t:1"), ("rmi", "t@x")])):
             calls = []
-            with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""):
+            with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""), mock.patch.object(agents, "_image_id", return_value="sha256:same"):
                 agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": was_here, "tag_was": tag_was})
             self.assertEqual(calls, expected)
         agents.put_back(None)
+        calls = []
+        with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""), mock.patch.object(agents, "_image_id", side_effect=lambda name: name):
+            agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": True, "tag_was": "sha256:old"})
+        self.assertEqual(calls, [], "the user moved the name since")
 
     def test_an_attached_server_must_say_how_big_its_context_is(self):
         for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):
