@@ -137,6 +137,20 @@ class ReaderTests(ContextCapacityCase):
         self.assertEqual(self.codes(changed(split__count=3)), ["split_gguf_file"])
         self.assertEqual(self.codes(changed(llama__attention__key_length=128)), [])
 
+    def test_zero_sliding_window_is_accepted_only_for_phi3(self):
+        phi = {key.replace("llama", "phi3"): value for key, value in LLAMA.items()}
+        phi["general.architecture"] = "phi3"
+        accepted = self.read(dict(phi, **{"phi3.attention.sliding_window": 0}))
+        self.assertEqual(accepted["refusal_reasons"], [])
+        self.assertEqual(accepted["metadata"], self.read(phi)["metadata"])
+        refused = ["sliding_window_attention"]
+        for value in (1, 2047, 262144, 0.0, [0], [0, 0], "0"):
+            with self.subTest(value=value):
+                self.assertEqual(self.codes(dict(phi, **{"phi3.attention.sliding_window": value})), refused)
+        self.assertEqual(self.codes(dict(phi, **{"phi3.attention.sliding_window": 0,
+                                                 "phi3.attention.sliding_window_pattern": 2})), refused)
+        self.assertEqual(self.codes(changed(llama__attention__sliding_window=0)), refused)
+
     def test_unreadable_files_are_invalid_input(self):
         for payload in (b"", b"GGML", b"GGUF" + struct.pack("<IQQ", 3, 0, 5)):
             path = os.path.join(self.tempdir.name, "bad.gguf")

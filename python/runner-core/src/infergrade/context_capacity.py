@@ -77,6 +77,11 @@ EXCLUDED_KEY_MARKERS = (
     ("rwkv.", "recurrent_or_hybrid_state"),
 )
 
+# Phi-4 files declare attention.sliding_window = 0, which means no window. llama.cpp loads a "phi3" file with that
+# value with an ordinary full-context KV cache (src/models/phi3.cpp at b9994 and b13368). Only an exact integer zero on
+# this architecture is accepted; any other value, or a zero anywhere else, is still refused.
+ZERO_WINDOW_ARCHITECTURES = ("phi3",)
+
 ASSUMPTIONS = (
     ("total_context_is_sequences_times_per_sequence_context",
      "The KV cache is estimated for sequences x per-sequence context tokens. This is how llama-server behaves when "
@@ -170,6 +175,9 @@ def read_gguf_context_metadata(path: str) -> Dict[str, Any]:
     for marker, code in EXCLUDED_KEY_MARKERS:
         full = prefix + marker
         present = any(key.startswith(full) for key in values) if marker.endswith(".") else full in values
+        if (marker == "attention.sliding_window" and raw_architecture in ZERO_WINDOW_ARCHITECTURES
+                and type(values.get(full)) is int and values[full] == 0):
+            present = False
         if present and not any(item["code"] == code for item in reasons):
             shown = full + "*" if marker.endswith(".") else full
             reasons.append(_reason(code, "%s is present; this cache layout is outside the v1 policy" % shown))
