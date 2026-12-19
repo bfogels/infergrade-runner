@@ -14,7 +14,9 @@ too small to compare models.
 | `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
+| `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
 
 ## Use it
 
@@ -28,7 +30,15 @@ infergrade public-benchmark rescore --output runs/one
 `prepare` is the only step that uses the network. It installs both locked harnesses
 (about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
 `INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. When a release changes a
-harness's pins, that harness is installed again beside the old copy, which you can delete.
+harness's pins, that harness is installed again beside the old copy. Delete the old copy
+only if you no longer need to resume or regrade runs made with it.
+
+MRCR needs a 191 MB dataset that is fetched only on request:
+`infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
+40,960 tokens of context and allow at least 1,024 output tokens per item. The longest
+item has 31,162 tokens, counted with another tokenizer than your model's. If a
+conversation does not fit, llama-server refuses it and the run gets no score. **A reply
+that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
 
 ```json
 {
@@ -121,6 +131,9 @@ Unknown fields are refused. There is no simulated mode.
   In a test with 26 correct replies, adding that line left 1 correct. Nothing in the
   report flags it. Use this panel as a diagnostic only, and never to compare models
   that differ in how they end a reply.
+- **MRCR:** by the harness only. The score is how closely the reply matches the hidden
+  passage, from 0 to 1, so the report gives a mean and no pass count. EvalScope ignores
+  blank space before the required opening code, which OpenAI's own script does not.
 - **Inspect panels:** the whole upstream task runs again against a loopback stub that
   can only repeat saved replies to exactly the same questions. A changed question
   would get no answer, so this also checks the questions. No separate authors' scorer
@@ -129,6 +142,37 @@ Unknown fields are refused. There is no simulated mode.
 This proves the grading of the saved text, not where the text came from.
 
 An item the model left unanswered counts as wrong, as in both harnesses.
+
+## Compare two runs
+
+```bash
+infergrade public-benchmark compare --reference runs/q8 --candidate runs/q4 --margin 0.03
+```
+
+Both runs must be finished, and regraded as they are now: the regrade holds a digest of
+the report. The command asks no model and grades nothing. It recomputes the totals from
+the items and refuses a report that does not add up.
+Choose the margin, the loss you accept, before the runs. For several planned claims,
+divide the error rate: `--alpha 0.01` for five.
+
+It **refuses** two runs that differ in anything but the model file: panel, protocol,
+limits, server file and settings, harness, Runner's lane code, or what the server
+reported about its build, chat template, context and GPU layers. It does not know whether both ran
+on the same machine, so make sure of that yourself.
+
+| Verdict | The interval of candidate minus reference (95% unless you set `--alpha`) |
+|---|---|
+| `no_damage_beyond_margin` | Lies entirely above minus the margin |
+| `damage_beyond_margin` | Lies entirely below minus the margin |
+| `unresolved` | Neither. `items_to_clear` estimates how many questions it would take |
+| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, or a server that Runner did not start |
+
+`change_detected` says whether the interval excludes zero. It is empty when the verdict is
+withheld, so such a run cannot serve as a control either. "No damage" also needs a
+low-bit control that does show damage, and a repeat. The command does not check those.
+The output shows what each run got right, so that two runs near zero are not mistaken for
+two good ones. Use one Runner version for all runs you compare. The method and its limits are
+in [paired difference](paired_difference.md). Two runs of the same file show the noise.
 
 ## Files
 

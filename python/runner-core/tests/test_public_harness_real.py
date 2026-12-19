@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 from infergrade import public_harness as lane
+from infergrade import public_harness_compare
 from test_public_harness import make_request
 
 SETTINGS = ("messages", "temperature", "seed", "max_tokens", "chat_template_kwargs")
@@ -165,6 +166,7 @@ class RealHarnessTests(unittest.TestCase):
 
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"], regraded)
+        self.assertEqual(public_harness_compare.load(out), second, "a real regrade must satisfy the comparison's checks")
         print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
 
     def test_super_gpqa_interrupt_resume_and_regrade(self):
@@ -180,6 +182,52 @@ class RealHarnessTests(unittest.TestCase):
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["accuracy"]["run"] > 0, regraded)
         self.assertIsNone(regraded["authors_scorer_identical"])
+
+    def test_panels_hold_exactly_what_their_written_rules_select(self):
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+        code = ("import hashlib,json,os,sys\nfrom pathlib import Path\ndata=Path(sys.argv[1])\n"
+                "def first(panel,ids,n): return sorted(ids,key=lambda i:hashlib.sha256((panel+':'+i).encode()).hexdigest())[:n]\n"
+                "def lines(path): return [json.loads(x) for x in path.read_text(encoding='utf-8').split('\\n') if x.strip()]\n"
+                "out={'ifbench-30-v1':first('ifbench-30-v1',[r['key'] for r in lines(data/'ifbench/ifbench/data/IFBench_test.jsonl')],30)}\n"
+                "groups={}\nfor r in lines(data/'super_gpqa/SuperGPQA-all.jsonl'): groups.setdefault(r['discipline'],[]).append(r['uuid'])\n"
+                "out['super-gpqa-26-v1']=[i for ids in groups.values() for i in first('super-gpqa-26-v1',ids,2)]\n"
+                "big=data/'openai_mrcr/2needle/2needle_0.parquet'\n"
+                "if big.is_file():\n import pyarrow.parquet as pq,tiktoken\n enc=tiktoken.get_encoding('o200k_base'); fits=[]\n"
+                " for r in pq.read_table(big).to_pylist():\n"
+                "  n=sum(len(enc.encode(m['content'])) for m in json.loads(r['prompt']))+len(enc.encode(r['answer']))\n"
+                "  if 16384<=n<=32767: fits.append(r['random_string_to_prepend'])\n out['mrcr-2needle-12-v1']=first('mrcr-2needle-12-v1',fits,12)\nprint(json.dumps(out))")
+        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, str(home / "scorers")], capture_output=True, text=True,
+                              env=lane.harness_env(home, self.work))
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        for panel, chosen in json.loads(done.stdout).items():
+            with self.subTest(panel):
+                self.assertEqual(sorted(lane.load_panel(panel)["item_ids"]), sorted(chosen))
+
+    def test_the_comparison_panel_follows_its_written_rule(self):
+        panel, screened = lane.load_panel("mmlu-pro-compare-1000-v1"), set(lane.load_panel("mmlu-pro-28-v1")["item_ids"])
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
+        source = next((home / "hf/hub/datasets--TIGER-Lab--MMLU-Pro/snapshots" / panel["dataset"]["revision"]).glob("data/test-*.parquet"))
+        code = "import sys,json,pyarrow.parquet as pq; print(json.dumps(pq.read_table(sys.argv[1],columns=['question_id']).column(0).to_pylist()))"
+        every = json.loads(subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, str(source)], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(len(every), panel["dataset"]["rows"])
+        ranked = sorted((item for item in every if item not in screened), key=lambda item: hashlib.sha256(("mmlu-pro-compare-v1:%d" % item).encode()).hexdigest())
+        self.assertEqual(panel["item_ids"], ranked[:1000])
+
+    def test_mrcr_conversations_are_graded_as_fractions_and_regraded(self):
+        request = dict(make_request(self.work, answers="mrcr"), panel="mrcr-2needle-12-v1")
+        request["server"] = dict(request["server"], context_tokens=40960)
+        try:
+            report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        except lane.HarnessError as error:
+            self.assertFalse((self.work / "out/private").exists(), "a refusal for missing data must not use up the folder")
+            if "prepare --data" in str(error):
+                self.skipTest("needs `prepare --data openai_mrcr`")
+            raise
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 12))
+        self.assertTrue(0 < report["summary"]["scores"]["mrcr_score"]["mean"] < 0.5, report["summary"])
+        self.assertTrue(all(len(body["messages"]) > 10 for body in self.requests(request)))
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"], regraded)
 
     def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
         request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")

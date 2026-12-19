@@ -33,7 +33,9 @@ SAMPLER = """0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: 
 
 
 def reply_to(prompt):
-    """Shuffled prompt words, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    if BEHAVIOR.get("answers") == "mrcr":
+        return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):
         kind = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % 6
         return (["ANSWER: A", "ANSWER: B", "ANSWER: C", "ANSWER: D", "I think it is the first one.", ""]
@@ -136,7 +138,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line without a device
-    print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
+    if not BEHAVIOR.get("no_gpu"):
+        print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")
