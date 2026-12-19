@@ -7,6 +7,11 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Adds two public instruction benchmarks, scored by their authors' unmodified code:
+  IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
+  diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have
+  no weight in any score. Replies cut off by the token cap are counted beside the
+  score. Existing scores and default selections are unchanged.
 - Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
   public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro and BBEH
   panels) against a local model server,
@@ -33,7 +38,9 @@ incremental changes only — see the git history.
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
   text, gives free-form instruction tasks up to 2,048 tokens, and records which
-  template was used and any thinking the model showed. Existing presets, scores and
+  template was used and any thinking the model showed. It also switches off sampling
+  settings stored in the model file, which `llama-server` otherwise applies even at
+  temperature 0. Existing presets, scores and
   protocol identities are unchanged.
 - Counts a llama.cpp response toward natural completion time only when the
   server reports a recognized answer ending. Previously saved timings stay unchanged.

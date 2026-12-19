@@ -1,0 +1,183 @@
+{
+  "schema_version": "infergrade.public_evaluators.v1",
+  "scorers": {
+    "ifbench_v1": {
+      "repository": "https://github.com/allenai/IFBench",
+      "commit": "36e538d6c7fd293a810c662db36f2e359f87855d",
+      "license": "Apache-2.0"
+    },
+    "ifstruct_v1": {
+      "repository": "https://github.com/Liquid4All/ifstruct",
+      "commit": "73e03a6d3a8508357ba430675a106d4887abedf3",
+      "license": "Apache-2.0"
+    }
+  },
+  "source_files": {
+    "third_party/ifbench/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "third_party/ifbench/README.md": "3aeda5d9691ba92c2439a3ed881c51f342f3e609e997ee66f854f12138f73807",
+    "third_party/ifbench/evaluation_lib.py": "3c37d11cf10718ec90ca14c5873a8ae7d1b666417a39ded498f835699961b533",
+    "third_party/ifbench/ifbench/__init__.py": "2a806107f115facaa3e7e6046ca97247237b4b113b514bcdd763b2530141f694",
+    "third_party/ifbench/ifbench/classic_instructions.py": "d26e642f2e71e4f57218e5e05f098a22e36311485779baac401161d3228c9973",
+    "third_party/ifbench/ifbench/instructions.py": "7062894b42a63f326104c20f165dd0359627bcfaf810149e561cab3bdaf94b19",
+    "third_party/ifbench/ifbench/instructions_registry.py": "5119f2919261c77566f698f2f367883aff56cf89443bac5a56b6e30ddbd5aef9",
+    "third_party/ifbench/ifbench/instructions_util.py": "6996a6efaf6e3c92a2e926881eadc8c0262fb8d06c8cb56394ef7322f69e1930",
+    "third_party/ifstruct/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "third_party/ifstruct/README.md": "7c379e1555d775e4753cafbcb38c2ae3ce59855235a35dbb71cef42f9a7bf36e",
+    "third_party/ifstruct/ifstruct/__init__.py": "d21ed057b4a4a79f279fb6737d6bd4616e67a30382ce0f35f084a167a0c7eda3",
+    "third_party/ifstruct/ifstruct/validator.py": "53e8a3da887e9489f998bef0c1579bdbb5549256110187d92143c88c101233f2"
+  },
+  "datasets": {
+    "ifbench_v1": {
+      "path": "data/IFBench_test.jsonl",
+      "url": "https://raw.githubusercontent.com/allenai/IFBench/36e538d6c7fd293a810c662db36f2e359f87855d/ifbench/data/IFBench_test.jsonl",
+      "sha256": "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85",
+      "size_bytes": 421502,
+      "license": "ODC-BY-1.0",
+      "published_as": "allenai/IFBench_test@ed7c12452594b7028b15807b86d3938150b663ae",
+      "published_parquet_sha256": "80037e4d99c39a55c1e2e7d5a863d8d9edeb5ebe136ba8c1e849f8c015027c6a"
+    },
+    "ifstruct_v1": {
+      "path": "data/ifstruct_test.jsonl",
+      "url": "https://raw.githubusercontent.com/Liquid4All/ifstruct/73e03a6d3a8508357ba430675a106d4887abedf3/data/test.jsonl",
+      "sha256": "2a62e39293040aed7db6690bfa31c764cb761f71daf0ae0bd4abc4249f5f574e",
+      "size_bytes": 8141785,
+      "license": "Apache-2.0",
+      "published_as": "LiquidAI/ifstruct-v1.0@2e342ca5f2673fb1287411fdbadcdfde82b35682",
+      "published_parquet_sha256": "74a8449f33ce6b32a7e8d7409a13871d3b97c3a5839b27c07b9088b502098208"
+    }
+  },
+  "packages": {
+    "emoji": {
+      "version": "2.16.0",
+      "license": "BSD-3-Clause",
+      "url": "https://files.pythonhosted.org/packages/fd/8a/75e3177f374877b19dd3112820b071836ad1100f9f58424630b4783519bc/emoji-2.16.0-py3-none-any.whl",
+      "sha256": "c4230d80640def9071599ff56b1b5950fe13a2a94c0da98c5deab12431b24330",
+      "size_bytes": 610912
+    },
+    "syllapy": {
+      "version": "0.8.0",
+      "license": "MIT",
+      "url": "https://files.pythonhosted.org/packages/75/04/31e44d11ce517ac39b87d0746bdd492f4c80770795b9a9e10c8eea722ffb/syllapy-0.8.0-py3-none-any.whl",
+      "sha256": "eea0a65665ad6c980686785af3e588cfcc8d359d5975ba67b18dea9cef6b0425",
+      "size_bytes": 24882
+    },
+    "PyYAML": {
+      "version": "6.0.5",
+      "license": "MIT",
+      "url": "https://files.pythonhosted.org/packages/e8/84/61687654a726c5a28b92f74c70745ee9bf769167e0222135399fe183abbe/pyyaml-6.0.5.tar.gz",
+      "sha256": "0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4",
+      "size_bytes": 139350,
+      "note": "Pure-Python files only; the validator uses yaml.SafeLoader, which needs no compiled part.",
+      "members": {
+        "pyyaml-6.0.5/LICENSE": {
+          "path": "dependencies/PyYAML-6.0.5-LICENSE",
+          "sha256": "8d3928f9dc4490fd635707cb88eb26bd764102a7282954307d3e5167a577e8a4"
+        },
+        "pyyaml-6.0.5/lib/yaml/__init__.py": {
+          "path": "dependencies/yaml/__init__.py",
+          "sha256": "e10e69ae910866e2fc82d2a2ee1f421a8ac41a570f69a1f3bee6a63f0538ca06"
+        },
+        "pyyaml-6.0.5/lib/yaml/composer.py": {
+          "path": "dependencies/yaml/composer.py",
+          "sha256": "fcaa37d16afa783594794a5ab94193dcb720f503c19ce3d59539c8311189f453"
+        },
+        "pyyaml-6.0.5/lib/yaml/constructor.py": {
+          "path": "dependencies/yaml/constructor.py",
+          "sha256": "20cf75ab5706fb4e4b81b0a06c3ba919ef9a8ecc5dfc1adc64bf562d127e2786"
+        },
+        "pyyaml-6.0.5/lib/yaml/cyaml.py": {
+          "path": "dependencies/yaml/cyaml.py",
+          "sha256": "e99ac01bd7c062f7557b614aff0d21997a06ed962ca185306a91bc0a20bbd87d"
+        },
+        "pyyaml-6.0.5/lib/yaml/dumper.py": {
+          "path": "dependencies/yaml/dumper.py",
+          "sha256": "3cb72d66563064ba7b5e679477046ebf89d8399d940670c8532f3e94a7cb17ea"
+        },
+        "pyyaml-6.0.5/lib/yaml/emitter.py": {
+          "path": "dependencies/yaml/emitter.py",
+          "sha256": "8e086d694ede170837d5b1b407b45979aff6f40762f422a65eafd08e04290a44"
+        },
+        "pyyaml-6.0.5/lib/yaml/error.py": {
+          "path": "dependencies/yaml/error.py",
+          "sha256": "021f73fada072546c4f63f8cf18a7181244ce4280b09cc15cc980b2d1176171a"
+        },
+        "pyyaml-6.0.5/lib/yaml/events.py": {
+          "path": "dependencies/yaml/events.py",
+          "sha256": "e74fd392c810884e2ea7e94aa3f57e9c1cbeb402319083d0c58e6a0e1282787c"
+        },
+        "pyyaml-6.0.5/lib/yaml/loader.py": {
+          "path": "dependencies/yaml/loader.py",
+          "sha256": "5156becc8aa6905482218abf3e04869b835226db4763645fff3438fdbd5f1cdd"
+        },
+        "pyyaml-6.0.5/lib/yaml/nodes.py": {
+          "path": "dependencies/yaml/nodes.py",
+          "sha256": "fa376a112df9aa885aaae228fd47ca5c0aac5075e7bfb61b1ee7300e53fe2df7"
+        },
+        "pyyaml-6.0.5/lib/yaml/parser.py": {
+          "path": "dependencies/yaml/parser.py",
+          "sha256": "8a55a9e6fbe0a07146cef3990c8b45a068c3e83e369e1959ad9ca30306b4a09a"
+        },
+        "pyyaml-6.0.5/lib/yaml/reader.py": {
+          "path": "dependencies/yaml/reader.py",
+          "sha256": "d1d9b38ab3a20c6e17a38d519ee412ecaf6b918df18c78956ac7c330d4ea08dc"
+        },
+        "pyyaml-6.0.5/lib/yaml/representer.py": {
+          "path": "dependencies/yaml/representer.py",
+          "sha256": "22e58ff9c016f6c1ca1274b4802a926bcf78935060e1c813c5a0f021c6d143e6"
+        },
+        "pyyaml-6.0.5/lib/yaml/resolver.py": {
+          "path": "dependencies/yaml/resolver.py",
+          "sha256": "f4bf9561f9b89961f1503d558385fbae30d12bfed565de9bf76c33abb63620a6"
+        },
+        "pyyaml-6.0.5/lib/yaml/scanner.py": {
+          "path": "dependencies/yaml/scanner.py",
+          "sha256": "60433788b652690c17710460da5d91e0c753d3318fd85f5e1e42862a71f25906"
+        },
+        "pyyaml-6.0.5/lib/yaml/serializer.py": {
+          "path": "dependencies/yaml/serializer.py",
+          "sha256": "0a1b85826854d35863e31808f0668abfabdf33606e8f06bd8bb7761401e3edc0"
+        },
+        "pyyaml-6.0.5/lib/yaml/tokens.py": {
+          "path": "dependencies/yaml/tokens.py",
+          "sha256": "953408cd2570f0c83dc2fe39f7e4e388e41eeb05738aa69196a5f6ffcf6ba79e"
+        }
+      }
+    }
+  },
+  "language_data": [
+    {
+      "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/taggers/averaged_perceptron_tagger_eng.zip",
+      "sha256": "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b",
+      "size_bytes": 1539115,
+      "members": {
+        "averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.weights.json": {
+          "path": "nltk_data/taggers/averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.weights.json",
+          "sha256": "789e8e35f6fac656d9b7eccea29ba4e8a137cbb5b525dd31f39e4291a9e80832"
+        },
+        "averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.classes.json": {
+          "path": "nltk_data/taggers/averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.classes.json",
+          "sha256": "d152ffa69d45b8357276341a3d592c6c025911d52ec0d9068d4f382560dd48b6"
+        },
+        "averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.tagdict.json": {
+          "path": "nltk_data/taggers/averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.tagdict.json",
+          "sha256": "4c713731cb06727736962bc8cd94ad919217a040e76691059af99bc0c2c9c246"
+        }
+      }
+    },
+    {
+      "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/stopwords.zip",
+      "sha256": "48c0e52d8b52546e827f53761fb30300c0ab94f70660d28bd65ba0a86270946b",
+      "size_bytes": 37733,
+      "members": {
+        "stopwords/README": {
+          "path": "nltk_data/corpora/stopwords/README",
+          "sha256": "e0365fde880eadb522f844cba2774529969b66b7406db7643cf260dcd77d6541"
+        },
+        "stopwords/english": {
+          "path": "nltk_data/corpora/stopwords/english",
+          "sha256": "f6d005956f407dbc6ea32e5ff0c7e8e6f71488d3239b9023efdc7fc139d6375b"
+        }
+      }
+    }
+  ]
+}

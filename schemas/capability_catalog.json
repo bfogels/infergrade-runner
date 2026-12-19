@@ -1,5 +1,5 @@
 {
-  "catalog_version": "2026-08-19-reasoning-constraint-stress-v2-content-v1",
+  "catalog_version": "2026-12-19-public-instruction-checks-v1",
   "quarantined_benchmarks": {
     "reasoning_constraint_stress_v1": {
       "reason_code": "legacy_direct_no_think_v1_no_capability_validity_evidence",
@@ -758,6 +758,28 @@
           "key_position": {"required_values": ["early", "middle", "late"], "minimum_cases_per_required_value": 2}
         }
       }
+    },
+    "ifbench_v1": {
+      "strategy": "global_hash_rank",
+      "stratification_fields": [],
+      "selection_identity_policy": "exact_selected_case_ids_sha256_v1",
+      "selection_digest_algorithm": "sorted_utf8_newline_sha256_v1",
+      "case_limits": {
+        "canary": 25,
+        "standard": 300,
+        "gold": 300
+      }
+    },
+    "ifstruct_v1": {
+      "strategy": "global_hash_rank",
+      "stratification_fields": [],
+      "selection_identity_policy": "exact_selected_case_ids_sha256_v1",
+      "selection_digest_algorithm": "sorted_utf8_newline_sha256_v1",
+      "case_limits": {
+        "canary": 20,
+        "standard": 200,
+        "gold": 200
+      }
     }
   },
   "benchmark_maturity_levels": [
@@ -1458,6 +1480,45 @@
         "Observe duration, actual prompt-token counts, memory-fit failures, resumability, and malformed-output behavior on supported local runtimes.",
         "Demonstrate headroom on current large local models before any stronger product claim."
       ]
+    },
+    {
+      "check_id": "ifbench_v1",
+      "surface_id": "local_assistant_capability",
+      "evidence_lane_id": "reference",
+      "maturity": "reference_runnable",
+      "runnable_status": "runnable_intentional_reference",
+      "default_inclusion_status": "not_default_diagnostic",
+      "fixture_or_dataset_revision_status": "pinned_dataset_revision_and_sha256",
+      "harness_status": "official_scorer_offline_native_bundle",
+      "scoring_policy_id": "ifbench_prompt_loose_accuracy_v1",
+      "sample_policy": "All 300 prompts for standard and gold. Canary uses the 25 prompts with the lowest SHA-256 of their id.",
+      "expected_duration_token_volume_status": "estimated large; about 600 reply tokens per prompt with thinking off",
+      "sandbox_requirement": "offline_isolated_subprocess_scorer",
+      "claim_boundary": "Official IFBench prompt-level loose accuracy for one observed setup with thinking requested off. Diagnostic only: not part of any headline score, and not comparable with published scores made with thinking on.",
+      "promotion_blockers": [
+        "Review score spread, run time and repeatability on current local models.",
+        "Choose weights in a new assistant score version; never mix with local_assistant_score_v4."
+      ]
+    },
+    {
+      "check_id": "ifstruct_v1",
+      "surface_id": "local_assistant_capability",
+      "evidence_lane_id": "reference",
+      "maturity": "reference_runnable",
+      "runnable_status": "runnable_intentional_reference",
+      "default_inclusion_status": "not_default_diagnostic",
+      "fixture_or_dataset_revision_status": "pinned_dataset_revision_and_sha256",
+      "harness_status": "official_validator_offline_native_bundle",
+      "scoring_policy_id": "ifstruct_pass_rate_v1",
+      "sample_policy": "A fixed 200 of the 2,000 prompts: those with the lowest SHA-256 of their id. Canary uses the first 20 of them.",
+      "expected_duration_token_volume_status": "estimated medium; about 550 reply tokens per prompt with thinking off",
+      "sandbox_requirement": "offline_isolated_subprocess_scorer",
+      "claim_boundary": "Official IFStruct pass rate on a fixed 200-prompt sample for one observed setup. Structure only, not content. Published by Liquid AI, which also makes the LFM models. Diagnostic only: not part of any headline score.",
+      "promotion_blockers": [
+        "Review score spread, run time and repeatability on current local models.",
+        "Keep the publisher's connection to the LFM models visible wherever the score appears.",
+        "Choose weights in a new assistant score version; never mix with local_assistant_score_v4."
+      ]
     }
   ],
   "score_policies": [
@@ -1549,6 +1610,18 @@
       "score_policy_id": "repo_edit_task_success_v1",
       "display_name": "Sandboxed repository-edit task success",
       "description": "Apply a bounded unified diff to a pinned miniature repository and score task success with hidden deterministic tests inside the recorded isolated scorer container.",
+      "score_method": "primary_metric_value_v1"
+    },
+    {
+      "score_policy_id": "ifbench_prompt_loose_accuracy_v1",
+      "display_name": "IFBench prompt accuracy (loose)",
+      "description": "Share of prompts where every instruction passes the official loose check, the benchmark's headline metric. Strict accuracy is recorded beside it.",
+      "score_method": "primary_metric_value_v1"
+    },
+    {
+      "score_policy_id": "ifstruct_pass_rate_v1",
+      "display_name": "IFStruct pass rate",
+      "description": "Share of replies the official validator accepts with no structural error.",
       "score_method": "primary_metric_value_v1"
     },
     {
@@ -1791,6 +1864,23 @@
       "token_volume_band": "medium",
       "resumability_boundary": "case",
       "execution_pattern": "mixed_single_turn_and_stateful_tool_diagnostics"
+    },
+    {
+      "group_id": "public_instruction_reference",
+      "display_name": "Public instruction benchmarks",
+      "description": "Two public tests with their official scorers: IFBench for precise instructions, and IFStruct for JSON and YAML structure. Not part of any headline score.",
+      "evidence_kind": "capability",
+      "surface_id": "local_assistant_capability",
+      "default_check_ids": [
+        "ifbench_v1",
+        "ifstruct_v1"
+      ],
+      "effort_hint": "deep",
+      "suite_scope": "reference",
+      "expected_duration_band": "50-240 min",
+      "token_volume_band": "large",
+      "resumability_boundary": "case",
+      "execution_pattern": "chat_template_public_benchmark"
     },
     {
       "group_id": "broad_reasoning_knowledge",
@@ -2351,6 +2441,106 @@
         "category_metrics",
         "variant_metrics"
       ]
+    },
+    {
+      "check_id": "ifbench_v1",
+      "display_name": "IFBench",
+      "description": "Ai2's public test of precise instructions a model is unlikely to have been trained on: 300 prompts, scored by the official code. Each model is asked in its own chat format with thinking requested off.",
+      "capability_facets": [
+        "verifiable_instruction_following"
+      ],
+      "temporal_scope": "static_pinned",
+      "evidence_kind": "capability",
+      "group_id": "public_instruction_reference",
+      "surface_id": "local_assistant_capability",
+      "runner_target": "ifbench_v1",
+      "supported_backends": [
+        "llama.cpp"
+      ],
+      "suite_scope": "reference",
+      "evidence_lane_id": "reference",
+      "effort_level": "deep",
+      "resumability_boundary": "case",
+      "execution_pattern": "chat_template_public_benchmark",
+      "expected_duration_band": "30-150 min",
+      "token_volume_band": "large",
+      "selection_guidance": "Separates current small models better than IFEval, which many now nearly max out. Needs generation preset model_chat_template_v1 and native llama.cpp.",
+      "score_dimension": "instruction_following",
+      "primary_score_metric": "prompt_loose_accuracy",
+      "score_floor": 0.0,
+      "primary_score_weight": 0.0,
+      "score_role": "diagnostic_only",
+      "discrimination_status": "pending_distribution_audit",
+      "calibration_policy": {
+        "policy_id": "capability_headroom_gate_v1",
+        "minimum_task_count": 300
+      },
+      "higher_is_better": true,
+      "score_policy_id": "ifbench_prompt_loose_accuracy_v1",
+      "score_breakdown_fields": [
+        "correct_count",
+        "total_count",
+        "prompt_strict_accuracy",
+        "instruction_loose_accuracy",
+        "truncated_reply_count",
+        "truncated_correct_count",
+        "scorer_error_count"
+      ],
+      "source": "https://github.com/allenai/IFBench",
+      "dataset_revision": "ed7c12452594b7028b15807b86d3938150b663ae",
+      "dataset_sha256": "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85",
+      "dataset_license": "ODC-BY-1.0"
+    },
+    {
+      "check_id": "ifstruct_v1",
+      "display_name": "IFStruct",
+      "description": "Liquid AI's public test of returning valid JSON or YAML in a requested structure, scored by the official validator on a fixed 200 of its 2,000 prompts. It checks structure only, not whether the content is right. Liquid AI also makes the LFM models.",
+      "capability_facets": [
+        "structured_output_compliance"
+      ],
+      "temporal_scope": "static_pinned",
+      "evidence_kind": "capability",
+      "group_id": "public_instruction_reference",
+      "surface_id": "local_assistant_capability",
+      "runner_target": "ifstruct_v1",
+      "supported_backends": [
+        "llama.cpp"
+      ],
+      "suite_scope": "reference",
+      "evidence_lane_id": "reference",
+      "effort_level": "deep",
+      "resumability_boundary": "case",
+      "execution_pattern": "chat_template_public_benchmark",
+      "expected_duration_band": "20-90 min",
+      "token_volume_band": "medium",
+      "selection_guidance": "Shows whether a model's JSON or YAML can be used by other software. Its publisher also makes the LFM models, so read LFM results with that in mind. Needs generation preset model_chat_template_v1 and native llama.cpp.",
+      "score_dimension": "structured_output",
+      "primary_score_metric": "pass_rate",
+      "score_floor": 0.0,
+      "primary_score_weight": 0.0,
+      "score_role": "diagnostic_only",
+      "discrimination_status": "pending_distribution_audit",
+      "calibration_policy": {
+        "policy_id": "capability_headroom_gate_v1",
+        "minimum_task_count": 200
+      },
+      "higher_is_better": true,
+      "score_policy_id": "ifstruct_pass_rate_v1",
+      "score_breakdown_fields": [
+        "correct_count",
+        "total_count",
+        "json_correct_count",
+        "json_total_count",
+        "yaml_correct_count",
+        "yaml_total_count",
+        "truncated_reply_count",
+        "truncated_correct_count",
+        "scorer_error_count"
+      ],
+      "source": "https://github.com/Liquid4All/ifstruct",
+      "dataset_revision": "2e342ca5f2673fb1287411fdbadcdfde82b35682",
+      "dataset_sha256": "2a62e39293040aed7db6690bfa31c764cb761f71daf0ae0bd4abc4249f5f574e",
+      "dataset_license": "Apache-2.0"
     },
     {
       "check_id": "mmlu_pro_reference_v1",
