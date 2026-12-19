@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 PROVIDER = "local"  # openai-api/<provider>/<model> reads <PROVIDER>_BASE_URL and <PROVIDER>_API_KEY
 GRADES = {"C": 1.0, "I": 0.0}
+# `inspect score` finds built-in scorers by name. These live in the installed, verified package.
+SCORER_FILES = {"bbeh_mini": "inspect_evals/bbeh/bbeh.py@bbeh_scorer"}
 
 
 def environment(base: str, home: Path) -> Dict[str, str]:
@@ -42,9 +44,10 @@ def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapp
         "--timeout", str(generation["timeout"]), "--extra-body", json.dumps(generation["extra_body"])]
 
 
-def rescore_command(python: Path, log: Path, output: Path) -> List[str]:
-    return [str(python), "-I", "-m", "inspect_ai", "score", str(log), "--output-file", str(output),
-            "--action", "overwrite", "--display", "none"]
+def rescore_command(python: Path, benchmark: str, log: Path, output: Path, site_packages: Path) -> List[str]:
+    command = [str(python), "-I", "-m", "inspect_ai", "score", str(log), "--output-file", str(output),
+               "--action", "overwrite", "--display", "none"]
+    return command + (["--scorer", str(site_packages / SCORER_FILES[benchmark])] if benchmark in SCORER_FILES else [])
 
 
 def _read(path: Path) -> Dict[str, Any]:

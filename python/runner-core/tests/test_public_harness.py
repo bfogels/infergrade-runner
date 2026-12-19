@@ -122,6 +122,21 @@ class RequestTests(unittest.TestCase):
             with self.subTest(path=path, value=value), self.assertRaises(lane.HarnessError):
                 lane.validate_request(request)
 
+    def test_the_recommended_sampler_needs_a_fixed_source_and_known_settings(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        good = dict(self.request, protocol="reference_v1", sampler={"source": source, "settings": {"temperature": 0.6, "top_k": 20}})
+        chosen = lane.sampler(lane.validate_request(good))
+        self.assertEqual((chosen["temperature"], chosen["top_k"], chosen["repeat_penalty"]), (0.6, 20, 1.0))
+        self.assertTrue(lane.generation_config(good)["extra_body"]["chat_template_kwargs"]["enable_thinking"])
+        for change in ({"source": source.replace("a" * 40, "main")}, {"settings": {"top_k": 20}}, {"settings": {"temperature": 3.0}},
+                       {"settings": {"temperature": 0.6, "grammar": 1}}, {"settings": {"temperature": True}}):
+            with self.subTest(change), self.assertRaises(lane.HarnessError):
+                lane.validate_request(dict(good, sampler=dict(good["sampler"], **change)))
+        with self.assertRaisesRegex(lane.HarnessError, "required for reference_v1"):
+            lane.validate_request(dict(self.request, protocol="reference_v1"))
+        with self.assertRaisesRegex(lane.HarnessError, "not allowed otherwise"):
+            lane.validate_request(dict(self.request, sampler=good["sampler"]))
+
     def test_attach_is_loopback_http_only(self):
         for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
                     "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
@@ -133,13 +148,41 @@ class RequestTests(unittest.TestCase):
 class PinTests(unittest.TestCase):
     def test_pins_and_lock_agree(self):
         pins = lane.load_pins()
-        spec = pins["harnesses"]["evalscope"]
-        lock = lane._resources() / spec["lock_file"]
-        self.assertEqual(lane._sha256_file(lock), spec["lock_sha256"])
-        self.assertIn("evalscope==%s " % spec["version"], lock.read_text())
-        urls = [item["url"] for item in spec["nltk_data"]] + [s["base_url"] for s in pins["scorers"].values()]
-        for url in urls:
-            self.assertRegex(url, r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/")
+        for name in pins["harnesses"]:
+            spec = lane.harness_pins(pins, name)
+            lock = lane._resources() / spec["lock_file"]
+            self.assertEqual(lane._sha256_file(lock), spec["lock_sha256"])
+            for package in spec["packages"]:
+                self.assertIn("%s==%s " % (package["name"].replace("_", "-"), package["version"]), lock.read_text())
+            urls = [item["url"] for item in spec.get("nltk_data", [])] + [s["base_url"] for s in spec["scorers"].values()]
+            for url in urls:
+                self.assertRegex(url, r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/")
+            for pin in spec.get("datasets", {}).values():
+                self.assertRegex(pin["revision"], r"\A[0-9a-f]{40}\Z")
+
+    def test_changing_one_harness_does_not_move_the_other(self):
+        pins = lane.load_pins()
+        before = {name: lane.harness_home(lane.harness_pins(pins, name), Path("/c")) for name in pins["harnesses"]}
+        pins["harnesses"]["inspect"]["lock_sha256"] = "changed"
+        after = {name: lane.harness_home(lane.harness_pins(pins, name), Path("/c")) for name in pins["harnesses"]}
+        self.assertEqual(before["evalscope"], after["evalscope"])
+        self.assertNotEqual(before["inspect"], after["inspect"])
+        with self.assertRaisesRegex(lane.HarnessError, "unknown harness"):
+            lane.harness_pins(pins, "other")
+
+    def test_every_panel_is_complete_and_balanced(self):
+        panels = lane.list_panels()
+        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
+                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46})
+        pins = lane.load_pins()
+        for name, panel in panels.items():
+            self.assertIn(panel["benchmark"], lane.METRICS)
+            if panel["harness"] != "inspect":
+                continue
+            self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
+            self.assertEqual(len(panel["item_sha256"]), len(panel["item_ids"]))
+            pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
+            self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
 
     def test_panel_follows_its_written_rule(self):
         panel = lane.load_panel("ifbench-30-v1")
@@ -160,9 +203,13 @@ class PinTests(unittest.TestCase):
         tree = ast.parse(Path(lane.__file__).read_text(encoding="utf-8"))
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
+        self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
+                          for a in node.names}, {"__version__", "public_harness_inspect"})
+        adapter = ast.parse(Path(lane.inspect_log.__file__).read_text(encoding="utf-8"))
+        self.assertFalse([node for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")])
         self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
         command = lane.harness_command(Path("/h"), {"server": {}, "model": {"label": "m"}, "protocol": "paired_v1", "limits": {
-            "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench"}, "u", Path("/d"), Path("/w"))
+            "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench", "harness": "evalscope"}, "u", Path("/d"), Path("/w"))
         dataset = json.loads(command[command.index("--dataset-args") + 1])
         self.assertEqual(dataset, {"ifbench": {"local_path": "/d"}}, "no prompt template, filter or system prompt may be set")
         self.assertEqual(set(lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}})),
@@ -179,12 +226,12 @@ class PinTests(unittest.TestCase):
             digest = lane.base64.urlsafe_b64encode(hashlib.sha256(b"x").digest()).rstrip(b"=").decode()
             (info / "RECORD").write_text("evalscope/a.py,sha256=%s,1\n" % digest)
             listing = hashlib.sha256(("evalscope/a.py,sha256=%s\n" % digest).encode()).hexdigest()
-            pins = {"harnesses": {"evalscope": {"package": "evalscope", "version": "1.16.0", "lock_sha256": "l",
-                                                "package_files_sha256": listing}}, "scorers": {}}
+            pins = {"name": "evalscope", "lock_sha256": "l", "scorers": {},
+                    "packages": [{"name": "evalscope", "version": "1.16.0", "files_sha256": listing}]}
             with self.assertRaisesRegex(lane.HarnessError, "not prepared"):
                 lane.verify_prepared(home, pins)
             (home / "ready.json").write_text("{}")
-            self.assertEqual(lane.verify_prepared(home, pins)["package_files_verified"], 1)
+            self.assertEqual(lane.verify_prepared(home, pins)["packages"][0]["files_verified"], 1)
             (site / "evalscope/extra.py").write_text("")
             with self.assertRaisesRegex(lane.HarnessError, "unexpected files"):
                 lane.verify_prepared(home, pins)
@@ -243,7 +290,7 @@ class RunTests(unittest.TestCase):
         data = self.home / "scorers/ifbench/data.jsonl"
         data.parent.mkdir(parents=True)
         data.write_text("".join(json.dumps(row) + "\n" for row in rows))
-        self.panel = {"panel_id": "ifbench-30-v1", "benchmark": "ifbench", "dataset": {"file": "data.jsonl", "rows": 6},
+        self.panel = {"panel_id": "ifbench-30-v1", "benchmark": "ifbench", "harness": "evalscope", "dataset": {"file": "data.jsonl", "rows": 6},
                       "item_ids": ["1", "2", "3", "5"],
                       "rows_sha256": hashlib.sha256("".join(lane._canonical_row(rows[n]) for n in (1, 2, 3, 5)).encode()).hexdigest()}
         self.ready = {"package": "evalscope", "version": "x"}
@@ -571,10 +618,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_used_another_sampler"))
         self.assertEqual(report["attempts"][0]["server_logged"]["samplers"][0]["repeat_penalty"], 1.1)
 
+    def test_reference_runs_use_and_confirm_the_quoted_sampler(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        request = dict(make_request(self.work, thinks=True), protocol="reference_v1",
+                       sampler={"source": source, "settings": {"temperature": 0.6, "top_p": 0.9, "top_k": 20}})
+        report = self.run_lane(request)
+        used = report["attempts"][0]["server_logged"]["samplers"]
+        self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
+        self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
+
     def test_each_reply_needs_its_own_generation_of_the_same_length(self):
         request = {"protocol": "paired_v1"}
-        plain = lane.PROTOCOLS["paired_v1"]
-        good = {"samplers": [{"temperature": 0.0, **plain["plain_greedy"]}], "lengths": [5, 7, 7, 9]}
+        good = {"samplers": [lane.sampler(request)], "lengths": [5, 7, 7, 9]}
         replies = [{"model_reply": True, "output_tokens": n} for n in (7, 5, 7)]
         self.assertIsNone(lane.evidence_problem(request, good, replies))
         for lengths in ([5, 7, 9], [], [5, 7, 8]):
@@ -623,7 +678,7 @@ class AccountingTests(unittest.TestCase):
         self.work = Path(temporary.name)
         self.rows = [{"key": "a", "prompt": "qa"}, {"key": "b", "prompt": "qb"}]
         for kind in ("predictions", "reviews"):
-            lane._native_file(self.work, kind, "m", "b").parent.mkdir(parents=True)
+            lane._native_file(self.work, kind, "m", "ifbench").parent.mkdir(parents=True)
 
     def messages(self, row, reply):
         return [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": reply}]
@@ -636,13 +691,13 @@ class AccountingTests(unittest.TestCase):
     def review(self, index, row=None, reply="x", status="success", value=1.0):
         row = row or self.rows[index]
         return json.dumps({"index": index, "messages": self.messages(row, reply), "sample_score": {
-            "sample_metadata": row, "score": {"status": status, "value": {name: value for name in lane.PASS_METRICS}}}}) + "\n"
+            "sample_metadata": row, "score": {"status": status, "value": {name: value for name in lane.METRICS["ifbench"]}}}}) + "\n"
 
     def statuses(self, predictions, reviews):
-        lane._native_file(self.work, "predictions", "m", "b").write_text(predictions)
-        lane._native_file(self.work, "reviews", "m", "b").write_text(reviews)
-        items = lane.ingest(self.work, "m", {"benchmark": "b", "item_ids": ["a", "b"]}, self.rows, 10)
-        self.assertTrue(lane.summarize(items)["scores"] is None or {i["status"] for i in items} == {"graded"})
+        lane._native_file(self.work, "predictions", "m", "ifbench").write_text(predictions)
+        lane._native_file(self.work, "reviews", "m", "ifbench").write_text(reviews)
+        items = lane.ingest(self.work, "m", {"benchmark": "ifbench", "harness": "evalscope", "item_ids": ["a", "b"]}, self.rows, 10)
+        self.assertTrue(lane.summarize(items, lane.METRICS["ifbench"])["scores"] is None or {i["status"] for i in items} == {"graded"})
         return [item["status"] for item in items]
 
     def test_anything_but_one_graded_reply_per_item_is_counted_and_never_scores(self):
@@ -688,6 +743,73 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(lane.reasoning_verdict(seen, empty), "unknown")
         self.assertEqual(lane.reasoning_verdict(None, dict(empty, missing=0)), "unknown")
         self.assertEqual(lane.reasoning_verdict(dict(seen, thinking_switch=None), dict(empty, missing=0)), "unknown")
+
+
+class InspectLogTests(unittest.TestCase):
+    """Inspect's native log, read without Inspect."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.logs = Path(temporary.name)
+        self.samples = [self.sample(7, "q7"), self.sample(9, "q9")]
+        self.panel = {"benchmark": "mmlu_pro", "harness": "inspect", "item_ids": [9, 7], "strata": ["math", "law"],
+                      "item_sha256": [lane.inspect_log.item_digest(s) for s in reversed(self.samples)]}
+
+    def sample(self, item, question, grade="C", reply="ANSWER: A", **output):
+        return {"id": item, "input": question, "choices": ["x", "y"], "target": "A",
+                "messages": [{"role": "user", "content": "prompt " + question}, {"role": "assistant", "content": reply}],
+                "output": dict({"choices": [{"message": {"content": reply}, "stop_reason": "stop"}], "time": 1.0,
+                                "usage": {"input_tokens": 5, "output_tokens": 6}}, **output),
+                "scores": {"choice": {"value": grade, "reason": None}} if grade else {}}
+
+    def ingest(self, samples, name="2026-01-01_a.json"):
+        (self.logs / name).write_text(json.dumps({"samples": samples}))
+        return lane.ingest(self.logs, "m", self.panel, [], 100)
+
+    def test_items_come_back_in_panel_order_with_grades(self):
+        items = self.ingest([self.samples[0], self.sample(9, "q9", grade="I")])
+        self.assertEqual([(i["item_id"], i["status"], i["scores"], i["stratum"]) for i in items],
+                         [(9, "graded", {"correct": 0.0}, "math"), (7, "graded", {"correct": 1.0}, "law")])
+
+    def test_anything_incomplete_is_counted_and_never_scores(self):
+        good = self.samples[1]
+        for label, samples, expected in (
+                ("missing", [good], ["graded", "missing"]), ("duplicated", [good, good, self.samples[0]], ["duplicated", "graded"]),
+                ("no grade", [good, self.sample(7, "q7", grade=None)], ["graded", "ungraded"]),
+                ("unknown grade", [good, self.sample(7, "q7", grade="P")], ["graded", "ungraded"]),
+                ("server error", [good, self.sample(7, "q7", error="timeout")], ["graded", "ungraded"]),
+                ("no usage", [good, self.sample(7, "q7", usage=None)], ["graded", "ungraded"]),
+                ("no reply", [good, self.sample(7, "q7", choices=[])], ["graded", "missing"])):
+            with self.subTest(label):
+                items = self.ingest(samples)
+                self.assertEqual([item["status"] for item in items], expected)
+                self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+
+    def test_other_questions_answer_keys_and_replies_are_refused(self):
+        changed = dict(self.samples[0], target="B")
+        swapped = dict(self.samples[0], messages=self.samples[0]["messages"][:1] + [{"role": "assistant", "content": "other"}])
+        for samples, message in (([self.sample(8, "q8")], "never scheduled"), ([changed], "pinned question"),
+                                 ([self.sample(7, "q8")], "pinned question"), ([swapped], "different reply")):
+            with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
+                self.ingest(samples)
+
+    def test_the_fullest_log_wins_so_an_early_stop_loses_nothing(self):
+        self.ingest(self.samples, "2026-01-01_a.json")
+        self.assertEqual([i["status"] for i in self.ingest(self.samples[:1], "2026-01-02_b.json")], ["graded", "graded"])
+        (self.logs / "2026-01-03_c.json").write_text('{"samples": [')
+        self.assertEqual(lane.inspect_log.latest_log(self.logs).name, "2026-01-01_a.json")
+        self.assertEqual(lane.progress(self.logs, "m", self.panel), (2, 12))
+
+    def test_command_uses_public_options_only_and_resumes_from_a_log(self):
+        panel = dict(self.panel, task="inspect_evals/mmlu_pro", task_args={"shuffle": False})
+        generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        command = lane.inspect_log.command(Path("py"), panel, "m", generation, self.logs)
+        self.assertEqual(command[1:8], ["-I", "-m", "inspect_ai", "eval", "inspect_evals/mmlu_pro", "-T", "shuffle=false"])
+        self.assertEqual(command[command.index("--sample-id") + 1], "9,7")
+        self.assertFalse({"--system-message", "--solver", "--prompt", "--cache", "--limit"} & set(command))
+        self.ingest(self.samples[:1])
+        self.assertEqual(lane.inspect_log.command(Path("py"), panel, "m", generation, self.logs)[4], "eval-retry")
 
 
 if __name__ == "__main__":

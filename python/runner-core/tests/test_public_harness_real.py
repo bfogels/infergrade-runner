@@ -1,6 +1,6 @@
 """The lane with the real, pinned EvalScope and a stand-in model server.
 
-Opt-in because it needs the prepared harness (675 MB):
+Opt-in because it needs the prepared harnesses (1.2 GB):
   infergrade public-benchmark prepare
   INFERGRADE_TEST_PUBLIC_HARNESS=1 python3 -m unittest test_public_harness_real
 No model runs, so no score here says anything about a model.
@@ -38,6 +38,40 @@ class RealHarnessTests(unittest.TestCase):
     def requests(self, request):
         path = Path(request["model"]["path"] + ".requests")
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_inspect_interrupt_resume_and_regrade(self):
+        request = dict(make_request(self.work, delay=0.2), panel="mmlu-pro-28-v1")
+        out = self.work / "out"
+
+        def interrupt():
+            while len(self.requests(request)) < 8:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        threading.Thread(target=interrupt, daemon=True).start()
+        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        kept = first["summary"]["graded"]
+        self.assertTrue(0 < kept < 28, kept)
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["summary"]["graded"]), ("complete", 28), second["attempts"])
+        self.assertEqual(second["attempts"][1]["items_already_answered"], kept)
+        for before, after in zip(first["items"], second["items"]):
+            if before["status"] == "graded":
+                self.assertEqual(before, after)
+        self.assertLessEqual(len(self.requests(request)), 29)
+        regraded = lane.rescore(out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"]), (True, None))
+
+    def test_bbeh_sends_the_upstream_question_and_nothing_else(self):
+        request = dict(make_request(self.work), panel="bbeh-mini-46-v1")
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scheduled"]), ("complete", 46))
+        sent = self.requests(request)
+        self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("user",)})
+        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL}
+        self.assertLessEqual(set().union(*sent), allowed)
+        self.assertTrue(lane.rescore(self.work / "out", self.cache)["harness_regrade_identical"])
 
     def test_interrupt_resume_regrade_and_one_outcome_per_item(self):
         request = make_request(self.work, delay=0.25)
@@ -85,7 +119,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(report["state"], "complete")
         ours = self.requests(request)
         Path(request["model"]["path"] + ".requests").unlink()
-        home, port = lane.harness_home(lane.load_pins(), self.cache), lane._free_port()
+        home, port = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache), lane._free_port()
         with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "direct.log", self.work):
             for _ in range(100):
                 try:
@@ -104,7 +138,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((len(ours), len(direct)), (30, 300))
         for body in ours:
             self.assertEqual(body, direct[json.dumps(body["messages"], sort_keys=True)])
-        allowed = {"model", "stream", *SETTINGS, *lane.PROTOCOLS["paired_v1"]["plain_greedy"]}
+        allowed = {"model", "stream", *SETTINGS, *lane.NEUTRAL}
         self.assertLessEqual(set(ours[0]), allowed, "an unexpected request field")
         self.assertEqual((ours[0]["temperature"], ours[0]["seed"], ours[0]["chat_template_kwargs"]),
                          (0.0, 1, {"enable_thinking": False}))

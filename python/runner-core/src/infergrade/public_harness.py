@@ -47,13 +47,18 @@ from infergrade.statistical_bounds import wilson_score_interval
 REQUEST_VERSION = "infergrade.public_harness_request.experimental_v1"
 REPORT_VERSION = "infergrade.public_harness_report.experimental_v1"
 RESCORE_VERSION = "infergrade.public_harness_rescore.experimental_v1"
-# Greedy, thinking off. Every field is sent to the harness's own generation config.
 # A GGUF file can carry its own sampling defaults, and llama-server applies them to
-# whatever a request leaves out: LFM3 brings a repetition penalty of 1.1. So the paired
-# protocol switches every extra sampler off by name, and the server's log must agree.
-PROTOCOLS = {"paired_v1": {"temperature": 0.0, "seed": 1, "thinking": False, "plain_greedy": {
-    "repeat_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0, "dry_multiplier": 0.0,
-    "xtc_probability": 0.0, "mirostat": 0}}}
+# whatever a request leaves out: LFM3 brings a repetition penalty of 1.1. So every
+# sampler is named in every request, and the server's log must agree.
+NEUTRAL = {"repeat_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0, "dry_multiplier": 0.0,
+           "xtc_probability": 0.0, "mirostat": 0}
+# paired_v1 compares setups of one model. reference_v1 runs a model the way its makers
+# recommend: thinking on, and the sampler the request quotes with its source.
+PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **NEUTRAL}},
+             "reference_v1": {"thinking": True, "sampler": None}}
+SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
+                  "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
+SEED = 1
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
 LIMITS = {  # name: (minimum, maximum)
     "output_tokens_per_item": (1, 65536),
@@ -115,11 +120,15 @@ def _exact(value: Any, where: str, required: Mapping[str, type], optional: Mappi
 def validate_request(payload: Any) -> Dict[str, Any]:
     """Return a checked copy. Unknown fields are refused, never ignored."""
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict})
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
     if request["protocol"] not in PROTOCOLS:
         raise HarnessError("protocol must be one of: %s" % ", ".join(sorted(PROTOCOLS)))
+    if (request["protocol"] == "reference_v1") != ("sampler" in request):
+        raise HarnessError("sampler is required for reference_v1 and not allowed otherwise")
+    if "sampler" in request:
+        _check_sampler(request["sampler"])
     if not _LABEL.fullmatch(request["panel"]):
         raise HarnessError("panel is not a valid panel id")
     limits = _exact(request["limits"], "limits", {name: int for name in LIMITS})
@@ -150,6 +159,19 @@ def validate_request(payload: Any) -> Dict[str, Any]:
     if not _LABEL.fullmatch(model["label"]):
         raise HarnessError("model.label may use letters, digits, dots, dashes and underscores only")
     return {**request, "model": model, "server": server, "limits": limits}
+
+
+def _check_sampler(value: Any) -> None:
+    chosen = _exact(value, "sampler", {"settings": dict, "source": str})
+    if not re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/blob/[0-9a-f]{40}/[\w./-]+", chosen["source"]):
+        raise HarnessError("sampler.source must be a Hugging Face file link at a fixed revision")
+    unknown = sorted(set(chosen["settings"]) - set(SAMPLER_RANGES))
+    if unknown or "temperature" not in chosen["settings"]:
+        raise HarnessError("sampler.settings needs temperature, and allows only: %s" % ", ".join(sorted(SAMPLER_RANGES)))
+    for name, (low, high) in SAMPLER_RANGES.items():
+        setting = chosen["settings"].get(name, low)
+        if type(setting) not in (int, float) or not low <= setting <= high:
+            raise HarnessError("sampler.settings.%s must be between %s and %s" % (name, low, high))
 
 
 # Pinned files ------------------------------------------------------------------
@@ -546,11 +568,18 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Opti
 
 # Harness ------------------------------------------------------------------------------
 
+def sampler(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Every sampler setting this run asks for, with the unused ones named and switched off."""
+    fixed = PROTOCOLS[request["protocol"]]["sampler"]
+    return dict(fixed) if fixed else {**NEUTRAL, **request["sampler"]["settings"]}
+
+
 def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
-    protocol, limits = PROTOCOLS[request["protocol"]], request["limits"]
-    return {"temperature": protocol["temperature"], "seed": protocol["seed"],
-            "max_tokens": limits["output_tokens_per_item"], "timeout": limits["request_timeout_seconds"],
-            "extra_body": {"chat_template_kwargs": {"enable_thinking": protocol["thinking"]}, **protocol["plain_greedy"]}}
+    limits, chosen = request["limits"], sampler(request)
+    temperature = chosen.pop("temperature")
+    return {"temperature": temperature, "seed": SEED, "max_tokens": limits["output_tokens_per_item"],
+            "timeout": limits["request_timeout_seconds"],
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": PROTOCOLS[request["protocol"]]["thinking"]}, **chosen}}
 
 
 def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, Any], base: str,
@@ -753,7 +782,7 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
 
 
 def reasoning_verdict(seen: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
-    """Thinking was requested off. State only what the replies and the template showed.
+    """State only what the replies and the template showed, whatever was requested.
 
     A template that reacts to the switch proves the switch exists, not that the model
     obeyed it, so nothing is said until every scheduled item has a reply.
@@ -814,7 +843,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key != "path"}
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "generation": generation_config(request),
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             "runner": {"version": __version__, "lane_sha256": _sha256_file(Path(__file__))}}
@@ -836,7 +865,7 @@ def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
     for block in re.findall(rb"sampler params:([^|]*)", data):
         values = dict(re.findall(rb"(\w+) = (-?[\d.]+)", block))
         samplers.add(tuple((name, float(values[key.encode()]) if key.encode() in values else None)
-                           for name, key in (("temperature", "temp"), *((k, k) for k in PROTOCOLS["paired_v1"]["plain_greedy"]))))
+                           for name, key in (("temperature", "temp"), *((k, k) for k in (*NEUTRAL, "top_k", "top_p", "min_p")))))
     return {"generations": len(lengths), "output_tokens": sum(lengths), "lengths": lengths,
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
@@ -845,8 +874,8 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     """Every saved reply needs its own logged generation of the same length, under the requested sampler."""
     if Counter(item["output_tokens"] for item in items if item.get("model_reply")) - Counter(evidence["lengths"]):
         return "server_log_does_not_account_for_every_reply"
-    protocol = PROTOCOLS[request["protocol"]]
-    if evidence["samplers"] != [{"temperature": protocol["temperature"], **protocol["plain_greedy"]}]:
+    wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
+    if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
         return "server_used_another_sampler"
     return None
 
@@ -1025,7 +1054,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port)},
-        "reported_server": seen, "thinking": {"requested": "off", "verdict": reasoning_verdict(seen, summary)},
+        "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, "items": items, "attempts": record["attempts"],
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     write_json_atomic(str(output / "report.json"), report)
@@ -1088,7 +1117,7 @@ def _differences(panel: Mapping[str, Any], first: List[Any], second: List[Any]) 
 def _offline(command: List[str], env: Mapping[str, str], cwd: Path, failure: str) -> None:
     done = subprocess.run(command, env=dict(env), cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
     if done.returncode:
-        raise HarnessError("%s: %s" % (failure, done.stderr.strip()[-400:]))
+        raise HarnessError("%s: %s" % (failure, (done.stderr.strip() or done.stdout.strip())[-400:]))
 
 
 def _closed_base() -> str:
@@ -1101,7 +1130,7 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
     logs = scratch / "harness"
     logs.mkdir()
-    _offline(inspect_log.rescore_command(home / "venv/bin/python", saved, logs / "regraded.json"),
+    _offline(inspect_log.rescore_command(home / "venv/bin/python", panel["benchmark"], saved, logs / "regraded.json", _site_packages(home)),
              harness_env(home, scratch, inspect_log.environment(_closed_base(), home)), scratch, "the harness could not regrade the saved replies")
     items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
@@ -1113,7 +1142,7 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
                        identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
     work = scratch / "harness"
     shutil.copytree(private / "harness", work)
-    request = {key: identity[key] for key in ("protocol", "limits", "model", "server")}
+    request = {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
     _offline(harness_command(home, request, panel, _closed_base(), private / "dataset", work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [_native_file(folder, "predictions", label, panel["benchmark"]) for folder in (work, private / "harness")]
