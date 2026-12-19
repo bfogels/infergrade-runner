@@ -4,12 +4,20 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 from smoke_managed_native_runtime import command_json, write_json
 from verify_linux_cuda_package import verify_package
 from verify_llama_cpp_model_canary import canary_command, download_model, model_spec, LEGACY_CANARY_ID
+
+
+def check_version(runtime_id, name, returncode, output):
+    expected = re.match(r"llama-cpp-b([0-9]+)-", runtime_id)
+    observed = re.search(r"^version: \S+ \(build ([0-9]+),", output, re.MULTILINE)
+    if returncode or not expected or not observed or observed[1] != expected[1]:
+        raise ValueError(f"CUDA executable version check failed: {name} for {runtime_id} (exit {returncode})")
 
 
 def smoke(cli, output):
@@ -53,8 +61,7 @@ def smoke(cli, output):
         result = subprocess.run([str(directory / name), "--version"], env=env,
                                 capture_output=True, text=True, timeout=60)
         versions[name] = result.stdout + result.stderr
-        if result.returncode or entry["upstream"]["tag"][1:] not in versions[name]:
-            raise ValueError("CUDA executable version check failed: " + name)
+        check_version(runtime_id, name, result.returncode, versions[name])
     write_json(output / "versions.json", versions)
     setup_env = dict(env, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "python/runner-core/src"))
     unavailable = subprocess.run([sys.executable, "-c",
