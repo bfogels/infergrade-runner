@@ -224,6 +224,18 @@ class PacketTests(unittest.TestCase):
                 self.assertNotIn(b"REPLY-TEXT", bundle.extractfile(member).read())
         self.assertEqual(packet.portable(FileNotFoundError(2, "no", "/srv/alice/x")), "system error ENOENT")
         self.assertEqual(packet.portable(lane.HarnessError("not started: memory is low")), "not started: memory is low")
+        self.assertIn("wait for it", packet.portable(RuntimeError("Another public benchmark run is active.")))
+
+    def test_files_from_an_earlier_attempt_count_toward_the_disk_space(self):
+        cache = self.out.parent / "cache"
+        for folder, size in ((self.out / "assets", 4.5), (cache, 1.3)):
+            folder.mkdir(parents=True)
+            with (folder / "file").open("wb") as handle:
+                handle.truncate(int(size * 1e9))  # sparse, takes no space
+        with mock.patch.object(lane, "default_cache", return_value=cache), mock.patch.object(packet.shutil, "disk_usage") as disk:
+            for free, ready, refused in ((6.7, False, False), (6.0, False, True), (3.5, True, False), (2.5, True, True)):
+                disk.return_value = mock.Mock(free=free * 1e9)
+                self.assertEqual(packet.disk_problem(self.out, ready) is not None, refused, (free, ready))
 
     def test_each_stage_runs_on_the_right_gpus(self):
         asked, used = [], [0]

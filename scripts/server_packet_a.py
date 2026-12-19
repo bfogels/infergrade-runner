@@ -115,7 +115,10 @@ def inventory(accelerator: str) -> Dict[str, Any]:
 
 def disk_problem(output: Path, ready: bool) -> Optional[str]:
     """What earlier attempts already downloaded counts toward the space needed."""
-    have = sum(path.stat().st_size for path in (output / "assets").rglob("*") if path.is_file() and not path.is_symlink()) / 1e9
+    def size(folder: Path) -> float:
+        return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file() and not path.is_symlink()) / 1e9
+
+    have = size(output / "assets") + min(1.5, size(lane.default_cache()))  # the cache may hold other tools too
     needed = 3.0 if ready else max(3.0, LIMITS["free_disk_gb"] - have)
     cache = lane.default_cache()
     while not cache.exists():
@@ -461,6 +464,8 @@ def portable(error: BaseException) -> str:
         return str(error)
     if isinstance(error, OSError) and not isinstance(error, subprocess.SubprocessError):
         return "system error %s" % errno.errorcode.get(error.errno or 0, type(error).__name__)
+    if str(error) == "Another public benchmark run is active.":
+        return "another public benchmark run is active; wait for it or stop it, then run this again"
     if isinstance(error, lane.HarnessError):  # fixed wording, then sometimes ": " and another program's output
         return str(error) if str(error).startswith("not started: ") else str(error).split(": ")[0]
     return "unexpected %s" % type(error).__name__
@@ -632,7 +637,7 @@ def verify(archive: Path, commit: Optional[str] = None) -> Dict[str, Any]:
     if len(set(timed)) != len(timed):
         problems["reports"] = "two stages have the same report"
     if packet["passed"] != (not problems):
-        raise PacketError("the packet's own verdict does not follow from its reports")
+        raise PacketError("the packet's own verdict does not follow from its reports; is this a checkout of the packet's commit? %s" % json.dumps(problems))
     return {"digests_match": True, "commit": packet["commit"], "accelerator": packet["accelerator"], "passed": packet["passed"],
             "consistent_with_two_gpu_cuda": packet["passed"] and packet["accelerator"] == "cuda", "problems": problems}
 
