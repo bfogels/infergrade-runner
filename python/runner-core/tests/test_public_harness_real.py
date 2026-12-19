@@ -171,13 +171,7 @@ class RealHarnessTests(unittest.TestCase):
         request = dict(make_request(self.work, delay=0.2, answers="letters"), panel="super-gpqa-26-v1")
         out = self.work / "out"
 
-        def interrupt():
-            while len(self.requests(request)) < 8:
-                time.sleep(0.05)
-            os.kill(os.getpid(), signal.SIGINT)
-
-        threading.Thread(target=interrupt, daemon=True).start()
-        kept = lane.run(request, out, self.cache, poll_seconds=0.1)["summary"]["ungraded"]
+        kept = self.run_until_interrupt(request, out)["summary"]["ungraded"]
         self.assertTrue(0 < kept < 26, kept)
         report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
         self.assertEqual((report["state"], report["attempts"][1]["items_already_answered"]), ("complete", kept))
