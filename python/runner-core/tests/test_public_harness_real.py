@@ -24,6 +24,27 @@ from test_public_harness import make_request
 SETTINGS = ("messages", "temperature", "seed", "max_tokens", "chat_template_kwargs")
 
 
+def completed_requests(path):
+    # The fake server appends one JSON line per request. A concurrent read
+    # can end inside the last record. Final parity checks still parse every row.
+    try:
+        return path.read_bytes().count(b"\n")
+    except FileNotFoundError:
+        return 0
+
+
+class RequestLogTests(unittest.TestCase):
+    def test_partial_append_does_not_trigger_interrupt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.requests"
+            self.assertEqual(completed_requests(path), 0)
+            path.write_bytes(b"{}\n" * 7 + b'{"message":')
+            self.assertEqual(completed_requests(path), 7)
+            with path.open("ab") as log:
+                log.write(b'"done"}\n')
+            self.assertEqual(completed_requests(path), 8)
+
+
 @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
 class RealHarnessTests(unittest.TestCase):
     def setUp(self):
@@ -40,19 +61,31 @@ class RealHarnessTests(unittest.TestCase):
         path = Path(request["model"]["path"] + ".requests")
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def run_until_interrupt(self, request, out):
+        path = Path(request["model"]["path"] + ".requests")
+        stopped = threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.05):
+                if completed_requests(path) >= 8:
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            return lane.run(request, out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+
     def test_inspect_interrupt_resume_and_regrade(self):
         request = dict(make_request(self.work, delay=0.2, answers="letters"), panel="mmlu-pro-28-v1")
         out = self.work / "out"
         # Inspect loads the nearest .env above its folder. This one would change every prompt.
         (self.work / ".env").write_text("INSPECT_EVAL_SYSTEM_MESSAGE=Be brief.\nINSPECT_EVAL_STOP_SEQS=Question\n")
 
-        def interrupt():
-            while len(self.requests(request)) < 8:
-                time.sleep(0.05)
-            os.kill(os.getpid(), signal.SIGINT)
-
-        threading.Thread(target=interrupt, daemon=True).start()
-        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        first = self.run_until_interrupt(request, out)
         self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
         kept = first["summary"]["graded"]
         self.assertTrue(0 < kept < 28, kept)
@@ -111,13 +144,7 @@ class RealHarnessTests(unittest.TestCase):
         request = make_request(self.work, delay=0.25)
         out = self.work / "out"
 
-        def interrupt():
-            while len(self.requests(request)) < 8:
-                time.sleep(0.05)
-            os.kill(os.getpid(), signal.SIGINT)
-
-        threading.Thread(target=interrupt, daemon=True).start()
-        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        first = self.run_until_interrupt(request, out)
         self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
         self.assertIsNone(first["summary"]["scores"])
         kept = first["summary"]["ungraded"]  # answered; EvalScope publishes grades only at the end
@@ -139,6 +166,20 @@ class RealHarnessTests(unittest.TestCase):
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"], regraded)
         print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
+
+    def test_super_gpqa_interrupt_resume_and_regrade(self):
+        request = dict(make_request(self.work, delay=0.2, answers="letters"), panel="super-gpqa-26-v1")
+        out = self.work / "out"
+
+        kept = self.run_until_interrupt(request, out)["summary"]["ungraded"]
+        self.assertTrue(0 < kept < 26, kept)
+        report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][1]["items_already_answered"]), ("complete", kept))
+        self.assertEqual([item["item_id"] for item in report["items"]], lane.load_panel("super-gpqa-26-v1")["item_ids"])
+        self.assertLessEqual(len(self.requests(request)), 27)
+        regraded = lane.rescore(out, self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["accuracy"]["run"] > 0, regraded)
+        self.assertIsNone(regraded["authors_scorer_identical"])
 
     def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
         request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")
