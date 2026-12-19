@@ -203,24 +203,24 @@ class RealHarborTests(unittest.TestCase):
         env = dict(os.environ, INFERGRADE_AGENT_RUN="guard-test", **agents.own_addresses())
         compose = ["docker", "compose", "-p", "guard-test", "-f", str(self.work / "base.yaml")]
         probe = "import socket,sys\ntry:\n socket.create_connection((sys.argv[1],int(sys.argv[2])),5); print('open')\nexcept OSError: print('closed')"
-        with socket.socket() as listener:
-            listener.bind(("0.0.0.0", 0))
-            listener.listen()
-            port = str(listener.getsockname()[1])
 
-            def reach(files):
-                try:
-                    subprocess.run([*compose, *files, "up", "-d", "--wait"], env=env, check=True, capture_output=True, text=True)
-                    gateway = agents.docker("network", "inspect", "guard-test_default", "--format", "{{(index .IPAM.Config 0).Gateway}}")
-                    places = ((gateway, port), ("1.1.1.1", "443"), ("pypi.org", "443"))
+        def reach(files):
+            try:
+                subprocess.run([*compose, *files, "up", "-d", "--wait"], env=env, check=True, capture_output=True, text=True)
+                gateway = agents.docker("network", "inspect", "guard-test_default", "--format", "{{(index .IPAM.Config 0).Gateway}}")
+                with socket.socket() as listener:  # on this machine, at the address its containers see
+                    listener.bind((gateway, 0))
+                    listener.listen()
+                    places = ((gateway, str(listener.getsockname()[1])), ("1.1.1.1", "443"), ("pypi.org", "443"))
                     results = [subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c", probe, *place], env=env, capture_output=True, text=True).stdout.strip() for place in places]
-                    flush = subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c",
-                                            "print(next(l for l in open('/proc/self/status') if l.startswith('CapEff')))"], env=env, capture_output=True, text=True).stdout
-                    return results, int(flush.split()[1], 16) >> 12 & 3  # bits 12 and 13 are NET_ADMIN and NET_RAW
-                finally:
-                    subprocess.run([*compose, *files, "down", "-t", "1"], env=env, capture_output=True)
-            self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
-            self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
+                flush = subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c",
+                                        "print(next(l for l in open('/proc/self/status') if l.startswith('CapEff')))"], env=env, capture_output=True, text=True).stdout
+                return results, int(flush.split()[1], 16) >> 12 & 3  # bits 12 and 13 are NET_ADMIN and NET_RAW
+            finally:
+                subprocess.run([*compose, *files, "down", "-t", "1"], env=env, capture_output=True)
+
+        self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
+        self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
 
     def test_reference_solutions_still_pass_behind_the_guard(self):
         home = lane.harness_home(lane.harness_pins(lane.load_pins(), "harbor"), self.cache)
