@@ -552,7 +552,7 @@ class OptInEntryPointTests(NativeRunScaffold):
             adapter = FakeNativeAdapter(host)
             self.scaffold(stack, adapter, host.sample)
             stack.enter_context(mock.patch("infergrade.cli.request_from_file",
-                                           side_effect=lambda path, simulate=True: self.request(output_dir=None)))
+                                           side_effect=lambda path, simulate=True, warn=None: self.request(output_dir=None)))
             code, stdout, stderr = self.run_cli(argv)
             self.assertEqual(code, EXIT_DEFERRED)
             self.assertEqual(stdout, "")
