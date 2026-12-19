@@ -22,6 +22,14 @@ CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")))
 LAYERS = int(option("-ngl", "0"))
 
 
+SAMPLER = """0.00.881.354 I slot launch_slot_: id  0 | task -1 | sampler params:\x20
+\trepeat_last_n = 64, repeat_penalty = {repeat_penalty:.3f}, frequency_penalty = {frequency_penalty:.3f}, presence_penalty = {presence_penalty:.3f}
+\tdry_multiplier = {dry_multiplier:.3f}, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+\ttop_k = 50, top_p = 0.950, min_p = 0.050, xtc_probability = {xtc_probability:.3f}, xtc_threshold = 0.100, typical_p = 1.000, temp = {temperature:.3f}
+\tmirostat = {mirostat}, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.00.881.355 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0"""
+
+
 def reply_to(prompt):
     words = prompt.split()
     start = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % max(len(words), 1)
@@ -36,7 +44,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-        print("done request: %s %s 127.0.0.1 %d" % (self.command, self.path, code), flush=True)
 
     def do_GET(self):
         if self.path == "/props":
@@ -64,6 +71,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tokens = BEHAVIOR.get("tokens", 60)
         if BEHAVIOR.get("thinks"):
             message["reasoning_content"] = "hidden"
+        # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+        sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
+                        "xtc_probability": 0, "mirostat": 0}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
+        print(SAMPLER.format(temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+            "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat")}))
+        print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
+        if not BEHAVIOR.get("silent"):
+            print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % (tokens or 60))
+        print("0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0", flush=True)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})

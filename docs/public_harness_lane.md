@@ -63,9 +63,18 @@ Unknown fields are refused. There is no simulated mode.
   its chat template and its GPU layers in this attempt, or no question is asked.
 - **One server per run.** A resume is refused if the server's build, model, chat
   template, context, slots or GPU layers changed, or if it does not report them.
+  vLLM does not, so an interrupted run against an attached vLLM server has to start
+  again in a new folder.
 - **Real replies only.** EvalScope stores some server errors as if they were
   replies. An item counts only if the model finished it, with a token count inside
   the cap.
+- **A logged generation per reply.** For a managed server, each saved reply needs
+  its own generation of the same token length in the server's log, over all
+  attempts. An attached server offers no such proof.
+- **Plain greedy sampling.** Model files can carry their own sampling defaults, which
+  llama-server applies to anything a request leaves out. LFM3, for example, brings
+  a repetition penalty of 1.1. The paired protocol switches these off by name, and
+  a managed run gets no score if the server's log shows another sampler.
 - **One outcome per item.** Missing, repeated and failed items are counted over
   all scheduled items. There is no score unless every item was graded.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
@@ -95,7 +104,10 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   template and replies showed. `none_observed` is not proof that thinking was off.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
-  many the server answered. Tokens from discarded retries are not counted.
+  many generations the server logged, so discarded ones show up as a surplus.
+- On an attached server Runner cannot confirm which sampler was used.
+- The log check reads llama-server's format at b13368. A build that logs differently
+  gets no score until its format is added.
 - The server is identified by the digest of its binary and of the shared libraries
   beside it. Libraries stored elsewhere, as Homebrew does, are not covered. It is
   not matched to a managed Runner build.

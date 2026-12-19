@@ -23,6 +23,7 @@ from unittest import mock
 from infergrade import cli
 from infergrade import public_harness as lane
 
+REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
 DIGEST = "0" * 64
 # Answers the same command line as EvalScope and writes the same log layout.
@@ -40,7 +41,8 @@ done = {json.loads(l)["index"] for l in files[0].read_text().split("\n") if l} i
 if done: assert "--use-cache" in sys.argv
 for i, row in enumerate(rows):
     if i in done: continue
-    body = dict(model="m", messages=[{"role": "user", "content": row["prompt"]}])
+    settings = json.loads(arg("--generation-config")); extra = settings.pop("extra_body")
+    body = dict(model="m", messages=[{"role": "user", "content": row["prompt"]}], **settings, **extra)
     try:
         r = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(
             arg("--api-url") + "/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})))
@@ -263,7 +265,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["evidence_tier"], report["publishable"]), ("complete", "managed_local_run", False))
         self.assertEqual([i["item_id"] for i in report["items"]], self.panel["item_ids"])
         self.assertEqual(report["summary"]["scores"]["prompt_level_loose"]["passed"], 2)
-        self.assertEqual(report["attempts"][0]["server_requests"], {"200": 4})
+        logged = report["attempts"][0]["server_logged"]
+        self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
         self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")
         text = (self.out / "report.json").read_text() + (self.out / "run.json").read_text()
         for private in ("question", str(self.work), "s3cret"):
@@ -365,7 +368,7 @@ class RunTests(unittest.TestCase):
             self.assertIsNone(own.poll())
             lane._http_json("http://127.0.0.1:%d/health" % port)
         self.assertEqual((report["state"], report["evidence_tier"]), ("complete", "community_observation"))
-        self.assertIsNone(report["attempts"][0]["server_requests"])
+        self.assertIsNone(report["attempts"][0]["server_logged"])
 
     def test_a_killed_runner_takes_its_server_down(self):
         request = make_request(self.work)
@@ -439,6 +442,47 @@ class RunTests(unittest.TestCase):
             self.interrupted(request)
         with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), self.assertRaisesRegex(lane.HarnessError, "any layer runs on the GPU"):
             self.run_lane(request, resume=True)
+        # The refused attempt asked nothing, so it must not block the run for good.
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_a_first_attempt_without_a_gpu_does_not_block_the_folder(self):
+        request = make_request(self.work)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), self.assertRaises(lane.HarnessError):
+            self.run_lane(request)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_the_server_is_on_record_before_the_first_question(self):
+        """A kill can then never leave replies without a known author."""
+        records, real = [], lane.harness_command
+
+        def write(path, payload, **options):
+            if path.endswith("run.json"):
+                records.append(json.loads(json.dumps(payload["attempts"][-1])))
+            return REAL_WRITE(path, payload, **options)
+
+        def command(*args, **options):
+            self.assertEqual((records[-1]["asked"], records[-1]["server"]["build"]), (True, "fake"))
+            return real(*args, **options)
+
+        with mock.patch.object(lane, "write_json_atomic", side_effect=write), mock.patch.object(lane, "harness_command", side_effect=command):
+            self.run_lane(make_request(self.work))
+        record = json.loads((self.out / "run.json").read_text())
+        self.assertIsNone(lane.server_change(record["attempts"][0]["server"], record["attempts"], 4))
+        record["attempts"][0].pop("asked")
+        self.assertIn("no record", lane.server_change(record["attempts"][0]["server"], record["attempts"], 4))
+
+    def test_a_server_swapped_during_the_run_never_scores(self):
+        real, calls = lane.observe_server, []
+
+        def observe(*args):
+            calls.append(1)
+            return dict(real(*args), build="first" if len(calls) == 1 else "second")
+
+        with mock.patch.object(lane, "observe_server", side_effect=observe):
+            report = self.run_lane(make_request(self.work))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_changed_during_the_run"))
 
     def test_replies_from_two_servers_are_never_joined(self):
         for change, message in (({"build": "other"}, r"changed since the earlier attempt \(build\)"),
@@ -513,20 +557,38 @@ class RunTests(unittest.TestCase):
 
     def test_replies_the_server_log_cannot_account_for_never_score(self):
         """Not in the attempt that made them, and not by resuming later."""
-        request, unaccounted = make_request(self.work), "server_log_does_not_account_for_every_reply"
-        with mock.patch.object(lane, "_answered_requests", return_value={}):
-            report = self.run_lane(request)
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", unaccounted, None))
-        (self.out / "private/server.log").write_text("")  # the evidence for the carried replies is gone
-        report = self.run_lane(request, resume=True)
-        self.assertEqual((report["state"], report["attempts"][1]["outcome"], report["summary"]["scores"]), ("incomplete", unaccounted, None))
-        self.assertEqual(report["summary"]["graded"], 4)
+        request, unaccounted = make_request(self.work, silent=True), "server_log_does_not_account_for_every_reply"
+        for resume in (False, True):
+            report = self.run_lane(request, resume=resume)
+            self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
+                             ("incomplete", unaccounted, 4, None))
+
+    def test_a_sampler_the_model_file_brought_along_never_scores(self):
+        report = self.run_lane(make_request(self.work, own_sampler=True))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_used_another_sampler"))
+        self.assertEqual(report["attempts"][0]["server_logged"]["samplers"][0]["repeat_penalty"], 1.1)
+
+    def test_each_reply_needs_its_own_generation_of_the_same_length(self):
+        request = {"protocol": "paired_v1"}
+        plain = lane.PROTOCOLS["paired_v1"]
+        good = {"samplers": [{"temperature": 0.0, **plain["plain_greedy"]}], "lengths": [5, 7, 7, 9]}
+        replies = [{"model_reply": True, "output_tokens": n} for n in (7, 5, 7)]
+        self.assertIsNone(lane.evidence_problem(request, good, replies))
+        for lengths in ([5, 7, 9], [], [5, 7, 8]):
+            self.assertIn("account", lane.evidence_problem(request, dict(good, lengths=lengths), replies))
+        for samplers in ([], good["samplers"] + [{"temperature": 0.0}]):
+            self.assertIn("sampler", lane.evidence_problem(request, dict(good, samplers=samplers), replies))
+
+    def test_reads_the_real_servers_log_lines(self):
+        """Saved from llama-server b13368 running LFM3-1.7B, whose file sets a repetition penalty."""
+        evidence = lane._server_evidence(Path(__file__).with_name("data") / "llama_server_b13368_one_reply.log")
+        self.assertEqual((evidence["generations"], evidence["lengths"], evidence["samplers"][0]["repeat_penalty"]), (1, [12], 1.1))
 
     def test_replies_made_before_a_kill_are_accounted_for_after_it(self):
         request = make_request(self.work, delay=0.4)
         self.interrupted(request)
         record = json.loads((self.out / "run.json").read_text())
-        record["attempts"][0].pop("server_requests")
+        record["attempts"][0].pop("server_logged")
         record["attempts"][0]["outcome"] = "running"
         (self.out / "run.json").write_text(json.dumps(record))
         self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")

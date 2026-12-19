@@ -104,7 +104,8 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((len(ours), len(direct)), (30, 300))
         for body in ours:
             self.assertEqual(body, direct[json.dumps(body["messages"], sort_keys=True)])
-        self.assertLessEqual(set(ours[0]), {"model", "stream", *SETTINGS}, "an unexpected request field")
+        allowed = {"model", "stream", *SETTINGS, *lane.PROTOCOLS["paired_v1"]["plain_greedy"]}
+        self.assertLessEqual(set(ours[0]), allowed, "an unexpected request field")
         self.assertEqual((ours[0]["temperature"], ours[0]["seed"], ours[0]["chat_template_kwargs"]),
                          (0.0, 1, {"enable_thinking": False}))
 
