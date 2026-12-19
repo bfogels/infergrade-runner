@@ -1955,9 +1955,10 @@ fn runtime_archive_sha256(entry: &Value) -> Result<&str, String> {
 }
 
 /// Maximum size we accept when downloading a managed runtime archive.
-/// Includes the official CUDA runtime dependency archives (up to ~594 MB).
-/// Expanded archives are separately bounded before selection.
-pub const MAX_MANAGED_RUNTIME_ARCHIVE_BYTES: u64 = 768 * 1024 * 1024;
+/// Sized for the portable Linux CUDA archive, 825 MB at v1.2.0 and growing with
+/// each release. Each download is also held to its own pinned size and SHA-256,
+/// and expanded archives are separately bounded before selection.
+pub const MAX_MANAGED_RUNTIME_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn fetch_runtime_archive(url: &str) -> Result<Vec<u8>, String> {
     let mut response = reqwest::blocking::Client::builder()
@@ -3997,6 +3998,17 @@ mod tests {
                 entry["runtime_id"]
             );
             assert_eq!(entry["download"]["requires_explicit_user_action"], true);
+            // A pin over the download cap passes every other check, then fails on install.
+            for archive in std::iter::once(&entry["archive"])
+                .chain(entry["dependencies"].as_array().into_iter().flatten())
+            {
+                let size = archive["size_bytes"].as_u64().expect("pinned size");
+                assert!(
+                    (1..=MAX_MANAGED_RUNTIME_ARCHIVE_BYTES).contains(&size),
+                    "{}: {size} bytes",
+                    entry["runtime_id"]
+                );
+            }
             let rollback = runtimes
                 .iter()
                 .find(|other| other["runtime_id"] == entry["rollback_runtime_id"])
