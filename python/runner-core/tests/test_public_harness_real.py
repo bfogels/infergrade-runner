@@ -167,6 +167,20 @@ class RealHarnessTests(unittest.TestCase):
         self.assertTrue(regraded["harness_regrade_identical"], regraded)
         print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
 
+    def test_super_gpqa_interrupt_resume_and_regrade(self):
+        request = dict(make_request(self.work, delay=0.2, answers="letters"), panel="super-gpqa-26-v1")
+        out = self.work / "out"
+
+        kept = self.run_until_interrupt(request, out)["summary"]["ungraded"]
+        self.assertTrue(0 < kept < 26, kept)
+        report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][1]["items_already_answered"]), ("complete", kept))
+        self.assertEqual([item["item_id"] for item in report["items"]], lane.load_panel("super-gpqa-26-v1")["item_ids"])
+        self.assertLessEqual(len(self.requests(request)), 27)
+        regraded = lane.rescore(out, self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["accuracy"]["run"] > 0, regraded)
+        self.assertIsNone(regraded["authors_scorer_identical"])
+
     def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
         request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)

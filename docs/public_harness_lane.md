@@ -14,6 +14,7 @@ too small to compare models.
 | `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 
 ## Use it
 
@@ -26,7 +27,8 @@ infergrade public-benchmark rescore --output runs/one
 
 `prepare` is the only step that uses the network. It installs both locked harnesses
 (about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
-`INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only.
+`INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. When a release changes a
+harness's pins, that harness is installed again beside the old copy, which you can delete.
 
 ```json
 {
@@ -110,9 +112,15 @@ Unknown fields are refused. There is no simulated mode.
 
 `rescore` grades the saved replies again without a model server.
 
-- **EvalScope panel:** by the harness, and by the benchmark authors' own code at a
-  pinned commit. EvalScope carries its own version of the IFBench scorer, so
-  agreement is worth checking.
+- **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
+  commit. EvalScope carries its own version of the IFBench scorer, so agreement is
+  worth checking.
+- **SuperGPQA:** by the harness only, and its answer reader has a serious weakness. It
+  reads the last line first, and takes a line that starts with the word "I" or "A" as
+  that choice. So a correct `ANSWER: C` followed by "I hope this helps!" is scored as I.
+  In a test with 26 correct replies, adding that line left 1 correct. Nothing in the
+  report flags it. Use this panel as a diagnostic only, and never to compare models
+  that differ in how they end a reply.
 - **Inspect panels:** the whole upstream task runs again against a loopback stub that
   can only repeat saved replies to exactly the same questions. A changed question
   would get no answer, so this also checks the questions. No separate authors' scorer
