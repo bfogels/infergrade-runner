@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
+  public harness (EvalScope, 30 IFBench questions) against a local model server,
+  can be interrupted and resumed, and regrades saved replies offline with both the
+  harness and the benchmark authors' scorer. Results stay local and feed no score.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
