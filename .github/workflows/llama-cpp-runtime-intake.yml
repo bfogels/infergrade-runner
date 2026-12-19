@@ -26,19 +26,25 @@ concurrency:
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A job that hits its own limit is reported as "cancelled", which the update
+    # tracking cannot tell from a superseded run. Steps that can hang have shorter
+    # limits, so a hang ends as a failure and opens an issue.
+    timeout-minutes: 35
     steps:
       - name: Check out repository
+        timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
+        timeout-minutes: 2
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
 
       - name: Fetch official release metadata
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
@@ -63,6 +69,7 @@ jobs:
       # The releases list is almost all nightlies, so find stable releases by tag.
       # Thirty covers most of a year, and a default that old is due either way.
       - name: Fetch stable release dates
+        timeout-minutes: 4
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,6 +94,7 @@ jobs:
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore archive receipts for this exact release and verifier
+        timeout-minutes: 2
         id: archive-cache
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -95,6 +103,7 @@ jobs:
           key: llama-cpp-archive-v3-${{ steps.upstream.outputs.tag }}-${{ hashFiles('scripts/verify_llama_cpp_release_asset.py', 'scripts/verify_llama_cpp_model_canary.py', 'runtime/llama_cpp_release_policy.json') }}
 
       - name: Verify all official candidate archives once
+        timeout-minutes: 6
         if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0') && steps.archive-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -115,6 +124,7 @@ jobs:
             --output runtime-intake/archive-receipts/windows-cpu-x64.json
 
       - name: Run tiny legacy model-load canary
+        timeout-minutes: 2
         if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0') && steps.archive-cache.outputs.cache-hit != 'true'
         run: |
           python3 scripts/verify_llama_cpp_model_canary.py \
@@ -123,6 +133,7 @@ jobs:
             --output runtime-intake/archive-receipts/legacy-control.json
 
       - name: Run exact MiniCPM5 recent-architecture canary
+        timeout-minutes: 4
         if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0') && steps.archive-cache.outputs.cache-hit != 'true'
         run: |
           python3 scripts/verify_llama_cpp_model_canary.py \
@@ -132,6 +143,7 @@ jobs:
             --output runtime-intake/archive-receipts/minicpm5-tokenizer.json
 
       - name: Run current-model architecture canary
+        timeout-minutes: 4
         if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '47 9 * * 0') && steps.archive-cache.outputs.cache-hit != 'true'
         run: |
           python3 scripts/verify_llama_cpp_model_canary.py \
@@ -170,6 +182,7 @@ jobs:
           cat runtime-intake/report.md >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload intake report
+        timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: llama-cpp-runtime-intake-${{ github.run_id }}

@@ -30,6 +30,7 @@ import {
   userSafeUpdateFailure,
   userSafeTokenFailure,
   runtimeUpdateNotice,
+  serialTasks,
 } from "./desktopHelpers.js";
 
 test("maps assignment progress to stable user-facing stages", () => {
@@ -709,4 +710,23 @@ test("runtime update notice speaks only when the engine reports one", () => {
   assert.equal(runtimeUpdateNotice({}), "");
   assert.equal(runtimeUpdateNotice(null), "");
   assert.equal(runtimeUpdateNotice({ runtime_update: { status: "available" } }), "");
+});
+
+test("runtime installs run one at a time and stay busy until the last one ends", async () => {
+  const log = [];
+  const run = serialTasks((busy) => log.push(busy ? "busy" : "idle"));
+  const slow = (name, fail) => async () => {
+    log.push(`start ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    log.push(`end ${name}`);
+    if (fail) throw new Error(name);
+    return name;
+  };
+  const first = run(slow("a", true));
+  const second = run(slow("b"));
+  await assert.rejects(first, /a/);
+  assert.equal(await second, "b");
+  assert.deepEqual(log, ["busy", "start a", "end a", "start b", "end b", "idle"]);
+  assert.equal(await run(slow("c")), "c");
+  assert.deepEqual(log.slice(-4), ["busy", "start c", "end c", "idle"]);
 });
