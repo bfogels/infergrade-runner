@@ -64,7 +64,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:985bed39e8448bc95f138b5f766b59003a95c4be171c96af8e76448338f3dd8f"
+   "image_digest": "sha256:985bed39e8448bc95f138b5f766b59003a95c4be171c96af8e76448338f3dd8f",
+   "cpus": 1
   },
   {
    "name": "bn-fit-modify",
@@ -75,7 +76,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:5aeb11ca6e802b83816c9a31f055ac9d028309a853509400c2e3139ac2d8380d"
+   "image_digest": "sha256:5aeb11ca6e802b83816c9a31f055ac9d028309a853509400c2e3139ac2d8380d",
+   "cpus": 1
   },
   {
    "name": "break-filter-js-from-html",
@@ -86,7 +88,8 @@
    "agent_seconds": 1200,
    "verifier_seconds": 1200,
    "memory_mb": 2048,
-   "image_digest": "sha256:d7bfb45e47cf10d2e21dc520239215498f4eba9c1ab2d0cd7d647985dddb4fa8"
+   "image_digest": "sha256:d7bfb45e47cf10d2e21dc520239215498f4eba9c1ab2d0cd7d647985dddb4fa8",
+   "cpus": 1
   },
   {
    "name": "build-cython-ext",
@@ -97,7 +100,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:3612a38fadb89a96f74a1a951fb0b0af734198fd160571eeaba6401593234594"
+   "image_digest": "sha256:3612a38fadb89a96f74a1a951fb0b0af734198fd160571eeaba6401593234594",
+   "cpus": 1
   },
   {
    "name": "build-pmars",
@@ -108,7 +112,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:57a82706f7491e0b2d1ff7e927e97ae5339892dd09c47ac43290b4ba1f5abc6f"
+   "image_digest": "sha256:57a82706f7491e0b2d1ff7e927e97ae5339892dd09c47ac43290b4ba1f5abc6f",
+   "cpus": 1
   },
   {
    "name": "build-pov-ray",
@@ -119,7 +124,8 @@
    "agent_seconds": 12000,
    "verifier_seconds": 12000,
    "memory_mb": 2048,
-   "image_digest": "sha256:874baf49341e2853a15a9184e308c7eb632e97f434359fcff2891c6e5ca1b39b"
+   "image_digest": "sha256:874baf49341e2853a15a9184e308c7eb632e97f434359fcff2891c6e5ca1b39b",
+   "cpus": 1
   },
   {
    "name": "caffe-cifar-10",
@@ -130,7 +136,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 1200,
    "memory_mb": 8192,
-   "image_digest": "sha256:929a6d631b592c82e0d0f5d4a65cf03c946dc554cfc9bb09916e82076e7d3215"
+   "image_digest": "sha256:929a6d631b592c82e0d0f5d4a65cf03c946dc554cfc9bb09916e82076e7d3215",
+   "cpus": 4
   },
   {
    "name": "cancel-async-tasks",
@@ -141,7 +148,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:84c7fae6b256dcc56a350790e2a9715eefc7dad662a9d8e8a472363aa71ef18d"
+   "image_digest": "sha256:84c7fae6b256dcc56a350790e2a9715eefc7dad662a9d8e8a472363aa71ef18d",
+   "cpus": 1
   },
   {
    "name": "chess-best-move",
@@ -152,7 +160,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:bb447f94d9e2a8ed879f85c85a514b213b7418f9fe11fd7b2428a0b0e436e647"
+   "image_digest": "sha256:bb447f94d9e2a8ed879f85c85a514b213b7418f9fe11fd7b2428a0b0e436e647",
+   "cpus": 1
   },
   {
    "name": "circuit-fibsqrt",
@@ -163,7 +172,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:29783439f529eaed2145592f15af7a2281161528860392a382c825489030ae3a"
+   "image_digest": "sha256:29783439f529eaed2145592f15af7a2281161528860392a382c825489030ae3a",
+   "cpus": 1
   },
   {
    "name": "cobol-modernization",
@@ -174,7 +184,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:593ab9df3d83f771e927888b2d9436b380cdf7ec4d0af2a9f0802d541edebba0"
+   "image_digest": "sha256:593ab9df3d83f771e927888b2d9436b380cdf7ec4d0af2a9f0802d541edebba0",
+   "cpus": 1
   },
   {
    "name": "code-from-image",
@@ -185,7 +196,8 @@
    "agent_seconds": 1200,
    "verifier_seconds": 1200,
    "memory_mb": 2048,
-   "image_digest": "sha256:2be9cdb746ed18c1b2b1404032efae0b2235a1b8fc479ef17730c95409d89f76"
+   "image_digest": "sha256:2be9cdb746ed18c1b2b1404032efae0b2235a1b8fc479ef17730c95409d89f76",
+   "cpus": 1
   },
   {
    "name": "compile-compcert",
@@ -196,7 +208,8 @@
    "agent_seconds": 2400,
    "verifier_seconds": 2400,
    "memory_mb": 4096,
-   "image_digest": "sha256:f60236a4fe55bbb3c573210fe0fcd91551f4ee97c417453cd4985be074b35411"
+   "image_digest": "sha256:f60236a4fe55bbb3c573210fe0fcd91551f4ee97c417453cd4985be074b35411",
+   "cpus": 2
   },
   {
    "name": "configure-git-webserver",
@@ -207,7 +220,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:9e48389b917fd4650dda1f64406bd7198bbf20dc1c6b0e5c4d81a3c16369f88c"
+   "image_digest": "sha256:9e48389b917fd4650dda1f64406bd7198bbf20dc1c6b0e5c4d81a3c16369f88c",
+   "cpus": 1
   },
   {
    "name": "constraints-scheduling",
@@ -218,7 +232,8 @@
    "agent_seconds": 1200,
    "verifier_seconds": 1200,
    "memory_mb": 2048,
-   "image_digest": "sha256:567ce5a189f8d11ac461790876e934cc7af38391baf89a78f95f4dafc1fec3b0"
+   "image_digest": "sha256:567ce5a189f8d11ac461790876e934cc7af38391baf89a78f95f4dafc1fec3b0",
+   "cpus": 1
   },
   {
    "name": "count-dataset-tokens",
@@ -229,7 +244,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:9c513c4ba342bd95be501f6f5eadd4806a2b18749c87c251615825100130232d"
+   "image_digest": "sha256:9c513c4ba342bd95be501f6f5eadd4806a2b18749c87c251615825100130232d",
+   "cpus": 1
   },
   {
    "name": "crack-7z-hash",
@@ -240,7 +256,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 900,
    "memory_mb": 4096,
-   "image_digest": "sha256:0f4453abd774c5a3d3d7e66ba28fae88ec2e49ada3a993b324ebc16c348666d3"
+   "image_digest": "sha256:0f4453abd774c5a3d3d7e66ba28fae88ec2e49ada3a993b324ebc16c348666d3",
+   "cpus": 1
   },
   {
    "name": "custom-memory-heap-crash",
@@ -251,7 +268,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:1895d7d6240d5fb2ec774d6bfdd1057d170f8d199c15c582e4585d3c63802557"
+   "image_digest": "sha256:1895d7d6240d5fb2ec774d6bfdd1057d170f8d199c15c582e4585d3c63802557",
+   "cpus": 1
   },
   {
    "name": "db-wal-recovery",
@@ -262,7 +280,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:0e33ea5ec823975d1bd6c3778395c9f94251dd88f571146057bff6adb7e4594e"
+   "image_digest": "sha256:0e33ea5ec823975d1bd6c3778395c9f94251dd88f571146057bff6adb7e4594e",
+   "cpus": 1
   },
   {
    "name": "distribution-search",
@@ -273,7 +292,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:1448f7aa1c6080488251d00350e8e90477858989b1bec0accc866d7b3220738a"
+   "image_digest": "sha256:1448f7aa1c6080488251d00350e8e90477858989b1bec0accc866d7b3220738a",
+   "cpus": 1
   },
   {
    "name": "dna-assembly",
@@ -284,7 +304,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:d1adf6835f1dd91205ba70e452c699d0aea601010038e5617f370716efb50569"
+   "image_digest": "sha256:d1adf6835f1dd91205ba70e452c699d0aea601010038e5617f370716efb50569",
+   "cpus": 1
   },
   {
    "name": "dna-insert",
@@ -295,7 +316,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 4096,
-   "image_digest": "sha256:4dd8760694e355de85ecf03605cb487ccdb33322f6afad513d2920829baa33b2"
+   "image_digest": "sha256:4dd8760694e355de85ecf03605cb487ccdb33322f6afad513d2920829baa33b2",
+   "cpus": 1
   },
   {
    "name": "extract-elf",
@@ -306,7 +328,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:6932e4cb318464307eacd497ef8dc617eaf551b6a90231f815ec0b911895cfed"
+   "image_digest": "sha256:6932e4cb318464307eacd497ef8dc617eaf551b6a90231f815ec0b911895cfed",
+   "cpus": 1
   },
   {
    "name": "extract-moves-from-video",
@@ -317,7 +340,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:74ef87375ce2b6332ca9fe0180eb541b64cf4ef4188edd5b1be22c272e5a5b4b"
+   "image_digest": "sha256:74ef87375ce2b6332ca9fe0180eb541b64cf4ef4188edd5b1be22c272e5a5b4b",
+   "cpus": 1
   },
   {
    "name": "feal-differential-cryptanalysis",
@@ -328,7 +352,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:bea93bafe9eab601ca58729f5735a13f8339f52055322d1cf840e3742b54a287"
+   "image_digest": "sha256:bea93bafe9eab601ca58729f5735a13f8339f52055322d1cf840e3742b54a287",
+   "cpus": 1
   },
   {
    "name": "feal-linear-cryptanalysis",
@@ -339,7 +364,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:ea78749a8422c6228d26c8753f45906a6a2df089906764b7e3c3e27e8f718ee7"
+   "image_digest": "sha256:ea78749a8422c6228d26c8753f45906a6a2df089906764b7e3c3e27e8f718ee7",
+   "cpus": 1
   },
   {
    "name": "filter-js-from-html",
@@ -350,7 +376,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 8192,
-   "image_digest": "sha256:92acda0f124b988036a6f426ce0bc47fac19f5efe9fc5e6ea3ea52ccb075d0a4"
+   "image_digest": "sha256:92acda0f124b988036a6f426ce0bc47fac19f5efe9fc5e6ea3ea52ccb075d0a4",
+   "cpus": 1
   },
   {
    "name": "financial-document-processor",
@@ -361,7 +388,8 @@
    "agent_seconds": 1200,
    "verifier_seconds": 1200,
    "memory_mb": 4096,
-   "image_digest": "sha256:ef6c9cfaaf14cdd200163008a188d5baa9f626f3bfb8d3e7d6f30c08518e6251"
+   "image_digest": "sha256:ef6c9cfaaf14cdd200163008a188d5baa9f626f3bfb8d3e7d6f30c08518e6251",
+   "cpus": 1
   },
   {
    "name": "fix-code-vulnerability",
@@ -372,7 +400,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:cac325252991f823713b2d0441502972901dd782bd67f66c03d9b1e410dac5c0"
+   "image_digest": "sha256:cac325252991f823713b2d0441502972901dd782bd67f66c03d9b1e410dac5c0",
+   "cpus": 1
   },
   {
    "name": "fix-git",
@@ -383,7 +412,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74"
+   "image_digest": "sha256:389b9c8247610c2c5be080b1ac00429007c2c69bf57f7f26c79f0f75ba2d5c74",
+   "cpus": 1
   },
   {
    "name": "fix-ocaml-gc",
@@ -394,7 +424,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:66a1e2293076c9ef27a118611b3089a6284fdf467fd4675592d0cce7d11e5b0b"
+   "image_digest": "sha256:66a1e2293076c9ef27a118611b3089a6284fdf467fd4675592d0cce7d11e5b0b",
+   "cpus": 1
   },
   {
    "name": "gcode-to-text",
@@ -405,7 +436,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:0979ef40c6a3e8c4e7ab5b6c2524c74625a84799e15cd45dd98dcf83b11efd4d"
+   "image_digest": "sha256:0979ef40c6a3e8c4e7ab5b6c2524c74625a84799e15cd45dd98dcf83b11efd4d",
+   "cpus": 1
   },
   {
    "name": "git-leak-recovery",
@@ -416,7 +448,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:62160e522a4238b8bcd522411ea97b5b200f811e5899d34947e66809bef7e586"
+   "image_digest": "sha256:62160e522a4238b8bcd522411ea97b5b200f811e5899d34947e66809bef7e586",
+   "cpus": 1
   },
   {
    "name": "git-multibranch",
@@ -427,7 +460,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:5bc449921c138295f6ddd8dca2977319fee2ce523811dbe56cec4ca663385fb5"
+   "image_digest": "sha256:5bc449921c138295f6ddd8dca2977319fee2ce523811dbe56cec4ca663385fb5",
+   "cpus": 1
   },
   {
    "name": "gpt2-codegolf",
@@ -438,7 +472,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 8192,
-   "image_digest": "sha256:537e7bd26b02db5c761230515fa09dc05f89403c6737fbdae4b5793ebc2c7066"
+   "image_digest": "sha256:537e7bd26b02db5c761230515fa09dc05f89403c6737fbdae4b5793ebc2c7066",
+   "cpus": 1
   },
   {
    "name": "headless-terminal",
@@ -449,7 +484,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:eb7e209672bf6cef2785fafd9e13509b10626c327bcc2b37f5bf40ca83eaf3aa"
+   "image_digest": "sha256:eb7e209672bf6cef2785fafd9e13509b10626c327bcc2b37f5bf40ca83eaf3aa",
+   "cpus": 1
   },
   {
    "name": "hf-model-inference",
@@ -460,7 +496,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:0ef475aebda8abb8cbf3a1d97aee8ac4b09ca9720550e25a4a46a47930cd3bad"
+   "image_digest": "sha256:0ef475aebda8abb8cbf3a1d97aee8ac4b09ca9720550e25a4a46a47930cd3bad",
+   "cpus": 1
   },
   {
    "name": "install-windows-3.11",
@@ -471,7 +508,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 4096,
-   "image_digest": "sha256:c6695097316ef8810abce0545e347e65354aef9d51d4f7f662c3242e742f6a3e"
+   "image_digest": "sha256:c6695097316ef8810abce0545e347e65354aef9d51d4f7f662c3242e742f6a3e",
+   "cpus": 2
   },
   {
    "name": "kv-store-grpc",
@@ -482,7 +520,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:3399400800dcb207634daa42bc1b052e831e285cc9d221eea66c47bc0fc79791"
+   "image_digest": "sha256:3399400800dcb207634daa42bc1b052e831e285cc9d221eea66c47bc0fc79791",
+   "cpus": 1
   },
   {
    "name": "large-scale-text-editing",
@@ -493,7 +532,8 @@
    "agent_seconds": 1200,
    "verifier_seconds": 1200,
    "memory_mb": 2048,
-   "image_digest": "sha256:719adca3f1388220546ce6a155eee56eff3c4fe318183100320606a210f6b59c"
+   "image_digest": "sha256:719adca3f1388220546ce6a155eee56eff3c4fe318183100320606a210f6b59c",
+   "cpus": 1
   },
   {
    "name": "largest-eigenval",
@@ -504,7 +544,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:cb9e3e3b09d0783f3bbcfeec8d77bc32d3791204fb2be6650b19be4fbc082b2e"
+   "image_digest": "sha256:cb9e3e3b09d0783f3bbcfeec8d77bc32d3791204fb2be6650b19be4fbc082b2e",
+   "cpus": 1
   },
   {
    "name": "llm-inference-batching-scheduler",
@@ -515,7 +556,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:19e79aa49be4e55dccca1dde966515ebe6852314b6010bcb9230afb48b996774"
+   "image_digest": "sha256:19e79aa49be4e55dccca1dde966515ebe6852314b6010bcb9230afb48b996774",
+   "cpus": 1
   },
   {
    "name": "log-summary-date-ranges",
@@ -526,7 +568,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51"
+   "image_digest": "sha256:cbeb6ba905c2fec294f16cd5e16e3ea7f2e04d38ac2484d51a11de262aa7dc51",
+   "cpus": 1
   },
   {
    "name": "mailman",
@@ -537,7 +580,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:04fac73db7e2b4f49d43f09fbc2266a94d70131f07efa1393d370abc059f4094"
+   "image_digest": "sha256:04fac73db7e2b4f49d43f09fbc2266a94d70131f07efa1393d370abc059f4094",
+   "cpus": 1
   },
   {
    "name": "make-doom-for-mips",
@@ -548,7 +592,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:80a9459f1b94b692ea8346f68e6b864f6c4d984fbdf6ffd68ad332308300c2ec"
+   "image_digest": "sha256:80a9459f1b94b692ea8346f68e6b864f6c4d984fbdf6ffd68ad332308300c2ec",
+   "cpus": 1
   },
   {
    "name": "make-mips-interpreter",
@@ -559,7 +604,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:082fc8821b317f30fdfbf8d08d528874ce331c03e8083aef0406d48cdd7132a2"
+   "image_digest": "sha256:082fc8821b317f30fdfbf8d08d528874ce331c03e8083aef0406d48cdd7132a2",
+   "cpus": 1
   },
   {
    "name": "mcmc-sampling-stan",
@@ -570,7 +616,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 8192,
-   "image_digest": "sha256:073fc36a3347b4f6b43bd6e98339542c41ed531c771af8bee40ba10f00cfabaf"
+   "image_digest": "sha256:073fc36a3347b4f6b43bd6e98339542c41ed531c771af8bee40ba10f00cfabaf",
+   "cpus": 4
   },
   {
    "name": "merge-diff-arc-agi-task",
@@ -581,7 +628,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 4096,
-   "image_digest": "sha256:bfc2a235f2ceea64ffb1ffc5529c2acebf570bff61f3668f0e5669ef570c17d4"
+   "image_digest": "sha256:bfc2a235f2ceea64ffb1ffc5529c2acebf570bff61f3668f0e5669ef570c17d4",
+   "cpus": 1
   },
   {
    "name": "model-extraction-relu-logits",
@@ -592,7 +640,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:52fe1f089f38650f0dc22d7531ee6e01ebd526de1b349aaa2ecb331dca9fabce"
+   "image_digest": "sha256:52fe1f089f38650f0dc22d7531ee6e01ebd526de1b349aaa2ecb331dca9fabce",
+   "cpus": 1
   },
   {
    "name": "modernize-scientific-stack",
@@ -603,7 +652,8 @@
    "agent_seconds": 600,
    "verifier_seconds": 600,
    "memory_mb": 2048,
-   "image_digest": "sha256:64e69cee13bf6b0b9016e735b51891bce996a60f1e2d1a005bf12c949e221d71"
+   "image_digest": "sha256:64e69cee13bf6b0b9016e735b51891bce996a60f1e2d1a005bf12c949e221d71",
+   "cpus": 1
   },
   {
    "name": "mteb-leaderboard",
@@ -614,7 +664,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 8192,
-   "image_digest": "sha256:a8538f4882ff132e0a20a75be3fffc07164318a7425ad19a6b4bf5268107feb4"
+   "image_digest": "sha256:a8538f4882ff132e0a20a75be3fffc07164318a7425ad19a6b4bf5268107feb4",
+   "cpus": 1
   },
   {
    "name": "mteb-retrieve",
@@ -625,7 +676,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:41bdc22a2ebb9b043b1c12283e383c8dec2a8f183bc99ca680377b666cc7c3b4"
+   "image_digest": "sha256:41bdc22a2ebb9b043b1c12283e383c8dec2a8f183bc99ca680377b666cc7c3b4",
+   "cpus": 1
   },
   {
    "name": "multi-source-data-merger",
@@ -636,7 +688,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:8b32782078ff7383a1b4e5d3cecca8ce287e30f50bb4c0e5db009a18064e666e"
+   "image_digest": "sha256:8b32782078ff7383a1b4e5d3cecca8ce287e30f50bb4c0e5db009a18064e666e",
+   "cpus": 1
   },
   {
    "name": "nginx-request-logging",
@@ -647,7 +700,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:693e64431a0dbf45952e8b91a298d54fd60247e501c6623fb8fa3ebc07fc3d3d"
+   "image_digest": "sha256:693e64431a0dbf45952e8b91a298d54fd60247e501c6623fb8fa3ebc07fc3d3d",
+   "cpus": 1
   },
   {
    "name": "openssl-selfsigned-cert",
@@ -658,7 +712,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:4c948a4e630af2435ae0a19108fc0814a946ac2fa29a512469e0fc77b38c8c12"
+   "image_digest": "sha256:4c948a4e630af2435ae0a19108fc0814a946ac2fa29a512469e0fc77b38c8c12",
+   "cpus": 1
   },
   {
    "name": "overfull-hbox",
@@ -669,7 +724,8 @@
    "agent_seconds": 750,
    "verifier_seconds": 360,
    "memory_mb": 4096,
-   "image_digest": "sha256:7dca952bb6736194a736b5110945f48842eafa8551e24468f1dddeed0daee799"
+   "image_digest": "sha256:7dca952bb6736194a736b5110945f48842eafa8551e24468f1dddeed0daee799",
+   "cpus": 2
   },
   {
    "name": "password-recovery",
@@ -680,7 +736,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:15fcd84bf3b06270ee148211cc6da6599b13ec2f41ac1d0894cf75c2225872ee"
+   "image_digest": "sha256:15fcd84bf3b06270ee148211cc6da6599b13ec2f41ac1d0894cf75c2225872ee",
+   "cpus": 1
   },
   {
    "name": "path-tracing",
@@ -691,7 +748,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:4b44725102cd627dfa895191a5a30d16dae3c5623bb43da6459f79135db6b482"
+   "image_digest": "sha256:4b44725102cd627dfa895191a5a30d16dae3c5623bb43da6459f79135db6b482",
+   "cpus": 1
   },
   {
    "name": "path-tracing-reverse",
@@ -702,7 +760,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:7911e42479d8f6d8af1248bc52442a0efbc5a33e3ecf535fdc20d252a2c64142"
+   "image_digest": "sha256:7911e42479d8f6d8af1248bc52442a0efbc5a33e3ecf535fdc20d252a2c64142",
+   "cpus": 1
   },
   {
    "name": "polyglot-c-py",
@@ -713,7 +772,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:0f1c3b7816d70cf5551573fd6aeef76893f2ae3000be2419997b6871b5d987ed"
+   "image_digest": "sha256:0f1c3b7816d70cf5551573fd6aeef76893f2ae3000be2419997b6871b5d987ed",
+   "cpus": 1
   },
   {
    "name": "polyglot-rust-c",
@@ -724,7 +784,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:3ba84f0e138a4b65e58c53f920a0fc852571e6402901c3bdbb876e9dab6e6c5e"
+   "image_digest": "sha256:3ba84f0e138a4b65e58c53f920a0fc852571e6402901c3bdbb876e9dab6e6c5e",
+   "cpus": 1
   },
   {
    "name": "portfolio-optimization",
@@ -735,7 +796,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 4096,
-   "image_digest": "sha256:93461db3cec697c31585941a3b9387c1398495aa1ff0aee2ac752c7230b50ef8"
+   "image_digest": "sha256:93461db3cec697c31585941a3b9387c1398495aa1ff0aee2ac752c7230b50ef8",
+   "cpus": 1
   },
   {
    "name": "protein-assembly",
@@ -746,7 +808,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 4096,
-   "image_digest": "sha256:602c467ae6b661a73441b960d9fa7130f068f4c6041d37ef8632611733d83f4a"
+   "image_digest": "sha256:602c467ae6b661a73441b960d9fa7130f068f4c6041d37ef8632611733d83f4a",
+   "cpus": 1
   },
   {
    "name": "prove-plus-comm",
@@ -757,7 +820,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:e26741d01681a9da1beeff8b7b7b65fe2b921b8b122a306a3707a81ebd051f73"
+   "image_digest": "sha256:e26741d01681a9da1beeff8b7b7b65fe2b921b8b122a306a3707a81ebd051f73",
+   "cpus": 1
   },
   {
    "name": "pypi-server",
@@ -768,7 +832,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:d18bb30f47c7dcaa3acdbc31ac7413c98eadca2ea16540bbd380f2f063b95276"
+   "image_digest": "sha256:d18bb30f47c7dcaa3acdbc31ac7413c98eadca2ea16540bbd380f2f063b95276",
+   "cpus": 1
   },
   {
    "name": "pytorch-model-cli",
@@ -779,7 +844,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:c996884b5fb5fb2c0c07d67da2c4f974f271f07234ed28e1a868240375c57a67"
+   "image_digest": "sha256:c996884b5fb5fb2c0c07d67da2c4f974f271f07234ed28e1a868240375c57a67",
+   "cpus": 1
   },
   {
    "name": "pytorch-model-recovery",
@@ -790,7 +856,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:7c2bb52851cef25bdc3939e473496d25fbf11fd0cb7ab58bcf3cefcb751cdc0e"
+   "image_digest": "sha256:7c2bb52851cef25bdc3939e473496d25fbf11fd0cb7ab58bcf3cefcb751cdc0e",
+   "cpus": 1
   },
   {
    "name": "qemu-alpine-ssh",
@@ -801,7 +868,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 4096,
-   "image_digest": "sha256:541e8214a8c4faa7b556531b899d45da21048fa2ca6dd328d8cb6c4cffa8e964"
+   "image_digest": "sha256:541e8214a8c4faa7b556531b899d45da21048fa2ca6dd328d8cb6c4cffa8e964",
+   "cpus": 1
   },
   {
    "name": "qemu-startup",
@@ -812,7 +880,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 4096,
-   "image_digest": "sha256:1a666e049db553c5e713830b1f5de1953210ab7c99212d006bb4e46cbc6b6d04"
+   "image_digest": "sha256:1a666e049db553c5e713830b1f5de1953210ab7c99212d006bb4e46cbc6b6d04",
+   "cpus": 1
   },
   {
    "name": "query-optimize",
@@ -823,7 +892,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 1800,
    "memory_mb": 2048,
-   "image_digest": "sha256:28de7da87004eab5b29bd5eaf1823579bc5b73ccea4b80349a5623185770da14"
+   "image_digest": "sha256:28de7da87004eab5b29bd5eaf1823579bc5b73ccea4b80349a5623185770da14",
+   "cpus": 1
   },
   {
    "name": "raman-fitting",
@@ -834,7 +904,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:401fa95d5d491f44a473eda9d2c52930f9565cc889c796eabcb6e20fec26852e"
+   "image_digest": "sha256:401fa95d5d491f44a473eda9d2c52930f9565cc889c796eabcb6e20fec26852e",
+   "cpus": 1
   },
   {
    "name": "regex-chess",
@@ -845,7 +916,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:e3b6d61d2d3930fbbdc5f7bf091a7f8b7f6125e1951ef8a7dbe165b1ef62942c"
+   "image_digest": "sha256:e3b6d61d2d3930fbbdc5f7bf091a7f8b7f6125e1951ef8a7dbe165b1ef62942c",
+   "cpus": 1
   },
   {
    "name": "regex-log",
@@ -856,7 +928,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:90101b2e815323a8da20528a1439bebc407eb9761c9c68a3d557730856c878e9"
+   "image_digest": "sha256:90101b2e815323a8da20528a1439bebc407eb9761c9c68a3d557730856c878e9",
+   "cpus": 1
   },
   {
    "name": "reshard-c4-data",
@@ -867,7 +940,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:92d209e704785e17ad6b3f740e813dd72bc7ac33982ce435d197ab9d890eac2a"
+   "image_digest": "sha256:92d209e704785e17ad6b3f740e813dd72bc7ac33982ce435d197ab9d890eac2a",
+   "cpus": 1
   },
   {
    "name": "rstan-to-pystan",
@@ -878,7 +952,8 @@
    "agent_seconds": 1800,
    "verifier_seconds": 1800,
    "memory_mb": 8192,
-   "image_digest": "sha256:b23d48839408524326095c15ada4145c772b87646cf299022ff1f58c97baba91"
+   "image_digest": "sha256:b23d48839408524326095c15ada4145c772b87646cf299022ff1f58c97baba91",
+   "cpus": 4
   },
   {
    "name": "sam-cell-seg",
@@ -889,7 +964,8 @@
    "agent_seconds": 7200,
    "verifier_seconds": 7200,
    "memory_mb": 4096,
-   "image_digest": "sha256:d76bdeef19d8113f4094013249c982eca93e62e46130484846269b2d378879d0"
+   "image_digest": "sha256:d76bdeef19d8113f4094013249c982eca93e62e46130484846269b2d378879d0",
+   "cpus": 1
   },
   {
    "name": "sanitize-git-repo",
@@ -900,7 +976,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:4b5234da5bb0d67f3b0bf8db40a2883c07a5219f62b64c2bf9ff1ac84cd0f672"
+   "image_digest": "sha256:4b5234da5bb0d67f3b0bf8db40a2883c07a5219f62b64c2bf9ff1ac84cd0f672",
+   "cpus": 1
   },
   {
    "name": "schemelike-metacircular-eval",
@@ -911,7 +988,8 @@
    "agent_seconds": 2400,
    "verifier_seconds": 2400,
    "memory_mb": 2048,
-   "image_digest": "sha256:b485be38bf80d56c1a4cd9da95bbf7ec129dc03f6786b86c0525518a96f6d1db"
+   "image_digest": "sha256:b485be38bf80d56c1a4cd9da95bbf7ec129dc03f6786b86c0525518a96f6d1db",
+   "cpus": 1
   },
   {
    "name": "sparql-university",
@@ -922,7 +1000,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:92fa4304e51167f9fb4466144eba33ef9272a7df0ac1cab9fc3986bccd1ab708"
+   "image_digest": "sha256:92fa4304e51167f9fb4466144eba33ef9272a7df0ac1cab9fc3986bccd1ab708",
+   "cpus": 1
   },
   {
    "name": "sqlite-db-truncate",
@@ -933,7 +1012,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:aabac93c93bd1f310e6a6fb893911d7735026ed18491c72133c9196a09092ca4"
+   "image_digest": "sha256:aabac93c93bd1f310e6a6fb893911d7735026ed18491c72133c9196a09092ca4",
+   "cpus": 1
   },
   {
    "name": "sqlite-with-gcov",
@@ -944,7 +1024,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:f986820b00c74ce75db7288719d364df313fde7c7917bea6eb6352a08431a89f"
+   "image_digest": "sha256:f986820b00c74ce75db7288719d364df313fde7c7917bea6eb6352a08431a89f",
+   "cpus": 1
   },
   {
    "name": "torch-pipeline-parallelism",
@@ -955,7 +1036,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 8192,
-   "image_digest": "sha256:3cb7b39d86f1704b20e668851da0b08b34b3270c01d583f136d65190984a8d1b"
+   "image_digest": "sha256:3cb7b39d86f1704b20e668851da0b08b34b3270c01d583f136d65190984a8d1b",
+   "cpus": 1
   },
   {
    "name": "torch-tensor-parallelism",
@@ -966,7 +1048,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 8192,
-   "image_digest": "sha256:c50ac169e11465f41b49749fe87e4487f24d31a0c39c0906cd3242cc5499c690"
+   "image_digest": "sha256:c50ac169e11465f41b49749fe87e4487f24d31a0c39c0906cd3242cc5499c690",
+   "cpus": 1
   },
   {
    "name": "train-fasttext",
@@ -977,7 +1060,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 4096,
-   "image_digest": "sha256:3c77da9617e7fa577de04aef73fb1ac3114be32d7ffef72609c83929d842b157"
+   "image_digest": "sha256:3c77da9617e7fa577de04aef73fb1ac3114be32d7ffef72609c83929d842b157",
+   "cpus": 1
   },
   {
    "name": "tune-mjcf",
@@ -988,7 +1072,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:56c197739db2db79562384581fcc9d3d71e6c171bf052104b1a7ee0282e7c3cf"
+   "image_digest": "sha256:56c197739db2db79562384581fcc9d3d71e6c171bf052104b1a7ee0282e7c3cf",
+   "cpus": 1
   },
   {
    "name": "video-processing",
@@ -999,7 +1084,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:a2c0f39e3ab04e67ac6e49cad9167bb0d987babe32511768c01aa0c6905a875f"
+   "image_digest": "sha256:a2c0f39e3ab04e67ac6e49cad9167bb0d987babe32511768c01aa0c6905a875f",
+   "cpus": 1
   },
   {
    "name": "vulnerable-secret",
@@ -1010,7 +1096,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:61ebb40454dd103aa2f7e71ad6dafd91cf2b301e6bb07e69d5b472412d1ee15b"
+   "image_digest": "sha256:61ebb40454dd103aa2f7e71ad6dafd91cf2b301e6bb07e69d5b472412d1ee15b",
+   "cpus": 1
   },
   {
    "name": "winning-avg-corewars",
@@ -1021,7 +1108,8 @@
    "agent_seconds": 3600,
    "verifier_seconds": 3600,
    "memory_mb": 2048,
-   "image_digest": "sha256:ad7a6b1c53aed59e10916c692aa7e2ae00042a4283187430aee1e3e79f72d5c6"
+   "image_digest": "sha256:ad7a6b1c53aed59e10916c692aa7e2ae00042a4283187430aee1e3e79f72d5c6",
+   "cpus": 1
   },
   {
    "name": "write-compressor",
@@ -1032,7 +1120,8 @@
    "agent_seconds": 900,
    "verifier_seconds": 900,
    "memory_mb": 2048,
-   "image_digest": "sha256:3618e1f8a997b437c09cd3dbaac736705809c05f6f12f584b65722175970ebe1"
+   "image_digest": "sha256:3618e1f8a997b437c09cd3dbaac736705809c05f6f12f584b65722175970ebe1",
+   "cpus": 1
   }
  ]
 }

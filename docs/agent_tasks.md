@@ -9,8 +9,10 @@ and the server settings, and counts outcomes.
 Results stay on this machine. They feed no score and appear in no ranking.
 
 **Needs:** Docker with Compose, Linux on x86_64, Python 3.12 or 3.13, `git`, and free
-disk for one task image at a time. Apple Silicon runs these images under emulation,
-where some tasks fail for reasons that have nothing to do with the model.
+disk for one task image at a time. Docker needs 4 CPUs and 8 GB of memory for the
+largest tasks, and a run is refused at the start if a scheduled task needs more. Apple
+Silicon runs these images under emulation, where some tasks fail for reasons that have
+nothing to do with the model; the report then says `emulated`.
 
 ```bash
 infergrade agent-tasks prepare
@@ -39,21 +41,27 @@ length, its size or failing on some machine. `protocol` and `server` work as in 
 ## What is pinned and checked
 
 - Every task by content digest, which Harbor reports back for each run.
-- Every task image by registry digest. It is pulled for its task and removed after,
-  unless it was already here.
+- Every task image by registry digest. It is pulled for its task, and this machine's
+  images are put back as they were afterwards.
 - Harbor and all its dependencies by hash. Its telemetry is off.
 - The sampler and the number of generated tokens, from the server's own log.
 
 ## Isolation
 
 Generated commands run only inside the task's container. It gets no home folder,
-credentials, Docker socket or model server.
+credentials, Docker socket or model server. It can see the path of the output folder,
+because Harbor shares its log folder with the container.
 
-A small guard container owns the task's network and refuses private, link-local and
-carrier addresses, so a task cannot reach this machine, its network or cloud metadata.
-**The Internet stays open,** because many tasks and their tests install packages. A
-model could therefore look things up. Docker is the only wall between a task and this
-machine, so use a machine that holds nothing sensitive.
+A small guard container owns the task's network. It refuses private, link-local,
+carrier and cloud-host addresses and the public addresses set on this machine, and the
+task may not send raw packets. Two gaps remain. **The Internet stays open,** because
+every task installs its test tools from there, so a model could look things up. And if
+your router forwards a port to this machine, a task can reach that port like any
+outsider can. Docker is the only wall between a task and this machine, so use a machine
+that holds nothing sensitive.
+
+Names are looked up through public DNS servers (1.1.1.1 and 8.8.8.8). Where a network
+blocks those, tasks do not start.
 
 ## Outcomes
 
@@ -61,18 +69,27 @@ machine, so use a machine that holds nothing sensitive.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
-| Anything else: container, Harbor or test failure | `ungraded`, so the run gets no score |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded` the first time. If it happens again after `--resume`, the benchmark's own 0 counts, because the agent probably broke its container |
+| Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
-There is no score unless the tests ran for every scheduled task, and nothing is
-retried. `unreadable_replies` counts replies the agent could not parse. A high number
-points at the model's output format more than at its skill.
+There is no score unless every scheduled task was graded. Nothing is retried within a
+run. `--resume` runs ungraded and interrupted tasks again from scratch, lists the
+ungraded ones under `set_aside`, and never repeats a graded one.
 
-Ctrl-C or a reached limit stops the run and removes its containers. `--resume` keeps
-finished tasks and starts the interrupted one again from scratch.
+`unreadable_replies` counts replies the agent could not parse. A high number points at
+the model's output format more than at its skill.
+
+Ctrl-C or a reached limit stops the run and removes its containers. After a kill or a
+closed terminal they can stay behind until you run `--resume`.
 
 ## Limits of this version
 
-- Harbor has no token limit per task. Turns times reply length is the bound, and
-  `total_output_tokens` covers the whole run.
+- Harbor has no token limit per task. `total_output_tokens` covers the whole run.
+- `output_tokens` is the agent's own count, which leaves out replies cut off at the
+  length limit. `server_output_tokens` comes from the server's log and is the better
+  number, but it leaves out replies that were cancelled when time ran out.
+- The server keeps earlier prompts cached, unlike in the other lanes, because an agent
+  sends its whole history again every turn.
+- The server's context must be at least 16,384 tokens larger than the longest reply.
 - A longer `time_multiplier` makes results incomparable with published ones.
 - 12 tasks measure cost. They say almost nothing about quality, and 30 say little.

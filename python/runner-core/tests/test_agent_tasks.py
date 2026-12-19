@@ -24,7 +24,7 @@ TASK = next(task for task in PINS["tasks"] if task["name"] == "log-summary-date-
 def agent_request(work, tasks="log-summary-date-ranges", trials=1, limits=None, **behavior):
     base = make_request(work, **behavior)
     return {"request_version": agents.REQUEST_VERSION, "tasks": tasks, "trials": trials, "protocol": "paired_v1", "model": base["model"],
-            "server": dict(base["server"], context_tokens=16384),
+            "server": dict(base["server"], context_tokens=32768),
             "limits": {"turns_per_task": 2, "output_tokens_per_reply": 512, "total_output_tokens": 100000, "wall_seconds": 900, "time_multiplier": 1,
                        "free_disk_gb": 5, **(limits or {})}}
 
@@ -35,12 +35,15 @@ class AccountingTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
 
-    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1):
+    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
         job = self.work / "job"
         shutil.rmtree(job, ignore_errors=True)
         for n in range(copies):
             folder = job / ("trial-%d" % n)
             folder.mkdir(parents=True)
+            (folder / "verifier").mkdir()
+            if tests is not None:
+                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
             (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
             (folder / "result.json").write_text(json.dumps({
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
@@ -55,7 +58,8 @@ class AccountingTests(unittest.TestCase):
                 ({"error": "AgentTimeoutError"}, "graded", True, "out_of_time"), ({"error": "VerifierTimeoutError"}, "ungraded", None, "error:VerifierTimeoutError"),
                 ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
-                ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"), ({"copies": 2}, "ungraded", None, "no_result")):
+                ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
+                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "ungraded", None, "tests_did_not_start"), ({"copies": 2}, "ungraded", None, "no_result")):
             with self.subTest(change=change):
                 row = self.trial(**change)
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
@@ -78,21 +82,58 @@ class AccountingTests(unittest.TestCase):
         good = agent_request(self.work)
         self.assertEqual(len(agents.chosen_tasks(PINS, "sample_12")), 12)
         for change, message in (({"tasks": "other"}, "tasks must be"), ({"trials": 6}, "trials must be"), ({"extra": 1}, "unknown fields"),
-                                ({"limits": dict(good["limits"], turns_per_task=0)}, "turns_per_task"), ({"limits": dict(good["limits"], output_tokens_per_reply=9000)}, "two replies"),
+                                ({"limits": dict(good["limits"], turns_per_task=0)}, "turns_per_task"), ({"limits": dict(good["limits"], output_tokens_per_reply=20000)}, "at least 16384"),
                                 ({"server": {"mode": "attach", "url": "http://10.0.0.1/v1"}}, "")):
             with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, message):
                 agents.validate_request({**good, **change})
-        job = agents.job_config(agents.validate_request(good), TASK, Path("/d"), Path("/guard.yaml"), Path("/j"), "http://127.0.0.1:9/v1")
+        job = agents.job_config(agents.validate_request(good), TASK, Path("/d"), Path("/guard.yaml"), Path("/j"), "http://127.0.0.1:9/v1", 32768)
         agent, settings = job["agents"][0], lane.generation_config(agents._as_panel(good))
         self.assertEqual((agent["name"], agent["base_url"], job["retry"], job["tasks"]), ("terminus-2", "http://127.0.0.1:9/v1", {"max_retries": 0}, [{"path": "/d/log-summary-date-ranges"}]))
         self.assertEqual(agent["kwargs"]["llm_call_kwargs"]["extra_body"], settings["extra_body"])
         self.assertEqual(job["environment"]["extra_docker_compose"], ["/guard.yaml"])
+        self.assertEqual((agent["kwargs"]["llm_call_kwargs"]["timeout"], agent["kwargs"]["model_info"]["max_input_tokens"]), (7200, 32768 - 512))
+        with self.assertRaisesRegex(lane.HarnessError, "at least 16384"):
+            agents.job_config(good, TASK, Path("/d"), Path("/g"), Path("/j"), "x", 8192)  # what an attached server reported
 
     def test_the_server_log_must_cover_the_agents_tokens(self):
         panel = agents._as_panel(agent_request(self.work))
-        evidence = {"lengths": [5], "samplers": [], "sampler_chains": []}
-        self.assertEqual(agents._evidence_problem(panel, evidence, {"output_tokens": 9}, 5), "server_log_does_not_account_for_every_reply")
-        self.assertEqual(agents._evidence_problem(panel, evidence, {"output_tokens": 5}, 5), "server_used_another_sampler")
+
+        def problem(lengths, reported, logged):
+            return agents._evidence_problem(panel, {"lengths": lengths, "samplers": [], "sampler_chains": []}, {"output_tokens": reported, "server_output_tokens": logged})
+        self.assertEqual(problem([5], 9, 5), "server_log_does_not_account_for_every_reply")
+        self.assertEqual(problem([5], 5, 5), "server_used_another_sampler")
+        self.assertIsNone(problem([], 0, 0), "out of time before the first reply ended")
+
+    def test_tests_that_cannot_start_twice_count_as_the_benchmark_counts_them(self):
+        row = {"task": "a", "trial": 0, "status": "ungraded", "passed": None, "ending": "tests_did_not_start"}
+        self.assertEqual(agents.settled(row, [])["status"], "ungraded")
+        self.assertEqual(agents.settled(row, [dict(row, trial=1), dict(row, ending="error")])["status"], "ungraded")
+        self.assertEqual((agents.settled(row, [row])["status"], agents.settled(row, [row])["passed"]), ("graded", False))
+        self.assertEqual(agents.settled(dict(row, ending="error"), [row])["status"], "ungraded")
+
+    def test_images_are_left_as_they_were(self):
+        for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, [("rmi", "t:1")]), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
+                                            (False, "sha256:old", [("tag", "sha256:old", "t:1"), ("rmi", "t@x")])):
+            calls = []
+            with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""):
+                agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": was_here, "tag_was": tag_was})
+            self.assertEqual(calls, expected)
+        agents.put_back(None)
+
+    def test_docker_must_be_big_enough(self):
+        info = {"OSType": "linux", "Architecture": "aarch64", "NCPU": 2, "MemTotal": 4 * 2**30, "ServerVersion": "29"}
+        with mock.patch.object(agents, "docker", return_value=json.dumps(info)):
+            self.assertTrue(agents.check_docker([{"cpus": 2, "memory_mb": 4096}])["emulated"])
+            for need in ({"cpus": 4, "memory_mb": 1}, {"cpus": 1, "memory_mb": 8192}):
+                with self.assertRaisesRegex(lane.HarnessError, "needs more"):
+                    agents.check_docker([need])
+
+    def test_this_machines_public_addresses_are_listed_for_the_guard(self):
+        listing = [{"addr_info": [{"local": "192.168.1.5", "prefixlen": 24}, {"local": "8.8.4.4", "prefixlen": 24}, {"local": "2a00:1450::5", "prefixlen": 64}, {"local": "fe80::1", "prefixlen": 64}]}]
+        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(listing))):
+            self.assertEqual(agents.own_addresses(), {"INFERGRADE_HOST_V4": "127.0.0.2, 8.8.4.4", "INFERGRADE_HOST_V6": "2a00:1450::/64, ::1"})
+        with mock.patch.object(agents.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(agents.own_addresses(), {"INFERGRADE_HOST_V4": "127.0.0.2", "INFERGRADE_HOST_V6": "::1"})
 
 
 @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_AGENT_TASKS") == "1", "needs Docker on Linux and the prepared Harbor")
@@ -111,7 +152,7 @@ class RealHarborTests(unittest.TestCase):
     def test_the_guard_blocks_this_machine_and_leaves_the_internet_open(self):
         guard = lane._resources() / "agent_tasks/network-guard.yaml"
         (self.work / "base.yaml").write_text("services:\n  main:\n    image: python:3.12-slim\n    command: [sleep, infinity]\n")
-        env = dict(os.environ, INFERGRADE_AGENT_RUN="guard-test")
+        env = dict(os.environ, INFERGRADE_AGENT_RUN="guard-test", **agents.own_addresses())
         compose = ["docker", "compose", "-p", "guard-test", "-f", str(self.work / "base.yaml")]
         probe = "import socket,sys\ntry:\n socket.create_connection((sys.argv[1],int(sys.argv[2])),5); print('open')\nexcept OSError: print('closed')"
         with socket.socket() as listener:
@@ -127,10 +168,10 @@ class RealHarborTests(unittest.TestCase):
                     results = [subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c", probe, *place], env=env, capture_output=True, text=True).stdout.strip() for place in places]
                     flush = subprocess.run([*compose, *files, "exec", "-T", "main", "python", "-c",
                                             "print(next(l for l in open('/proc/self/status') if l.startswith('CapEff')))"], env=env, capture_output=True, text=True).stdout
-                    return results, int(flush.split()[1], 16) >> 12 & 1  # bit 12 is NET_ADMIN
+                    return results, int(flush.split()[1], 16) >> 12 & 3  # bits 12 and 13 are NET_ADMIN and NET_RAW
                 finally:
                     subprocess.run([*compose, *files, "down", "-t", "1"], env=env, capture_output=True)
-            self.assertEqual(reach([]), (["open", "open", "open"], 0), "without the guard this machine is reachable")
+            self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
             self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
 
     def test_reference_solutions_still_pass_behind_the_guard(self):
@@ -141,7 +182,7 @@ class RealHarborTests(unittest.TestCase):
             (self.work / "home").mkdir(exist_ok=True)
             jobs.mkdir()
             agents.pull(task, 600)
-            job = agents.job_config(agents.validate_request(agent_request(self.work)), task, dataset, lane._resources() / "agent_tasks/network-guard.yaml", jobs, "http://127.0.0.1:9/v1")
+            job = agents.job_config(agents.validate_request(agent_request(self.work)), task, dataset, lane._resources() / "agent_tasks/network-guard.yaml", jobs, "http://127.0.0.1:9/v1", 32768)
             (jobs / "job.json").write_text(json.dumps({**job, "agents": [{"name": "oracle"}]}))
             done = subprocess.run([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env=agents.environment(home, self.work / "home", "oracle"),
                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=str(self.work))
@@ -159,7 +200,9 @@ class RealHarborTests(unittest.TestCase):
         logs = [path.read_text()[-3000:] for path in out.glob("private/*-0/harbor.log")]
         self.assertEqual((second["state"], second["stopped_by"], second["summary"]["passed"]), ("complete", None, 0), (second, logs))
         row = second["trials"][0]
-        self.assertEqual((row["status"], row["turns"], second["attempts"]), ("graded", 2, 2))
+        self.assertEqual((row["status"], row["turns"], second["attempts"], second["docker"]["emulated"]), ("graded", 2, 2, False))
+        self.assertGreater(row["server_output_tokens"], 0)
+        self.assertEqual(agents.docker("images", "-q", TASK["image"]), "", "the image was not here before, so it is gone again")
         self.assertGreater(row["unreadable_replies"], 0)
         self.assertEqual(self.left(), ["", ""])
         self.assertNotIn(str(self.work), json.dumps(second))
