@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 from infergrade import public_harness as lane
+from infergrade import public_harness_compare
 from test_public_harness import make_request
 
 SETTINGS = ("messages", "temperature", "seed", "max_tokens", "chat_template_kwargs")
@@ -165,6 +166,7 @@ class RealHarnessTests(unittest.TestCase):
 
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"], regraded)
+        self.assertEqual(public_harness_compare.load(out), second, "a real regrade must satisfy the comparison's checks")
         print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
 
     def test_super_gpqa_interrupt_resume_and_regrade(self):

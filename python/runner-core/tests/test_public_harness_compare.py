@@ -29,7 +29,7 @@ class CompareTests(unittest.TestCase):
         known = {"panel_id": panel, "panel_sha256": lane._digest(pinned), "protocol": "paired_v1", "limits": {"x": 1}, "model": {"label": model, "sha256": model * 64}, "port": ord(model),
                  "runner": {"v": 1}, **dict(identity)}
         made = {"report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": known, "identity_sha256": lane._digest(known), "items": rows,
-                "summary": lane.summarize(rows, metrics), "thinking": {"requested": "off"}, "attempts": [{"started_unix": hash(name)}],
+                "summary": lane.summarize(rows, metrics), "thinking": {"requested": "off"}, "attempts": [{"started_unix": sum(map(ord, name))}],
                 "reported_server": {"build": "b1", "chat_template_sha256": "t", "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": 9, "gpu_layers_total": 9, **dict(server)}, **report}
         folder = self.work / name
         folder.mkdir(exist_ok=True)
@@ -70,7 +70,10 @@ class CompareTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "with itself"):
             pair.run(self.work / "one", self.work / "one", 0.03, 0.05)
         shutil.copytree(self.work / "one", self.work / "copy")
-        with self.assertRaisesRegex(lane.HarnessError, "two copies"):
+        with self.assertRaisesRegex(lane.HarnessError, "copies of one run"):
+            pair.run(self.work / "one", self.work / "copy", 0.03, 0.05)
+        self.edit(self.work / "copy", lambda report: report["attempts"].append({"started_unix": 5}), seal=True)
+        with self.assertRaisesRegex(lane.HarnessError, "share replies"):  # copied half way, then finished on its own
             pair.run(self.work / "one", self.work / "copy", 0.03, 0.05)
 
     def test_continuous_scores_use_the_grouped_interval(self):

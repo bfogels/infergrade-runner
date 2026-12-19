@@ -99,8 +99,9 @@ def compare(reference: Mapping[str, Any], candidate: Mapping[str, Any], margin: 
     problem = unfair(reference, candidate)
     if problem:
         raise lane.HarnessError("these runs cannot be compared: " + problem)
-    if reference["attempts"] == candidate["attempts"]:
-        raise lane.HarnessError("these are two copies of one run")
+    started = [{attempt["started_unix"] for attempt in report["attempts"]} for report in (reference, candidate)]
+    if started[0] & started[1]:  # only one run can start at a time, so a shared start means shared replies
+        raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
     models = [report["identity"]["model"] for report in (reference, candidate)]
     weak = {name: weak_spots(report) for name, report in (("reference", reference), ("candidate", candidate))}
     results = {}
