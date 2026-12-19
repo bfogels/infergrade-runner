@@ -6,8 +6,14 @@ the server, calls the harness's own command line, reads its logs and counts
 outcomes. The harness writes every prompt and grades every reply.
 
 Results stay on this machine. They are not result bundles, feed no score and
-appear in no ranking. Today there is one panel: 30 fixed IFBench questions
-through EvalScope 1.16.0. Thirty questions test the machinery, not a model.
+appear in no ranking. These panels test the machinery and estimate cost. They are
+too small to compare models.
+
+| Panel | Benchmark | Harness | Items |
+|---|---|---|---|
+| `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
+| `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
+| `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
 
 ## Use it
 
@@ -18,8 +24,8 @@ infergrade public-benchmark run --request-file request.json --output runs/one --
 infergrade public-benchmark rescore --output runs/one
 ```
 
-`prepare` is the only step that uses the network. It installs the locked harness
-(about 675 MB, Python 3.11 to 3.13) under `~/.cache/infergrade/harness`, or
+`prepare` is the only step that uses the network. It installs both locked harnesses
+(about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
 `INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only.
 
 ```json
@@ -39,6 +45,20 @@ To use a server you already run, give `"model": {"label": "..."}` and
 `"server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "..."}`.
 Loopback only. Runner leaves that server running and labels the result
 `community_observation`.
+
+Two protocols:
+
+- `paired_v1` compares setups of one model. Greedy, thinking off, every other
+  sampler off.
+- `reference_v1` runs a model as its makers recommend. Thinking on, plus a sampler
+  quoted from the model card at a fixed revision. Settings the card does not
+  mention are switched off, not left to the server.
+
+```json
+"protocol": "reference_v1",
+"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95},
+            "source": "https://huggingface.co/<org>/<model>/blob/<commit>/README.md"}
+```
 
 Unknown fields are refused. There is no simulated mode.
 
@@ -102,8 +122,12 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 
 ## Limits of this version
 
-- `paired_v1` only: greedy, thinking requested off. The report says what the
-  template and replies showed. `none_observed` is not proof that thinking was off.
+- The report says what the template and replies showed about thinking.
+  `none_observed` is not proof that thinking was off, and a model without a thinking
+  switch makes both protocols behave alike.
+- Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
+  for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
+  copy of its authors' code.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
   many generations the server logged, so discarded ones show up as a surplus.
