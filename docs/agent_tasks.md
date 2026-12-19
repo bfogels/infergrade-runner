@@ -103,7 +103,9 @@ closed terminal they can stay behind until you run `--resume`.
   the same name without any sign of it cannot be noticed, so do not touch the server.
 - `output_tokens` is the agent's own count, which leaves out replies cut off at the
   length limit. `server_output_tokens` comes from the server's log and is the better
-  number, but it leaves out replies that were cancelled when time ran out.
+  number. It leaves out a reply that was cut short by a timeout, a stop or a kill. At most
+  one can be under way, so each such try is charged one reply of the maximum length
+  (`unlogged_tokens_at_most`), which counts toward `total_output_tokens`.
 - The server keeps earlier prompts cached, unlike in the other lanes, because an agent
   sends its whole history again every turn.
 - The server's context must be at least 16,384 tokens larger than the longest reply.

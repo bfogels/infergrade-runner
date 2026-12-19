@@ -288,6 +288,22 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((ran, [(r["state"], r["stopped_by"], r["summary"]["passed"]) for r in reports]), ([], [("incomplete", "output_token_limit", None)] * 2))
         self.assertEqual(lane._load(self.work / "out/run.json")["output_tokens"], 9)
 
+    def test_a_reply_cut_short_is_charged_at_its_maximum(self):
+        for label, first, options in (("killed", [], {"killed": True}), ("out of time", [{"error": "AgentTimeoutError", "rewards": {"reward": 0}}], {}), ("container failed", [{"error": "VerifierTimeoutError"}], {})):
+            for limit, stopped in ((9 + 512, False), (9 + 511, True)):  # 9 tokens logged and one reply of at most 512 unaccounted for
+                with self.subTest(label, limit=limit), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    request = agent_request(self.work, trials=2, limits={"total_output_tokens": limit})
+                    with contextlib.suppress(SystemExit), mock.patch.object(agents, "read_trial", side_effect=lambda *a, real=agents.read_trial: (self.generate(request, 9) if len(written) == 0 else None, written.append(1), real(*a))[2]):
+                        written = []
+                        self.whole_runs(request, list(first), 1, **options)
+                    if options:
+                        self.generate(request, 9)
+                    with mock.patch.object(agents, "_evidence_problem", return_value=None):
+                        _ran, reports = self.whole_runs(request, [], 1, resumed=True)
+                    self.assertEqual(reports[0]["stopped_by"] == "output_token_limit", stopped, reports[0]["summary"])
+                    self.assertEqual(reports[0]["summary"]["unlogged_tokens_at_most"], 512)
+
     def test_a_shorter_server_log_means_the_count_is_unknown(self):
         request = agent_request(self.work)
         with self.assertRaises(SystemExit):

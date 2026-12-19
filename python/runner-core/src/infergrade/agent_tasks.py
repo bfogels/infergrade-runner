@@ -357,7 +357,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
-        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "trying": None, "docker": None, "trials": [], "set_aside": [], "image": None}
+        record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "unlogged_tokens": 0, "trying": None, "docker": None, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
@@ -372,7 +372,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             record["docker"] = offered
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
-    summary = {**summarize(record["trials"], schedule, record["set_aside"]), "interrupted_tries": record["interrupted_tries"]}
+    summary = {**summarize(record["trials"], schedule, record["set_aside"]), "interrupted_tries": record["interrupted_tries"], "unlogged_tokens_at_most": record["unlogged_tokens"]}
     complete = reason is None and summary["graded"] == schedule
     if not complete:
         summary.update(passed=None, rate=None, wilson_95=None)
@@ -400,6 +400,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         record["interrupted_tries"] += 1
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
+        record["unlogged_tokens"] += limits["output_tokens_per_reply"]
         record["trying"] = None
     if record["complete"]:  # nothing is left, and every limit already held
         return None
@@ -416,7 +417,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             record["output_tokens"] = logged
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
             or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
-            or ("output_token_limit" if record["output_tokens"] > limits["total_output_tokens"] else None) \
+            or ("output_token_limit" if record["output_tokens"] + record["unlogged_tokens"] > limits["total_output_tokens"] else None) \
             or ("memory_pressure_critical" if lane.machine_sample()["pressure_level"] == 4 else None) \
             or ("disk_almost_full" if shutil.disk_usage(output).free / 1e9 < limits["free_disk_gb"] else None)
 
@@ -476,6 +477,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     outcome = read_trial(jobs / "job", task)
                 except (OSError, ValueError, KeyError, TypeError):  # cut off while it was being written
                     outcome = {"status": "ungraded", "passed": None, "ending": "no_result"}
+                if managed and outcome["ending"] != "finished":
+                    # The server handles one reply at a time and never logs one that was cut short, so charge the most it can have been.
+                    record["unlogged_tokens"] += limits["output_tokens_per_reply"]
                 record["trying"] = None  # reaches the disk together with the outcome, never before it
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
                     if outcome.get("output_tokens") is None:
