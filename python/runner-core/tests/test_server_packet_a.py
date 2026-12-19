@@ -78,7 +78,7 @@ class PacketTests(unittest.TestCase):
                 ("gpu0", speed_result({"CPU": 900.0}), "no GPU"), ("gpu0", speed_result(added={"0": 5, "1": 5}), "memory use on GPU 0"),
                 ("gpu1", speed_result(), "memory use on GPU 1"), ("split", speed_result(), "expected"),
                 ("split", speed_result({"CUDA0": 450.0, "CUDA1": 450.0}, {"0": 900, "1": 5}), "memory use on GPU 1"),
-                ("speed", speed_result(answered=3), "not every request"), ("speed", speed_result(state="incomplete", stopped_by="x"), "incomplete"),
+                ("speed", speed_result(answered=3), "not every request"), ("speed", speed_result(state="incomplete", stopped_by="x", client_errors=["ProxyError"]), "(x); client errors: ProxyError"),
                 ("speed", speed_result(evidence_tier="community_observation"), "not managed"),
                 ("panel", panel_result(authors_scorer_identical=False), "regrade disagreed"),
                 ("assets", {"model_sha256": "other", "runtime_id": "x"}, "other files"),

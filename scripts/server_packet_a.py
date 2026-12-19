@@ -118,7 +118,8 @@ def unpack_server(archive: Path, folder: Path) -> Path:
             if not (member.isfile() or member.isdir() or member.issym()) or any(
                     folder.resolve() not in [p.resolve(), *p.resolve().parents] for p in places):
                 raise PacketError("the runtime archive has an unsafe entry")
-        bundle.extractall(folder)  # noqa: S202 - pinned digest and checked above
+        safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        bundle.extractall(folder, **safe)  # noqa: S202 - pinned digest and checked above
     found = sorted(folder.rglob("llama-server"))
     if len(found) != 1:
         raise PacketError("the runtime archive has no single llama-server")
@@ -245,7 +246,9 @@ def stage_problem(name: str, result: Mapping[str, Any], accelerator: str) -> Opt
         return None if result.get("model_sha256") == MODEL["sha256"] and result.get("runtime_id") == RUNTIMES[accelerator] else "other files were used"
     report = result["report"]
     if report["state"] != "complete":
-        return "the run is incomplete (%s)" % (report.get("stopped_by") or report.get("attempts", [{}])[-1].get("outcome"))
+        errors = ", ".join(report.get("client_errors") or [])
+        return "the run is incomplete (%s)%s" % (report.get("stopped_by") or report.get("attempts", [{}])[-1].get("outcome"),
+                                                 "; client errors: " + errors if errors else "")
     if report["evidence_tier"] != "managed_local_run":
         return "the server was not managed by Runner"
     if accelerator == "cuda":
