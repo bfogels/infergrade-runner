@@ -2,59 +2,71 @@
 
 `infergrade.paired_difference` answers one question per capability: does a
 change, such as a smaller quant, hurt on identical items? Pure functions over
-counts. It reads no files and feeds no score, recommendation or Hub surface.
+counts and per-item values. It reads no files and feeds no score, recommendation
+or Hub surface.
 
 | Verdict | Condition |
 |---|---|
 | `no_damage_beyond_margin` | The whole interval lies above −margin |
 | `damage_detected` | Not the above, and the whole interval lies below zero |
-| `unresolved` | Everything else, with an estimate of the items that would settle it |
+| `unresolved` | Everything else |
 
-There is no default margin. Fix it before the run. `detects_change` separately
-says whether the interval excludes zero, so a small real loss inside the margin
-stays visible.
+There is no default margin. Fix it before the run.
 
-## Which interval
+- `damage_detected` means a loss beyond chance, of any size. `loss_exceeds_margin`
+  says whether the whole interval is beyond the margin.
+- `change_detected` is `gain`, `loss` or null, whatever the margin says. So a small
+  real loss inside the margin stays visible.
+- `items_to_clear` gives two plans for an unresolved result: if nothing really
+  changed, and if the observed difference is real. Null means more items would not
+  explain the result, or could not clear the margin.
+
+## Which function
 
 | Data | Function | Method |
 |---|---|---|
-| Pass/fail, independent items | `score_interval` | Tango's score interval for paired proportions |
-| Whole BFCL conversations, whole SciCode problems, continuous MRCR scores | `clustered_interval` | Bootstrap-t over whole groups, at least 10 |
+| Pass/fail, independent items | `compare` | Tango's score interval for paired proportions |
+| Whole BFCL conversations, whole SciCode problems, continuous scores | `compare_groups` | Bootstrap-t over whole groups |
 | The same difference on two machines | `transfer_interval` | Two score intervals combined (MOVER) |
 
 Split the error budget with `family_alpha` when one claim covers several
 capabilities or files.
 
-## Calibration
+## How often is "no damage" wrong?
 
-**Pass/fail, computed exactly.** If the true loss equals the margin, "no damage"
-should appear at most 2.5% of the time. Over 100 to 1,000 items, margins of 3 and
-5 points and flip rates up to 30%, the worst case was 2.56%. For 300 items and
-flips in one direction only, it was 1.99%. The labels in
+If the true loss equals the margin, it should appear at most 2.5% of the time.
+
+**Pass/fail, computed exactly.** About 2.6% at worst over 100 to 1,000 items,
+margins of 3 and 5 points and flip rates up to 30%. Below 100 items it can reach
+about 3%. For 300 items and flips in one direction only it is 1.99%. The labels in
 [paired analysis](paired_analysis.md) reach 5.24% in that case, which is why they
 stay out of recommendations.
 
-**Groups, simulated,** 1,500 runs each. Target: 5% of intervals miss the truth.
+**Groups, simulated** with a 3-point margin.
 
-| Groups | Data | Missed |
-|---|---|---|
-| 20 | Continuous, 1 to 6 items each | 6.0% |
-| 40 | Continuous, 2 to 8 each | 5.9% |
-| 100 | Continuous, 2 to 8 each | 4.9% |
-| 80 | Sparse flips, 2 to 8 each | 5.1% |
-| 200 | Sparse flips, 2 to 8 each | 6.1% |
+| Groups | Data | Wrong | No interval | Runs |
+|---|---|---|---|---|
+| 40 | Items flip together, 10% gains, 13% losses | 1.2% | 55% | 900 |
+| 80 | Together, 8% gains, 11% losses | 2.2% | 5% | 800 |
+| 200 | Together, 8% gains, 11% losses | 2.8% | 0% | 500 |
+| 40 | Items flip separately, 5% gains, 8% losses | 1.9% | 0% | 800 |
+| 80 | Continuous, 5% of items collapse by 0.6 | 1.8% | 0% | 800 |
+| 30 | Continuous, 5% of items collapse by 0.6 | **22.5%** | 0% | 800 |
 
-So grouped intervals run slightly narrow. Treat a result that only just clears
-the margin as unresolved.
-
-**Transfer.** The combination assumes the two machines are independent. Shared
-items normally make them agree more, so the interval is then wider than needed.
+- Resampled intervals run narrow, so grouped verdicts use half the error budget.
+  Without that, the second and third rows were 3.9% and 4.9%.
+- With fewer than 10 changed groups there is no interval and the answer is
+  unresolved. Resampling would often miss one kind of change altogether.
+- **Do not use it for continuous scores with few groups.** If a rare collapse is
+  possible, as in long-context recall, plan for at least 80.
 
 ## Limits
 
-- Margins of 3 points need about 870 items at a 10% flip rate. The 28 to 46 item
-  panels cannot support any verdict.
-- If every group changed by the same amount, the spread cannot be estimated and
-  the function refuses.
-- These intervals cover item sampling only. They say nothing about run-to-run
-  noise, which needs a repeat of the identical setup.
+- Clearing a 3-point margin takes at least 125 items when none flips, and about 870
+  at a 10% flip rate. The 28 to 46 item panels cannot clear it unless the change
+  helped. They can only show a large loss.
+- `transfer_interval` widens when the two machines move in opposite directions item by
+  item. When they agree it could be narrower, and that is not used. It needs far more
+  items than a single comparison.
+- These intervals cover item sampling only. They say nothing about run-to-run noise,
+  which needs a repeat of the identical setup.

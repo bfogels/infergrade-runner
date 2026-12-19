@@ -3,9 +3,9 @@
 Pure functions over counts and per-item values. Reads no files. Not used by any
 released score, recommendation or Hub surface. See docs/paired_difference.md.
 
-Difference is always candidate minus reference, as a fraction. A verdict needs the
-whole interval on one side of a margin chosen before the run. Everything else is
-"unresolved", with an estimate of the items that would settle it.
+Difference is always candidate minus reference, as a fraction. "No damage" needs the
+whole interval above a margin chosen before the run. "Damage" needs the whole interval
+below zero, which can still be a loss smaller than the margin. The rest is unresolved.
 """
 
 from __future__ import annotations
@@ -16,6 +16,13 @@ from statistics import NormalDist
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 Interval = Tuple[float, float]
+# With fewer changed groups, resampling often never sees one kind of change and its
+# interval collapses on that side. See docs/paired_difference.md for the error rates.
+MIN_CHANGED_GROUPS = 10
+
+
+class TooFewChanges(ValueError):
+    """Grouped results changed too rarely for an interval. The answer is "unresolved"."""
 
 
 def _check(gains: int, losses: int, items: int, alpha: float) -> None:
@@ -63,10 +70,17 @@ def clustered_interval(differences: Mapping[str, Sequence[float]], alpha: float 
 
     Use for whole BFCL conversations, whole SciCode problems and continuous MRCR scores.
     Groups are resampled whole, with a bootstrap-t so unequal groups keep their spread.
+    Raises TooFewChanges rather than return an interval it cannot support.
     """
+    if not 0 < alpha < 1:
+        raise ValueError("alpha must be between 0 and 1")
+    if resamples * alpha / 2 < 20:
+        raise ValueError("this confidence level needs at least %d resamples" % math.ceil(40 / alpha))
     groups = [list(values) for _, values in sorted(differences.items())]
-    if len(groups) < 10 or any(not group for group in groups):
-        raise ValueError("a clustered interval needs at least 10 non-empty groups")
+    if any(not group for group in groups):
+        raise ValueError("every group needs at least one item")
+    if sum(any(value != 0 for value in group) for group in groups) < MIN_CHANGED_GROUPS:
+        raise TooFewChanges("fewer than %d groups changed" % MIN_CHANGED_GROUPS)
     sums, sizes = [math.fsum(group) for group in groups], [len(group) for group in groups]
 
     def ratio(index: Sequence[int]) -> Tuple[float, float]:
@@ -75,39 +89,70 @@ def clustered_interval(differences: Mapping[str, Sequence[float]], alpha: float 
         return mean, math.sqrt(k / (k - 1) * math.fsum((sums[i] - mean * sizes[i]) ** 2 for i in index)) / count
 
     mean, error = ratio(range(len(groups)))
-    if error == 0:
-        raise ValueError("every group changed by the same amount, so the spread cannot be estimated")
+    if error <= 1e-9 * max(1.0, abs(mean)):
+        raise TooFewChanges("every group changed by the same amount, so the spread cannot be estimated")
     rng, pivots = random.Random(seed), []
     for _ in range(resamples):
         sample_mean, sample_error = ratio([rng.randrange(len(groups)) for _ in groups])
         pivots.append((sample_mean - mean) / sample_error if sample_error else math.copysign(math.inf, sample_mean - mean))
     pivots.sort()
     low, high = pivots[int(resamples * alpha / 2)], pivots[min(resamples - 1, int(resamples * (1 - alpha / 2)))]
+    if math.isinf(low) or math.isinf(high):
+        raise TooFewChanges("too few different groups to resample")
     return mean - high * error, mean - low * error
 
 
-def transfer_interval(here: Tuple[int, int], there: Tuple[int, int], items: int, alpha: float = 0.05) -> Interval:
+def transfer_interval(here: Mapping[str, int], there: Mapping[str, int], alpha: float = 0.05) -> Interval:
     """Interval for (difference on one machine) minus (the same difference on another).
 
-    Each argument is (gains, losses) on the same items. Combines two score intervals
-    (MOVER) as if they were independent. Shared items normally make the two agree more,
-    which only makes this wider than necessary.
+    Each argument gives every item's change on that machine: 1 gained, -1 lost, 0 same.
+    Combines two score intervals (MOVER). Machines that agree item by item could have a
+    narrower interval; that gain is not taken. Machines that disagree get a wider one.
     """
-    first, second = score_interval(*here, items, alpha), score_interval(*there, items, alpha)
-    a, b = (here[0] - here[1]) / items, (there[0] - there[1]) / items
-    return (a - b - math.hypot(a - first[0], second[1] - b), a - b + math.hypot(first[1] - a, b - second[0]))
+    if set(here) != set(there) or not here:
+        raise ValueError("both machines must cover the same, non-empty set of items")
+    changes = [[values[item] for item in sorted(here)] for values in (here, there)]
+    if any(type(value) is not int or value not in (-1, 0, 1) for side in changes for value in side):
+        raise ValueError("each item's change must be 1, 0 or -1")
+    items = len(here)
+    (a, first), (b, second) = [(sum(side) / items, score_interval(side.count(1), side.count(-1), items, alpha)) for side in changes]
+    covariance = sum((x - a) * (y - b) for x, y in zip(*changes))
+    spread = math.sqrt(sum((x - a) ** 2 for x in changes[0]) * sum((y - b) ** 2 for y in changes[1]))
+    opposed = min(0.0, covariance / spread) if spread else 0.0
+
+    def reach(one: float, other: float) -> float:
+        return math.sqrt(one * one - 2 * opposed * one * other + other * other)
+
+    return a - b - reach(a - first[0], second[1] - b), a - b + reach(first[1] - a, b - second[0])
 
 
-def items_needed(flip_rate: float, margin: float, alpha: float = 0.05, power: float = 0.8) -> int:
-    """Items for an interval to clear the margin this often when nothing really changed."""
-    if not 0 < flip_rate <= 1 or not 0 < margin < 1:
-        raise ValueError("flip_rate and margin must be fractions above 0")
+def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alpha: float = 0.05, power: float = 0.8) -> Optional[int]:
+    """Items for "no damage" to be the answer this often, if the true difference is `difference`.
+
+    None if that difference is itself at or beyond the margin: no panel would clear it.
+    """
+    if not 0 <= flip_rate <= 1 or not 0 < margin < 1 or not -1 <= difference <= 1:
+        raise ValueError("flip_rate, margin and difference must be fractions")
+    gap = margin + min(0.0, difference)
+    if gap <= 0:
+        return None
     reach = NormalDist().inv_cdf(1 - alpha / 2) + NormalDist().inv_cdf(power)
-    return math.ceil(flip_rate * (reach / margin) ** 2)
+    return max(math.ceil(flip_rate * (reach / gap) ** 2), fewest_items(margin, alpha))
+
+
+def fewest_items(margin: float, alpha: float = 0.05) -> int:
+    """The smallest panel that clears the margin when not one item flips."""
+    low, high = 0, 1
+    while score_interval(0, 0, high, alpha)[0] <= -margin:
+        low, high = high, high * 2
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if score_interval(0, 0, middle, alpha)[0] > -margin else (middle, high)
+    return high
 
 
 def verdict(interval: Interval, margin: float) -> str:
-    """One question: is there damage beyond the margin fixed before the run?"""
+    """"damage_detected" means a loss beyond chance, of any size. Check `loss_exceeds_margin` for the rest."""
     if not 0 < margin < 1:
         raise ValueError("margin must be a fraction above 0")
     low, high = interval
@@ -116,17 +161,40 @@ def verdict(interval: Interval, margin: float) -> str:
     return "damage_detected" if high < 0 else "unresolved"
 
 
+def _answer(interval: Optional[Interval], difference: float, margin: float, alpha: float) -> Dict[str, Any]:
+    low, high = interval or (None, None)
+    return {"difference": difference, "interval": None if interval is None else [low, high], "confidence": 1 - alpha, "margin": margin,
+            "verdict": "unresolved" if interval is None else verdict(interval, margin),
+            # Beyond chance, in whichever direction, whatever the margin says.
+            "change_detected": None if interval is None else "gain" if low > 0 else "loss" if high < 0 else None,
+            "loss_exceeds_margin": interval is not None and high < -margin}
+
+
 def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0.05) -> Dict[str, Any]:
-    """The whole answer for one capability. `detects_change` ignores the margin."""
-    interval = score_interval(gains, losses, items, alpha)
-    outcome, flips = verdict(interval, margin), (gains + losses) / items
-    needed: Optional[int] = None
-    if outcome == "unresolved":
-        # With no flips seen, plan for the most that 95% confidence still allows.
-        needed = max(items + 1, items_needed(min(1.0, max(flips, 3 / items)), margin, alpha))
-    return {"items": items, "gains": gains, "losses": losses, "flip_rate": flips, "difference": (gains - losses) / items,
-            "interval": list(interval), "confidence": 1 - alpha, "margin": margin, "verdict": outcome,
-            "detects_change": interval[0] > 0 or interval[1] < 0, "items_needed_estimate": needed}
+    """The whole answer for one capability with independent pass/fail items."""
+    answer = _answer(score_interval(gains, losses, items, alpha), (gains - losses) / items, margin, alpha)
+    rate = (gains + losses) / items
+    plans: Dict[str, Optional[int]] = {"if_nothing_really_changed": None, "if_this_difference_is_real": None}
+    if answer["verdict"] == "unresolved":
+        for name, difference in zip(plans, (0.0, answer["difference"])):
+            needed = items_to_clear(rate, margin, difference, alpha)
+            plans[name] = needed if needed is not None and needed > items else None  # a smaller number explains nothing
+    return {"items": items, "gains": gains, "losses": losses, "flip_rate": rate, **answer, "items_to_clear": plans}
+
+
+def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, alpha: float = 0.05, **options: Any) -> Dict[str, Any]:
+    """The whole answer for grouped or continuous results. Unresolved if too little changed to tell.
+
+    Resampled intervals run narrow, so this one is built with half the error budget.
+    """
+    values = [value for group in differences.values() for value in group]
+    reason = None
+    try:
+        interval: Optional[Interval] = clustered_interval(differences, alpha / 2, **options)
+    except TooFewChanges as error:
+        interval, reason = None, str(error)
+    return {"groups": len(differences), "items": len(values), **_answer(interval, math.fsum(values) / len(values), margin, alpha),
+            "no_interval_because": reason}
 
 
 def transfers(interval: Interval, tolerance: float) -> bool:
