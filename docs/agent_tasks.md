@@ -71,14 +71,17 @@ blocks those, tasks do not start.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
-| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark's own 0 counts only if it happened on both tries, another task's tests did start here, and a container here can fetch the tools at that moment. Then the agent most likely broke its container |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here, but nothing shows whose fault it was |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
 There is no score unless every scheduled task was graded. Nothing is retried within a
 run. `--resume` runs an interrupted task again from scratch, and an ungraded one **once**.
 A graded task is never repeated. Repeating until something passes would inflate the
 score, so a task that stays ungraded leaves the run without one. The summary shows
-`run_again` and `counted_as_0`, and `set_aside` lists the first tries.
+`run_again` and `tries_used_up`, and `set_aside` lists the first tries. The files of
+every try are kept under `private/`.
+
+A new run needs an empty output folder, and nothing already in a folder is deleted.
 
 `unreadable_replies` counts replies the agent could not parse. A high number points at
 the model's output format more than at its skill.
@@ -88,7 +91,9 @@ closed terminal they can stay behind until you run `--resume`.
 
 ## Limits of this version
 
-- Harbor has no token limit per task. `total_output_tokens` covers the whole run.
+- Harbor has no token limit per task. `total_output_tokens` covers the whole run, and a
+  run that passes it gets no score, even in its last task. An attached server has no log
+  to count from, so there the agent's own count is used, and only between tasks.
 - `output_tokens` is the agent's own count, which leaves out replies cut off at the
   length limit. `server_output_tokens` comes from the server's log and is the better
   number, but it leaves out replies that were cancelled when time ran out.

@@ -31,9 +31,6 @@ LIMITS = {"turns_per_task": (1, 1000), "output_tokens_per_reply": (16, 65536), "
 _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
 _LABEL = "infergrade.agent-run"
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
-# Where the tasks' tests get their tools from.
-_GUARD_IMAGE = "gogost/gost@sha256:afc0137758ab4ce399d47a299f9abbacbf522b52a17e59cbb4b4e7a1a66e9196"  # the same as in network-guard.yaml
-_TEST_TOOLS = ("https://astral.sh/uv/0.9.5/install.sh", "https://pypi.org/simple/pytest/")
 
 
 def load_tasks() -> Dict[str, Any]:
@@ -262,7 +259,7 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
-                              "run_again": len(set_aside), "counted_as_0": sum(row["ending"] == "tests_did_not_start" for row in graded), "passed": None, "rate": None, "wilson_95": None}
+                              "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "rate": None, "wilson_95": None}
     for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies", "agent_seconds"):
         result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
     if len(graded) == scheduled:
@@ -295,8 +292,20 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
 
 
 def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
-    request, output = validate_request(payload), output.resolve()
+    request = validate_request(payload)
+    if output.is_symlink():
+        raise lane.HarnessError("refusing a linked output folder")
+    output = output.resolve()
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with file_lock(output / ".lock", blocking=False, busy_message="This output folder is in use."):
+        if not resume and any(path.name != ".lock" for path in output.iterdir()):
+            raise lane.HarnessError("choose an empty output folder for a new run")
+        if any((output / name).is_symlink() for name in ("run.json", "report.json", "private", "private/home", "private/server.log")):
+            raise lane.HarnessError("refusing linked run files")
+        return _run_locked(request, output, cache, resume, say)
+
+
+def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None]) -> Dict[str, Any]:
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
         record_path, private = output / "run.json", output / "private"
@@ -327,10 +336,12 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
             raise lane.HarnessError("not started: %s" % problem)
-        (private / "home").mkdir(parents=True, exist_ok=True, mode=0o700)
         offered = check_docker(chosen_tasks(pins, request["tasks"]))
+        (private / "home").mkdir(parents=True, exist_ok=True, mode=0o700)
         record["attempts"] += 1
-        (output / "report.json").unlink(missing_ok=True)  # an older one would no longer be true
+        previous = output / "report.json"
+        if previous.exists():
+            previous.rename(private / ("report-%s.json" % uuid.uuid4().hex))
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
     summary = summarize(record["trials"], schedule, record["set_aside"])
@@ -390,8 +401,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     return reason
                 say("%s (%d of %d)" % (task["name"], len(record["trials"]) + 1, len(schedule)))
                 jobs = private / ("%s-%d" % (task["name"], trial))
-                if jobs.exists():  # a stopped trial starts over: its container is gone
-                    shutil.rmtree(jobs)
+                if jobs.is_symlink():
+                    raise lane.HarnessError("refusing a linked trial folder")
+                if jobs.exists():  # Preserve the interrupted attempt and its original paths.
+                    jobs = private / ("%s-%s-%d" % (task["name"], uuid.uuid4().hex, trial))
                 jobs.mkdir(mode=0o700)
                 tokens_before = record["output_tokens"]
                 write_json_atomic(str(jobs / "job.json"), job_config(request, task, dataset, guard, jobs, base, context))
@@ -414,15 +427,16 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 over(process, stop)
                 row = {"task": task["name"], "trial": trial, **read_trial(jobs / "job", task), "unreadable_replies": unreadable_replies(jobs / "job"),
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None}
-                row = settled(row, record, lambda: test_tools_reachable(guard, env, private))
                 if managed and row["status"] == "graded":
                     reason = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
                     if reason:
                         return reason
+                if not managed:  # no server log to count from, so the agent's own number is charged
+                    record["output_tokens"] += row.get("output_tokens") or 0
                 record["trials"].append(row)
                 save()
                 say("   %s, %s" % ("passed" if row["passed"] else "not passed" if row["status"] == "graded" else "no result", row["ending"]))
-            return None
+            return over(process, stop)  # a limit passed in the last task counts too
     finally:
         save()
 
@@ -438,31 +452,6 @@ def _reported_context(base: str, server: Mapping[str, Any]) -> int:
 
 def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
     return sum((old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
-
-
-def test_tools_reachable(guard: Path, env: Mapping[str, str], folder: Path) -> bool:
-    """Whether a container behind the guard, where the tests run, can fetch their tools right now."""
-    base = folder / "probe.yaml"
-    base.write_text("services:\n  main:\n    image: %s\n    entrypoint: [sleep, infinity]\n    init: true\n" % _GUARD_IMAGE, encoding="utf-8")
-    compose = ["docker", "compose", "-p", "infergrade-probe-" + env["INFERGRADE_AGENT_RUN"][:12], "-f", str(base), "-f", str(guard)]
-    steps = [["up", "-d", "--wait"], *(["exec", "-T", "main", "wget", "-q", "-T", "20", "-O", "/dev/null", url] for url in _TEST_TOOLS)]
-    try:
-        return all(subprocess.run([*compose, *step], env=dict(env), stdin=subprocess.DEVNULL, capture_output=True, timeout=180).returncode == 0 for step in steps)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    finally:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run([*compose, "down", "-v", "-t", "1"], env=dict(env), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-
-
-def settled(row: Dict[str, Any], record: Mapping[str, Any], reachable: Callable[[], bool]) -> Dict[str, Any]:
-    """The benchmark writes 0 when the test tools cannot be installed. Let that 0 stand only if the agent is the likely cause:
-    it happened on both tries, another task's tests did start on this machine, and a container here can fetch the tools right now.
-    """
-    if row["ending"] != "tests_did_not_start" or not any(old["ending"] == "tests_did_not_start" for old in record["set_aside"] if tries(row, [old])):
-        return row
-    started_elsewhere = any(other["status"] == "graded" and other["ending"] != "tests_did_not_start" for other in record["trials"])
-    return {**row, "status": "graded", "passed": False} if started_elsewhere and reachable() else row
 
 
 def _evidence_problem(panel: Mapping[str, Any], evidence: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:

@@ -107,31 +107,27 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(problem([5], 5, 5), "server_used_another_sampler")
         self.assertIsNone(problem([], 0, 0), "out of time before the first reply ended")
 
-    def test_a_failed_start_counts_as_0_only_with_evidence_against_the_agent(self):
-        row = {"task": "a", "trial": 0, "status": "ungraded", "passed": None, "ending": "tests_did_not_start"}
-        started = {"task": "b", "trial": 0, "status": "graded", "passed": False, "ending": "finished"}
-        for label, record, reachable, status in (
-                ("first time", {"set_aside": [], "trials": [started]}, True, "ungraded"),
-                ("another trial's failure", {"set_aside": [dict(row, trial=1), dict(row, task="c")], "trials": [started]}, True, "ungraded"),
-                ("another reason before", {"set_aside": [dict(row, ending="error")], "trials": [started]}, True, "ungraded"),
-                ("nothing ever started here", {"set_aside": [row], "trials": [dict(row, task="c", status="graded")]}, True, "ungraded"),
-                ("the network is down", {"set_aside": [row], "trials": [started]}, False, "ungraded"),
-                ("twice, and the tools are reachable", {"set_aside": [row], "trials": [started]}, True, "graded")):
-            with self.subTest(label):
-                self.assertEqual(agents.settled(row, record, lambda: reachable)["status"], status)
-                self.assertEqual(agents.settled(dict(row, ending="error"), record, lambda: reachable)["status"], "ungraded")
-        summary = agents.summarize([dict(row, status="graded", passed=False), started], 2, [row])
-        self.assertEqual((summary["run_again"], summary["counted_as_0"], summary["passed"]), (1, 1, 0))
+    def test_new_run_preserves_existing_output(self):
+        out = self.work / "out"
+        request = agent_request(self.work)
+        trial = out / "private" / (request["tasks"] + "-0")
+        trial.mkdir(parents=True)
+        for path in (out / "report.json", trial / "sentinel"):
+            path.write_text("keep")
+        with self.assertRaisesRegex(lane.HarnessError, "empty output"):
+            agents.run(request, out, self.work / "cache")
+        self.assertFalse((out / "run.json").exists())
+        for path in (out / "report.json", trial / "sentinel"):
+            self.assertEqual(path.read_text(), "keep")
 
-    def test_an_ungraded_trial_gets_one_more_try_and_a_graded_one_none(self):
-        """The whole run, with Harbor, Docker and the model replaced."""
-        request = dict(agent_request(self.work), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
-        endings, ran = ["VerifierTimeoutError"] * 5, []
+    def whole_runs(self, request, endings, times):
+        """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
+        ran = []
 
         @contextlib.contextmanager
         def harbor(_command, _env, log, _cwd):
-            ran.append(1)
-            self.trial_into(log.parent / "job", error=endings.pop(0) if endings else None)
+            ran.append(log.parent)
+            self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
             yield mock.Mock(poll=lambda: 0)
 
         @contextlib.contextmanager
@@ -146,9 +142,31 @@ class AccountingTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(module, name, return_value=value))
             stack.enter_context(mock.patch.object(agents, "_server", server))
             stack.enter_context(mock.patch.object(lane, "leashed", harbor))
-            reports = [agents.run(request, self.work / "out", self.work / "cache", resume=n > 0) for n in range(4)]
-        self.assertEqual(len(ran), agents.MAX_TRIES)
-        self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"]) for r in reports], [("incomplete", None, 0)] + [("incomplete", None, 1)] * 3)
+            return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=n > 0) for n in range(times)]
+
+    def attached(self, **limits):
+        return dict(agent_request(self.work, limits=limits), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
+
+    def test_an_ungraded_trial_gets_one_more_try_and_never_a_made_up_grade(self):
+        for ending in ({"error": "VerifierTimeoutError"}, {"rewards": {"reward": 0}, "tests": None}):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(self.attached(), [ending] * 5, 4)
+                self.assertEqual(len(ran), agents.MAX_TRIES)
+                self.assertEqual(len(set(ran)), len(ran))
+                self.assertTrue(all((path / "job.json").is_file() for path in ran), "both tries are kept")
+                self.assertEqual(len(list((self.work / "out/private").glob("report-*.json"))), 3)
+                self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"], r["summary"]["tries_used_up"]) for r in reports],
+                                 [("incomplete", None, 0, 0)] + [("incomplete", None, 1, 1)] * 3)
+
+    def test_a_graded_trial_is_final(self):
+        ran, reports = self.whole_runs(self.attached(), [{"rewards": {"reward": 0}}], 2)
+        self.assertEqual((len(ran), [(r["state"], r["summary"]["passed"]) for r in reports]), (1, [("complete", 0)] * 2))
+
+    def test_the_token_limit_covers_attached_servers_and_the_last_task(self):
+        ran, reports = self.whole_runs(self.attached(total_output_tokens=4), [], 2)  # the stand-in agent reports 5
+        self.assertEqual([(r["state"], r["stopped_by"], r["summary"]["passed"], r["summary"]["graded"]) for r in reports], [("incomplete", "output_token_limit", None, 1)] * 2)
+        self.assertEqual((len(ran), lane._load(self.work / "out/run.json")["output_tokens"]), (1, 5))
 
     def test_images_are_left_as_they_were(self):
         for was_here, tag_was, expected in ((False, None, [("rmi", "t:1"), ("rmi", "t@x")]), (True, None, []), (True, "sha256:old", [("tag", "sha256:old", "t:1")]),
@@ -175,9 +193,6 @@ class AccountingTests(unittest.TestCase):
         with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="Cannot connect to the Docker daemon")):
             with self.assertRaises(lane.HarnessError):
                 agents._image_id("x")
-
-    def test_the_probe_uses_the_guards_own_image(self):
-        self.assertIn(agents._GUARD_IMAGE, (lane._resources() / "agent_tasks/network-guard.yaml").read_text())
 
     def test_docker_must_be_big_enough(self):
         info = {"OSType": "linux", "Architecture": "aarch64", "NCPU": 2, "MemTotal": 4 * 2**30, "ServerVersion": "29"}
@@ -232,13 +247,6 @@ class RealHarborTests(unittest.TestCase):
 
         self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
         self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
-
-    def test_the_test_tools_can_be_fetched_from_behind_the_guard(self):
-        guard, env = lane._resources() / "agent_tasks/network-guard.yaml", dict(os.environ, INFERGRADE_AGENT_RUN="probe-test", **agents.own_addresses())
-        self.assertTrue(agents.test_tools_reachable(guard, env, self.work))
-        with mock.patch.object(agents, "_TEST_TOOLS", ("https://unknown.invalid/",)):
-            self.assertFalse(agents.test_tools_reachable(guard, env, self.work))
-        self.assertEqual(self.left(), ["", ""])
 
     def test_reference_solutions_still_pass_behind_the_guard(self):
         home = lane.harness_home(lane.harness_pins(lane.load_pins(), "harbor"), self.cache)
