@@ -14,6 +14,10 @@ Two public instruction tests, scored by their authors' own code:
 Both are **diagnostic**. They have no weight in any score, they are not in any default
 selection, and `local_assistant_score_v4` is unchanged.
 
+They must not be used in a scored path or a ranking, or as evidence for the planned
+capability index. The index runs unmodified public harnesses end to end, while here
+Runner writes the replies and removes visible reasoning before IFBench is scored.
+
 ## Running them
 
 ```yaml
