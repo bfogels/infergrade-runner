@@ -28,6 +28,28 @@ infergrade endpoint-performance --request-file request.json --output runs/speed
 request. `server` also accepts the lane's `attach` form. Runner leaves an attached
 server running and labels the result `community_observation`. A run cannot be resumed.
 
+## Workloads
+
+| Name | What is sent |
+|---|---|
+| `short-chat-30-v1` | 30 short prompts, the questions of the IFBench panel |
+| `document-chat-30-v1` | 30 conversations about retrieved documents, 3 questions each, from IBM's [MTRAG](https://github.com/IBM/mt-rag-benchmark) (Apache-2.0) |
+
+In `document-chat-30-v1` the five retrieved passages, the questions and the earlier answers are
+the dataset's own and never change, so every setup reads the same text. Each conversation asks:
+
+1. **`first`**: five passages and a question.
+2. **`follow_up`**: the same beginning, the recorded answer and the next question. A server can
+   reuse what it has read.
+3. **`fresh`**: five new passages in front, so nothing can be reused.
+
+`requests_per_level` is a multiple of 3, up to 90, and `concurrency` is how many conversations run
+at once. A question waits for the last answer of its own conversation. Each level reports the
+three kinds under `by_kind`, with `prompt_tokens` and the `reused_prompt_tokens` the server
+reported. A random mark in front of the passages keeps a level from reusing an earlier one, so
+a high number under `first` or `fresh` means something went wrong. Give each slot at least
+8,192 tokens. Nothing is graded: this says how fast answers come, not whether they are right.
+
 ## What the numbers mean
 
 - **First answer** is the time to the first visible answer text, not the first
@@ -36,6 +58,7 @@ server running and labels the result `community_observation`. A run cannot be re
   or `length`, replies over the token limit, empty replies and replies that only think
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
+- **`whole_reply_ms`** is the time to the end of the reply, with the same rule for misses.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
   from the first request until the client is done with the last one, including requests
   that stalled and then failed.
@@ -61,14 +84,14 @@ server running and labels the result `community_observation`. A run cannot be re
 
 ## Limits
 
-- One workload so far: 30 short chat prompts, the questions of the IFBench panel used
-  as ordinary requests. Nothing is graded. A document workload comes later.
 - On an attached server the sampler and GPU use cannot be confirmed.
 - Load levels run once, in order, on one server start. Comparing two setups needs
   repeats in alternating order.
-- There is no warm-up, so the first level includes a cold start. Levels reuse the same
-  prompts. A managed server has prompt caching off, but an attached one may answer later
-  levels faster because of it.
+- There is no warm-up, so the first level includes a cold start. `short-chat-30-v1` repeats the
+  same prompts at every level. A managed server does not reuse them, but an attached one may
+  answer later levels faster because of it.
+- A managed server keeps only what is still in its slots. It stores no earlier prompts in
+  memory, unlike llama-server's default, so someone who returns to an older document waits longer.
 - No GPU memory, use or power is recorded yet.
 - AIPerf talks to itself through socket files in the temporary folder. A long `TMPDIR` on
   macOS can exceed the limit for such paths, and the run then ends with
