@@ -1,0 +1,230 @@
+"""Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
+import json
+import os
+from pathlib import Path
+import signal
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from infergrade import endpoint_performance as perf
+from infergrade import experimental_jobs as jobs
+from infergrade import public_harness as lane
+
+EXAMPLES = json.loads((Path(__file__).resolve().parents[3] / "schemas/experimental/experimental_jobs_v1.examples.json").read_text())
+PANEL_JOB, SPEED_JOB = EXAMPLES["valid"][:2]
+
+
+class FakeHub:
+    """One job and the rules the Hub promises. `lose` drops that many answers after acting on them."""
+
+    def __init__(self, job):
+        self.job, self.status, self.claim_id, self.digest, self.lose, self.calls = job, "queued", None, None, 0, []
+
+    def call(self, path, payload):
+        action, claim = path.rsplit("/", 1)[1], payload["claim_id"]
+        self.calls.append(action)
+        status, body = self.act(action, claim, payload)
+        if self.lose and action in ("claim", "complete"):
+            self.lose -= 1
+            raise ConnectionError("answer lost")
+        return status, body
+
+    def act(self, action, claim, payload):
+        if action == "claim":
+            if self.status == "queued" or (self.status == "claimed" and claim == self.claim_id):
+                self.status, self.claim_id = "claimed", claim
+                return 200, {"job": {"job_id": "job-00000001", "job": self.job}}
+            return 200, {"job": None}
+        if action == "complete" and self.status == "completed" and payload["report_sha256"] == self.digest:
+            return 200, self.receipt()
+        if self.status != "claimed" or claim != self.claim_id:
+            return 409, {}
+        if action == "complete":
+            self.status, self.digest = "completed", payload["report_sha256"]
+            return 200, self.receipt()
+        if action in ("release", "fail"):
+            self.status = {"release": "queued", "fail": "failed"}[action]
+        return 200, {}
+
+    def receipt(self):
+        return {"job_id": "job-00000001", "status": self.status, "report_sha256": self.digest}
+
+
+class ExperimentalJobTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work, self.ran = Path(temporary.name), []
+        self.setups = {"small-q4": {"model": {"label": "m", "path": "/private/m.gguf", "sha256": "0" * 64}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}}
+        for patch in (mock.patch.object(lane, "run", self.panel), mock.patch.object(perf, "run", self.speed), mock.patch.object(jobs.time, "sleep"),
+                      mock.patch.object(jobs, "HEARTBEAT_SECONDS", 0.02)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.ends, self.during = "finished", lambda: None
+
+    def panel(self, request, output, _cache, resume=False, say=None):
+        self.ran.append(("panel", resume))
+        output.mkdir(parents=True, exist_ok=True)
+        ends, self.ends = self.ends, "finished"
+        (output / "run.json").write_text(json.dumps({"state": "complete" if ends == "finished" else "incomplete"}))
+        self.during()
+        report = {"state": "complete" if ends == "finished" else "incomplete", "attempts": [{"outcome": ends}], "model": request["model"]["label"]}
+        (output / "report.json").write_text(json.dumps(report))
+        return report
+
+    def speed(self, _request, output, _cache, _say=None):
+        self.ran.append(("speed", output.name))
+        output.mkdir(parents=True)
+        ends, self.ends = self.ends, "finished"
+        report = {"state": "complete" if ends == "finished" else "incomplete", "stopped_by": None if ends == "finished" else ends}
+        (output / "report.json").write_text(json.dumps(report))
+        return report
+
+    def once(self, hub):
+        queue = jobs.Queue("http://127.0.0.1:1")
+        queue.call = hub.call
+        return jobs.work_once(queue, self.setups, self.work / "state", self.work / "cache", lambda line: None)
+
+    def test_shared_examples(self):
+        for job in EXAMPLES["valid"]:
+            jobs.validate_job(job)
+        for example in EXAMPLES["invalid"]:
+            with self.subTest(example["why"]), self.assertRaises(jobs.JobError):
+                jobs.validate_job(example["job"])
+
+    def test_both_kinds_finish_and_are_acknowledged(self):
+        for job, ran in ((PANEL_JOB, ("panel", False)), (SPEED_JOB, ("speed", "run-1"))):
+            hub, self.ran = FakeHub(job), []
+            with tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                self.assertEqual((self.once(hub)["status"], hub.status, self.ran), ("completed", "completed", [ran]))
+                self.assertEqual(self.once(hub), {"claimed": False})
+                self.assertFalse((self.work / "state/claim.json").exists() and hub.status != "completed")
+
+    def test_lost_answers_never_run_a_job_twice(self):
+        for job in (PANEL_JOB, SPEED_JOB):
+            with self.subTest(job["type"]), tempfile.TemporaryDirectory() as folder:
+                self.work, self.ran, hub = Path(folder), [], FakeHub(job)
+                hub.lose = 1  # the claim's answer
+                with self.assertRaises(ConnectionError):
+                    self.once(hub)
+                hub.lose = 0
+                original = hub.act
+
+                def lose_completions(action, claim, payload):
+                    if action == "complete" and len(self.ran) and hub.calls.count("complete") <= 5:
+                        raise ConnectionError("the Hub is down")
+                    return original(action, claim, payload)
+                hub.act = lose_completions
+                self.assertEqual((self.once(hub)["status"], hub.status), ("unconfirmed", "claimed"))
+                self.assertEqual((self.once(hub)["status"], hub.status, len(self.ran)), ("completed", "completed", 1))
+                hub.act = original
+
+    def test_an_answer_lost_after_the_hub_saved_the_result_is_settled(self):
+        hub = FakeHub(PANEL_JOB)
+        original = hub.call
+
+        def lose_first_receipt(path, payload):
+            answer = original(path, payload)
+            if path.endswith("/complete") and hub.calls.count("complete") == 1:
+                raise ConnectionError("answer lost")
+            return answer
+        hub.call = lose_first_receipt
+        self.assertEqual((self.once(hub)["status"], hub.calls.count("complete"), len(self.ran)), ("completed", 2, 1))
+
+    def test_a_crash_after_the_run_sends_the_saved_result(self):
+        hub = FakeHub(PANEL_JOB)
+        with mock.patch.object(jobs.Queue, "complete", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.once(hub)
+        self.assertEqual((self.once(hub)["status"], len(self.ran)), ("completed", 1))
+
+    def test_a_crash_before_the_result_was_saved_reuses_a_finished_panel(self):
+        hub = FakeHub(PANEL_JOB)
+        with mock.patch.object(jobs, "write_json_atomic", side_effect=lambda path, value: (_ for _ in ()).throw(SystemExit()) if path.endswith("result.json") else Path(path).write_text(json.dumps(value))), \
+                self.assertRaises(SystemExit):
+            self.once(hub)
+        self.assertEqual((self.once(hub)["status"], len(self.ran)), ("completed", 1))
+
+    def test_an_interrupted_panel_goes_back_to_the_queue_and_continues(self):
+        hub, self.ends = FakeHub(PANEL_JOB), "interrupted"
+        self.assertEqual((self.once(hub)["status"], hub.status), ("interrupted", "queued"))
+        self.assertEqual((self.once(hub)["status"], self.ran), ("completed", [("panel", False), ("panel", True)]))
+
+    def test_an_interrupted_timed_run_starts_over_in_a_new_folder(self):
+        hub, self.ends = FakeHub(SPEED_JOB), "interrupted"
+        self.assertEqual(self.once(hub)["status"], "interrupted")
+        self.assertEqual((self.once(hub)["status"], self.ran), ("completed", [("speed", "run-1"), ("speed", "run-2")]))
+
+    def test_a_job_the_hub_took_back_is_stopped_and_not_reported(self):
+        hub = FakeHub(PANEL_JOB)
+
+        def taken_back():
+            with lane._Stop() as stop:
+                hub.status = "cancelled"
+                for _ in range(500):
+                    if stop.reason:
+                        self.ends = "interrupted"
+                        return
+                    threading.Event().wait(0.01)
+        self.during = taken_back
+        original = self.panel
+
+        def run(*args, **kwargs):
+            report = original(*args, **kwargs)
+            return dict(report, state="incomplete", attempts=[{"outcome": "interrupted"}])
+        with mock.patch.object(lane, "run", run):
+            self.assertEqual((self.once(hub)["status"], hub.status), ("lost", "cancelled"))
+        self.assertNotIn("complete", hub.calls)
+
+    def test_ctrl_c_before_the_run_listens_still_stops_it(self):
+        heard = []
+
+        def starts_slowly():
+            os.kill(os.getpid(), signal.SIGINT)  # too early: only the worker's own handler is there
+            with lane._Stop() as stop:
+                for _ in range(500):
+                    if stop.reason:
+                        heard.append(stop.reason)
+                        return
+                    threading.Event().wait(0.01)
+        self.during = starts_slowly
+        self.once(FakeHub(PANEL_JOB))
+        self.assertEqual(heard, ["interrupted"])
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_refusals_say_why_without_private_text(self):
+        for error, reason, status in ((lane.HarnessError("not started: memory pressure is elevated"), "not started: memory pressure is elevated", "queued"),
+                                      (lane.HarnessError("the authors' scorer failed: REPLY /srv/x"), "the authors' scorer failed", "failed"),
+                                      (ValueError("/srv/x"), "unexpected ValueError", "failed")):
+            with self.subTest(reason), tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "run", side_effect=error):
+                self.work, hub = Path(folder), FakeHub(PANEL_JOB)
+                outcome = self.once(hub)
+                self.assertEqual((outcome["reason"], hub.status), (reason, status))
+        for job, reason in ((dict(PANEL_JOB, setup="other"), "no setup"), (dict(PANEL_JOB, type="shell"), "does not support")):
+            with tempfile.TemporaryDirectory() as folder:
+                self.work, hub = Path(folder), FakeHub(job)
+                self.assertIn(reason, self.once(hub)["reason"])
+                self.assertEqual((hub.status, self.ran), ("failed", []))
+
+    def test_a_changed_job_is_refused(self):
+        hub, self.ends = FakeHub(PANEL_JOB), "interrupted"
+        self.once(hub)
+        hub.job = dict(PANEL_JOB, limits=dict(PANEL_JOB["limits"], wall_seconds=99))
+        self.assertIn("changed a job", self.once(hub)["reason"])
+
+    def test_setup_files_are_checked_before_anything_is_claimed(self):
+        path = self.work / "setups.json"
+        path.write_text(json.dumps({"setups": self.setups}))
+        self.assertEqual(list(jobs.load_setups(path)), ["small-q4"])
+        for bad in ({}, {"setups": {}}, {"setups": {"Bad Name": self.setups["small-q4"]}}, {"setups": {"x": {"model": {}}}}, []):
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(jobs.JobError):
+                jobs.load_setups(path)
+        request = jobs.build_request(SPEED_JOB, self.setups)
+        self.assertEqual((request["model"]["path"], request["request_version"]), ("/private/m.gguf", perf.REQUEST_VERSION))
+
+
+if __name__ == "__main__":
+    unittest.main()
