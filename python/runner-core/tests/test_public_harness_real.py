@@ -1,0 +1,115 @@
+"""The lane with the real, pinned EvalScope and a stand-in model server.
+
+Opt-in because it needs the prepared harness (675 MB):
+  infergrade public-benchmark prepare
+  INFERGRADE_TEST_PUBLIC_HARNESS=1 python3 -m unittest test_public_harness_real
+No model runs, so no score here says anything about a model.
+"""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from infergrade import public_harness as lane
+from test_public_harness import make_request
+
+SETTINGS = ("messages", "temperature", "seed", "max_tokens", "chat_template_kwargs")
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealHarnessTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.cache = lane.default_cache()
+        for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def requests(self, request):
+        path = Path(request["model"]["path"] + ".requests")
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_interrupt_resume_regrade_and_one_outcome_per_item(self):
+        request = make_request(self.work, delay=0.25)
+        out = self.work / "out"
+
+        def interrupt():
+            while len(self.requests(request)) < 8:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        threading.Thread(target=interrupt, daemon=True).start()
+        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        self.assertIsNone(first["summary"]["scores"])
+        kept = first["summary"]["ungraded"]  # answered; EvalScope publishes grades only at the end
+        self.assertTrue(0 < kept < 30, kept)
+        with self.assertRaisesRegex(lane.HarnessError, "complete run"):
+            lane.rescore(out, self.cache)
+
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual(second["state"], "complete")
+        self.assertEqual([item["item_id"] for item in second["items"]], lane.load_panel("ifbench-30-v1")["item_ids"])
+        self.assertEqual({item["status"] for item in second["items"]}, {"graded"})
+        self.assertEqual(second["attempts"][1]["items_already_answered"], kept)
+        for before, after in zip(first["items"], second["items"]):
+            if before["status"] != "missing":
+                self.assertEqual((before["reply_sha256"], before["seconds"]), (after["reply_sha256"], after["seconds"]))
+        # Only the request in flight at the interrupt may have been sent twice.
+        self.assertLessEqual(len(self.requests(request)), 31)
+
+        regraded = lane.rescore(out, self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"], regraded)
+        print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
+
+    def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
+        request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["summary"]["graded"]), ("incomplete", None, 0))
+        self.assertGreaterEqual(report["summary"]["ungraded"], 2, "EvalScope no longer stores this error as a reply; update the docs")
+        self.assertEqual(report["attempts"][0]["outcome"], "server_log_does_not_account_for_every_reply")
+
+    def test_requests_equal_a_direct_upstream_call(self):
+        """Same items sent by plain EvalScope with its own dataset loading: no extra instruction, grammar or setting."""
+        request = make_request(self.work)
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual(report["state"], "complete")
+        ours = self.requests(request)
+        Path(request["model"]["path"] + ".requests").unlink()
+        home, port = lane.harness_home(lane.load_pins(), self.cache), lane._free_port()
+        with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "direct.log", self.work):
+            for _ in range(100):
+                try:
+                    lane._http_json("http://127.0.0.1:%d/health" % port)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            env = dict(os.environ, NLTK_DATA=str(home / "nltk_data"), HF_HUB_DISABLE_TELEMETRY="1")
+            done = subprocess.run(
+                [str(home / "venv/bin/evalscope"), "eval", "--model", request["model"]["label"], "--eval-type", "openai_api",
+                 "--api-url", "http://127.0.0.1:%d/v1" % port, "--datasets", "ifbench", "--dataset-hub", "huggingface",
+                 "--generation-config", json.dumps(lane.generation_config(request)), "--work-dir", str(self.work / "direct")],
+                env=env, cwd=str(self.work), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        direct = {json.dumps(body["messages"], sort_keys=True): body for body in self.requests(request)}
+        self.assertEqual((len(ours), len(direct)), (30, 300))
+        for body in ours:
+            self.assertEqual(body, direct[json.dumps(body["messages"], sort_keys=True)])
+        allowed = {"model", "stream", *SETTINGS, *lane.PROTOCOLS["paired_v1"]["plain_greedy"], "repetition_penalty", "samplers"}
+        self.assertLessEqual(set(ours[0]), allowed, "an unexpected request field")
+        self.assertEqual((ours[0]["temperature"], ours[0]["seed"], ours[0]["chat_template_kwargs"]),
+                         (0.0, 1, {"enable_thinking": False}))
+
+
+if __name__ == "__main__":
+    unittest.main()

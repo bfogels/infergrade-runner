@@ -1,0 +1,82 @@
+{
+  "schema_version": "infergrade.public_harnesses.experimental_v1",
+  "harnesses": {
+    "evalscope": {
+      "package": "evalscope",
+      "version": "1.16.0",
+      "lock_file": "evalscope-1.16.0.lock.txt",
+      "lock_sha256": "a8f52eca4bbdb03aeebe92dcc767631146cad397839e6ab06a931847e4831bce",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "nltk_data": [
+        {
+          "path": "tokenizers/punkt_tab",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip",
+          "sha256": "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
+          "max_bytes": 4319076
+        },
+        {
+          "path": "corpora/stopwords",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/stopwords.zip",
+          "sha256": "48c0e52d8b52546e827f53761fb30300c0ab94f70660d28bd65ba0a86270946b",
+          "max_bytes": 37733
+        },
+        {
+          "path": "taggers/averaged_perceptron_tagger_eng",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/taggers/averaged_perceptron_tagger_eng.zip",
+          "sha256": "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b",
+          "max_bytes": 1539115
+        }
+      ],
+      "package_files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+    }
+  },
+  "scorers": {
+    "ifbench": {
+      "repository": "https://github.com/allenai/IFBench",
+      "commit": "36e538d6c7fd293a810c662db36f2e359f87855d",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/allenai/IFBench/36e538d6c7fd293a810c662db36f2e359f87855d/",
+      "files": {
+        "run_eval.py": {
+          "sha256": "0842325428829a6fca8698c707d0822035292463894b57169c5056663d21bf75",
+          "size_bytes": 2745
+        },
+        "evaluation_lib.py": {
+          "sha256": "3c37d11cf10718ec90ca14c5873a8ae7d1b666417a39ded498f835699961b533",
+          "size_bytes": 7861
+        },
+        "ifbench/__init__.py": {
+          "sha256": "2a806107f115facaa3e7e6046ca97247237b4b113b514bcdd763b2530141f694",
+          "size_bytes": 591
+        },
+        "ifbench/classic_instructions.py": {
+          "sha256": "d26e642f2e71e4f57218e5e05f098a22e36311485779baac401161d3228c9973",
+          "size_bytes": 35371
+        },
+        "ifbench/instructions.py": {
+          "sha256": "7062894b42a63f326104c20f165dd0359627bcfaf810149e561cab3bdaf94b19",
+          "size_bytes": 80587
+        },
+        "ifbench/instructions_registry.py": {
+          "sha256": "5119f2919261c77566f698f2f367883aff56cf89443bac5a56b6e30ddbd5aef9",
+          "size_bytes": 6740
+        },
+        "ifbench/instructions_util.py": {
+          "sha256": "6996a6efaf6e3c92a2e926881eadc8c0262fb8d06c8cb56394ef7322f69e1930",
+          "size_bytes": 24795
+        },
+        "ifbench/data/IFBench_test.jsonl": {
+          "sha256": "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85",
+          "size_bytes": 421502
+        }
+      }
+    }
+  }
+}
