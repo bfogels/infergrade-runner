@@ -83,6 +83,14 @@ every try are kept under `private/`.
 
 A new run needs an empty output folder, and nothing already in a folder is deleted.
 
+**Time per task** is `time_per_task`: median, 95th percentile and longest time the agent
+worked on a task. It covers waiting for replies, thinking, commands and repeated replies.
+It leaves out setup (`setup_seconds`) and tests (`test_seconds`), which each trial lists. A
+first try that had to be run again counts toward its task; a try you interrupted does not
+(`interrupted_tries`). A task without a time shows up
+in `without_a_time`. `passed_in_time` counts the passed tasks whose agent finished before
+the task's own time limit.
+
 `unreadable_replies` counts replies the agent could not parse. A high number points at
 the model's output format more than at its skill.
 
@@ -103,9 +111,11 @@ closed terminal they can stay behind until you run `--resume`.
   the same name without any sign of it cannot be noticed, so do not touch the server.
 - `output_tokens` is the agent's own count, which leaves out replies cut off at the
   length limit. `server_output_tokens` comes from the server's log and is the better
-  number. It leaves out a reply that was cut short by a timeout, a stop or a kill. At most
-  one can be under way, so each such try is charged one reply of the maximum length
-  (`unlogged_tokens_at_most`), which counts toward `total_output_tokens`.
+  number. It leaves out a reply that was cut short. A server that Runner started handles one
+  at a time, so every try that did not finish normally (a timeout, a stop, a kill, a failed
+  container) is charged one reply of the maximum length (`unlogged_tokens_at_most`), which
+  counts toward `total_output_tokens`. A reply that takes over two hours is asked for again
+  without a charge. Only an extremely slow setup gets there; `wall_seconds` still holds.
 - The server keeps earlier prompts cached, unlike in the other lanes, because an agent
   sends its whole history again every turn.
 - The server's context must be at least 16,384 tokens larger than the longest reply.
