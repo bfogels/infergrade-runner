@@ -1094,13 +1094,13 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     problem = readiness_problem(before, competing_benchmark(servers=managed))
     if problem:
         raise HarnessError("not started: %s" % problem)
+    # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
+    rows: List[Dict[str, Any]] = read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
     for folder in (private, private / "dataset", private / "harness", private / "home"):
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
-    rows: List[Dict[str, Any]] = []  # Inspect loads its own pinned dataset and is checked item by item
     if panel["harness"] == "evalscope":
-        rows = read_rows(home, panel)
         (private / "dataset" / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):

@@ -117,9 +117,9 @@ class AccountingTests(unittest.TestCase):
                 ("nothing ever started here", {"set_aside": [row], "trials": [dict(row, task="c", status="graded")]}, True, "ungraded"),
                 ("the network is down", {"set_aside": [row], "trials": [started]}, False, "ungraded"),
                 ("twice, and the tools are reachable", {"set_aside": [row], "trials": [started]}, True, "graded")):
-            with self.subTest(label), mock.patch.object(agents, "test_tools_reachable", return_value=reachable):
-                self.assertEqual(agents.settled(row, record)["status"], status)
-                self.assertEqual(agents.settled(dict(row, ending="error"), record)["status"], "ungraded")
+            with self.subTest(label):
+                self.assertEqual(agents.settled(row, record, lambda: reachable)["status"], status)
+                self.assertEqual(agents.settled(dict(row, ending="error"), record, lambda: reachable)["status"], "ungraded")
         summary = agents.summarize([dict(row, status="graded", passed=False), started], 2, [row])
         self.assertEqual((summary["run_again"], summary["counted_as_0"], summary["passed"]), (1, 1, 0))
 
@@ -167,6 +167,17 @@ class AccountingTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(lane.HarnessError, "does not report its context"):
                         agents._reported_context("b", {"model_name": "m"})
+
+    def test_only_docker_itself_can_say_an_image_is_absent(self):
+        for code, out, err, expected in ((0, "sha256:a\n", "", "sha256:a"), (1, "", "Error response from daemon: No such image: x", None), (1, "", "Error: No such image: x", None)):
+            with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=code, stdout=out, stderr=err)):
+                self.assertEqual(agents._image_id("x"), expected)
+        with mock.patch.object(agents.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="Cannot connect to the Docker daemon")):
+            with self.assertRaises(lane.HarnessError):
+                agents._image_id("x")
+
+    def test_the_probe_uses_the_guards_own_image(self):
+        self.assertIn(agents._GUARD_IMAGE, (lane._resources() / "agent_tasks/network-guard.yaml").read_text())
 
     def test_docker_must_be_big_enough(self):
         info = {"OSType": "linux", "Architecture": "aarch64", "NCPU": 2, "MemTotal": 4 * 2**30, "ServerVersion": "29"}
@@ -221,6 +232,13 @@ class RealHarborTests(unittest.TestCase):
 
         self.assertEqual(reach([]), (["open", "open", "open"], 2), "without the guard this machine is reachable")
         self.assertEqual(reach(["-f", str(guard)]), (["closed", "open", "open"], 0))
+
+    def test_the_test_tools_can_be_fetched_from_behind_the_guard(self):
+        guard, env = lane._resources() / "agent_tasks/network-guard.yaml", dict(os.environ, INFERGRADE_AGENT_RUN="probe-test", **agents.own_addresses())
+        self.assertTrue(agents.test_tools_reachable(guard, env, self.work))
+        with mock.patch.object(agents, "_TEST_TOOLS", ("https://unknown.invalid/",)):
+            self.assertFalse(agents.test_tools_reachable(guard, env, self.work))
+        self.assertEqual(self.left(), ["", ""])
 
     def test_reference_solutions_still_pass_behind_the_guard(self):
         home = lane.harness_home(lane.harness_pins(lane.load_pins(), "harbor"), self.cache)

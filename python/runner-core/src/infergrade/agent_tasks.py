@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 
@@ -33,6 +32,7 @@ _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
 _LABEL = "infergrade.agent-run"
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
 # Where the tasks' tests get their tools from.
+_GUARD_IMAGE = "gogost/gost@sha256:afc0137758ab4ce399d47a299f9abbacbf522b52a17e59cbb4b4e7a1a66e9196"  # the same as in network-guard.yaml
 _TEST_TOOLS = ("https://astral.sh/uv/0.9.5/install.sh", "https://pypi.org/simple/pytest/")
 
 
@@ -125,9 +125,11 @@ def _pinned(task: Mapping[str, Any]) -> str:
 
 
 def _image_id(name: str) -> Optional[str]:
-    with contextlib.suppress(lane.HarnessError):
-        return docker("image", "inspect", "--format", "{{.Id}}", name)
-    return None
+    """None only if Docker says the image is not here. Any other trouble must not make a user's image look new."""
+    done = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", name], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    if done.returncode and "no such image" not in done.stderr.lower():
+        raise lane.HarnessError("docker image inspect failed")
+    return done.stdout.strip() or None if done.returncode == 0 else None
 
 
 def pull(task: Mapping[str, Any], timeout: float, note: Callable[[Dict[str, Any]], None] = lambda image: None) -> None:
@@ -294,18 +296,6 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
 
 def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
     request, output = validate_request(payload), output.resolve()
-    pins, spec = load_tasks(), lane.harness_pins(lane.load_pins(), "harbor")
-    home = lane.harness_home(spec, cache)
-    harness, dataset = lane.verify_prepared(home, spec), fetch_tasks(home, pins["source"])
-    if request["server"]["mode"] == "managed":
-        lane.check_files(_as_panel(request))
-    guard = lane._resources() / "agent_tasks/network-guard.yaml"
-    identity = {"request": {**request, "model": {key: value for key, value in request["model"].items() if key != "path"},
-                            "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}},
-                "model_name_sha256": lane._digest(request["server"]["model_name"]) if "model_name" in request["server"] else None,
-                "beside_binary_sha256": lane._libraries_digest(Path(request["server"]["binary"])) if "binary" in request["server"] else None,
-                "tasks_sha256": lane._digest(pins), "guard_sha256": lane._sha256_file(guard), "harness": harness,
-                "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
@@ -318,6 +308,18 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
             put_back(earlier["image"])
             earlier["image"] = None
             write_json_atomic(str(record_path), earlier)
+        pins, spec = load_tasks(), lane.harness_pins(lane.load_pins(), "harbor")
+        home = lane.harness_home(spec, cache)
+        harness, dataset = lane.verify_prepared(home, spec), fetch_tasks(home, pins["source"])
+        if request["server"]["mode"] == "managed":
+            lane.check_files(_as_panel(request))
+        guard = lane._resources() / "agent_tasks/network-guard.yaml"
+        identity = {"request": {**request, "model": {key: value for key, value in request["model"].items() if key != "path"},
+                                "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}},
+                    "model_name_sha256": lane._digest(request["server"]["model_name"]) if "model_name" in request["server"] else None,
+                    "beside_binary_sha256": lane._libraries_digest(Path(request["server"]["binary"])) if "binary" in request["server"] else None,
+                    "tasks_sha256": lane._digest(pins), "guard_sha256": lane._sha256_file(guard), "harness": harness,
+                    "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
         if earlier and earlier["identity"] != identity:
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
         record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "trials": [], "set_aside": [], "image": None}
@@ -412,7 +414,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 over(process, stop)
                 row = {"task": task["name"], "trial": trial, **read_trial(jobs / "job", task), "unreadable_replies": unreadable_replies(jobs / "job"),
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None}
-                row = settled(row, record)
+                row = settled(row, record, lambda: test_tools_reachable(guard, env, private))
                 if managed and row["status"] == "graded":
                     reason = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
                     if reason:
@@ -438,24 +440,29 @@ def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
     return sum((old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
 
 
-def test_tools_reachable() -> bool:
-    for url in _TEST_TOOLS:
-        try:
-            with urllib.request.urlopen(url, timeout=20) as answer:
-                answer.read(1)
-        except OSError:
-            return False
-    return True
+def test_tools_reachable(guard: Path, env: Mapping[str, str], folder: Path) -> bool:
+    """Whether a container behind the guard, where the tests run, can fetch their tools right now."""
+    base = folder / "probe.yaml"
+    base.write_text("services:\n  main:\n    image: %s\n    entrypoint: [sleep, infinity]\n    init: true\n" % _GUARD_IMAGE, encoding="utf-8")
+    compose = ["docker", "compose", "-p", "infergrade-probe-" + env["INFERGRADE_AGENT_RUN"][:12], "-f", str(base), "-f", str(guard)]
+    steps = [["up", "-d", "--wait"], *(["exec", "-T", "main", "wget", "-q", "-T", "20", "-O", "/dev/null", url] for url in _TEST_TOOLS)]
+    try:
+        return all(subprocess.run([*compose, *step], env=dict(env), stdin=subprocess.DEVNULL, capture_output=True, timeout=180).returncode == 0 for step in steps)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run([*compose, "down", "-v", "-t", "1"], env=dict(env), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
 
 
-def settled(row: Dict[str, Any], record: Mapping[str, Any]) -> Dict[str, Any]:
+def settled(row: Dict[str, Any], record: Mapping[str, Any], reachable: Callable[[], bool]) -> Dict[str, Any]:
     """The benchmark writes 0 when the test tools cannot be installed. Let that 0 stand only if the agent is the likely cause:
-    it happened on both tries, another task's tests did start on this machine, and the tools can be fetched right now.
+    it happened on both tries, another task's tests did start on this machine, and a container here can fetch the tools right now.
     """
     if row["ending"] != "tests_did_not_start" or not any(old["ending"] == "tests_did_not_start" for old in record["set_aside"] if tries(row, [old])):
         return row
     started_elsewhere = any(other["status"] == "graded" and other["ending"] != "tests_did_not_start" for other in record["trials"])
-    return {**row, "status": "graded", "passed": False} if started_elsewhere and test_tools_reachable() else row
+    return {**row, "status": "graded", "passed": False} if started_elsewhere and reachable() else row
 
 
 def _evidence_problem(panel: Mapping[str, Any], evidence: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:

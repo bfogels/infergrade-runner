@@ -71,7 +71,7 @@ blocks those, tasks do not start.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
-| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark's own 0 counts only if it happened on both tries, another task's tests did start here, and the tools can be fetched at that moment. Then the agent most likely broke its container |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark's own 0 counts only if it happened on both tries, another task's tests did start here, and a container here can fetch the tools at that moment. Then the agent most likely broke its container |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
 There is no score unless every scheduled task was graded. Nothing is retried within a

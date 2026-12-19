@@ -207,6 +207,7 @@ class RealHarnessTests(unittest.TestCase):
         try:
             report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
         except lane.HarnessError as error:
+            self.assertFalse((self.work / "out/private").exists(), "a refusal for missing data must not use up the folder")
             if "prepare --data" in str(error):
                 self.skipTest("needs `prepare --data openai_mrcr`")
             raise
