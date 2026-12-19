@@ -123,6 +123,19 @@ class AccountingTests(unittest.TestCase):
         summary = agents.summarize([dict(row, status="graded", passed=False), started], 2, [row])
         self.assertEqual((summary["run_again"], summary["counted_as_0"], summary["passed"]), (1, 1, 0))
 
+    def test_new_run_preserves_existing_output(self):
+        out = self.work / "out"
+        request = agent_request(self.work)
+        trial = out / "private" / (request["tasks"] + "-0")
+        trial.mkdir(parents=True)
+        for path in (out / "report.json", trial / "sentinel"):
+            path.write_text("keep")
+        with self.assertRaisesRegex(lane.HarnessError, "empty output"):
+            agents.run(request, out, self.work / "cache")
+        self.assertFalse((out / "run.json").exists())
+        for path in (out / "report.json", trial / "sentinel"):
+            self.assertEqual(path.read_text(), "keep")
+
     def test_an_ungraded_trial_gets_one_more_try_and_a_graded_one_none(self):
         """The whole run, with Harbor, Docker and the model replaced."""
         request = dict(agent_request(self.work), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
@@ -130,7 +143,7 @@ class AccountingTests(unittest.TestCase):
 
         @contextlib.contextmanager
         def harbor(_command, _env, log, _cwd):
-            ran.append(1)
+            ran.append(log.parent)
             self.trial_into(log.parent / "job", error=endings.pop(0) if endings else None)
             yield mock.Mock(poll=lambda: 0)
 
@@ -148,6 +161,9 @@ class AccountingTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(lane, "leashed", harbor))
             reports = [agents.run(request, self.work / "out", self.work / "cache", resume=n > 0) for n in range(4)]
         self.assertEqual(len(ran), agents.MAX_TRIES)
+        self.assertEqual(len(set(ran)), len(ran))
+        self.assertTrue(all((path / "job.json").is_file() for path in ran))
+        self.assertEqual(len(list((self.work / "out/private").glob("report-*.json"))), 3)
         self.assertEqual([(r["state"], r["summary"]["passed"], r["summary"]["run_again"]) for r in reports], [("incomplete", None, 0)] + [("incomplete", None, 1)] * 3)
 
     def test_images_are_left_as_they_were(self):

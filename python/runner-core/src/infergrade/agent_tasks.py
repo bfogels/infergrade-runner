@@ -293,7 +293,20 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
 
 
 def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
-    request, output = validate_request(payload), output.resolve()
+    request = validate_request(payload)
+    if output.is_symlink():
+        raise lane.HarnessError("refusing a linked output folder")
+    output = output.resolve()
+    output.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with file_lock(output / ".lock", blocking=False, busy_message="This output folder is in use."):
+        if not resume and any(path.name != ".lock" for path in output.iterdir()):
+            raise lane.HarnessError("choose an empty output folder for a new run")
+        if any((output / name).is_symlink() for name in ("run.json", "report.json", "private", "private/home", "private/server.log")):
+            raise lane.HarnessError("refusing linked run files")
+        return _run_locked(request, output, cache, resume, say)
+
+
+def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None]) -> Dict[str, Any]:
     pins, spec = load_tasks(), lane.harness_pins(lane.load_pins(), "harbor")
     home = lane.harness_home(spec, cache)
     harness, dataset = lane.verify_prepared(home, spec), fetch_tasks(home, pins["source"])
@@ -306,7 +319,6 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
                 "beside_binary_sha256": lane._libraries_digest(Path(request["server"]["binary"])) if "binary" in request["server"] else None,
                 "tasks_sha256": lane._digest(pins), "guard_sha256": lane._sha256_file(guard), "harness": harness,
                 "runner": {"version": __version__, "code_sha256": [lane._sha256_file(Path(name)) for name in (__file__, lane.__file__)]}}
-    output.mkdir(parents=True, exist_ok=True, mode=0o700)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
         record_path, private = output / "run.json", output / "private"
@@ -325,10 +337,12 @@ def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Call
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
         if problem:
             raise lane.HarnessError("not started: %s" % problem)
-        (private / "home").mkdir(parents=True, exist_ok=True, mode=0o700)
         offered = check_docker(chosen_tasks(pins, request["tasks"]))
+        (private / "home").mkdir(parents=True, exist_ok=True, mode=0o700)
         record["attempts"] += 1
-        (output / "report.json").unlink(missing_ok=True)  # an older one would no longer be true
+        previous = output / "report.json"
+        if previous.exists():
+            previous.rename(private / ("report-%s.json" % uuid.uuid4().hex))
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
     summary = summarize(record["trials"], schedule, record["set_aside"])
@@ -388,8 +402,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     return reason
                 say("%s (%d of %d)" % (task["name"], len(record["trials"]) + 1, len(schedule)))
                 jobs = private / ("%s-%d" % (task["name"], trial))
-                if jobs.exists():  # a stopped trial starts over: its container is gone
-                    shutil.rmtree(jobs)
+                if jobs.is_symlink():
+                    raise lane.HarnessError("refusing a linked trial folder")
+                if jobs.exists():  # Preserve the interrupted attempt and its original paths.
+                    jobs = private / ("%s-%s-%d" % (task["name"], uuid.uuid4().hex, trial))
                 jobs.mkdir(mode=0o700)
                 tokens_before = record["output_tokens"]
                 write_json_atomic(str(jobs / "job.json"), job_config(request, task, dataset, guard, jobs, base, context))
