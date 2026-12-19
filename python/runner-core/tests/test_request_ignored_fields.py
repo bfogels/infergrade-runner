@@ -112,9 +112,24 @@ class IgnoredRequestFieldTests(unittest.TestCase):
             "run.source has no effect; it is read from artifacts.quantized_weights.source or cost.source"])
 
     def test_settings_beside_a_wrapped_request_are_named(self):
-        data = {"run_config_id": "r", "overrides": {"generation_preset": "x"}, "metadata": {}, "request": document()}
-        self.assertEqual(request.ignored_request_fields(data),
-                         ["overrides beside request has no effect; put it inside request"])
+        data = {"run_config_id": "r", "name": "n", "tags": [], "overrides": {"generation_preset": "x"},
+                "metadata": {"evidence_source": "agent_dogfood"}, "generation_preset": "x", "overides": {},
+                "request": document()}
+        self.assertEqual(request.ignored_request_fields(data), [
+            "generation_preset has no effect; it is read from overrides.generation_preset",
+            "metadata beside request has no effect; put it inside request",
+            "overides has no effect in this Runner",
+            "overrides beside request has no effect; put it inside request"])
+
+    def test_the_run_config_fields_are_the_schemas(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "schemas", "json", "run_config.schema.json")
+        with open(path, encoding="utf-8") as handle:
+            self.assertEqual(set(json.load(handle)["properties"]), request._RUN_CONFIG_FIELDS)
+
+    def test_resume_gets_the_same_advice_wherever_it_is_put(self):
+        self.assertEqual(request.ignored_request_fields(document(resume=True, overrides={"resume": True})), [
+            "overrides.resume has no effect in a request file; pass --resume",
+            "resume has no effect in a request file; pass --resume"])
 
     def test_shipped_examples_set_nothing_that_is_ignored(self):
         folder = os.path.join(os.path.dirname(__file__), "..", "..", "..", "schemas", "examples")

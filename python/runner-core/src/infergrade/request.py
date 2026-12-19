@@ -154,6 +154,9 @@ REQUEST_FIELDS_READ = {
 # Descriptive fields that configure nothing, so ignoring them cannot surprise anyone.
 _DESCRIPTIVE_FIELDS = {"metadata.tags", "cost.notes", "cost.job_cost_usd"}
 _NOT_SETTINGS = {"spec_version", "ontology_hints"}
+# What a run config holds beside the request it wraps.
+_RUN_CONFIG_FIELDS = {"run_config_spec_version", "run_config_id", "name", "description", "created_at", "created_by",
+                      "tags", "request"}
 
 
 def _printable(name: Any) -> str:
@@ -173,6 +176,9 @@ def ignored_request_fields(data: Dict[str, Any]) -> List[str]:
     lines: List[str] = []
 
     def report(path: str, name: Any) -> None:
+        if name == "resume":
+            lines.append("%s has no effect in a request file; pass --resume" % path)
+            return
         homes = sorted(home for home, names in REQUEST_FIELDS_READ.items() if name in names)
         where = "; it is read from %s" % " or ".join("%s.%s" % (home, name) for home in homes) if homes else \
             " in this Runner"
@@ -186,15 +192,17 @@ def ignored_request_fields(data: Dict[str, Any]) -> List[str]:
             if path in REQUEST_FIELDS_READ:
                 check(path, value[name])
             if path == "run.resume":
-                lines.append("run.resume has no effect in a request file; pass --resume")
+                report(path, name)
             elif name not in REQUEST_FIELDS_READ[section] and path not in _DESCRIPTIVE_FIELDS:
                 report("%s.%s" % (section, _printable(name)), name)
 
     if "request" in data and "run_config_id" in data:
         # A run config wraps the request. Settings left beside it are not merged into it.
-        for section in data:
-            if section in REQUEST_FIELDS_READ and section != "metadata":
-                lines.append("%s beside request has no effect; put it inside request" % section)
+        for name in data:
+            if name in REQUEST_FIELDS_READ or name in _NOT_SETTINGS:
+                lines.append("%s beside request has no effect; put it inside request" % _printable(name))
+            elif name not in _RUN_CONFIG_FIELDS:
+                report(_printable(name), name)
         data = data["request"]
         if not isinstance(data, dict):
             return sorted(lines)
