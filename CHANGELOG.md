@@ -7,6 +7,12 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
+  the chat format stored in its own file, so new model families no longer need to be
+  added to a list. It refuses files without a chat template instead of sending raw
+  text, gives free-form instruction tasks up to 2,048 tokens, and records which
+  template was used and any thinking the model showed. Existing presets, scores and
+  protocol identities are unchanged.
 - Counts a llama.cpp response toward natural completion time only when the
   server reports a recognized answer ending. Previously saved timings stay unchanged.
 

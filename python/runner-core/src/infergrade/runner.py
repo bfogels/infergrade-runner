@@ -53,6 +53,7 @@ from infergrade.progress import (
     request_fingerprint,
     save_progress,
 )
+from infergrade.model_chat_template import refuse_unsupported_run, result_chat_template_id
 from infergrade.profiles import resolve_capability_behavior, resolve_deployment_profiles, resolve_generation_preset
 from infergrade.reports import write_bundle_report, write_failure_report
 from infergrade.request import request_to_dict
@@ -244,7 +245,7 @@ def _build_result_record(
             "backend_execution": "native" if request.execution_mode == "local_native" else "container",
             "backend_flags": request.backend_flags,
             "tokenizer_id": "%s_default" % slugify(request.model.split("/")[-1]),
-            "chat_template_id": request.use_case or "default",
+            "chat_template_id": result_chat_template_id(request) or request.use_case or "default",
             "generation_preset_id": request.generation_preset,
             "benchmark_selection": selection_metadata,
         },
@@ -365,7 +366,7 @@ def _build_result_record(
     model_weights_bytes = deployment.get("model_weights_bytes")
     if model_weights_bytes is None and request.quant_artifact_resolved_path and os.path.isfile(request.quant_artifact_resolved_path):
         model_weights_bytes = os.path.getsize(request.quant_artifact_resolved_path)
-    for key in _REQUEST_EXECUTION_FIELDS:
+    for key in _REQUEST_EXECUTION_FIELDS + _MODEL_TEMPLATE_DEPLOYMENT_FIELDS:
         if key in deployment:
             record["deployment"][key] = deployment[key]
     record["deployment"]["model_weights_bytes"] = model_weights_bytes
@@ -633,6 +634,7 @@ def _completed_bundle_result(
     }
 
 
+_MODEL_TEMPLATE_DEPLOYMENT_FIELDS = ("visible_answer_rate", "hidden_thinking_rate")
 _REQUEST_EXECUTION_FIELDS = ("request_execution", "request_throughput_basis", "aggregate_throughput_measured")
 
 
@@ -842,6 +844,7 @@ def run_infergrade(
     """
     request.generation_preset = resolve_generation_preset(request.generation_preset)
     normalize_request_selection(request)
+    refuse_unsupported_run(request)
     request.deployment_profiles = resolve_deployment_profiles(request.use_case, request.deployment_profiles)
     if request.capability != "none" and (
         request.benchmark_check_ids

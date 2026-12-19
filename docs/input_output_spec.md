@@ -411,6 +411,9 @@ Allowed fields:
 - `warmup_runs`
 - `measured_runs`
 
+`generation_preset` also accepts `model_chat_template_v1`, which uses the chat template inside the model file. See
+[model_chat_template.md](model_chat_template.md).
+
 The last four are accepted but have **no effect** in the current Runner. Use `run.deployment_warmup_runs` (0 to 5)
 and `run.deployment_measured_runs` (1 to 20) for deployment repeats. There is no dedicated setting for the chat
 template.
