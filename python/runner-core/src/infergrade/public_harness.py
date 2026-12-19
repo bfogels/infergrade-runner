@@ -534,7 +534,7 @@ def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> Lis
 
 def _base_env(extra: Mapping[str, str]) -> Dict[str, str]:
     """A small fixed environment, so no LLAMA_ARG_*, proxy or credential leaks in."""
-    keep = ("PATH", "LANG", "LC_ALL", "TMPDIR", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH")
+    keep = ("PATH", "LANG", "LC_ALL", "TMPDIR", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "LD_LIBRARY_PATH")
     return {**{key: os.environ[key] for key in keep if key in os.environ}, **extra}
 
 
