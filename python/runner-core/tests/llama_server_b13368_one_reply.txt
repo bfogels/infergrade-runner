@@ -1,0 +1,20 @@
+0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: logits -> penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> greedy 
+0.00.881.354 I slot launch_slot_: id  0 | task -1 | sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.100, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 50, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+0.00.881.355 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+0.00.881.362 I slot   operator(): id  0 | task 0 | new prompt, n_ctx_slot = 8192, n_keep = 0, task.n_tokens = 15
+0.00.881.369 I slot   operator(): id  0 | task 0 | cached n_tokens = 0, memory_seq_rm [0, end)
+0.00.884.554 I slot   operator(): id  0 | task 0 | cached n_tokens = 1, memory_seq_rm [1, end)
+0.00.899.422 I slot create_check: id  0 | task 0 | created context checkpoint 1 of 32 (pos_min = 0, pos_max = 0, n_tokens = 1, size = 0.620 MiB)
+0.00.904.033 I slot   operator(): id  0 | task 0 | cached n_tokens = 11, memory_seq_rm [11, end)
+0.00.904.048 I slot init_sampler: id  0 | task 0 | init sampler, took 0.01 ms, tokens: text = 15, total = 15
+0.00.929.093 I slot create_check: id  0 | task 0 | created context checkpoint 2 of 32 (pos_min = 10, pos_max = 10, n_tokens = 11, size = 0.717 MiB)
+0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token,   220.49 tokens per second)
+0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms /    12 tokens (   11.05 ms per token,    90.52 tokens per second)
+0.01.070.922 I slot print_timing: id  0 | task 0 |       total time =     189.55 ms /    27 tokens
+0.01.070.922 I slot print_timing: id  0 | task 0 |    graphs reused =         11
+0.01.070.923 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0
