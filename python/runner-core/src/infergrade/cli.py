@@ -475,10 +475,15 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     return parser
 
 
+def _warn_ignored_field(line: str) -> None:
+    """Standard error only: commands print machine-readable results on standard output."""
+    print("warning: request file: %s" % line, file=sys.stderr)
+
+
 def _request_from_args(args: argparse.Namespace):
     """Resolve a RunRequest from either a request file or direct CLI flags."""
     if args.request_file:
-        request = request_from_file(args.request_file, simulate=not args.real_run)
+        request = request_from_file(args.request_file, simulate=not args.real_run, warn=_warn_ignored_field)
         request.resume = bool(args.resume)
         if args.output:
             request.output_dir = args.output
@@ -514,7 +519,7 @@ def _request_for_doctor(args: argparse.Namespace):
             raise SystemExit("Failed to fetch run config %s from %s: %s" % (args.run_config_id, api_url, exc))
         return request_from_run_config_document(payload, simulate=False)
     if args.request_file:
-        return request_from_file(args.request_file, simulate=False)
+        return request_from_file(args.request_file, simulate=False, warn=_warn_ignored_field)
     provided = any(getattr(args, name, None) is not None for name in ("model", "backend", "tier"))
     if provided:
         missing = [name for name in ("model", "backend", "tier") if getattr(args, name) is None]

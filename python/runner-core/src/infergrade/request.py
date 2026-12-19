@@ -5,7 +5,7 @@ import copy
 import json
 import os
 import re
-from typing import Any, Dict
+from typing import Any, Callable, Dict, List, Optional
 from urllib import request as urllib_request
 
 from infergrade.benchmark_catalog import normalize_request_selection
@@ -132,7 +132,64 @@ def request_from_cli(args: argparse.Namespace) -> RunRequest:
     return normalize_request_selection(request)
 
 
-def request_from_file(path: str, simulate: bool = True) -> RunRequest:
+# The request fields ``request_from_dict`` reads, by section. A test records what the loader really asks for and
+# compares it with this table, so the two cannot drift apart.
+REQUEST_FIELDS_READ = {
+    "run": {
+        "model", "backend", "tier", "capability_suite_ids", "benchmark_group_ids", "benchmark_check_ids",
+        "benchmark_shortcut_id", "quant_artifact", "use_case", "deployment_profiles", "deployment_warmup_runs",
+        "deployment_measured_runs", "execution_mode", "output_dir", "resume", "upload", "cloud_provider",
+        "cloud_instance_type", "capability",
+    },
+    "overrides": {"backend_flags", "cuda_device_uuids", "generation_preset"},
+    "cost": {"source", "hourly_rate_usd"},
+    "runtime": {
+        "artifact_cache_dir", "backend_image", "llama_cpp_cli_path", "llama_cpp_cli", "llama_cpp_server_path",
+        "llama_cpp_server", "llama_cpp_perplexity_path", "llama_cpp_perplexity", "runtime_selector",
+    },
+    "artifacts": {"quantized_weights"},
+    "artifacts.quantized_weights": {"uri", "sha256", "filename", "revision", "download_size_bytes", "source"},
+    "metadata": {"submitter", "evidence_source", "notes"},
+}
+# Descriptive fields that configure nothing, so ignoring them cannot surprise anyone.
+_DESCRIPTIVE_FIELDS = {"metadata.tags", "cost.notes", "cost.job_cost_usd"}
+_NOT_SETTINGS = {"spec_version", "ontology_hints"}
+
+
+def ignored_request_fields(data: Dict[str, Any]) -> List[str]:
+    """Say, one line per field, which settings in a request document this Runner will not act on.
+
+    The loader reads fields by name and has never rejected others, so a misplaced or unsupported setting used to
+    vanish without a word while the run went ahead on defaults.
+    """
+    if isinstance(data, dict) and "request" in data and "run_config_id" in data:
+        data = data["request"]
+    if not isinstance(data, dict):
+        return []
+    lines: List[str] = []
+
+    def check(section: str, value: Any) -> None:
+        if not isinstance(value, dict):
+            return
+        for name in value:
+            path = "%s.%s" % (section, name)
+            if path in REQUEST_FIELDS_READ:
+                check(path, value[name])
+            if name in REQUEST_FIELDS_READ[section] or path in _DESCRIPTIVE_FIELDS:
+                continue
+            homes = sorted(home for home, names in REQUEST_FIELDS_READ.items() if name in names)
+            lines.append("%s has no effect%s" % (path, "; it is read from %s.%s" % (homes[0], name) if homes else
+                                                 " in this Runner"))
+
+    for section, value in data.items():
+        if section in REQUEST_FIELDS_READ:
+            check(section, value)
+        elif section not in _NOT_SETTINGS:
+            lines.append("%s has no effect in this Runner" % section)
+    return sorted(lines)
+
+
+def request_from_file(path: str, simulate: bool = True, warn: Optional[Callable[[str], None]] = None) -> RunRequest:
     """Load a request document from disk and normalize it into a RunRequest."""
     suffix = os.path.splitext(path)[1].lower()
     with open(path, "r", encoding="utf-8") as handle:
@@ -144,6 +201,9 @@ def request_from_file(path: str, simulate: bool = True) -> RunRequest:
         if yaml is None:
             raise ValueError("PyYAML is required to load YAML request files.")
         data = yaml.safe_load(raw)
+    if warn is not None:
+        for line in ignored_request_fields(data):
+            warn(line)
     return request_from_dict(data, simulate=simulate, run_config_source=path)
 
 
