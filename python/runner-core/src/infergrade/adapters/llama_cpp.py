@@ -98,6 +98,7 @@ _SERVER_READY_TIMEOUT_SECONDS = 180.0
 # capability session can adopt it; other probes keep the small context.
 _CAPABILITY_MIN_CONTEXT = 4096
 _PREFLIGHT_PROBE_CONTEXT = 512
+_MAX_PROPS_BYTES = 32 * 1024 * 1024
 _SERVER_REQUEST_TIMEOUT_SECONDS = 300.0
 _CONTAINER_MEMORY_SAMPLE_INTERVAL_SECONDS = 0.25
 _PINNED_LLAMA_CPP_REF = "9f102a1407ed5d73b8c954f32edab50f8dfa3f58"
@@ -441,6 +442,7 @@ class LlamaCppAdapter(BaseAdapter):
             with open(log_path, "wb") as log_file:
                 process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **environment)
             ready = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, ready[0])
             record_runtime_placement(request, command, _read_log_file(log_path), "preflight")
             _require_native_cuda_offload(request, _read_log_file(log_path))
             if retain:
@@ -697,6 +699,9 @@ class LlamaCppAdapter(BaseAdapter):
             "oom_or_failure_rate": round(len(failures) / float(warmup_runs + measured_runs), 4),
             "deployment_confidence": _deployment_confidence(profile_id, len(measurements), measured_runs, len(failures)),
             "generated_at": utcnow_iso(),
+            **model_chat_template.summarize_deployment([
+                run for run in raw_runs if run["status"] == "completed" and not run["warmup"]
+            ]),
         }
         return DeploymentExecution(
             profile_id=profile_id,
@@ -772,10 +777,14 @@ class LlamaCppAdapter(BaseAdapter):
         prompt: str,
         answer_constraint: Optional[Tuple[str, str]],
         prediction: Dict[str, Any],
+        *,
+        transcript: bool = False,
     ) -> None:
         # Keep the established chat fingerprint. Old prompt matching could attach
         # a different grammar to individual cases sharing that fingerprint.
-        _, transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
+        _, transform = _prepare_llama_server_chat(
+            request, prompt, answer_constraint=answer_constraint, transcript=transcript
+        )
         if not transform or prediction.get("generation_prompt_transform") != transform:
             raise ValueError("Missing or inconsistent chat prompt transform in capability checkpoint.")
         _require_chat_constraint_receipt(prediction, answer_constraint)
@@ -795,6 +804,7 @@ class LlamaCppAdapter(BaseAdapter):
         *,
         constraint_protocol: Optional[str] = None,
         answer_constraint: Optional[Tuple[str, str]] = None,
+        transcript: bool = False,
     ) -> Dict[str, object]:
         native_chat = self.uses_native_chat_template(request)
         if constraint_protocol is not None:
@@ -847,6 +857,7 @@ class LlamaCppAdapter(BaseAdapter):
                 prompt=prompt,
                 max_tokens=max_tokens,
                 answer_constraint=answer_constraint,
+                transcript=transcript,
             )
         effective_prompt, prompt_transform = _prepare_llama_prompt(request, prompt)
         if request.execution_mode == "local_native":
@@ -948,6 +959,7 @@ class LlamaCppAdapter(BaseAdapter):
         max_tokens: int,
         *,
         answer_constraint: Optional[Tuple[str, str]] = None,
+        transcript: bool = False,
     ) -> Dict[str, object]:
         """Generate one capability answer through llama-server's chat template.
 
@@ -958,7 +970,9 @@ class LlamaCppAdapter(BaseAdapter):
         Gemma 4 also requires its Jinja chat template; recent llama-completion
         builds abort when asked to infer that template from a preformatted prompt.
         """
-        messages, prompt_transform = _prepare_llama_server_chat(request, prompt, answer_constraint=answer_constraint)
+        messages, prompt_transform = _prepare_llama_server_chat(
+            request, prompt, answer_constraint=answer_constraint, transcript=transcript
+        )
         if messages is None:
             raise RuntimeError("Direct-answer generation requires structured chat messages")
         ctx_size = _capability_context_size(prompt)
@@ -1005,6 +1019,7 @@ class LlamaCppAdapter(BaseAdapter):
             with open(log_path, "wb") as log_file:
                 process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT, **native_cuda_devices.environment_kwargs(request))
             base_url, load_time_ms = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, base_url)
             placement = record_runtime_placement(request, command, _read_log_file(log_path), "capability_server")
             _require_native_cuda_offload(request, _read_log_file(log_path))
             return self._complete_native_server_text(
@@ -1104,6 +1119,7 @@ class LlamaCppAdapter(BaseAdapter):
                 started,
                 log_path,
             )
+            _confirm_server_template(request, base_url)
             placement = record_runtime_placement(request, command, _read_log_file(log_path), "capability_server")
             _require_native_cuda_offload(request, _read_log_file(log_path))
         except BaseException:
@@ -1495,7 +1511,8 @@ class LlamaCppAdapter(BaseAdapter):
         )
 
         effective_prompt = str(profile_spec["prompt"])
-        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt)
+        # The profile prompts above are short conversations written by this adapter.
+        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt, transcript=True)
         monitor = _start_gpu_monitor(request)
         memory_monitor = None
         started = time.perf_counter()
@@ -1618,7 +1635,8 @@ class LlamaCppAdapter(BaseAdapter):
             )
         )
         effective_prompt = str(profile_spec["prompt"])
-        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt)
+        # The profile prompts above are short conversations written by this adapter.
+        chat_messages, prompt_transform = _prepare_llama_server_chat(request, effective_prompt, transcript=True)
         monitor = _start_gpu_monitor(request)
         started = time.perf_counter()
         process = None
@@ -1634,6 +1652,7 @@ class LlamaCppAdapter(BaseAdapter):
                 )
             memory_monitor = _start_process_rss_monitor(process.pid)
             base_url, load_time_ms = _wait_for_native_server_ready(process, published_port, started, log_path)
+            _confirm_server_template(request, base_url)
             _require_native_cuda_offload(request, _read_log_file(log_path))
             completion = (
                 _stream_server_chat_completion(
@@ -1648,7 +1667,9 @@ class LlamaCppAdapter(BaseAdapter):
                     max_tokens=int(profile_spec["max_tokens"]),
                 )
             )
-            _validate_direct_answer_server_completion(completion, prompt_transform)
+            model_template = model_chat_template.uses_model_chat_template(request)
+            if not model_template:
+                _validate_direct_answer_server_completion(completion, prompt_transform)
             logs_text = _read_log_file(log_path)
             parsed = _parse_llama_timings(logs_text)
             peak_vram_mb = _stop_gpu_monitor(monitor)
@@ -1678,6 +1699,18 @@ class LlamaCppAdapter(BaseAdapter):
                 "parsed_timings": parsed,
                 "completion_summary": completion["final_payload"],
                 "prompt_transform": prompt_transform,
+                **(
+                    {
+                        "thinking": {
+                            **model_chat_template.observe_thinking(
+                                completion["text"], completion["reasoning_content_chars"]
+                            ),
+                            "visible_answer": bool(completion["text"]),
+                        }
+                    }
+                    if model_template
+                    else {}
+                ),
                 "runtime_placement": record_runtime_placement(request, command, logs_text, "deployment_server"),
                 "log_tail": logs_text.splitlines()[-40:],
             }
@@ -2264,6 +2297,21 @@ def _wait_for_native_server_ready(process: subprocess.Popen, port: int, started_
         "Timed out waiting for native llama.cpp server readiness on port %s. %s"
         % (port, last_error or "")
     )
+
+
+def _confirm_server_template(request: RunRequest, base_url: str) -> None:
+    """Under the model-template preset, stop unless the server loaded the file's own template."""
+    if not model_chat_template.uses_model_chat_template(request):
+        return
+
+    def read_props() -> Dict[str, Any]:
+        with _open_server_request("%s/props" % base_url, timeout=10.0) as response:
+            body = response.read(_MAX_PROPS_BYTES + 1)
+        if len(body) > _MAX_PROPS_BYTES:
+            raise ValueError("the reply is unexpectedly large")
+        return json.loads(body)
+
+    model_chat_template.confirm_server_template(request, read_props)
 
 
 def _native_server_healthy(base_url: str) -> bool:
@@ -2963,13 +3011,11 @@ def _prepare_llama_server_chat(
     prompt: str,
     *,
     answer_constraint: Optional[Tuple[str, str]] = None,
+    transcript: bool = False,
 ) -> Tuple[Optional[List[Dict[str, str]]], Optional[Dict[str, str]]]:
     """Use llama-server chat templating when task or model protocol requires it."""
     if model_chat_template.uses_model_chat_template(request):
-        messages, placement = (
-            ([{"role": "user", "content": str(prompt or "")}], "single_user_message")
-            if answer_constraint is not None else model_chat_template.chat_messages(prompt)
-        )
+        messages, placement = model_chat_template.chat_messages(prompt, transcript)
         transform = model_chat_template.prompt_transform(request, placement)
         if answer_constraint is not None:
             transform["generation_constraint_protocol"] = constraint_protocol_id(answer_constraint[0])

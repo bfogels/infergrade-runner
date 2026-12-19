@@ -22,17 +22,28 @@ default, and no published score uses it.
 | Template | Read from `tokenizer.chat_template` in the GGUF file and applied by `llama-server`. |
 | Thinking | Asks for it to be off (`enable_thinking: false`, `thinking_budget_tokens: 0`). A template may ignore this, so the record says *requested*. |
 | Reply cap | 2,048 tokens for free-form instruction tasks such as IFEval. Every other task keeps its own cap. The cap is part of the protocol identity. |
-| Question | Sent whole as one user message. A prompt that is itself a transcript ending in `Assistant:` is split into system and user messages. |
+| Question | Sent whole as one user message, even when it quotes a conversation. Only `multiturn_chat_memory_v1` and the speed test's own prompts are conversations; those become real system, user and assistant turns. |
+| Multiple choice | Keeps each check's answer grammar and cap. Selecting a check that normally forces the direct-answer preset no longer replaces this one. |
 
 ## When it refuses
 
 It stops before generating anything, with the reason, when:
 
 - the file has no chat template (a base model, or a conversion that lost it), or its
-  metadata cannot be read in full;
+  metadata is damaged anywhere, including after the template;
 - the run is not `local_native` llama.cpp: container and cloud runs send raw text;
-- a backend flag or `LLAMA_ARG_*` variable would replace the template or change how
-  thinking is requested or reported.
+- a backend flag or `LLAMA_ARG_*` variable would load another model, replace the template,
+  or change how thinking is requested or reported (either spelling, `--chat-template` or
+  `--chat_template`);
+- a selected check owns a different generation policy.
+
+That list can only name settings we know, so there is a second check. Each time a server
+starts, Runner reads `/props` and compares the template the server loaded with the one in
+the file, allowing only for llama.cpp's own clean-up (line endings, one final newline, and
+one patched error check in `<|channel|>` templates). Any other difference stops the run
+before a question is asked. A build that does not report `chat_template` there is refused
+too, because nothing would show which template it applied. The b11429 and v1.2.0 sources
+both report it.
 
 Runner checks the file because the server cannot tell you. When a model has no template,
 `llama-server` silently applies a built-in ChatML one (`common_chat_templates_init` in
@@ -50,12 +61,17 @@ llama.cpp's `common/chat.cpp`, read at v1.2.0).
 - For each benchmark, `reply_protocol` in its summary: replies, truncated replies, and
   replies that showed hidden or inline thinking.
 
+- For the speed test, `deployment.visible_answer_rate` and `deployment.hidden_thinking_rate`.
+
 An empty reply counts as the model's own failure, with the evidence above, rather than as
-a runtime error.
+a runtime error. A model that spends the speed test thinking keeps its generation speed,
+and its time to first visible token is left empty.
 
 ## Limits
 
-- Scores from this preset must not be compared with scores from older presets.
+- Scores from this preset must not be compared with scores from older presets. **The Hub does
+  not separate them yet.** Their protocol fingerprints differ, but that alone does not stop
+  a ranking from mixing them, so do not upload results made with this preset.
 - Thinking is counted, not prevented, and does not block a score.
 - The template is identified by its bytes. llama.cpp versions can render the same template
   differently; the runtime build is recorded separately.

@@ -366,7 +366,7 @@ def _build_result_record(
     model_weights_bytes = deployment.get("model_weights_bytes")
     if model_weights_bytes is None and request.quant_artifact_resolved_path and os.path.isfile(request.quant_artifact_resolved_path):
         model_weights_bytes = os.path.getsize(request.quant_artifact_resolved_path)
-    for key in _REQUEST_EXECUTION_FIELDS:
+    for key in _REQUEST_EXECUTION_FIELDS + _MODEL_TEMPLATE_DEPLOYMENT_FIELDS:
         if key in deployment:
             record["deployment"][key] = deployment[key]
     record["deployment"]["model_weights_bytes"] = model_weights_bytes
@@ -634,6 +634,7 @@ def _completed_bundle_result(
     }
 
 
+_MODEL_TEMPLATE_DEPLOYMENT_FIELDS = ("visible_answer_rate", "hidden_thinking_rate")
 _REQUEST_EXECUTION_FIELDS = ("request_execution", "request_throughput_basis", "aggregate_throughput_measured")
 
 
