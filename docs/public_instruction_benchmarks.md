@@ -51,6 +51,9 @@ ability to start programs and no access to your environment variables.
   rule in IFStruct's official validator. Replies without a tag are not touched. The raw
   reply is kept, `reasoning_removed_count` says how many were affected, and the rule is
   part of protocol identity. IFStruct's validator already does this itself.
+- If most `ifbench_v1` answers are empty once reasoning is removed, the run gets no score,
+  the same as when the server hides the reasoning itself.
+- The scorer process ends when Runner does, even if Runner is stopped part-way.
 - A reply cut off by the token cap can still pass. `truncated_reply_count` and
   `truncated_correct_count` sit beside the score so this is visible.
 

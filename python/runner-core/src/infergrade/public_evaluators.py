@@ -17,7 +17,7 @@ from infergrade.model_chat_template import MODEL_CHAT_TEMPLATE_PRESET
 
 RECEIPT_NAME = "infergrade-public-evaluators-receipt.json"
 # Update both together, from scripts/prepare_public_evaluators.py, when a pinned scorer changes.
-RECEIPT_SHA256 = "787ba535a972ad7ed9709f0aedbc59505ebbb63e6432c711876821f1f450636e"
+RECEIPT_SHA256 = "c89603395bd86808a8603f825ec9e559f6878a8c38384649e1daac9ba408fbad"
 MANIFEST_SHA256 = "9211fceb103a73bcfaecddb3c7a37eeaab181654c1dfe17aec37e0f25caa2636"
 
 IFBENCH, IFSTRUCT = "ifbench_v1", "ifstruct_v1"
@@ -119,13 +119,15 @@ def _evaluate(base, base_receipt, root, benchmark_id, output):
     progress.write_text("", encoding="utf-8")
     case_ids = [json.loads(line)["case_id"] for line in (output / "cases.jsonl").read_text(encoding="utf-8").splitlines()]
     command = native_ifeval._command(base, base_receipt, [
-        "evaluate", "--benchmark", benchmark_id, "--base", str(base), "--output-dir", str(output)], root / "bootstrap.py")
+        "evaluate", "--benchmark", benchmark_id, "--base", str(base), "--output-dir", str(output),
+        "--parent-seconds", str(TOTAL_SECONDS)], root / "bootstrap.py")
     deadline = time.monotonic() + TOTAL_SECONDS
     while True:
         seen = progress.stat().st_size
         changed, ready = time.monotonic(), False
+        # The scorer exits when this pipe closes, so it cannot outlive a Runner that was stopped.
         child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 stdin=subprocess.DEVNULL, env=native_ifeval._environment())
+                                 stdin=subprocess.PIPE, env=native_ifeval._environment())
         try:
             while child.poll() is None:
                 time.sleep(0.05)
@@ -139,6 +141,7 @@ def _evaluate(base, base_receipt, root, benchmark_id, output):
             if stalled:
                 child.kill()
             child.wait(timeout=10)
+            child.stdin.close()
         if not stalled:
             if child.returncode != 0:
                 # Never quote the scorer's own message: it can contain evaluated text.

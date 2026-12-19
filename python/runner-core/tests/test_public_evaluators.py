@@ -15,6 +15,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -65,6 +66,16 @@ def load(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def reasoning_rule():
+    """Make the vendored rule importable as `ifstruct.validator` without that module's YAML dependency."""
+    source = (ROOT / "third_party/ifstruct/ifstruct/validator.py").read_text(encoding="utf-8")
+    body = source[source.index("def remove_thinking_tags"):source.index("@dataclass\nclass FieldCheck")]
+    validator = types.ModuleType("ifstruct.validator")
+    validator.re = re
+    exec(compile(body, "validator.py", "exec"), validator.__dict__)
+    return mock.patch.dict(sys.modules, {"ifstruct": types.ModuleType("ifstruct"), "ifstruct.validator": validator})
 
 
 BOOTSTRAP = load("public_evaluators_bootstrap", ROOT / "runtime/public_evaluators_bootstrap.py")
@@ -266,16 +277,7 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(results[1]["errors"], ["bad shape"])
 
     def test_tagged_reasoning_is_removed_before_ifbench_scores_the_answer(self):
-        official = load("ifstruct_validator_rule", ROOT / "third_party/ifstruct/ifstruct/validator.py") \
-            if importlib.util.find_spec("yaml") else None
-        if official is None:
-            # The rule itself needs only `re`; run the vendored function without its YAML import.
-            source = (ROOT / "third_party/ifstruct/ifstruct/validator.py").read_text(encoding="utf-8")
-            body = source[source.index("def remove_thinking_tags"):source.index("@dataclass\nclass FieldCheck")]
-            official = types.SimpleNamespace()
-            exec(compile(body, "validator.py", "exec"), {"re": re}, official.__dict__)
-        package = types.ModuleType("ifstruct")
-        with mock.patch.dict(sys.modules, {"ifstruct": package, "ifstruct.validator": official}):
+        with reasoning_rule():
             for reply, answer in (
                 ("<think></think>\n\ngood", "good"), ("<think>a plan</think>good", "good"),
                 ("plan</think> good", "good"), ("[THINK]plan[/THINK]good", "good"), ("good <think>never closed", "good"),
@@ -384,6 +386,78 @@ class StallTests(unittest.TestCase):
             BOOTSTRAP.evaluate("ifbench_v1", folder, folder)
             metrics = json.loads((folder / "summary.json").read_text())["metrics"]
         self.assertEqual((metrics["correct_count"], metrics["scorer_error_count"], metrics["scorer_timeout_count"]), (2, 1, 1))
+
+
+class ParentTests(unittest.TestCase):
+    """The scorer must not outlive Runner."""
+
+    CHILD = """
+        import importlib.util, pathlib, sys, time
+        spec = importlib.util.spec_from_file_location("bootstrap", sys.argv[1])
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        module.exit_with_parent(float(sys.argv[2]))
+        pathlib.Path(sys.argv[3]).write_text("started")
+        while True: time.sleep(0.05)
+    """
+
+    def start(self, seconds):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        started = pathlib.Path(folder.name) / "started"
+        child = subprocess.Popen(
+            [sys.executable, "-c", textwrap.dedent(self.CHILD), str(ROOT / "runtime/public_evaluators_bootstrap.py"),
+             str(seconds), str(started)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (child.poll() is None and child.kill(), child.wait(), child.stdin.close()))
+        deadline = time.monotonic() + 20
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(started.exists())
+        return child
+
+    def test_scorer_ends_when_the_pipe_to_runner_closes(self):
+        child = self.start(60)
+        time.sleep(0.3)
+        self.assertIsNone(child.poll())
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=10), 70)
+
+    def test_scorer_ends_at_the_total_limit_even_while_runner_waits(self):
+        self.assertNotEqual(self.start(1).wait(timeout=15), 0)
+
+    @unittest.skipUnless(os.name == "posix", "sends a POSIX signal")
+    def test_stopping_runner_mid_score_leaves_no_scorer_behind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            BOOTSTRAP.write_jsonl(folder / "cases.jsonl", [{"case_id": "1"}])
+            (folder / "scorer.py").write_text(textwrap.dedent(self.CHILD).replace(
+                'write_text("started")', "write_text(str(__import__('os').getpid()))"))
+            runner = subprocess.Popen([sys.executable, "-c", textwrap.dedent("""
+                import pathlib, sys
+                from unittest import mock
+                from infergrade import public_evaluators as evaluators
+                folder, bootstrap = pathlib.Path(sys.argv[1]), sys.argv[2]
+                command = [sys.executable, str(folder / "scorer.py"), bootstrap, "60", str(folder / "pid")]
+                with mock.patch("infergrade.native_ifeval._command", return_value=command):
+                    evaluators._evaluate(folder, {}, folder, "ifstruct_v1", folder)
+            """), str(folder), str(ROOT / "runtime/public_evaluators_bootstrap.py")],
+                env={**os.environ, "PYTHONPATH": str(ROOT / "python/runner-core/src")})
+            self.addCleanup(lambda: runner.poll() is None and runner.kill())
+            deadline = time.monotonic() + 30
+            while not (folder / "pid").exists() or not (folder / "pid").read_text():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            scorer = int((folder / "pid").read_text())
+            runner.terminate()
+            runner.wait(timeout=10)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(scorer, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            os.kill(scorer, 9)
+            self.fail("the scorer outlived Runner")
 
 
 class SetupTests(unittest.TestCase):
@@ -501,7 +575,8 @@ class FullRunTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder, self.crash_on = pathlib.Path(folder.name), None
+        self.folder = pathlib.Path(folder.name)
+        self.crash_on = self.fail_on = self.only_thinking = None
         key, text = b"tokenizer.chat_template", b"{{ messages[0].content }}"
         self.model = self.folder / "model.gguf"
         self.model.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", len(key)) + key
@@ -542,6 +617,12 @@ class FullRunTests(unittest.TestCase):
     def reply(self, http_request, *_args, **_kwargs):
         prompt = json.loads(http_request.data)["messages"][-1]["content"]
         crash = prompt == self.crash_on
+        if prompt == self.fail_on:
+            raise RuntimeError("server went away")
+        if self.only_thinking and prompt.startswith("bench"):
+            field = {"hidden": "reasoning_content", "inline": "content"}[self.only_thinking]
+            return io.BytesIO(b"data: " + json.dumps({"choices": [
+                {"delta": {field: "<think>going round in circles"}, "finish_reason": "length"}]}).encode() + b"\ndata: [DONE]\n")
         if prompt == "bench 3":  # All of the budget goes to thinking the server keeps out of the answer.
             events = [{"delta": {"reasoning_content": "hmm " * 50}}, {"delta": {}, "finish_reason": "length"}]
         else:
@@ -575,6 +656,7 @@ class FullRunTests(unittest.TestCase):
             mock.patch("infergrade.public_evaluators.preflight", return_value={"protocol_id": "p"}),
             mock.patch("infergrade.public_evaluators.run_evaluator", side_effect=self.run_evaluator),
             mock.patch.dict(public_evaluators.SELECTIONS, selections),
+            reasoning_rule(),
         ]
         with ExitStack() as stack:
             for patch in patches:
@@ -617,6 +699,29 @@ class FullRunTests(unittest.TestCase):
         self.assertIn("official_scorer_error", {task["error_class"] for task in artifact["tasks"]})
         # The other check is unaffected.
         self.assertEqual(summaries["ifstruct_v1"]["status"], "completed")
+
+    def test_a_model_that_only_thinks_is_not_scored_zero(self):
+        # The same behaviour reaches Runner in two forms, depending on whether the server splits it out.
+        for form in ("hidden", "inline"):
+            with self.subTest(form=form):
+                self.only_thinking = form
+                _, summaries = self.run_checks(*NEW)
+                bench = summaries["ifbench_v1"]
+                self.assertEqual((bench["status"], bench["primary_metric"]["value"]), ("not_comparable", None))
+                self.assertEqual(bench["output_shape_gate"]["reason_codes"][0], "dominant_empty_visible_response")
+                self.assertEqual(bench["output_shape_gate"]["empty_visible_response_count"], 25)
+                self.assertEqual(summaries["ifstruct_v1"]["status"], "completed")
+
+    def test_a_runtime_failure_beside_a_scorer_fault_leaves_both_records_agreeing(self):
+        self.crash_on, self.fail_on = "bench 7", "bench 9"
+        output, summaries = self.run_checks(*NEW)
+        path = output / "artifacts/capability/ifbench_v1/capability_run.json"
+        artifact = json.loads(path.read_text())
+        self.assertEqual(summaries["ifbench_v1"]["status"], "not_comparable")
+        self.assertEqual((artifact["summary"]["state"], artifact["summary"]["score"]), ("not_comparable", None))
+        # Calibration sets such a run aside with a reason; it is not a damaged record.
+        withheld = [item.get("withheld_reason") for item in extract_calibration_observations(load_json_documents([str(path)]))]
+        self.assertEqual(withheld, ["bundle_summary_not_comparable"])
 
     def test_results_are_accepted_by_calibration_and_paired_compare(self):
         first, _ = self.run_checks(*NEW)

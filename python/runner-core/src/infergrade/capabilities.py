@@ -1055,6 +1055,11 @@ def _visible_response_output_shape_gate(
     empty_response_count = len(
         [item for item in predictions if not str(item.get("response") or "").strip()]
     )
+    # A scorer that removes tagged reasoning reports how many answers were empty without it. A reply that is
+    # all reasoning is then treated alike whether the server or the scorer separated the reasoning.
+    scored_empty_count = (summary.get("metrics") or {}).get("empty_answer_count")
+    if isinstance(scored_empty_count, int) and not isinstance(scored_empty_count, bool):
+        empty_response_count = max(empty_response_count, scored_empty_count)
     empty_response_rate = (
         round(empty_response_count / float(evaluated_count), 6) if evaluated_count else 0.0
     )
@@ -2342,7 +2347,9 @@ def _write_public_capability_run_artifact(request, spec, benchmark_dir, cases, p
             or metrics.get("correct_count") != sum(item["correct"] for item in results)):
         raise ValueError("%s summary differs from its item results" % spec.display_name)
     score = _benchmark_primary_metric_value(summary)
-    state = _capability_artifact_state(summary.get("status"), score, summary.get("unscored_generation_failure_severity"))
+    # No score is the stronger statement: a withheld run stays withheld even if some replies also failed.
+    state = "not_comparable" if summary.get("status") == "not_comparable" else _capability_artifact_state(
+        summary.get("status"), score, summary.get("unscored_generation_failure_severity"))
     artifact = {
         "artifact_spec_version": CAPABILITY_RUN_ARTIFACT_SPEC_VERSION,
         "artifact_kind": "capability_run",

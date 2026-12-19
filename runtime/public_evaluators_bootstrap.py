@@ -5,6 +5,7 @@ dependencies. The official scorer files are used unmodified. Model replies are
 data: nothing here executes them, opens a socket or starts a process.
 """
 import argparse
+import faulthandler
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import random
 import re
 import sys
+import threading
 
 ROOT = Path(__file__).resolve().parent
 DATA = {"ifbench_v1": "data/IFBench_test.jsonl", "ifstruct_v1": "data/ifstruct_test.jsonl"}
@@ -22,6 +24,25 @@ DISPLAY = {"ifbench_v1": "IFBench", "ifstruct_v1": "IFStruct"}
 def offline_audit(event, args):
     if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn"):
         raise RuntimeError("public benchmark scorers are offline and cannot spawn commands")
+
+
+def exit_with_parent(seconds):
+    """Stop scoring when Runner goes away, however it went away.
+
+    Runner holds the other end of stdin, so the pipe closes when Runner ends, on every platform. A stuck
+    regular expression can keep that thread from running, so a timer outside Python's control ends the
+    process after the total limit as well.
+    """
+    def watch():
+        try:
+            while os.read(0, 1):
+                pass
+        except OSError:
+            pass
+        os._exit(70)
+
+    faulthandler.dump_traceback_later(seconds, exit=True)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def reject_download(*args, **kwargs):
@@ -133,7 +154,8 @@ def score_ifbench(scorer, row, reply):
     return {
         "correct": all(flags["loose"]), "strict_correct": all(flags["strict"]),
         "strict_instruction_results": flags["strict"], "loose_instruction_results": flags["loose"],
-        "instruction_id_list": item.instruction_id_list, "reasoning_removed": answer != reply, "scorer_error": failed}
+        "instruction_id_list": item.instruction_id_list, "reasoning_removed": answer != reply,
+        "answer_empty": not answer.strip(), "scorer_error": failed}
 
 
 def score_ifstruct(scorer, row, reply):
@@ -156,7 +178,7 @@ def timed_out(benchmark_id, row):
     if benchmark_id == "ifbench_v1":
         flags = [False] * len(row["instruction_id_list"])
         result.update(strict_correct=False, strict_instruction_results=flags, loose_instruction_results=flags,
-                      instruction_id_list=row["instruction_id_list"], reasoning_removed=False)
+                      instruction_id_list=row["instruction_id_list"], reasoning_removed=False, answer_empty=False)
     else:
         result["errors"] = ["validator did not finish"]
     return result
@@ -220,7 +242,8 @@ def evaluate(benchmark_id, base, output):
                        prompt_strict_accuracy=fraction(strict, total), instruction_count=len(flags["loose"]),
                        instruction_loose_accuracy=fraction(sum(flags["loose"]), len(flags["loose"])),
                        instruction_strict_accuracy=fraction(sum(flags["strict"]), len(flags["strict"])),
-                       reasoning_removed_count=sum(item["reasoning_removed"] for item in results))
+                       reasoning_removed_count=sum(item["reasoning_removed"] for item in results),
+                       empty_answer_count=sum(item["answer_empty"] for item in results))
         primary = "prompt_loose_accuracy"
     else:
         metrics["pass_rate"] = fraction(correct, total)
@@ -274,7 +297,10 @@ def main():
     parser.add_argument("--base", required=True, type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--parent-seconds", type=float, help="exit when stdin closes, and after this long in any case")
     args = parser.parse_args()
+    if args.parent_seconds:
+        exit_with_parent(args.parent_seconds)
     if args.command == "probe":
         probe(args.benchmark, args.base)
     elif args.command == "prepare":
