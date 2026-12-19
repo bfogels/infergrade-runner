@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import socket
 import sys
 import threading
 import time
@@ -32,6 +34,10 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "wall_seconds": 604800, "request_timeout_seconds": 7200,
           "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000}
 HEARTBEAT_SECONDS = 15.0
+
+
+class Unreachable(RuntimeError):
+    """No usable answer from the Hub. Worth trying again later."""
 
 
 class ClaimEnded(RuntimeError):
@@ -122,23 +128,34 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
         say("already finished here; sending the saved result")
         return lane._load(saved)
     request = build_request(job, setups)
+    earlier = sorted(folder.glob("run-*"), key=lambda path: int(path.name[4:]))
+    new = folder / ("run-%d" % (len(earlier) + 1))
     if job["type"] == "public-benchmark":
-        output = folder / "run"
+        # A run killed before it wrote its first record left nothing to continue.
+        output = next((path for path in reversed(earlier) if (path / "run.json").is_file()), new)
         state = lane._load(output / "run.json")["state"] if (output / "run.json").is_file() else None
         report = lane._load(output / "report.json") if state == "complete" else lane.run(request, output, cache, resume=state is not None, say=say)
         stopped = report["attempts"][-1]["outcome"] if report["state"] != "complete" else None
     else:  # a timed run cannot be continued, so each attempt gets a new folder
-        done = [path for path in sorted(folder.glob("run-*/report.json")) if lane._load(path)["state"] == "complete"]
-        report = lane._load(done[0]) if done else perf.run(request, folder / ("run-%d" % (len(list(folder.glob("run-*"))) + 1)), cache, say)
+        reports = [lane._load(path / "report.json") for path in earlier if (path / "report.json").is_file()]
+        report = next((found for found in reports if found["state"] == "complete"), None) or perf.run(request, new, cache, say)
         stopped = report["stopped_by"]
     if stopped == "interrupted":
         raise InterruptedError
-    write_json_atomic(str(saved), report)
+    write_json_atomic(str(saved), report, durable=True)
     return report
+
+
+def busy(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
+    """Why this machine should not measure anything now."""
+    managed = any(setup["server"].get("mode") == "managed" for setup in setups.values())
+    return lane.readiness_problem(lane.machine_sample(), lane.competing_benchmark(servers=managed))
 
 
 def reason_text(error: BaseException) -> str:
     """Fixed wording only. Text from another program, which can hold paths or replies, stays here."""
+    if str(error) == "Another public benchmark run is active.":
+        return "not started: another benchmark is running"
     if isinstance(error, lane.HarnessError):
         return str(error) if str(error).startswith("not started: ") else str(error).split(": ")[0]
     return str(error) if isinstance(error, JobError) else "unexpected %s" % type(error).__name__
@@ -151,7 +168,12 @@ class Queue:
         self.api_url, self.api_token = api_url, api_token
 
     def call(self, path: str, payload: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        status, body = transport._json_request(self.api_url, "/v1/experimental-jobs" + path, method="POST", payload=dict(payload), api_token=self.api_token, timeout=30)
+        try:
+            status, body = transport._json_request(self.api_url, "/v1/experimental-jobs" + path, method="POST", payload=dict(payload), api_token=self.api_token, timeout=30)
+        except (OSError, HTTPException, ValueError):
+            raise Unreachable("the Hub cannot be reached") from None
+        if status == 429 or status >= 500:
+            raise Unreachable("the Hub is busy (HTTP %d)" % status)
         return status, body if isinstance(body, dict) else {}
 
     def claim(self, claim_id: str, offer: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -165,31 +187,51 @@ class Queue:
         """True only when the Hub confirms this job, this claim and exactly this report."""
         digest = lane._digest(report)
         for attempt in range(tries):
-            with contextlib.suppress(OSError, ValueError):
-                status, body = self.call("/%s/complete" % job_id, {"claim_id": claim_id, "report_sha256": digest, "report": report})
+            with contextlib.suppress(Unreachable):
+                status, body = self.call("/%s/result" % job_id, {"claim_id": claim_id, "report_sha256": digest, "report": report})
                 if status == 200 and (body.get("job_id"), body.get("status"), body.get("report_sha256")) == (job_id, "completed", digest):
                     return True
                 if status in (404, 409, 410):
                     raise ClaimEnded
-                if 400 <= status < 500:
+                if status in (400, 413, 422):
                     raise JobError("the Hub did not accept the result (HTTP %d)" % status)
             time.sleep(wait * (attempt + 1))
+        return False
+
+    def settle(self, job_id: str, claim_id: str, action: str, reason: str, started: bool = True) -> bool:
+        """Give the job back or report that it failed. False if the Hub may not know yet."""
+        with contextlib.suppress(Unreachable):
+            status, _body = self.call("/%s/%s" % (job_id, action), {"claim_id": claim_id, "reason": reason[:300], "started": started})
+            return status == 200 or status in (404, 409, 410)
         return False
 
 
 @contextlib.contextmanager
 def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
-    """Renew the lease. If the Hub says the claim is over, stop the run."""
-    done = threading.Event()
+    """Renew the lease. If the Hub says the claim is over, or someone stops this worker, stop the run.
+
+    The lanes handle Ctrl-C themselves while they run, and may finish anyway. The wake-up
+    socket hears every signal, so a request to stop is never lost.
+    """
+    done, (ear, mouth) = threading.Event(), socket.socketpair()
+    ear.setblocking(False)
+    mouth.setblocking(False)
+
+    def listen() -> None:
+        with contextlib.suppress(BlockingIOError):
+            heard = ear.recv(4096)
+            if stop.reason is None and {signal.SIGINT, signal.SIGTERM} & set(heard):
+                stop.request("interrupted")
 
     def beat() -> None:
         last = time.monotonic()
         while not done.wait(min(1.0, HEARTBEAT_SECONDS)):
+            listen()
             if stop.reason:  # repeated, because a run that is still starting does not listen yet
                 os.kill(os.getpid(), signal.SIGTERM)  # the lanes turn this into an orderly stop
             elif time.monotonic() - last >= HEARTBEAT_SECONDS:
                 last = time.monotonic()
-                with contextlib.suppress(OSError, ValueError):
+                with contextlib.suppress(RuntimeError):  # unreachable, or a token that no longer works
                     if queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id})[0] in (404, 409, 410):
                         stop.request("lost")
 
@@ -197,6 +239,7 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
         stop.request("interrupted")
 
     before = {number: signal.signal(number, interrupted) for number in (signal.SIGINT, signal.SIGTERM)}
+    wakeup = signal.set_wakeup_fd(mouth.fileno(), warn_on_full_buffer=False)
     thread = threading.Thread(target=beat, daemon=True)
     thread.start()
     try:
@@ -204,6 +247,10 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
     finally:
         done.set()
         thread.join()
+        listen()
+        signal.set_wakeup_fd(wakeup)
+        ear.close()
+        mouth.close()
         for number, handler in before.items():
             signal.signal(number, handler)
 
@@ -213,45 +260,64 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"):
         pending = state / "claim.json"
-        claim_id = lane._load(pending)["claim_id"] if pending.is_file() else uuid.uuid4().hex
-        write_json_atomic(str(pending), {"claim_id": claim_id})  # kept until this claim is settled
+        claim_id = None
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            claim_id = lane._load(pending)["claim_id"]
+        if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
+            problem = busy(setups)
+            if problem:
+                return {"claimed": False, "status": "busy", "reason": problem}
+            claim_id = uuid.uuid4().hex
+            write_json_atomic(str(pending), {"claim_id": claim_id}, durable=True)  # kept until this claim is settled
         claimed = queue.claim(claim_id, {"types": list(TYPES), "setups": sorted(setups)})
         if claimed is None:
+            pending.unlink()
             return {"claimed": False}
-        job_id, outcome = claimed["job_id"], {"claimed": True, "job_id": claimed["job_id"]}
+        job_id, stop = claimed["job_id"], Stop()
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
-        stop, folder = Stop(), state / job_id
         say("job %s" % job_id)
-        try:
-            job = validate_job(claimed["job"])
-            folder.mkdir(exist_ok=True, mode=0o700)
-            spec = folder / "job.json"
-            if spec.is_file() and lane._load(spec) != job:
-                raise JobError("the Hub changed a job this Runner already started")
-            write_json_atomic(str(spec), job)
-            with _kept_alive(queue, job_id, claim_id, stop):
-                report = run_job(job, folder, setups, cache, say)
-            if stop.reason == "lost":
-                raise InterruptedError
-            if not queue.complete(job_id, claim_id, report):
-                say("the Hub did not confirm the result; it is saved and will be sent again")
-                return {**outcome, "status": "unconfirmed"}
-            outcome["status"] = "completed"
-        except (InterruptedError, ClaimEnded) as ended:
-            lost = stop.reason == "lost" or isinstance(ended, ClaimEnded)
-            outcome["status"] = "lost" if lost else "interrupted"
-            if not lost:
-                with contextlib.suppress(OSError, ValueError):
-                    queue.call("/%s/release" % job_id, {"claim_id": claim_id, "reason": "interrupted"})
-        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
-            reason = reason_text(error)
-            outcome.update(status="released" if reason.startswith("not started: ") else "failed", reason=reason)
-            say(str(error))
-            with contextlib.suppress(OSError, ValueError):
-                queue.call("/%s/%s" % (job_id, "release" if outcome["status"] == "released" else "fail"), {"claim_id": claim_id, "reason": reason[:300]})
-        pending.unlink()
-        return outcome
+        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say)
+        if status != "unconfirmed":
+            pending.unlink()
+        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.reason == "interrupted"}
+
+
+def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
+            say: Callable[[str], None]) -> Tuple[str, Optional[str]]:
+    """Run the job, or finish what an earlier attempt left, and tell the Hub. Returns (status, reason)."""
+    job_id, failed = claimed["job_id"], folder / "failed.json"
+    try:
+        job = validate_job(claimed["job"])
+        folder.mkdir(exist_ok=True, mode=0o700)
+        if failed.is_file():  # it failed before, and the Hub did not hear about it
+            raise JobError(lane._load(failed)["reason"])
+        if (folder / "job.json").is_file() and lane._load(folder / "job.json") != job:
+            raise JobError("the Hub changed a job this Runner already started")
+        write_json_atomic(str(folder / "job.json"), job, durable=True)
+        with _kept_alive(queue, job_id, claim_id, stop):
+            report = run_job(job, folder, setups, cache, say)
+        if stop.reason == "lost":
+            return "lost", None
+        if queue.complete(job_id, claim_id, report):
+            return "completed", None
+        say("the Hub did not confirm the result; it is saved and will be sent again")
+        return "unconfirmed", None
+    except ClaimEnded:
+        return "lost", None
+    except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+        if stop.reason == "lost":
+            return "lost", None
+        if stop.reason == "interrupted" or isinstance(error, InterruptedError):
+            stop.request("interrupted")
+            return ("interrupted" if queue.settle(job_id, claim_id, "release", "interrupted") else "unconfirmed"), None
+        reason = reason_text(error)
+        say(str(error))
+        if reason.startswith("not started: "):
+            return ("released" if queue.settle(job_id, claim_id, "release", reason, started=False) else "unconfirmed"), reason
+        with contextlib.suppress(OSError):
+            write_json_atomic(str(failed), {"reason": reason}, durable=True)
+        return ("failed" if queue.settle(job_id, claim_id, "fail", reason) else "unconfirmed"), reason
 
 
 # Command line -----------------------------------------------------------------------------------
@@ -272,15 +338,18 @@ def command(args: argparse.Namespace, api_url: str) -> int:
         while True:
             try:
                 outcome = work_once(queue, setups, state, lane.default_cache(), say)
-            except OSError:
+            except Unreachable as error:
                 if args.once:
                     raise
-                say("the Hub cannot be reached; trying again")
+                say("%s; trying again" % error)
                 outcome = {"claimed": False}
-            if args.once or outcome.get("status") == "interrupted":
-                print(json.dumps(outcome))
-                return {"interrupted": 130, "failed": 4, "released": 3, "lost": 3, "unconfirmed": 3}.get(outcome.get("status", ""), 0)
-            if outcome.get("status") != "completed":
+            if args.once or outcome.get("stop"):
+                print(json.dumps({key: value for key, value in outcome.items() if key != "stop"}))
+                return 130 if outcome.get("status") == "interrupted" else {"failed": 4, "released": 3, "busy": 3, "lost": 3, "unconfirmed": 3}.get(outcome.get("status", ""), 0)
+            if outcome.get("status") in ("busy", "released"):
+                say("waiting: %s" % outcome["reason"])
+                time.sleep(max(60.0, args.poll_seconds))
+            elif outcome.get("status") != "completed":
                 time.sleep(max(1.0, args.poll_seconds))
     except KeyboardInterrupt:
         return 130

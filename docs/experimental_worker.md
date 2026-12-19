@@ -22,8 +22,9 @@ infergrade experimental-worker --setups setups.json
              "context_tokens": 8192, "gpu_layers": 99}}}}
 ```
 
-The setup file stays here. The Hub learns the setup **names** and nothing else about
-them. `--once` runs at most one job and then stops.
+The setup file stays here. When the worker asks for work, the Hub learns only the setup
+**names**. A finished report says more; see [What is sent back](#what-is-sent-back).
+`--once` runs at most one job and then stops.
 
 ## What the Hub can ask for
 
@@ -44,18 +45,21 @@ confirms the job, the claim and the digest of the exact report.
 
 | What happens | Then |
 |---|---|
-| Ctrl-C | The job goes back to the queue. A panel continues where it stopped. A timed run starts over. |
-| The Runner is killed or loses power | Start it again: it picks up the same job and does not repeat what it finished. |
-| The Hub cannot be reached at the end | The saved result is sent again the next time. |
+| Ctrl-C, also while the model loads | The job goes back to the queue and the worker stops. A panel continues where it stopped. A timed run starts over. |
+| The Runner is killed or loses power | Start it again with the same `--state` folder: it picks up the same job and does not repeat what it finished. |
+| The Hub cannot be reached or is overloaded | The worker keeps trying. A saved result or failure is sent again later. |
 | You cancel the job in the Hub | The run stops within about 15 seconds, and nothing is sent. |
-| The machine is busy or short of memory | The job goes back to the queue. |
+| The machine is busy or short of memory | The worker does not take a job, or gives it back. This does not count as an attempt. It looks again every minute. |
 | Ten attempts without a result | The Hub marks the job as failed. |
 
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
-in `~/.infergrade/experimental-jobs`, or the folder given with `--state`.
+in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is
+how the worker knows what it already ran, so use one folder per machine and keep it.
 
 ## What is sent back
 
-The lane's own report: settings, counts, timings and item ids, without questions,
-replies or local paths. Reports must be marked experimental and not publishable, or the
-Hub refuses them. When something fails, only a short fixed reason is sent.
+The lane's own report: the model label, digests of the model and server files, context
+size and GPU layers, all settings, counts, timings, item ids and a memory summary. For an
+attached server it includes its loopback address. It holds no questions, replies or file
+paths. Reports must be marked experimental and not publishable, or the Hub refuses them.
+When something fails, only a short fixed reason is sent.
