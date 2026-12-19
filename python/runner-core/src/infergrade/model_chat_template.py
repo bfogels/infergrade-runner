@@ -38,6 +38,8 @@ _OVERRIDE_FLAGS = frozenset((
     "--skip-chat-parsing", "--no-skip-chat-parsing", "--chat-input-special", "--no-chat-input-special",
     "-rea", "--reasoning", "--reasoning-format", "--reasoning-effort", "--reasoning-budget",
     "--reasoning-budget-message", "--reasoning-preserve", "--no-reasoning-preserve",
+    # Not sampling settings, but both change which token wins even at temperature 0.
+    "-l", "--logit-bias", "--ignore-eos",
 ))
 _OVERRIDE_ENVIRONMENT = (
     "LLAMA_ARG_MODEL_URL", "LLAMA_ARG_DOCKER_REPO", "LLAMA_ARG_HF_REPO", "LLAMA_ARG_HF_FILE",
@@ -52,6 +54,38 @@ _INLINE_THINKING = re.compile(r"</?think(?:ing)?>|\[/?THINK\]|<\|?channel\|?>", 
 
 class ModelChatTemplateError(RuntimeError):
     """The preset cannot be honoured, so nothing was generated."""
+
+
+# A GGUF can carry its own sampling defaults, and llama-server applies them to
+# every request that does not say otherwise (common_init_sampler_from_model in
+# common/common.cpp). LFM3-1.7B's sets a 1.1 repetition penalty, which changes
+# even temperature-0 replies, so each setting that can do so is sent explicitly.
+# A file can also name the sampler steps to run, and a list without "temperature"
+# would ignore temperature 0 and draw at random, so the steps are sent too.
+PLAIN_GREEDY_ID = "plain_greedy_v1"
+PLAIN_GREEDY = {
+    "samplers": ["temperature"],
+    "repeat_penalty": 1.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "dry_multiplier": 0.0,
+    "xtc_probability": 0.0,
+    "dynatemp_range": 0.0,
+    "adaptive_target": -1.0,
+    "mirostat": 0,
+}
+
+
+def sampler_fields(request: Any) -> Optional[Dict[str, Any]]:
+    """Request fields that switch off a model file's own sampling; None for any other preset."""
+    return dict(PLAIN_GREEDY) if uses_model_chat_template(request) else None
+
+
+def reply_rules(request: Any) -> Dict[str, Any]:
+    """What saved replies depend on beyond the request itself; empty for any other preset."""
+    if request.simulate or not uses_model_chat_template(request):
+        return {}
+    return {"model_chat_template": {"chat_template_id": require_chat_template_id(request), "sampling": PLAIN_GREEDY_ID}}
 
 
 def uses_model_chat_template(request: Any) -> bool:
@@ -136,8 +170,8 @@ def refuse_unsupported_run(request: Any) -> None:
     overrides = _overrides(request)
     if overrides:
         raise ModelChatTemplateError(
-            prefix + "uses the template inside the model file. Remove these settings, which would change it or "
-            "how thinking is handled: %s." % ", ".join(overrides))
+            prefix + "uses the template inside the model file. Remove these settings, which would change it, "
+            "how thinking is handled or which reply is chosen: %s." % ", ".join(overrides))
 
 
 def _require_template(request: Any) -> bytes:
@@ -267,6 +301,7 @@ def prompt_transform(request: Any, placement: str) -> Dict[str, str]:
         "state": "embedded_template_thinking_off_requested",
         "placement": placement,
         "chat_template_id": require_chat_template_id(request),
+        "sampling": PLAIN_GREEDY_ID,
     }
 
 

@@ -41,6 +41,7 @@ fn child_environment() -> Vec<(String, String)> {
             "INFERGRADE_BUNDLED_RUNNER_CORE",
             "INFERGRADE_BUNDLED_PYTHON_ROOT",
             "INFERGRADE_NATIVE_IFEVAL_BUNDLE",
+            "INFERGRADE_PUBLIC_EVALUATORS_BUNDLE",
         ]);
     }
     names

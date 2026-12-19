@@ -62,6 +62,10 @@ function preparePythonRuntime(target) {
       const evaluatorArgs = [evaluatorScript, "--target", target, "--output", resolve(rootDir, "apps/desktop-runner/src-tauri/native-ifeval"), "--replace", "--identity-output", resolve(rootDir, "python/runner-core/src/infergrade/_native_ifeval_identity.py")];
       if (command === "py") evaluatorArgs.unshift("-3");
       run(command, evaluatorArgs, "prepare the pinned offline IFEval evaluator");
+      // Pure data and Python, the same on every platform, so it needs no signing or resealing.
+      const publicArgs = [resolve(rootDir, "scripts/prepare_public_evaluators.py"), "--output", resolve(rootDir, "apps/desktop-runner/src-tauri/public-evaluators"), "--replace"];
+      if (command === "py") publicArgs.unshift("-3");
+      run(command, publicArgs, "prepare the pinned IFBench and IFStruct scorers");
       return;
     }
     if (result.error?.code !== "ENOENT") {

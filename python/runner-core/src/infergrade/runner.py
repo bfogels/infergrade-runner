@@ -54,6 +54,7 @@ from infergrade.progress import (
     save_progress,
 )
 from infergrade.model_chat_template import refuse_unsupported_run, result_chat_template_id
+from infergrade.native_evaluators import evaluators_for, refuse_unsupported_checks
 from infergrade.profiles import resolve_capability_behavior, resolve_deployment_profiles, resolve_generation_preset
 from infergrade.reports import write_bundle_report, write_failure_report
 from infergrade.request import request_to_dict
@@ -854,6 +855,8 @@ def run_infergrade(
         request.capability = "auto"
     else:
         request.capability = resolve_capability_behavior(request.tier, request.use_case, request.capability)
+    if request.capability != "none":
+        refuse_unsupported_checks(request, capability_benchmark_ids_for_request(request))
     _enforce_runtime_selector_before_execution(request)
     adapter = get_adapter(request.backend)
     if not request.backend_flags:
@@ -936,12 +939,13 @@ def run_infergrade(
         mark_stage_completed(output_dir, progress, current_stage, metadata={"path": "artifacts/environment.json"})
 
         if request.execution_mode == "local_native" and not request.simulate and request.capability != "none":
-            from infergrade.benchmark_catalog import capability_benchmark_ids_for_request
-            if "ifeval" in capability_benchmark_ids_for_request(request):
-                from infergrade.native_ifeval import preflight
+            evaluators = evaluators_for(capability_benchmark_ids_for_request(request))
+            if evaluators:
                 current_stage = "native_evaluator_preflight"
                 mark_stage_started(output_dir, progress, current_stage)
-                evaluator = preflight()
+                identities = {item.benchmark_id: item.preflight() for item in evaluators}
+                # A single evaluator keeps the record shape it has always had.
+                evaluator = identities if len(identities) > 1 else next(iter(identities.values()))
                 mark_stage_completed(output_dir, progress, current_stage, metadata=evaluator)
 
         if readiness is not None:

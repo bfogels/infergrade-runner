@@ -146,11 +146,12 @@ def _withheld_sibling_reason(document: Dict[str, Any]) -> Optional[str]:
     if status == "not_comparable":
         # A quarantine is expected only when both records agree that there is no score.
         artifact = document.get("summary") or {}
-        # Generation failure severity takes precedence over the shape gate in the writer.
-        expected = _writer_artifact_state(summary, None)
-        if (artifact.get("state") != expected or artifact.get("score") is not None
+        # A record may say not_comparable itself. In older writers generation failure severity takes
+        # precedence over the shape gate, so those say partial or failed instead.
+        state = artifact.get("state")
+        if (state not in (status, _writer_artifact_state(summary, None)) or artifact.get("score") is not None
                 or _nested(summary, "primary_metric", "value") is not None
-                or (expected != status and _nested(summary, "output_shape_gate", "status") != "blocked")):
+                or (state != status and _nested(summary, "output_shape_gate", "status") != "blocked")):
             return None
     elif status not in WITHHELD_SIBLING_STATUSES:
         return None

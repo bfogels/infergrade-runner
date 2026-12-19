@@ -16,6 +16,7 @@ from infergrade.answer_constraints import MMLU
 from infergrade.benchmark_catalog import DIRECT_ANSWER_PROTOCOL_CHECK_IDS, normalize_request_selection
 from infergrade.capabilities import (
     CAPABILITY_BENCHMARKS, CapabilityCheckpointError, _benchmark_spec_for_request, _case_benchmark_protocol_identity,
+    _case_checkpoint_fingerprint,
     _generate_predictions, _generate_stateful_tool_loop_prediction, _multiturn_chat_memory_cases)
 from infergrade.models import RunRequest
 from infergrade.profiles import DIRECT_ANSWER_GENERATION_PRESET
@@ -141,7 +142,7 @@ class ModelChatTemplateTests(ModelFile):
             "--models-preset --override-kv --chat-template --chat-template-file --chat-template-kwargs --no-jinja "
             "--skip-chat-parsing --no-skip-chat-parsing --chat-input-special --no-chat-input-special -rea --reasoning "
             "--reasoning-format --reasoning-effort --reasoning-budget --reasoning-budget-message --reasoning-preserve "
-            "--no-reasoning-preserve").split()
+            "--no-reasoning-preserve -l --logit-bias --ignore-eos").split()
         for flag in flags:
             spellings = {flag, flag + "=x"}
             if flag.startswith("--"):
@@ -318,6 +319,7 @@ class ModelChatTemplateTests(ModelFile):
         adapter = mock.Mock()
         adapter.generate_text.return_value = {
             "text": "not a call", "status": "completed", "chat_template_id": TEMPLATE_ID,
+            "prompt_transform": template.prompt_transform(self.request(), "single_user_message"),
             "thinking": {"requested": "off", "reasoning_content_chars": 3, "inline_think_tags": 1}}
         case = {"case_id": "one", "steps": [{"expected_call": {"name": "finish"}}]}
         with mock.patch("infergrade.capabilities.build_stateful_tool_loop_prompt", return_value="go"):
@@ -325,6 +327,7 @@ class ModelChatTemplateTests(ModelFile):
                 adapter, self.request(), CAPABILITY_BENCHMARKS["stateful_tool_loop_diagnostic_v1"], case)
         self.assertEqual(row["chat_template_id"], TEMPLATE_ID)
         self.assertEqual(row["thinking"], {"requested": "off", "reasoning_content_chars": 3, "inline_think_tags": 1})
+        self.assertEqual(row["generation_prompt_transform"]["sampling"], template.PLAIN_GREEDY_ID)
 
     # Caps and identity ------------------------------------------------------
 
@@ -356,6 +359,27 @@ class ModelChatTemplateTests(ModelFile):
         self.assertIsNotNone(seen[0][2])
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0], seen[2])
+
+    def test_saved_replies_from_another_sampling_rule_are_not_resumed(self):
+        # The tool loop keeps no per-turn transform, so the file-level fingerprint must move.
+        spec = CAPABILITY_BENCHMARKS["stateful_tool_loop_diagnostic_v1"]
+        current = _case_checkpoint_fingerprint(self.request(), spec, [])
+        with mock.patch.object(template, "PLAIN_GREEDY_ID", "earlier_rule"):
+            self.assertNotEqual(_case_checkpoint_fingerprint(self.request(), spec, []), current)
+        older = self.request(generation_preset=DIRECT_ANSWER_GENERATION_PRESET)
+        self.assertEqual(template.reply_rules(older), {})
+        self.assertEqual(template.reply_rules(self.request(simulate=True, quant_artifact=None)), {})
+
+    def test_every_sampling_key_llama_cpp_reads_from_a_file_is_neutralised(self):
+        # LLM_KV_GENERAL_SAMPLING_* in llama.cpp v1.2.0. At temperature 0 the rest
+        # cannot change the winner once the only sampler step is temperature.
+        self.assertEqual(template.PLAIN_GREEDY["samplers"], ["temperature"])
+        self.assertEqual(template.PLAIN_GREEDY["repeat_penalty"], 1.0)
+        self.assertEqual((template.PLAIN_GREEDY["mirostat"], template.PLAIN_GREEDY["xtc_probability"]), (0, 0.0))
+
+    def test_sampling_rule_is_part_of_the_prompt_transform(self):
+        transform = template.prompt_transform(self.request(), "single_user_message")
+        self.assertEqual(transform["sampling"], "plain_greedy_v1")
 
     def test_identity_names_the_template_and_moves_with_it(self):
         spec, cases, rows, _ = self.generate(delta(content="Roses"), delta(finish="stop"))
@@ -445,6 +469,10 @@ class WholeRunTests(ModelFile):
         result, summary = self.records()
         self.assertTrue(self.sent)
         self.assertEqual({path for path, _ in self.sent}, {"/v1/chat/completions"})
+        # Questions and speed prompts alike: no setting is left for the model file to decide.
+        for _, body in self.sent:
+            self.assertEqual({key: body.get(key) for key in template.PLAIN_GREEDY}, template.PLAIN_GREEDY)
+            self.assertEqual(body["temperature"], 0)
         constrained = [body for _, body in self.sent if "grammar" in body]
         self.assertTrue(constrained)
         # The check keeps its own cap and one whole question per request.
@@ -504,6 +532,8 @@ class WholeRunTests(ModelFile):
         self.assertEqual(result["configuration"]["chat_template_id"], "reasoning")
         self.assertNotIn("reply_protocol", summary)
         self.assertNotIn("visible_answer_rate", result["deployment"])
+        for _, body in self.sent:
+            self.assertFalse(set(template.PLAIN_GREEDY) & set(body))
 
     def test_every_direct_answer_check_keeps_this_preset_and_still_replaces_raw_ones(self):
         for check in sorted(DIRECT_ANSWER_PROTOCOL_CHECK_IDS):
