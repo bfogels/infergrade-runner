@@ -409,6 +409,11 @@ Allowed fields:
 - `warmup_runs`
 - `measured_runs`
 
+The last four are accepted but have **no effect** in the current Runner. Use `run.deployment_warmup_runs` and
+`run.deployment_measured_runs` for deployment repeats; there is no request setting for the chat template.
+`infergrade run` and `infergrade doctor` print a warning on standard error for every field in a request file that
+they will not act on, and name the right section when a setting is misplaced.
+
 Rule:
 
 - overrides should be used sparingly and should reduce comparison quality if they materially diverge from canonical defaults.
