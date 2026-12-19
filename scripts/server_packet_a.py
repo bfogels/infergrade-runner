@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -31,12 +33,14 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
 import urllib.request
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
 from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
+from infergrade.process_locks import file_lock  # noqa: E402
 
 PACKET_VERSION = "infergrade.server_packet_a.experimental_v1"
 RUNTIMES = {"cuda": "llama-cpp-b13368-glibc228-x86_64-cuda", "cpu": "llama-cpp-b13368-glibc228-x86_64-cpu"}
@@ -56,19 +60,26 @@ REHEARSAL = {"panel_tokens": 96, "requests": 6, "tokens": 32}
 STAGES = ("inventory", "assets", "gpu0", "gpu1", "split", "panel", "speed")
 ACTIVE = STAGES[2:]
 # The most time a stage may take, regrading included. It is stopped then, and it starts only
-# if this much still fits under active_seconds.
-CAPS = {"gpu0": 150, "gpu1": 150, "split": 150, "panel": 1020, "speed": 450}
+# if this much still fits under active_seconds (downloads are not active testing).
+CAPS = {"inventory": 120, "assets": 3600, "gpu0": 150, "gpu1": 150, "split": 150, "panel": 1020, "speed": 450}
+
+
+HEARTBEAT = 5  # seconds between saving how long the running stage has taken
 
 
 class PacketError(RuntimeError):
     """A stage failed. The message is safe to send back."""
 
 
+class StageTimeout(BaseException):
+    """Not an Exception, so no "ignore any error" in a library can swallow it."""
+
+
 @contextlib.contextmanager
 def time_limit(seconds: Optional[int]) -> Iterator[None]:
     """Stop whatever is running after this long. Raising lets every child process be cleaned up."""
     def stop(*_args: Any) -> None:
-        raise PacketError("the stage took longer than its %d seconds" % (seconds or 0))
+        raise StageTimeout("the stage took longer than its %d seconds" % (seconds or 0))
 
     before = signal.signal(signal.SIGALRM, stop)
     signal.alarm(seconds or 0)
@@ -102,15 +113,30 @@ def inventory(accelerator: str) -> Dict[str, Any]:
             "nvidia_container_toolkit": shutil.which("nvidia-ctk") is not None}
 
 
-def inventory_problem(found: Mapping[str, Any], free_gb: float, needed_gb: float) -> Optional[str]:
+def disk_problem(output: Path, ready: bool) -> Optional[str]:
+    """What earlier attempts already downloaded counts toward the space needed."""
+    have = sum(path.stat().st_size for path in (output / "assets").rglob("*") if path.is_file() and not path.is_symlink()) / 1e9
+    needed = 3.0 if ready else max(3.0, LIMITS["free_disk_gb"] - have)
+    cache = lane.default_cache()
+    while not cache.exists():
+        cache = cache.parent
+    for folder, least in ((output, needed), (cache, 1.0 if ready else 5.0)):
+        if shutil.disk_usage(folder).free / 1e9 < least:
+            return "less than %d GB of disk is free for %s" % (least, "the packet" if folder == output else "the benchmark tools")
+    return None
+
+
+def inventory_problem(found: Mapping[str, Any]) -> Optional[str]:
     if (found["system"], found["machine"]) != ("Linux", "x86_64"):
         return "this packet needs Linux on x86_64"
-    if free_gb < needed_gb:
-        return "less than %d GB of disk is free" % needed_gb
     if lane.competing_benchmark():
         return "another model server or benchmark is running; stop it first"
-    for name in ("evalscope", "aiperf"):
-        lane._python_for(lane.load_pins()["harnesses"][name], None)  # raises with what is needed
+    try:
+        python = lane._python_for(lane.load_pins()["harnesses"]["evalscope"], None)
+    except lane.HarnessError:
+        return "no Python 3.11, 3.12 or 3.13 was found; install one, then run this again"
+    if not shutil.which("uv") and command_output(python, "-c", "import ensurepip, venv; print('ok')").strip() != "ok":
+        return "this Python cannot create environments; install its venv package (on Ubuntu: python3-venv) or uv"
     if found["accelerator"] == "cuda":
         if len(found["gpus"]) < 2:
             return "nvidia-smi does not list two GPUs"
@@ -281,43 +307,93 @@ def _asked_server(accelerator: str, server_sha256: Optional[str], context: int) 
     return {key: value for key, value in asked.items() if key != "binary"}
 
 
+def _server_problem(seen: Optional[Mapping[str, Any]], accelerator: str, context: int, slots: int) -> Optional[str]:
+    """What llama-server said about itself."""
+    seen = seen or {}
+    if not str(seen.get("build")).startswith("b13368-") or not seen.get("chat_template_sha256") \
+            or (seen.get("context_tokens_per_slot"), seen.get("slots")) != (context, slots):
+        return "the server's own report does not match the pinned build and settings"
+    if accelerator == "cuda" and not (seen.get("gpu_layers_total") and seen.get("gpu_layers_offloaded") == seen["gpu_layers_total"]):
+        return "the server did not report every layer on the GPU"
+    return None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal, except that two machines may round the last digits of a fraction differently."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[key], b[key]) for key in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same, a, b))
+    if isinstance(a, float) and type(b) in (int, float):
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+    return type(a) is type(b) and a == b
+
+
+def _positive(*values: Any) -> bool:
+    return all(type(value) in (int, float) and value > 0 for value in values)
+
+
 def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     load, asked = check_load(accelerator, name), report.get("request") or {}
     wanted = {"workload": "short-chat-30-v1", "load": {"concurrency": load["levels"], "requests_per_level": load["requests"]},
               "reply": {"max_tokens": load["tokens"], "thinking": False}, "limits": {"wall_seconds": load["wall"], "request_timeout_seconds": 60},
-              "model": {"label": MODEL["label"], "sha256": MODEL["sha256"]}, "slots": max(load["levels"])}
+              "model": {"label": MODEL["label"], "sha256": MODEL["sha256"]}, "slots": max(load["levels"]), "first_answer_target_ms": 2000}
     wanted["body"] = perf.request_body({"reply": wanted["reply"]})
     wanted["server"] = _asked_server(accelerator, server_sha256, 4096)
     if report.get("report_version") != perf.REPORT_VERSION or {key: asked.get(key) for key in wanted} != wanted:
         return "this is not the run the packet asks for"
+    pin = lane.load_pins()["harnesses"]["aiperf"]
+    if (report["client"] or {}).get("lock_sha256") != pin["lock_sha256"] or (report["runner"] or {}).get("performance_sha256") != lane._sha256_file(Path(perf.__file__)):
+        return "another version of the code or the load generator wrote this report"
     if report["workload_sha256"] != lane.load_panel(perf.WORKLOADS["short-chat-30-v1"])["rows_sha256"] or not report["sampler_confirmed_by_server_log"]:
         return "the workload or the sampler is not the expected one"
+    problem = _server_problem(report["reported_server"], accelerator, 4096, max(load["levels"]))
+    if problem:
+        return problem
     if [level["concurrency"] for level in report["levels"]] != load["levels"]:
         return "a load level is missing"
     for level in report["levels"]:
-        rows = level["requests"]
+        rows, summary = level["requests"], level["summary"]
         if [row["request"] for row in rows] != list(range(load["requests"])) or any(row["outcome"] != "answered" for row in rows):
             return "not every request was answered"
-        if level["summary"]["scheduled"] != len(rows) or level["summary"]["answered"] != len(rows):
+        if not all(_positive(*(row.get(key) for key in ("tokens", "first_token_ms", "first_answer_ms", "total_ms", "started_ns"))) and row["ended_ns"] > row["started_ns"]
+                   and row["first_token_ms"] - perf.CLOCK_TOLERANCE_MS <= row["first_answer_ms"] <= row["total_ms"] + perf.CLOCK_TOLERANCE_MS
+                   and row["tokens"] <= load["tokens"] and row["finish_reason"] in ("stop", "length") for row in rows):
+            return "a request has no valid measurements"
+        if not _positive(summary["seconds_to_drain"], report["wall_seconds"]) or summary["seconds_to_drain"] > report["wall_seconds"] \
+                or not _same(perf.summarize(rows, 2000, False, summary["seconds_to_drain"]), summary):
             return "a summary does not match its requests"
     return None
 
 
 def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     report, regrade, pinned = result["report"], result["regrade"] or {}, lane.load_panel("ifbench-30-v1")
-    identity, items = report.get("identity") or {}, report.get("items") or []
-    if (report.get("report_version") != lane.REPORT_VERSION or identity.get("protocol") != "paired_v1" or identity.get("limits") != panel_limits(accelerator)
-            or identity.get("panel_sha256") != lane._digest(pinned) or (identity.get("model") or {}).get("sha256") != MODEL["sha256"]
-            or {key: value for key, value in (identity.get("server") or {}).items() if key != "beside_binary_sha256"} != _asked_server(accelerator, server_sha256, 8192)
-            or report.get("identity_sha256") != lane._digest(identity)):
+    identity, items, limits = report.get("identity") or {}, report.get("items") or [], panel_limits(accelerator)
+    wanted = {"request_version": lane.REQUEST_VERSION, "protocol": "paired_v1", "sampler": None, "limits": limits, "panel_id": "ifbench-30-v1",
+              "panel_sha256": lane._digest(pinned), "model": {"label": MODEL["label"], "sha256": MODEL["sha256"]},
+              "generation": lane.generation_config({"protocol": "paired_v1", "limits": limits})}
+    server = {key: value for key, value in (identity.get("server") or {}).items() if key != "beside_binary_sha256"}
+    if (report.get("report_version") != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted
+            or server != _asked_server(accelerator, server_sha256, 8192) or report.get("identity_sha256") != lane._digest(identity)):
         return "this is not the run the packet asks for"
+    code = lane._digest([lane._sha256_file(Path(name)) for name in (lane.__file__, lane.inspect_log.__file__)])
+    if identity["runner"]["lane_sha256"] != code or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]:
+        return "another version of the code or the harness wrote this report"
+    problem = _server_problem(report["reported_server"], accelerator, 8192, 1)
+    if problem:
+        return problem
     metrics = lane.METRICS[pinned["benchmark"]]
     if [item["item_id"] for item in items] != pinned["item_ids"] or any(item["status"] != "graded" or not item["model_reply"] for item in items):
         return "the panel was not fully answered and graded"
-    passed = {name: sum(item["scores"][name] for item in items) for name in metrics}
-    if {name: report["summary"]["scores"][name]["passed"] for name in metrics} != passed:
+    if not all(_positive(item["output_tokens"], item["input_tokens"], item["seconds"]) and item["output_tokens"] <= limits["output_tokens_per_item"]
+               and re.fullmatch(r"[0-9a-f]{64}", item["reply_sha256"]) for item in items):
+        return "a panel item has no valid measurements"
+    if not _same(lane.summarize(items, metrics), report["summary"]) or lane.reasoning_verdict(report["reported_server"], report["summary"]) != report["thinking"]["verdict"]:
         return "the panel's summary does not match its items"
-    if (regrade.get("identity_sha256") != report["identity_sha256"] or not regrade.get("harness_regrade_identical")
+    if report["attempts"][-1]["outcome"] != "finished" or not _positive(*(attempt["wall_seconds"] for attempt in report["attempts"][-1:])):
+        return "the panel's last attempt did not finish"
+    passed = {name: report["summary"]["scores"][name]["passed"] for name in metrics}
+    if (regrade.get("identity_sha256") != report["identity_sha256"] or regrade.get("items") != len(items) or not regrade.get("harness_regrade_identical")
             or not regrade.get("authors_scorer_identical") or any(
                 (regrade["metrics"][name]["run"], regrade["metrics"][name]["authors_scorer"]) != (passed[name], passed[name]) for name in metrics)):
         return "a regrade is missing or disagrees"
@@ -362,10 +438,9 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
     if any(earlier.get(key) != fresh[key] for key in ("packet_version", "accelerator", "commit", "limits")):
         raise PacketError("this folder holds a packet from another version or mode; choose a new folder")
     if earlier["passed"]:
-        raise PacketError("this packet already passed; send back packet-a.tar.gz")
-    if earlier["running"]:  # killed in the middle: charge the time, up to what the stage may take
-        stage = earlier["running"]
-        earlier["active_seconds"] += min(max(0.0, time.time() - stage["started_unix"]), CAPS.get(stage["name"], 0))
+        return earlier
+    if earlier["running"] and earlier["running"]["name"] in ACTIVE:  # killed in the middle: that time was used
+        earlier["active_seconds"] += earlier["running"]["seconds"] + HEARTBEAT
     # Keep finished stages, but look at the machine and the files again.
     kept = {name: stage for name, stage in earlier["stages"].items() if name in ACTIVE and not stage["problem"]}
     return {**fresh, "stages": kept, "active_seconds": earlier["active_seconds"], "files_ready": earlier["files_ready"]}
@@ -380,82 +455,130 @@ def set_aside(folder: Path) -> None:
         folder.rename(folder.with_name("%s.unfinished-%d" % (folder.name, number)))
 
 
+def portable(error: BaseException) -> str:
+    """What may be sent back about an error. Text from another program stays on this machine."""
+    if isinstance(error, (PacketError, StageTimeout)):
+        return str(error)
+    if isinstance(error, OSError) and not isinstance(error, subprocess.SubprocessError):
+        return "system error %s" % errno.errorcode.get(error.errno or 0, type(error).__name__)
+    if isinstance(error, lane.HarnessError):  # fixed wording, then sometimes ": " and another program's output
+        return str(error) if str(error).startswith("not started: ") else str(error).split(": ")[0]
+    return "unexpected %s" % type(error).__name__
+
+
+@contextlib.contextmanager
+def heartbeat(packet: Dict[str, Any], save: Callable[[], None]) -> Iterator[None]:
+    """Keep the time used on disk, so a kill cannot make it free and a break is not charged."""
+    started, done = time.monotonic(), threading.Event()
+
+    def beat() -> None:
+        while not done.wait(HEARTBEAT):
+            packet["running"]["seconds"] = round(time.monotonic() - started, 1)
+            save()
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
 def run(output: Path, accelerator: str, force_failure: Optional[str] = None) -> Dict[str, Any]:
     output = output.resolve()
-    output.mkdir(parents=True, exist_ok=True, mode=0o700)
-    commit = command_output("git", "-C", str(ROOT), "rev-parse", "HEAD").strip() or None
-    if commit and command_output("git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no").strip():
+    commit = command_output("git", "-C", str(ROOT), "rev-parse", "HEAD").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise PacketError("git cannot name this checkout's commit; clone it with git as the same user who runs this")
+    if command_output("git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no").strip():
         raise PacketError("the checkout has local changes; check out the named commit again")
-    packet = start_packet(output, accelerator, commit)
+    output.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with file_lock(output / ".lock", blocking=False, busy_message="this packet is already running"):
+        packet = start_packet(output, accelerator, commit)
+        if not packet["passed"]:
+            run_stages(output, accelerator, packet, force_failure)
+        write_archive(output)
+    return packet
+
+
+def run_stages(output: Path, accelerator: str, packet: Dict[str, Any], force_failure: Optional[str]) -> None:
     found: Dict[str, str] = {}
 
     def save() -> None:
         write_json_atomic(str(output / "packet.json"), packet)
+
+    def work(name: str) -> Dict[str, Any]:
+        if name == force_failure:
+            raise PacketError("failure forced for a test")
+        if name in ACTIVE and packet["active_seconds"] + CAPS[name] > LIMITS["active_seconds"]:
+            raise PacketError("not enough active testing time is left for this stage; start again in a new folder")
+        if name == "inventory":
+            return inventory(accelerator)
+        if name == "assets":
+            found.update(assets(output, accelerator))
+            return {"runtime_id": RUNTIMES[accelerator], "server_sha256": found["server_sha256"], "model_sha256": MODEL["sha256"]}
+        if name == "panel":
+            return panel(output, found, accelerator)
+        set_aside(output / name)
+        return short_check(output, found, accelerator, name, {"gpu1": "1", "split": "0,1"}.get(name, "0"))
 
     for name in STAGES:
         if name in packet["stages"]:
             print("%s ... done earlier" % name, flush=True)
             continue
         print("%s ..." % name, flush=True)
-        started, problem = time.monotonic(), None
+        started, problem, detail = time.monotonic(), None, None
         result: Dict[str, Any] = {}
-        packet["running"] = {"name": name, "started_unix": time.time()}
+        packet["running"] = {"name": name, "seconds": 0.0}
         save()
         try:
-            if name == force_failure:
-                raise PacketError("failure forced for a test")
-            if packet["active_seconds"] + CAPS.get(name, 0) > LIMITS["active_seconds"]:
-                raise PacketError("not enough active testing time is left for this stage; start again in a new folder")
-            with time_limit(CAPS.get(name)):
+            with heartbeat(packet, save), time_limit(CAPS[name]):
+                result = work(name)
                 if name == "inventory":
-                    result = inventory(accelerator)
-                    problem = inventory_problem(result, shutil.disk_usage(output).free / 1e9, 3 if packet["files_ready"] else LIMITS["free_disk_gb"])
-                elif name == "assets":
-                    found = assets(output, accelerator)
-                    result = {"runtime_id": RUNTIMES[accelerator], "server_sha256": found["server_sha256"], "model_sha256": MODEL["sha256"]}
-                    packet["files_ready"] = True
-                elif name == "panel":
-                    result = panel(output, found, accelerator)
-                else:
-                    set_aside(output / name)
-                    result = short_check(output, found, accelerator, name, {"gpu1": "1", "split": "0,1"}.get(name, "0"))
+                    problem = inventory_problem(result) or disk_problem(output, packet["files_ready"])
             problem = problem or stage_problem(name, result, accelerator, found.get("server_sha256"))
-        except (PacketError, RuntimeError, OSError) as error:
-            problem = str(error).replace(str(output), "<output>").replace(str(Path.home()), "<home>")
-        except Exception as error:  # noqa: BLE001 - a fault here must still leave an archive to send back
-            problem = "unexpected %s" % type(error).__name__
+        except (Exception, StageTimeout) as error:  # noqa: BLE001 - any fault must still leave an archive to send back
+            problem, detail = portable(error), str(error)
         seconds = round(time.monotonic() - started, 1)
         packet["active_seconds"] = round(packet["active_seconds"] + (seconds if name in ACTIVE else 0), 1)
         packet["stages"][name] = {"seconds": seconds, "problem": problem, "result": result}
+        packet["files_ready"] = packet["files_ready"] or (name == "assets" and not problem)
         packet["running"] = None
+        if problem:
+            packet.update(failed_stage=name, problem=problem)
         save()
         print("   %s in %.0f s" % ("failed: " + problem if problem else "ok", seconds), flush=True)
         if problem:
-            packet.update(failed_stage=name, problem=problem)
-            break
-    packet["passed"] = packet["failed_stage"] is None and set(packet["stages"]) == set(STAGES)
+            if detail and detail != problem:
+                (output / "problem.txt").write_text(detail + "\n", encoding="utf-8")
+                print("   details, not sent back, are in %s" % (output / "problem.txt"), flush=True)
+            return
+    if packet["active_seconds"] > LIMITS["active_seconds"]:
+        packet["problem"] = "active testing took longer than allowed"
+    else:
+        packet["passed"] = True
     save()
-    write_archive(output)
-    return packet
+
+
+ARCHIVED = ["packet.json"] + ["%s/report.json" % stage for stage in ACTIVE] + ["panel/rescore.json", "panel/run.json"]
 
 
 def write_archive(output: Path) -> Path:
     """Reports only, named one by one. Nothing is collected by pattern."""
-    names = ["packet.json"] + ["%s/%s" % (stage, name) for stage in ACTIVE for name in ("report.json", "rescore.json", "run.json")]
-    files = {name: (output / name).read_bytes() for name in names if (output / name).is_file()}
-    # The reports hold no host name by design. Look for it only if it is distinctive: a
-    # machine called "server" would match ordinary words.
-    private = [str(output), str(Path.home())] + [platform.node()] * bool(re.search(r"\d|-|\.", platform.node()))
+    files = {name: (output / name).read_bytes() for name in ARCHIVED if (output / name).is_file()}
+    # The reports hold no path by design. This is the last check that it stayed so.
+    private = {str(path) for place in (output, Path.home(), ROOT, lane.default_cache()) for path in (place, place.resolve()) if len(str(path)) > 2}
     for name, data in files.items():
         if any(text in data.decode("utf-8") for text in private):
-            raise PacketError("%s would reveal a local path or name, so no archive was written" % name)
+            raise PacketError("%s would reveal a local path, so no archive was written" % name)
     files["SHA256SUMS"] = "".join("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name) for name, data in sorted(files.items())).encode()
-    target = output / "packet-a.tar.gz"
-    with tarfile.open(target, "w:gz") as bundle:
+    target, unfinished = output / "packet-a.tar.gz", output / ".packet-a.unfinished"
+    with tarfile.open(unfinished, "w:gz") as bundle:
         for name, data in sorted(files.items()):
             info = tarfile.TarInfo("packet-a/" + name)
             info.size = len(data)
             bundle.addfile(info, io.BytesIO(data))
+    os.replace(unfinished, target)
     return target
 
 
@@ -466,11 +589,15 @@ def verify(archive: Path, commit: Optional[str] = None) -> Dict[str, Any]:
     for. It cannot show who wrote them: the archive is not signed.
     """
     files: Dict[str, bytes] = {}
-    with tarfile.open(archive) as bundle:
-        for member in bundle.getmembers():
-            if not member.isfile() or not member.name.startswith("packet-a/") or ".." in member.name or member.size > 20_000_000 or len(files) > 40:
-                raise PacketError("unexpected entry in the archive")
-            files[member.name[len("packet-a/"):]] = bundle.extractfile(member).read()  # type: ignore[union-attr]
+    try:
+        with tarfile.open(archive) as bundle:
+            for member in bundle.getmembers():
+                name = member.name[len("packet-a/"):]
+                if not member.isfile() or member.name != "packet-a/" + name or name not in ARCHIVED + ["SHA256SUMS"] or name in files or member.size > 20_000_000:
+                    raise PacketError("unexpected entry in the archive")
+                files[name] = bundle.extractfile(member).read()  # type: ignore[union-attr]
+    except (tarfile.TarError, EOFError, OSError, zlib.error):
+        raise PacketError("the archive is damaged or is not a packet archive") from None
     sums = dict(reversed(line.split("  ", 1)) for line in files.pop("SHA256SUMS", b"").decode().splitlines())
     if sums != {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}:
         raise PacketError("the archive does not match its digests")
@@ -498,8 +625,12 @@ def verify(archive: Path, commit: Optional[str] = None) -> Dict[str, Any]:
             problem = "its report is missing required parts"
         if problem:
             problems[name] = problem
-    if packet["active_seconds"] > LIMITS["active_seconds"]:
-        problems["limits"] = "active testing took longer than allowed"
+    if not packet["active_seconds"] <= LIMITS["active_seconds"] or packet["active_seconds"] < sum(
+            stage["seconds"] for name, stage in packet["stages"].items() if name in ACTIVE) - 1:
+        problems["limits"] = "active testing took longer than allowed, or its time does not add up"
+    timed = [files[name] for name in ARCHIVED if name.endswith("report.json") and name in files]
+    if len(set(timed)) != len(timed):
+        problems["reports"] = "two stages have the same report"
     if packet["passed"] != (not problems):
         raise PacketError("the packet's own verdict does not follow from its reports")
     return {"digests_match": True, "commit": packet["commit"], "accelerator": packet["accelerator"], "passed": packet["passed"],
@@ -523,7 +654,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(outcome, indent=2))
             return 0 if outcome["passed"] else 3
         packet = run(args.output, "cpu" if args.rehearse_cpu else "cuda", args.force_failure)
-    except PacketError as error:
+    except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
     print("\n%s\nSend back: %s" % ("Packet A passed." if packet["passed"] else "Packet A stopped at %s: %s" % (

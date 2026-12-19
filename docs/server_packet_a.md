@@ -25,7 +25,9 @@ It prints each stage and ends with the one file to send back:
 
 **If it stops,** for a failure, Ctrl-C or a lost connection, run the same command again.
 Finished stages are kept, the panel continues where it stopped, and a half-done timed
-stage moves to `<stage>.unfinished-1` and runs again.
+stage moves to `<stage>.unfinished-1` and runs again. If it was killed there may be no
+archive yet; the next run writes one. Start in a new folder only if a message says so
+or the panel has used up its own time.
 
 | Stage | What it does | Limit |
 |---|---|---|
@@ -55,12 +57,14 @@ first-answer time for that load level.
 
 Reports, digests, and a hardware summary: GPU names, memory, driver, topology, OS,
 CPU count. Questions, replies, server logs, local paths, the host name and GPU
-serial numbers stay in the output folder. The archive is not written if a report
-contains a local path.
+serial numbers stay in the output folder. If another program's error explains a
+failure, its text also stays there, in `problem.txt`, and the archive holds only a
+short reason. The archive is not written if a report contains a local path.
 
 The receiver checks it offline, which applies the rules again to the raw reports:
-the commit, the exact requests, model, server and panel, every item and request, and
-both regrades.
+the commit and code version, the exact requests, model, server and panel, every item
+and request with its measurements, summaries recomputed from them, and both regrades.
+Run it from a checkout of the same commit.
 
 ```bash
 python3 scripts/server_packet_a.py verify packet-a.tar.gz --commit <commit named in the handoff>

@@ -9,6 +9,8 @@ on:
     paths:
       - ".github/workflows/server-packet-rehearsal.yml"
       - "scripts/server_packet_a.py"
+      - "python/runner-core/src/infergrade/public_harness.py"
+      - "python/runner-core/src/infergrade/endpoint_performance.py"
 
 permissions:
   contents: read
