@@ -50,7 +50,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
     validate_tier_cases,
 )
 from infergrade.generation_policies import resolve_generation_policy
-from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments, uses_model_chat_template
+from infergrade.model_chat_template import reply_cap, reply_rules, summarize_replies, transcript_arguments, uses_model_chat_template
 from infergrade.native_evaluators import EVALUATORS
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
@@ -4327,6 +4327,7 @@ def _case_checkpoint_fingerprint(
             "checkpoint_version": _CASE_CHECKPOINT_VERSION,
             "registry_version": CAPABILITY_REGISTRY_VERSION,
             "request_fingerprint": request_fingerprint(request),
+            **reply_rules(request),
             **grammar_binding,
             "benchmark": {
                 "benchmark_id": spec.benchmark_id,
@@ -4961,6 +4962,7 @@ def _generate_stateful_tool_loop_prediction(
         record["generation_failure_kind"] = generation_failure_kind
     if template_turns:
         record["chat_template_id"] = template_turns[-1]["chat_template_id"]
+        record["generation_prompt_transform"] = template_turns[-1]["prompt_transform"]
         record["thinking"] = {
             "requested": "off",
             **{
