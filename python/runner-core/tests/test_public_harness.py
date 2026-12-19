@@ -34,6 +34,7 @@ arg = lambda n: sys.argv[sys.argv.index(n) + 1]
 assert sys.argv[1:5] == ["-I", "-m", "evalscope.cli.cli", "eval"]
 assert os.environ["HF_HUB_OFFLINE"] == "1" and "SECRET_TOKEN" not in os.environ
 work, name = Path(arg("--work-dir")), arg("--datasets")
+if Path(sys.argv[0]).with_name("slow").exists(): time.sleep(1)
 rows = [json.loads(l) for l in (Path(json.loads(arg("--dataset-args"))[name]["local_path"]) / "default_train.jsonl").read_text().splitlines()]
 files = [work / kind / arg("--model-id") / (name + "_default.jsonl") for kind in ("predictions", "reviews")]
 for f in files: f.parent.mkdir(parents=True, exist_ok=True)
@@ -284,8 +285,7 @@ class RunTests(unittest.TestCase):
 
     def test_interrupt_then_resume_keeps_answers(self):
         request = make_request(self.work, delay=0.4)
-        threading.Timer(1.2, os.kill, (os.getpid(), signal.SIGINT)).start()
-        first = self.run_lane(request)
+        first = self.interrupted(request)
         self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
         self.assertIsNone(first["summary"]["scores"])
         self.assertEqual(first["thinking"]["verdict"], "unknown")
@@ -433,13 +433,20 @@ class RunTests(unittest.TestCase):
                 self.assertEqual((report["state"], report["summary"]["scores"]), ("incomplete", None))
                 shutil.rmtree(self.out)
 
-    def interrupted(self, request):
-        timer = threading.Timer(1.2, os.kill, (os.getpid(), signal.SIGINT))
-        timer.start()
+    def interrupted(self, request, answers=1):
+        """Run, and press Ctrl-C once this many answers are saved. The stand-in server must be slow."""
+        saved = lane._native_file(self.out / "private/harness", "predictions", request["model"]["label"], "ifbench")
+
+        def press():
+            for _ in range(600):
+                if saved.is_file() and saved.read_bytes().count(b"\n") >= answers:
+                    return os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.05)
+
+        threading.Thread(target=press, daemon=True).start()
         report = self.run_lane(request)
-        timer.cancel()
         self.assertEqual(report["attempts"][-1]["outcome"], "interrupted")
-        self.assertGreater(report["summary"]["ungraded"], 0)
+        self.assertGreaterEqual(report["summary"]["ungraded"], answers)
         return report
 
     def test_an_old_gpu_line_does_not_prove_the_gpu_is_used_now(self):
@@ -479,29 +486,32 @@ class RunTests(unittest.TestCase):
         record["attempts"][0].pop("asked")
         self.assertIn("no record", lane.server_change(record["attempts"][0]["server"], record["attempts"], 4))
 
-    def test_a_server_swapped_during_the_run_never_scores(self):
+    def test_an_attached_server_swapped_during_the_run_never_scores(self):
         real, calls = lane.observe_server, []
+        _, request = self.attached()
 
         def observe(*args):
             calls.append(1)
             return dict(real(*args), build="first" if len(calls) == 1 else "second")
 
         with mock.patch.object(lane, "observe_server", side_effect=observe):
-            report = self.run_lane(make_request(self.work))
+            report = self.run_lane(request)
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_changed_during_the_run"))
         # Putting the first server back does not unmix the replies.
-        with self.assertRaisesRegex(lane.HarnessError, "its replies are mixed"):
-            self.run_lane(make_request(self.work), resume=True)
+        with mock.patch.object(lane, "observe_server", side_effect=lambda *args: dict(real(*args), build="first")), \
+                self.assertRaisesRegex(lane.HarnessError, "its replies are mixed"):
+            self.run_lane(request, resume=True)
 
     def test_a_swap_inside_an_interrupted_attempt_is_remembered_but_silence_is_not_a_swap(self):
         seen = {"build": "a", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 1, "slots": 1,
                 "gpu_layers_offloaded": None, "gpu_layers_total": None}
-        for after, expected in ((dict(seen, build="b"), "mixed"), (None, None), (dict(seen), None)):
-            attempt = {"asked": True, "server": seen, "outcome": "interrupted", "server_after": after}
-            with self.subTest(expected):
-                change = lane.server_change(seen, [attempt], 3)
-                self.assertTrue(change is None if expected is None else expected in change)
-        report = self.interrupted(make_request(self.work, delay=0.4))
+        for after, mixed in ((dict(seen, build="b"), True), (None, False), (seen, False), (dict.fromkeys(seen), False),
+                             (dict(seen, build=None, slots=None), False), (dict(seen, build=None, served_model_sha256="n"), True)):
+            with self.subTest(after):
+                change = lane.server_change(seen, [{"asked": True, "server": seen, "outcome": "interrupted", "server_after": after}], 3)
+                self.assertEqual("mixed" in (change or ""), mixed)
+        _, request = self.attached(delay=0.4)
+        report = self.interrupted(request)
         self.assertEqual(report["attempts"][0]["server_after"], report["attempts"][0]["server"])
 
     def test_replies_from_two_servers_are_never_joined(self):
@@ -585,6 +595,13 @@ class RunTests(unittest.TestCase):
             report = self.run_lane(request, resume=resume)
             self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
                              ("incomplete", unaccounted, 4, None))
+
+    def test_carried_replies_do_not_trigger_the_early_check(self):
+        """The harness takes seconds to start, and this attempt's log is still empty then."""
+        request = make_request(self.work, delay=0.3)
+        (self.home / "venv/bin/slow").write_text("")
+        self.interrupted(request, answers=2)
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
 
     def test_a_run_that_could_never_score_stops_after_two_replies(self):
         for behavior, outcome in (({"silent": True}, "server_log_does_not_account_for_every_reply"),

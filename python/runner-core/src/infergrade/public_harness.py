@@ -484,8 +484,9 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
-def _identity_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[str]:
-    return [key for key in _SERVER_IDENTITY if before.get(key) != after.get(key)]
+def _replaced(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """A field the server did not report the second time is unknown, not different."""
+    return any(after.get(key) is not None and before.get(key) != after[key] for key in _SERVER_IDENTITY)
 
 
 def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], carried: int) -> Optional[str]:
@@ -499,9 +500,9 @@ def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], ca
     if not seen["build"] or not seen["chat_template_sha256"] or not seen["served_model_sha256"]:
         return "this server does not identify itself, so an interrupted run cannot be resumed; start a new folder"
     for attempt in attempts:
-        if attempt.get("asked") and attempt.get("server_after") and _identity_changes(attempt["server"], attempt["server_after"]):
+        if attempt.get("asked") and attempt.get("server_after") and _replaced(attempt["server"], attempt["server_after"]):
             return "an earlier attempt's server was replaced while it ran, so its replies are mixed; start a new folder"
-    changed = sorted({key for server in earlier for key in _identity_changes(server, seen)})
+    changed = sorted({key for server in earlier for key in _SERVER_IDENTITY if server.get(key) != seen[key]})
     return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed) if changed else None
 
 
@@ -915,7 +916,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home"), private / "harness.log", private))
             predictions = _native_file(work, "predictions", label, panel["benchmark"])
-            shown = -1
+            shown, carried, checked = -1, len(_jsonl(predictions)), not managed
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
                 rows_done = _jsonl(predictions)
@@ -924,9 +925,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 for key in peak:
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
+                if not checked and len(rows_done) - carried >= 2:  # do not spend an hour to find out
+                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start))
                 if len(rows_done) != shown:
-                    if managed and reason is None and shown < 2 <= len(rows_done):  # do not spend an hour to find out
-                        reason = early_problem(request, _server_evidence(server_log, log_start))
                     shown = len(rows_done)
                     say("%d of %d items answered" % (shown, len(rows)))
                 tick()
@@ -940,11 +941,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = "memory_pressure_critical"
             if reason is None:
                 reason = "finished" if child.returncode == 0 else "harness_failed"
-            # However the attempt ended. A server that no longer answers proves nothing either way.
-            after = observe_server(base, request, server_log if managed else None, log_start)
-            if after["build"] or after["served_model_sha256"]:
-                attempt["server_after"] = after
-                if reason == "finished" and _identity_changes(seen, after):
+            # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
+            # so look again however the attempt ended. No answer proves nothing either way.
+            if not managed and reason != "memory_pressure_critical":
+                attempt["server_after"] = observe_server(base, request, None)
+                if reason == "finished" and _replaced(seen, attempt["server_after"]):
                     reason = "server_changed_during_the_run"
     except HarnessError as error:
         reason = "refused: %s" % error
