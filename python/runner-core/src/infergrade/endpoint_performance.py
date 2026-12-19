@@ -152,6 +152,8 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
             continue
         if not raw:
             continue
+        if raw["metadata"].get("x_request_id") != metadata.get("x_request_id"):
+            raise lane.HarnessError("the client's two records of request %d are for different requests" % number)
         payload, seen = raw.get("payload") or {}, _events(raw)
         if any(payload.get(key) != wanted for key, wanted in sent.items()) \
                 or payload.get("messages") != [{"role": "user", "content": prompts[number % len(prompts)]}]:
@@ -161,8 +163,8 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
                                         ("time_to_first_output_token", "time_to_first_token", "request_latency")]
         row.update({key: seen[key] for key in ("finish_reason", "separate_thinking", "inline_thinking", "tokens", "thinking_tokens")},
                    first_token_ms=first_token, total_ms=total)
-        if raw.get("status") != 200 or not seen["finish_reason"] or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
-            row["outcome"] = "failed"  # an error, a stream cut short, or an ignored token limit
+        if raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
+            row["outcome"] = "failed"  # an error, a filtered or cut stream, or an ignored token limit
         elif seen["first_answer_ms"] is None:
             row["outcome"] = "no_answer"
         elif reported is None or abs(reported - seen["first_content_ms"]) > CLOCK_TOLERANCE_MS:

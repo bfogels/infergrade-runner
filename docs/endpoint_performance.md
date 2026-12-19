@@ -32,8 +32,8 @@ server running and labels the result `community_observation`. A run cannot be re
 
 - **First answer** is the time to the first visible answer text, not the first
   token. A model that thinks for three seconds first has a three-second first answer.
-- **Every scheduled request counts.** Failed requests, streams that end without saying
-  they finished, replies over the token limit, empty replies and replies that only think
+- **Every scheduled request counts.** Failed requests, streams that do not end with `stop`
+  or `length`, replies over the token limit, empty replies and replies that only think
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
@@ -46,6 +46,8 @@ server running and labels the result `community_observation`. A run cannot be re
 - **Withheld when thinking cannot be told apart.** That is if known markers such as
   `<think>` or `[THINK]` appear in the answer, or if thinking was requested and the server
   did not report it separately. Markers that are not on the list would go unnoticed.
+- **`hit_token_cap`** counts answers cut off by `max_tokens`. Their first answer is timed
+  like any other, but they are not finished work.
 - **`peak_in_flight`** is the most requests open at once, so a load that was never reached
   is visible.
 - **Sampler.** For a managed server, the report is complete only if the server's log shows

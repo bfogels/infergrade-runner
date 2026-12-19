@@ -65,7 +65,7 @@ class AccountingTests(unittest.TestCase):
         for number, (events, extra) in enumerate(requests):
             if events is None:
                 continue
-            meta = {"session_num": number, "benchmark_phase": "profiling", "request_start_ns": 1 + number * 10 ** 9,
+            meta = {"session_num": number, "x_request_id": "id-%d" % number, "benchmark_phase": "profiling", "request_start_ns": 1 + number * 10 ** 9,
                     "request_end_ns": 1 + number * 10 ** 9 + extra.get("seconds", 1) * 10 ** 9}
             answers = [ms for ms, field, text in events if field == "content" and text]
             metrics = {"request_latency": {"value": 1000.0}}
@@ -75,7 +75,7 @@ class AccountingTests(unittest.TestCase):
             last = {"choices": [{"delta": {}, "finish_reason": extra.get("finish", "stop")}], "usage": extra.get("usage", {"completion_tokens": 2})}
             payload = {**perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
             if extra.get("raw", True):
-                raws.append({"metadata": meta, "start_perf_ns": 0, "status": extra.get("status", 200), "payload": payload,
+                raws.append({"metadata": dict(meta, x_request_id=extra.get("raw_id", "id-%d" % number)), "start_perf_ns": 0, "status": extra.get("status", 200), "payload": payload,
                              "responses": [{"perf_ns": ms * 10 ** 6, "packets": [{"value": json.dumps({"choices": [{"delta": {field: text}}]})}]}
                                            for ms, field, text in events] + [{"perf_ns": 1, "packets": [{"value": json.dumps(last)}, {"value": "[DONE]"}]}]})
         records += records[:1] if duplicate else []
@@ -89,11 +89,11 @@ class AccountingTests(unittest.TestCase):
         rows = self.rows((self.ANSWER, {}), ([(300, "reasoning_content", "hm"), (3000, "content", "Blue")], {}),
                          ([(300, "reasoning_content", "hm")], {}), ([], {}), (self.ANSWER, {"error": {"type": "x"}}),
                          (self.ANSWER, {"status": 500}), (self.ANSWER, {"cancelled": True}), ([(200, "content", "  ")], {}),
-                         (self.ANSWER, {"drift": 100}), (None, {}), (self.ANSWER, {"finish": None}),
+                         (self.ANSWER, {"drift": 100}), (None, {}), (self.ANSWER, {"finish": None}), (self.ANSWER, {"finish": "content_filter"}),
                          (self.ANSWER, {"usage": {"completion_tokens": 65}}), (self.ANSWER, {"error": {"type": "x"}, "raw": False}))
         self.assertEqual([row["outcome"] for row in rows], ["answered", "answered", "no_answer", "no_answer", "failed", "failed",
                                                             "failed", "no_answer", "timing_disagrees", "missing", "failed",
-                                                            "failed", "failed"])
+                                                            "failed", "failed", "failed"])
         self.assertEqual([row["first_answer_ms"] for row in rows][:3], [200, 3000, None])
         self.assertTrue(rows[1]["separate_thinking"])
 
@@ -164,6 +164,8 @@ class AccountingTests(unittest.TestCase):
         for change in ({"temperature": 1}, {"messages": [{"role": "user", "content": "other"}]}):
             with self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
                 self.rows((self.ANSWER, {"payload": change}))
+        with self.assertRaisesRegex(lane.HarnessError, "different requests"):
+            self.rows((self.ANSWER, {"raw_id": "other"}))
         for options in ({"scheduled": 1}, {"duplicate": True}):
             with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
