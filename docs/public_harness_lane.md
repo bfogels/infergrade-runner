@@ -61,7 +61,8 @@ Unknown fields are refused. There is no simulated mode.
   call that loads the dataset itself. They are identical.
 - **Settings that took effect.** A managed server must confirm its context size,
   its chat template and its GPU layers in this attempt, or no question is asked.
-- **One server per run.** A resume is refused if the server's build, model, chat
+- **One server per run.** The server is checked before and after each attempt, and a
+  run whose server was replaced never gets a score. A resume is refused if the server's build, model, chat
   template, context, slots or GPU layers changed, or if it does not report them.
   vLLM does not, so an interrupted run against an attached vLLM server has to start
   again in a new folder.
@@ -73,8 +74,9 @@ Unknown fields are refused. There is no simulated mode.
   attempts. An attached server offers no such proof.
 - **Plain greedy sampling.** Model files can carry their own sampling defaults, which
   llama-server applies to anything a request leaves out. LFM3, for example, brings
-  a repetition penalty of 1.1. The paired protocol switches these off by name, and
-  a managed run gets no score if the server's log shows another sampler.
+  a repetition penalty of 1.1. The paired protocol switches these off by name and
+  fixes the sampler order. A managed run gets no score unless the server's log shows
+  the same settings and greedy selection. It stops after two replies if they differ.
 - **One outcome per item.** Missing, repeated and failed items are counted over
   all scheduled items. There is no score unless every item was graded.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
@@ -105,7 +107,8 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 - EvalScope makes up to five attempts per question and its client library retries
   inside each, so one question can send up to 15 requests. Managed runs record how
   many generations the server logged, so discarded ones show up as a surplus.
-- On an attached server Runner cannot confirm which sampler was used.
+- On an attached server Runner cannot confirm which sampler was used. vLLM can also
+  take defaults from the model's `generation_config.json`.
 - The log check reads llama-server's format at b13368. A build that logs differently
   gets no score until its format is added.
 - The server is identified by the digest of its binary and of the shared libraries

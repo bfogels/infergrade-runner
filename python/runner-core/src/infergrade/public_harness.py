@@ -66,7 +66,7 @@ _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
 # Matched against running programs, not against text that merely mentions them.
 _BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai"}
-_SERVERS = {"llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
+_SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
 _HEARTBEAT_SECONDS = 2.0
 # What must not change between attempts that share one set of replies.
@@ -386,15 +386,19 @@ def readiness_problem(sample: Mapping[str, Any], competing: bool) -> Optional[st
     return None
 
 
-def _running_programs(listing: str) -> List[str]:
-    """Program names from `ps` lines. For Python, the script or module it runs."""
-    names = []
-    for line in listing.splitlines():
+def _running_programs(commands: str, arguments: str) -> List[str]:
+    """Names of running programs, and for Python the script or module it runs.
+
+    `commands` holds program paths alone, so a path with spaces is safe. Linux cuts those
+    names to 15 characters. `arguments` is read only for Python processes.
+    """
+    names = [line.strip().rsplit("/", 1)[-1] for line in commands.splitlines()]
+    for line in arguments.splitlines():
         # Options before the script are skipped; "-c" is code, so nothing is named.
-        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-(?![cm]\s)\S+\s+)*(?:-m\s+)?(\S+)", line)
-        target = python.group(1) if python else (line.split() or [""])[0]
-        names.append(target.rsplit("/", 1)[-1].split(".")[0])
-        if re.match(r"\s*\S*ollama runner\b", line):
+        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[WX]\s+\S+\s+|-(?![cmWX]\s)\S+\s+)*(?:-m\s+)?([^\s-]\S*)", line)
+        if python:
+            names.append(python.group(1).rsplit("/", 1)[-1].split(".")[0])
+        elif re.match(r"\s*\S*ollama runner\b", line):
             names.append("llama-server")
     return names
 
@@ -402,7 +406,8 @@ def _running_programs(listing: str) -> List[str]:
 def competing_benchmark(servers: bool = True) -> bool:
     """With servers=False an idle model server is allowed: it may be the one being measured."""
     unwanted = _BENCHMARKS | _SERVERS if servers else _BENCHMARKS
-    return any(name in unwanted for name in _running_programs(_output("ps", "-axo", "args")))
+    running = _running_programs(_output("ps", "-axo", "comm"), _output("ps", "-axo", "args"))
+    return any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running)
 
 
 @contextlib.contextmanager
@@ -479,6 +484,10 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
+def _identity_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> List[str]:
+    return [key for key in _SERVER_IDENTITY if before.get(key) != after.get(key)]
+
+
 def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], carried: int) -> Optional[str]:
     """Why replies from this server must not join the carried ones.
 
@@ -489,7 +498,10 @@ def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], ca
         return "saved replies have no record of the server that wrote them; start a new folder" if carried else None
     if not seen["build"] or not seen["chat_template_sha256"] or not seen["served_model_sha256"]:
         return "this server does not identify itself, so an interrupted run cannot be resumed; start a new folder"
-    changed = sorted({key for server in earlier for key in _SERVER_IDENTITY if server.get(key) != seen[key]})
+    for attempt in attempts:
+        if attempt.get("asked") and attempt.get("server_after") and _identity_changes(attempt["server"], attempt["server_after"]):
+            return "an earlier attempt's server was replaced while it ran, so its replies are mixed; start a new folder"
+    changed = sorted({key for server in earlier for key in _identity_changes(server, seen)})
     return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed) if changed else None
 
 
@@ -515,7 +527,12 @@ def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     protocol, limits = PROTOCOLS[request["protocol"]], request["limits"]
     return {"temperature": protocol["temperature"], "seed": protocol["seed"],
             "max_tokens": limits["output_tokens_per_item"], "timeout": limits["request_timeout_seconds"],
-            "extra_body": {"chat_template_kwargs": {"enable_thinking": protocol["thinking"]}, **protocol["plain_greedy"]}}
+            # vLLM's name for the same setting is repetition_penalty. llama-server ignores it.
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": protocol["thinking"]}, **protocol["plain_greedy"],
+                           "repetition_penalty": protocol["plain_greedy"]["repeat_penalty"],
+                           # A file can also replace the sampler order. Without temperature in it,
+                           # "temperature 0" would still draw at random.
+                           "samplers": ["temperature"]}}
 
 
 def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, Any], base: str,
@@ -753,7 +770,8 @@ def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
         values = dict(re.findall(rb"(\w+) = (-?[\d.]+)", block))
         samplers.add(tuple((name, float(values[key.encode()]) if key.encode() in values else None)
                            for name, key in (("temperature", "temp"), *((k, k) for k in PROTOCOLS["paired_v1"]["plain_greedy"]))))
-    return {"generations": len(lengths), "output_tokens": sum(lengths), "lengths": lengths,
+    chains = {chain.strip().decode("utf-8", errors="replace") for chain in re.findall(rb"sampler chain: ([^\n]*)", data)}
+    return {"generations": len(lengths), "output_tokens": sum(lengths), "lengths": lengths, "sampler_chains": sorted(chains),
             "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
 
 
@@ -764,7 +782,16 @@ def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], it
     protocol = PROTOCOLS[request["protocol"]]
     if evidence["samplers"] != [{"temperature": protocol["temperature"], **protocol["plain_greedy"]}]:
         return "server_used_another_sampler"
+    if not evidence["sampler_chains"] or not all(chain.endswith("-> greedy") for chain in evidence["sampler_chains"]):
+        return "server_did_not_sample_greedily"
     return None
+
+
+def early_problem(request: Mapping[str, Any], evidence: Mapping[str, Any]) -> Optional[str]:
+    """After the first replies: would this run be refused a score at the end anyway?"""
+    if not evidence["lengths"]:
+        return "server_log_does_not_account_for_every_reply"
+    return evidence_problem(request, evidence, [])
 
 
 def _without_lengths(evidence: Mapping[str, Any]) -> Dict[str, Any]:
@@ -898,6 +925,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if len(rows_done) != shown:
+                    if managed and reason is None and shown < 2 <= len(rows_done):  # do not spend an hour to find out
+                        reason = early_problem(request, _server_evidence(server_log, log_start))
                     shown = len(rows_done)
                     say("%d of %d items answered" % (shown, len(rows)))
                 tick()
@@ -911,9 +940,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = "memory_pressure_critical"
             if reason is None:
                 reason = "finished" if child.returncode == 0 else "harness_failed"
-            if reason == "finished":
-                after = observe_server(base, request, server_log if managed else None, log_start)
-                if any(after[key] != seen[key] for key in _SERVER_IDENTITY):
+            # However the attempt ended. A server that no longer answers proves nothing either way.
+            after = observe_server(base, request, server_log if managed else None, log_start)
+            if after["build"] or after["served_model_sha256"]:
+                attempt["server_after"] = after
+                if reason == "finished" and _identity_changes(seen, after):
                     reason = "server_changed_during_the_run"
     except HarnessError as error:
         reason = "refused: %s" % error

@@ -215,16 +215,19 @@ class ReadinessTests(unittest.TestCase):
         for level in (2, 4, None):
             self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
 
-    def test_recognizes_other_benchmarks_and_servers(self):
-        for line, managed, attached in (
-                ("/x/llama-server -m a", True, False), ("python -m vllm.entrypoints.openai.api_server", True, False),
-                ("/usr/bin/ollama runner --model x", True, False), ("/v/bin/mlx_lm.server --port 1", True, False),
-                ("/v/bin/harbor run -p d", True, True), ("python -I -m evalscope.cli.cli eval", True, True),
-                ("/x/llama-batched-bench -m a", True, True), ("/v/bin/python3.12 /v/bin/harbor run", True, True),
-                ("/v/bin/python /v/bin/vllm serve m", True, False), ("vim llama-server.md", False, False), ("python -m http.server", False, False),
-                ("/bin/bash -c pgrep -f /x/llama-server -m a", False, False), ("grep evalscope notes.txt", False, False),
-                ("python3 -c print('/x/llama-server -m a')", False, False), ("rg harbor run", False, False)):
-            with self.subTest(line), mock.patch.object(lane, "_output", return_value="COMMAND\n%s\n" % line):
+    def test_recognizes_running_benchmarks_and_servers_not_text_about_them(self):
+        for program, line, managed, attached in (
+                ("/x/llama-server", "/x/llama-server -m a", True, False), ("llama-server", "llama-server -m a", True, False),
+                ("/Users/b/Library/Application Support/Jan/llama-server", "/Users/b/Library/Application Support/Jan/llama-server -m a", True, False),
+                ("/x/llama", "/x/llama serve", True, False), ("/x/llama-batched-bench", "/x/llama-batched-bench -m a", True, True),
+                ("llama-batched-b", "llama-batched-bench -m a", True, True), ("ollama", "/usr/bin/ollama runner --model x", True, False),
+                ("python3", "python -m vllm.entrypoints.openai.api_server", True, False), ("python3", "/v/bin/python /v/bin/vllm serve m", True, False),
+                ("python3", "python3 -X faulthandler -m vllm serve m", True, False), ("python3", "python -W ignore /v/bin/harbor run", True, True),
+                ("python3.12", "/v/bin/python3.12 /v/bin/mlx_lm.server --port 1", True, False), ("python3", "/v/bin/python3 /v/bin/harbor run", True, True),
+                ("python3", "python -I -m evalscope.cli.cli eval", True, True), ("python3", "python -m http.server", False, False),
+                ("vim", "vim llama-server.md", False, False), ("/bin/bash", "/bin/bash -c pgrep -f /x/llama-server -m a", False, False),
+                ("grep", "grep evalscope notes.txt", False, False), ("python3", "python3 -c print('/x/llama-server -m a')", False, False)):
+            with self.subTest(line), mock.patch.object(lane, "_output", side_effect=lambda *c: program if c[-1] == "comm" else line):
                 self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
 
 
@@ -486,6 +489,20 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(lane, "observe_server", side_effect=observe):
             report = self.run_lane(make_request(self.work))
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_changed_during_the_run"))
+        # Putting the first server back does not unmix the replies.
+        with self.assertRaisesRegex(lane.HarnessError, "its replies are mixed"):
+            self.run_lane(make_request(self.work), resume=True)
+
+    def test_a_swap_inside_an_interrupted_attempt_is_remembered_but_silence_is_not_a_swap(self):
+        seen = {"build": "a", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 1, "slots": 1,
+                "gpu_layers_offloaded": None, "gpu_layers_total": None}
+        for after, expected in ((dict(seen, build="b"), "mixed"), (None, None), (dict(seen), None)):
+            attempt = {"asked": True, "server": seen, "outcome": "interrupted", "server_after": after}
+            with self.subTest(expected):
+                change = lane.server_change(seen, [attempt], 3)
+                self.assertTrue(change is None if expected is None else expected in change)
+        report = self.interrupted(make_request(self.work, delay=0.4))
+        self.assertEqual(report["attempts"][0]["server_after"], report["attempts"][0]["server"])
 
     def test_replies_from_two_servers_are_never_joined(self):
         for change, message in (({"build": "other"}, r"changed since the earlier attempt \(build\)"),
@@ -561,10 +578,23 @@ class RunTests(unittest.TestCase):
     def test_replies_the_server_log_cannot_account_for_never_score(self):
         """Not in the attempt that made them, and not by resuming later."""
         request, unaccounted = make_request(self.work, silent=True), "server_log_does_not_account_for_every_reply"
+        patcher = mock.patch.object(lane, "early_problem", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for resume in (False, True):
             report = self.run_lane(request, resume=resume)
             self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
                              ("incomplete", unaccounted, 4, None))
+
+    def test_a_run_that_could_never_score_stops_after_two_replies(self):
+        for behavior, outcome in (({"silent": True}, "server_log_does_not_account_for_every_reply"),
+                                  ({"own_sampler": True}, "server_used_another_sampler"),
+                                  ({"chain": "logits -> top-k -> dist"}, "server_did_not_sample_greedily")):
+            with self.subTest(outcome):
+                report = self.run_lane(make_request(self.work, delay=0.5, **behavior))
+                self.assertEqual(report["attempts"][0]["outcome"], outcome)
+                self.assertLess(report["summary"]["ungraded"], 4)
+                shutil.rmtree(self.out)
 
     def test_a_sampler_the_model_file_brought_along_never_scores(self):
         report = self.run_lane(make_request(self.work, own_sampler=True))
@@ -574,18 +604,22 @@ class RunTests(unittest.TestCase):
     def test_each_reply_needs_its_own_generation_of_the_same_length(self):
         request = {"protocol": "paired_v1"}
         plain = lane.PROTOCOLS["paired_v1"]
-        good = {"samplers": [{"temperature": 0.0, **plain["plain_greedy"]}], "lengths": [5, 7, 7, 9]}
+        good = {"samplers": [{"temperature": 0.0, **plain["plain_greedy"]}], "lengths": [5, 7, 7, 9],
+                "sampler_chains": ["logits -> temp-ext -> greedy"]}
         replies = [{"model_reply": True, "output_tokens": n} for n in (7, 5, 7)]
         self.assertIsNone(lane.evidence_problem(request, good, replies))
         for lengths in ([5, 7, 9], [], [5, 7, 8]):
             self.assertIn("account", lane.evidence_problem(request, dict(good, lengths=lengths), replies))
         for samplers in ([], good["samplers"] + [{"temperature": 0.0}]):
             self.assertIn("sampler", lane.evidence_problem(request, dict(good, samplers=samplers), replies))
+        for chains in ([], ["logits -> top-k -> dist"], good["sampler_chains"] + ["logits -> dist"]):
+            self.assertIn("greedily", lane.evidence_problem(request, dict(good, sampler_chains=chains), replies))
 
     def test_reads_the_real_servers_log_lines(self):
         """Saved from llama-server b13368 running LFM3-1.7B, whose file sets a repetition penalty."""
-        evidence = lane._server_evidence(Path(__file__).with_name("data") / "llama_server_b13368_one_reply.log")
+        evidence = lane._server_evidence(Path(__file__).with_name("llama_server_b13368_one_reply.txt"))
         self.assertEqual((evidence["generations"], evidence["lengths"], evidence["samplers"][0]["repeat_penalty"]), (1, [12], 1.1))
+        self.assertTrue(evidence["sampler_chains"][0].endswith("-> greedy"))
 
     def test_replies_made_before_a_kill_are_accounted_for_after_it(self):
         request = make_request(self.work, delay=0.4)
