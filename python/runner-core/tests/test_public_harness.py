@@ -819,10 +819,12 @@ class AccountingTests(unittest.TestCase):
             for _ in range(2):
                 lane.prepare(self.work, name="evalscope", data=("big",))
             self.assertEqual((fetch.call_count, target.read_bytes()), (1, b"data"))
-            lane._verify_files(self.work, spec)
             target.write_bytes(b"other")
-            with self.assertRaisesRegex(lane.HarnessError, "was modified"):
-                lane._verify_files(self.work, spec)
+            lane._verify_files(self.work, spec)  # other panels are not affected
+            with mock.patch.object(lane, "load_pins", return_value=spec), self.assertRaisesRegex(lane.HarnessError, "is damaged"):
+                lane.read_rows(self.work, panel)
+            lane.prepare(self.work, name="evalscope", data=("big",))
+            self.assertEqual((fetch.call_count, target.read_bytes()), (2, b"data"))
             with self.assertRaisesRegex(lane.HarnessError, "no separate dataset"):
                 lane.prepare(self.work, name="evalscope", data=("ifbench",))
 

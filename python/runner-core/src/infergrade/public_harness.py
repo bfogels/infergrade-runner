@@ -243,6 +243,8 @@ def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
         raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
     if path.suffix != ".parquet":
         return panel_rows(panel, path.read_bytes())
+    if _sha256_file(path) != load_pins()["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]]["sha256"]:
+        raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
     done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     count, _, rows = done.stdout.partition(b"\n")
@@ -317,15 +319,16 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", 
     if unknown:
         raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
     home = _install(cache, python, name)
-    for item in data:
-        scorer = spec["scorers"][item]
-        for rel, pin in scorer["files"].items():
-            target = home / "scorers" / item / rel
-            if not target.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                partial = target.with_name(target.name + ".partial")
-                partial.write_bytes(_download(scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
-                os.replace(partial, target)
+    if data:
+        with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
+            for item in data:
+                for rel, pin in spec["scorers"][item]["files"].items():
+                    target = home / "scorers" / item / rel
+                    if not target.is_file() or _sha256_file(target) != pin["sha256"]:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        partial = target.with_name(target.name + ".partial")
+                        partial.write_bytes(_download(spec["scorers"][item]["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
+                        os.replace(partial, target)
     return home
 
 
@@ -439,7 +442,7 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
     for name, scorer in spec["scorers"].items():
         for rel, pin in scorer["files"].items():
             path = home / "scorers" / name / rel
-            if scorer.get("on_request") and not path.exists():
+            if scorer.get("on_request"):  # checked when its own panel reads it, so it cannot block the others
                 continue
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
                 raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
@@ -1255,7 +1258,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     comparison = {}
     for metric in metrics:
         first = [scores[metric] for scores in original]
-        comparison[metric] = {"run": math.fsum(first) if metric in _CONTINUOUS else int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
+        comparison[metric] = {"run": math.fsum(first) / len(first) if metric in _CONTINUOUS else int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
         if official:
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
@@ -1395,6 +1398,8 @@ def command(args: argparse.Namespace) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
         if args.harness_action == "prepare":
+            if args.data and args.harness not in ("evalscope", "all"):
+                raise HarnessError("--data belongs to the evalscope harness")
             names = sorted(load_pins()["harnesses"]) if args.harness == "all" else [args.harness]
             for name in names:
                 say("preparing %s" % name)

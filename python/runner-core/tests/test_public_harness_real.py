@@ -181,6 +181,26 @@ class RealHarnessTests(unittest.TestCase):
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["accuracy"]["run"] > 0, regraded)
         self.assertIsNone(regraded["authors_scorer_identical"])
 
+    def test_panels_hold_exactly_what_their_written_rules_select(self):
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+        code = ("import hashlib,json,os,sys\nfrom pathlib import Path\ndata=Path(sys.argv[1])\n"
+                "def first(panel,ids,n): return sorted(ids,key=lambda i:hashlib.sha256((panel+':'+i).encode()).hexdigest())[:n]\n"
+                "def lines(path): return [json.loads(x) for x in path.read_text(encoding='utf-8').split('\\n') if x.strip()]\n"
+                "out={'ifbench-30-v1':first('ifbench-30-v1',[r['key'] for r in lines(data/'ifbench/ifbench/data/IFBench_test.jsonl')],30)}\n"
+                "groups={}\nfor r in lines(data/'super_gpqa/SuperGPQA-all.jsonl'): groups.setdefault(r['discipline'],[]).append(r['uuid'])\n"
+                "out['super-gpqa-26-v1']=[i for ids in groups.values() for i in first('super-gpqa-26-v1',ids,2)]\n"
+                "big=data/'openai_mrcr/2needle/2needle_0.parquet'\n"
+                "if big.is_file():\n import pyarrow.parquet as pq,tiktoken\n enc=tiktoken.get_encoding('o200k_base'); fits=[]\n"
+                " for r in pq.read_table(big).to_pylist():\n"
+                "  n=sum(len(enc.encode(m['content'])) for m in json.loads(r['prompt']))+len(enc.encode(r['answer']))\n"
+                "  if 16384<=n<=32767: fits.append(r['random_string_to_prepend'])\n out['mrcr-2needle-12-v1']=first('mrcr-2needle-12-v1',fits,12)\nprint(json.dumps(out))")
+        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code, str(home / "scorers")], capture_output=True, text=True,
+                              env=lane.harness_env(home, self.work))
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        for panel, chosen in json.loads(done.stdout).items():
+            with self.subTest(panel):
+                self.assertEqual(sorted(lane.load_panel(panel)["item_ids"]), sorted(chosen))
+
     def test_mrcr_conversations_are_graded_as_fractions_and_regraded(self):
         request = dict(make_request(self.work, answers="mrcr"), panel="mrcr-2needle-12-v1")
         request["server"] = dict(request["server"], context_tokens=40960)

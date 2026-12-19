@@ -29,13 +29,15 @@ infergrade public-benchmark rescore --output runs/one
 `prepare` is the only step that uses the network. It installs both locked harnesses
 (about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
 `INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. When a release changes a
-harness's pins, that harness is installed again beside the old copy, which you can delete.
+harness's pins, that harness is installed again beside the old copy. Delete the old copy
+only if you no longer need to resume or regrade runs made with it.
 
 MRCR needs a 191 MB dataset that is fetched only on request:
 `infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
-36,864 tokens of context for it. The panel's lengths were counted with another
-tokenizer, and yours may count more. An item that does not fit is not graded, so the run
-gets no score.
+40,960 tokens of context and allow at least 1,024 output tokens per item. The longest
+item has 31,162 tokens, counted with another tokenizer than your model's. If a
+conversation does not fit, llama-server refuses it and the run gets no score. **A reply
+that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
 
 ```json
 {
