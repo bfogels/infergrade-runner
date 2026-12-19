@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -87,8 +88,8 @@ def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: P
 
 
 def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
-    """What the raw stream shows: first visible answer text, how it ended, and the server's token count."""
-    first, text, thinking, finish, usage = None, [], False, None, {}
+    """What the raw stream shows: when answer text began, how it ended, and the server's token count."""
+    first, visible, text, thinking, finish, usage = None, None, [], False, None, {}
     for response in raw.get("responses") or []:
         for packet in response.get("packets") or []:
             with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
@@ -99,12 +100,13 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
                     finish = choice.get("finish_reason") or finish
                     thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
                     if delta.get("content"):
-                        if first is None and delta["content"].strip():
-                            first = (response["perf_ns"] - raw["start_perf_ns"]) / _NS
+                        now = (response["perf_ns"] - raw["start_perf_ns"]) / _NS
+                        first = now if first is None else first
+                        visible = now if visible is None and delta["content"].strip() else visible
                         text.append(delta["content"])
     answer = "".join(text).lower()
     details = usage.get("completion_tokens_details") or {}
-    return {"first_answer_ms": first, "finish_reason": finish, "separate_thinking": thinking,
+    return {"first_content_ms": first, "first_answer_ms": visible, "finish_reason": finish, "separate_thinking": thinking,
             "inline_thinking": any(marker in answer for marker in THINKING_MARKERS),
             "tokens": usage.get("completion_tokens"), "thinking_tokens": details.get("reasoning_tokens")}
 
@@ -136,7 +138,7 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
             continue
         metadata, error = record["metadata"], record.get("error")
         started, ended = metadata.get("request_start_ns"), metadata.get("request_end_ns")
-        if error and started and "timeout" in json.dumps(error).lower():
+        if started and isinstance(error, dict) and error.get("type") == "TimeoutError" and not error.get("code"):
             ended = max(ended or 0, started + timeout_ns)  # the client logs the last event, not the time it gave up
         row.update(started_ns=started, ended_ns=ended)
         if error or metadata.get("was_cancelled"):
@@ -157,11 +159,22 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
             row["outcome"] = "failed"  # an error, a stream cut short, or an ignored token limit
         elif seen["first_answer_ms"] is None:
             row["outcome"] = "no_answer"
-        elif reported is None or abs(reported - seen["first_answer_ms"]) > CLOCK_TOLERANCE_MS:
+        elif reported is None or abs(reported - seen["first_content_ms"]) > CLOCK_TOLERANCE_MS:
             row["outcome"] = "timing_disagrees"
-        else:
-            row.update(outcome="answered", first_answer_ms=reported)
+        else:  # the client counts blank lines as output; a reader does not
+            row.update(outcome="answered", first_answer_ms=seen["first_answer_ms"])
     return rows
+
+
+def client_seconds(output: Path) -> float:
+    """How long the client worked on the level. A failed request's own record ends at its last event, which can be much earlier.
+
+    Only the duration is used: the client writes both times without a time zone.
+    """
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        totals = json.loads((output / "profile_export_aiperf.json").read_text(encoding="utf-8"))
+        return (datetime.fromisoformat(totals["end_time"]) - datetime.fromisoformat(totals["start_time"])).total_seconds()
+    return 0.0
 
 
 def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
@@ -188,10 +201,11 @@ def _total(rows: Sequence[Mapping[str, Any]], name: str) -> Optional[int]:
     return None if not values or None in values else sum(values)
 
 
-def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: bool = False) -> Dict[str, Any]:
+def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: bool = False,
+              client_took: float = 0.0) -> Dict[str, Any]:
     count = {name: sum(row["outcome"] == name for row in rows) for name in OUTCOMES}
     starts, ends = ([row[key] for row in rows if row.get(key)] for key in ("started_ns", "ended_ns"))
-    seconds = (max(ends) - min(starts)) / 1e9 if starts and ends else None
+    seconds = max((max(ends) - min(starts)) / 1e9, client_took) if starts and ends else None
     answered = [row for row in rows if row["outcome"] == "answered"]
     result: Dict[str, Any] = {"scheduled": len(rows), **count, "hit_token_cap": sum(row.get("finish_reason") == "length" for row in answered),
                               "peak_in_flight": peak_in_flight(rows), "seconds_to_drain": seconds,
@@ -251,7 +265,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         port = lane._free_port() if managed else None
         base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
         log, started, reason, seen = private / "server.log", time.monotonic(), None, None
-        deadline, levels = started + request["limits"]["wall_seconds"], []
+        deadline, levels, confirmed = started + request["limits"]["wall_seconds"], [], False
         with lane._Stop() as stop, contextlib.ExitStack() as stack:
             process = None
             if managed:
@@ -277,13 +291,20 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                             or ("wall_time_limit" if time.monotonic() > deadline else None) \
                             or ("memory_pressure_critical" if pressure == 4 else None)
                 requests = account(folder, request, texts)
-                summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"])
+                summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"], client_seconds(folder))
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary, "requests": requests})
                 reason = reason or level_problem(summary, child.returncode)
+                if not managed and reason is None:
+                    try:  # a dead server must not read as a server at its limit
+                        lane._http_json(base + "/models", timeout=10)
+                    except Exception:  # noqa: BLE001 - any failure means the same thing here
+                        reason = "server_gone"
                 if managed and reason is None:
                     sent = [{"model_reply": True, "output_tokens": row["tokens"]} for level in levels for row in level["requests"]
                             if row["outcome"] in ("answered", "no_answer")]
-                    reason = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(log), sent)
+                    if sent:  # nothing to prove if the server refused every request
+                        reason = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(log), sent)
+                        confirmed = reason is None
                 if reason:
                     break
             after = lane.observe_server(base, request, log if managed else None) if reason is None else None
@@ -299,7 +320,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                         "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")},
                         "model_name_sha256": lane._digest(request["server"]["model_name"]) if not managed else None,
                         "slots": slots if managed else None},
-            "sampler_confirmed_by_server_log": managed and reason is None,
+            "sampler_confirmed_by_server_log": confirmed,
             "workload_sha256": panel["rows_sha256"], "client": client, "reported_server": seen,
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),

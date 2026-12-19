@@ -107,13 +107,18 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(summary["first_answer_ms"], {"p50": None, "p95": None})
 
     def test_timing_is_withheld_when_it_cannot_be_trusted(self):
-        blank_first = [(20, "content", "\n\n"), (300, "reasoning_content", "hm"), (3000, "content", "Blue")]
         for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), ([(24, "content", "[THINK]hm[/THINK] Blue")], {}),
-                        (blank_first, {}), (self.ANSWER, {"drift": 50}), (None, {})):
+                        (self.ANSWER, {"drift": 50}), (None, {})):
             summary = perf.summarize(self.rows((self.ANSWER, {}), request), 2000)
             self.assertIsNotNone(summary["withheld"])
             self.assertIsNone(summary["first_answer_ms"])
             self.assertNotIn("on_time", summary)
+
+    def test_blank_lines_are_not_the_first_answer(self):
+        rows = self.rows(([(20, "content", "\n\n"), (300, "reasoning_content", "hm"), (3000, "content", "Blue")], {}),
+                         ([(20, "content", "\n\n"), (40, "content", "Blue")], {}))
+        summary = perf.summarize(rows, 2000, thinking=False)
+        self.assertEqual(([row["first_answer_ms"] for row in rows], summary["on_time"], summary["withheld"]), ([3000, 40], 1, None))
 
     def test_untagged_thinking_is_not_taken_for_an_answer(self):
         """Thinking was requested, the server reports none, and the text may be all thinking."""
@@ -123,10 +128,21 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(perf.summarize(rows, 2000)["hit_token_cap"], 1)
 
     def test_a_timeout_lasts_until_the_client_gave_up(self):
-        timeout = {"error": {"type": "RequestTimeoutError"}, "seconds": 0}
+        timeout = {"error": {"type": "TimeoutError"}, "seconds": 0}
         summary = perf.summarize(self.rows((self.ANSWER, {}), (self.ANSWER, timeout)), 2000)
         self.assertEqual(summary["seconds_to_drain"], 6.0)  # second request starts at 1 s and waits 5 s
         self.assertAlmostEqual(summary["on_time_per_second"], 1 / 6)
+        gateway = {"error": {"type": "HTTPError", "code": 504, "message": "Gateway Timeout"}, "seconds": 0}
+        self.assertEqual(perf.summarize(self.rows((self.ANSWER, {}), (self.ANSWER, gateway)), 2000)["seconds_to_drain"], 1.0)
+
+    def test_a_stalled_failure_still_counts_toward_the_time(self):
+        """Its own record ends at the last event, 4 s before the client was done with it."""
+        rows = self.rows((self.ANSWER, {"seconds": 1}), (self.ANSWER, {"error": {"type": "x"}, "seconds": 0}))
+        self.assertEqual(perf.summarize(rows, 2000)["seconds_to_drain"], 1.0)
+        self.assertEqual(perf.client_seconds(self.folder), 0.0)
+        (self.folder / "profile_export_aiperf.json").write_text(json.dumps(
+            {"start_time": "2026-12-19T12:53:13.25", "end_time": "2026-12-19T12:53:18.25"}))
+        self.assertEqual(perf.summarize(rows, 2000, client_took=perf.client_seconds(self.folder))["seconds_to_drain"], 5.0)
 
     def test_load_and_tokens_are_reported_only_if_known(self):
         rows = self.rows((self.ANSWER, {"seconds": 3}), (self.ANSWER, {"seconds": 3}), (self.ANSWER, {"usage": {}}))
@@ -190,6 +206,15 @@ class RealClientTests(unittest.TestCase):
         with mock.patch.object(perf, "client_command", return_value=["true"]):
             silent = perf.run(performance_request(self.work, requests=2, levels=(1,)), self.work / "silent", lane.default_cache())
         self.assertEqual((silent["state"], silent["stopped_by"]), ("incomplete", "client_records_incomplete"))
+
+    def test_a_server_that_dies_is_not_a_server_at_its_limit(self):
+        request = performance_request(self.work, requests=4, dies_after=2)
+        port = lane._free_port()
+        with lane.leashed(lane.server_command(request, port, 2), lane._base_env({}), self.work / "own.log", self.work):
+            time.sleep(0.5)
+            report = self.run_perf(dict(request, model={"label": "mine"}, server={
+                "mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "m"}))
+        self.assertEqual((report["state"], report["stopped_by"], len(report["levels"])), ("incomplete", "server_gone", 1))
 
     def test_thinking_first_then_an_answer_at_three_seconds_on_an_attached_server(self):
         request = performance_request(self.work, requests=2, levels=(1,), thinking=True,
