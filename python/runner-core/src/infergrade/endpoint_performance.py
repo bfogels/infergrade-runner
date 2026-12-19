@@ -32,6 +32,8 @@ WORKLOADS = {"short-chat-30-v1": "ifbench-30-v1"}
 # Public conversations about retrieved documents, with the retrieval results and the earlier answers fixed. Each asks three questions.
 DOCUMENTS = "document-chat-30-v1"
 KINDS = ("first", "follow_up", "fresh")
+DOCUMENT_ROOM = 6144  # tokens for the longest request, 2,700 by one tokenizer, with room for wordier ones
+REUSED_TOO_MUCH = 0.25  # of a prompt that shares only the chat template with anything earlier
 LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
 # AIPerf's first-answer time may differ from the raw stream events by at most this much.
 CLOCK_TOLERANCE_MS = 5.0
@@ -58,6 +60,9 @@ def validate_request(payload: Any) -> Dict[str, Any]:
     if documents and (load["requests_per_level"] % len(KINDS) or not max(levels) * len(KINDS) <= load["requests_per_level"] <= 90):
         raise lane.HarnessError("%s asks 3 questions per conversation and has 30 conversations: load.requests_per_level must be a multiple of 3, "
                                 "from 3 times the highest concurrency to 90" % DOCUMENTS)
+    if documents and request["server"].get("mode") == "managed" and type(request["server"].get("context_tokens")) is int and type(request["reply"].get("max_tokens")) is int \
+            and request["server"]["context_tokens"] < DOCUMENT_ROOM + request["reply"]["max_tokens"]:
+        raise lane.HarnessError("%s needs server.context_tokens of at least %d plus reply.max_tokens" % (DOCUMENTS, DOCUMENT_ROOM))
     reply = lane._exact(request["reply"], "reply", {"max_tokens": int, "thinking": bool})
     if not 1 <= reply["max_tokens"] <= 65536:
         raise lane.HarnessError("reply.max_tokens is out of range")
@@ -224,6 +229,8 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
                    first_token_ms=first_token, total_ms=total)
         if raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
             row["outcome"] = "failed"  # an error, a filtered or cut stream, or an ignored token limit
+        elif seen["finish_reason"] == "length" and seen["tokens"] is not None and seen["tokens"] < request["reply"]["max_tokens"]:
+            row.update(outcome="failed", context_full=True)  # cut off early, and would otherwise look fast
         elif seen["first_answer_ms"] is None:
             row["outcome"] = "no_answer"
         elif reported is None or abs(reported - seen["first_content_ms"]) > CLOCK_TOLERANCE_MS:
@@ -296,6 +303,7 @@ def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking:
     seconds = max((max(ends) - min(starts)) / 1e9, client_took) if starts and ends else None
     answered = [row for row in rows if row["outcome"] == "answered"]
     result: Dict[str, Any] = {"scheduled": len(rows), **count, "hit_token_cap": sum(row.get("finish_reason") == "length" for row in answered),
+                              "context_full": sum(bool(row.get("context_full")) for row in rows),
                               "peak_in_flight": peak_in_flight(rows), "seconds_to_drain": seconds,
                               "tokens": _total(rows, "tokens"), "thinking_tokens": _total(rows, "thinking_tokens"),
                               "prompt_tokens": _total(rows, "prompt_tokens"), "reused_prompt_tokens": _total(rows, "reused_prompt_tokens"),
@@ -324,6 +332,11 @@ def by_kind(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: b
     parts = {kind: summarize([row for row in rows if row.get("kind") == kind], target_ms, thinking) for kind in kinds}
     return {kind: {key: value for key, value in part.items() if key not in ("peak_in_flight", "seconds_to_drain", "on_time_per_second")}
             for kind, part in parts.items()} or None
+
+
+def unexpected_reuse(rows: List[Mapping[str, Any]]) -> int:
+    """First questions and new documents that the server had partly read before. Their times are then too good."""
+    return sum((row.get("reused_prompt_tokens") or 0) > REUSED_TOO_MUCH * (row.get("prompt_tokens") or 0) for row in rows if row.get("kind") in ("first", "fresh"))
 
 
 def level_problem(summary: Mapping[str, Any], exit_code: int) -> Optional[str]:
@@ -400,7 +413,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 requests = account(folder, request, planned)
                 summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"], client_seconds(folder))
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary,
-                               "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]), "requests": requests})
+                               "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
+                               "unexpected_reuse": unexpected_reuse(requests) if documents else None, "requests": requests})
                 reason = reason or level_problem(summary, child.returncode)
                 if not managed and reason is None:
                     try:  # a dead server must not read as a server at its limit
@@ -456,6 +470,6 @@ def command(args: argparse.Namespace) -> int:
     if report["state"] != "complete":
         print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
     print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "evidence_tier": report["evidence_tier"],
-                      "levels": [{"concurrency": level["concurrency"], **level["summary"], **({"by_kind": level["by_kind"]} if level["by_kind"] else {})}
+                      "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {})}
                                  for level in report["levels"]]}, indent=2))
     return lane.EXIT_CODES[report["state"]]

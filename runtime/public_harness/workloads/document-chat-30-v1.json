@@ -3,6 +3,7 @@
   "workload_id": "document-chat-30-v1",
   "source": "mt_rag",
   "file": "RAG.jsonl",
+  "file_sha256": "5d5201da9fabd072fd8f6b8d051bfaafa7ef031e76722a4920c66e94cede1873",
   "selection_rule": "Of the conversations with at least 3 turns whose passages for turns 1 and 3 share no document, the 30 whose sha256 of 'document-chat-30-v1:<conversation_id>' is smallest, in that order. Fixed before any model was run on this workload.",
   "conversation_ids": [
     "941445ba11ba7ba2c92c5184c9d798d6",

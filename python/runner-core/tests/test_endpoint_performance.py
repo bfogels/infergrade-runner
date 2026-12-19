@@ -29,6 +29,11 @@ def performance_request(work, requests=6, levels=(1, 2), target=2000, thinking=F
             "limits": {"wall_seconds": 60, "request_timeout_seconds": 20}}
 
 
+def document_request(work, **options):
+    request = performance_request(work, **options)
+    return dict(request, workload=perf.DOCUMENTS, server=dict(request["server"], context_tokens=8192))
+
+
 class ValidationTests(unittest.TestCase):
     def test_contract(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -49,11 +54,13 @@ class ValidationTests(unittest.TestCase):
 
     def test_document_requests_come_in_threes(self):
         with tempfile.TemporaryDirectory() as temporary:
-            good = dict(performance_request(Path(temporary), requests=12, levels=(1, 4)), workload=perf.DOCUMENTS)
+            good = document_request(Path(temporary), requests=12, levels=(1, 4))
             perf.validate_request(good)
             for requests in (13, 9, 93):  # not whole conversations, fewer conversations than the load, more than there are
                 with self.subTest(requests=requests), self.assertRaisesRegex(lane.HarnessError, "multiple of 3"):
                     perf.validate_request(dict(good, load=dict(good["load"], requests_per_level=requests)))
+            with self.assertRaisesRegex(lane.HarnessError, "6144 plus"):
+                perf.validate_request(dict(good, server=dict(good["server"], context_tokens=6144 + 63)))
 
     def test_requests_carry_the_plain_greedy_sampler(self):
         body = perf.request_body({"workload": "short-chat-30-v1", "reply": {"max_tokens": 9, "thinking": True}})
@@ -107,6 +114,9 @@ class DocumentTests(unittest.TestCase):
                          [("first", 2, 100.0, 2, 0), ("follow_up", 2, 200.0, 2, 180), ("fresh", 2, 300.0, 0, 0)])
         self.assertEqual((found["fresh"]["whole_reply_ms"], found["fresh"]["first_answer_ms"]["p95"]), ({"p50": 1000.0, "p95": None}, None), "a failed request is a miss, not a gap")
         self.assertIsNone(perf.by_kind([{"outcome": "answered"}], None, False))
+        self.assertEqual(perf.unexpected_reuse(rows), 0, "a follow-up may reuse, the others may not")
+        rows[0]["reused_prompt_tokens"], rows[2]["reused_prompt_tokens"], rows[3]["reused_prompt_tokens"] = 26, 25, None
+        self.assertEqual(perf.unexpected_reuse(rows), 1)
 
 
 class AccountingTests(unittest.TestCase):
@@ -163,6 +173,13 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((summary["on_time"], summary["scheduled"]), (1, 3))
         self.assertEqual(summary["first_answer_ms"], {"p50": None, "p95": None})
 
+    def test_a_reply_cut_off_by_a_full_context_is_a_failure_not_a_fast_answer(self):
+        rows = self.rows((self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 2}}), (self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 64}}),
+                         (self.ANSWER, {"finish": "length", "usage": {}}))
+        summary = perf.summarize(rows, 2000)
+        self.assertEqual([row["outcome"] for row in rows], ["failed", "answered", "answered"])
+        self.assertEqual((summary["context_full"], summary["hit_token_cap"], summary["whole_reply_ms"]), (1, 2, {"p50": 1000.0, "p95": None}))
+
     def test_timing_is_withheld_when_it_cannot_be_trusted(self):
         for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), ([(24, "content", "[THINK]hm[/THINK] Blue")], {}),
                         (self.ANSWER, {"drift": 50}), (None, {})):
@@ -179,7 +196,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_untagged_thinking_is_not_taken_for_an_answer(self):
         """Thinking was requested, the server reports none, and the text may be all thinking."""
-        rows = self.rows((self.ANSWER, {"finish": "length"}))
+        rows = self.rows((self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 64}}))
         self.assertIsNone(perf.summarize(rows, 2000)["withheld"])
         self.assertIn("not reported separately", perf.summarize(rows, 2000, thinking=True)["withheld"])
         self.assertEqual(perf.summarize(rows, 2000)["hit_token_cap"], 1)
@@ -278,14 +295,14 @@ class RealClientTests(unittest.TestCase):
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout)
 
     def test_document_chat_on_a_managed_server(self):
-        report = self.run_perf(dict(performance_request(self.work, requests=12, levels=(1, 4)), workload=perf.DOCUMENTS))
+        report = self.run_perf(document_request(self.work, requests=12, levels=(1, 4)))
         self.assertEqual((report["state"], report["sampler_confirmed_by_server_log"]), ("complete", True), (self.work / "out/private/client.log").read_text()[-4000:])
         for level in report["levels"]:
             rows = level["requests"]
             self.assertEqual((level["summary"]["answered"], level["summary"]["peak_in_flight"]), (12, level["concurrency"]))
             self.assertEqual({kind: part["answered"] for kind, part in level["by_kind"].items()}, dict.fromkeys(perf.KINDS, 4))
             self.assertTrue(all(rows[n]["ended_ns"] <= rows[n + 1]["started_ns"] for n in range(12) if n % 3 != 2), "a question must wait for the last answer of its conversation")
-        cut = perf.run(dict(performance_request(self.work, requests=6, levels=(2,), cut=True), workload=perf.DOCUMENTS), self.work / "cut", lane.default_cache())
+        cut = perf.run(document_request(self.work, requests=6, levels=(2,), cut=True), self.work / "cut", lane.default_cache())
         self.assertEqual((cut["state"], cut["levels"][0]["summary"]["failed"]), ("complete", 6), "a failed question still leaves its follow-ups in the count")
 
     def test_the_conversations_follow_their_written_rule(self):
@@ -297,6 +314,7 @@ class RealClientTests(unittest.TestCase):
         fit = [chat for chat, turns in chats.items() if 3 in turns and not turns[1] & turns[3]]
         fit.sort(key=lambda chat: hashlib.sha256(("%s:%s" % (perf.DOCUMENTS, chat)).encode()).hexdigest())
         self.assertEqual(workload["conversation_ids"], fit[:30])
+        self.assertEqual(workload["file_sha256"], spec["scorers"][workload["source"]]["files"][workload["file"]]["sha256"])
 
     def test_cut_streams_are_failures_and_a_silent_client_is_not_complete(self):
         cut = self.run_perf(performance_request(self.work, requests=2, levels=(1,), cut=True))

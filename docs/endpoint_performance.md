@@ -36,7 +36,8 @@ server running and labels the result `community_observation`. A run cannot be re
 | `document-chat-30-v1` | 30 conversations about retrieved documents, 3 questions each, from IBM's [MTRAG](https://github.com/IBM/mt-rag-benchmark) (Apache-2.0) |
 
 In `document-chat-30-v1` the five retrieved passages, the questions and the earlier answers are
-the dataset's own and never change, so every setup reads the same text. Each conversation asks:
+the dataset's own and never change. Only a short random mark in front differs, so every setup
+reads the same text up to a few tokens. Each conversation asks:
 
 1. **`first`**: five passages and a question.
 2. **`follow_up`**: the same beginning, the recorded answer and the next question. A server can
@@ -45,10 +46,18 @@ the dataset's own and never change, so every setup reads the same text. Each con
 
 `requests_per_level` is a multiple of 3, up to 90, and `concurrency` is how many conversations run
 at once. A question waits for the last answer of its own conversation. Each level reports the
-three kinds under `by_kind`, with `prompt_tokens` and the `reused_prompt_tokens` the server
-reported. A random mark in front of the passages keeps a level from reusing an earlier one, so
-a high number under `first` or `fresh` means something went wrong. Give each slot at least
-8,192 tokens. Nothing is graded: this says how fast answers come, not whether they are right.
+three kinds under `by_kind`. `context_tokens` must be at least 6,144 plus `max_tokens`. Nothing
+is graded: this says how fast answers come, not whether they are right.
+
+`prompt_tokens` and `reused_prompt_tokens` are the server's own counts over the answered
+requests. Null means it did not report them for every one; vLLM reports reuse only when prompt
+token details are switched on. The random mark keeps a level from reusing an earlier one.
+`unexpected_reuse` counts first questions and fresh documents of which the server had read over
+a quarter before. Above 0, do not use the level: a server with `--cache-reuse` can do this.
+
+MTRAG asks to be cited: Katsis et al., *MTRAG: A Multi-Turn Conversational Benchmark for
+Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
+[10.1162/TACL.a.19](https://doi.org/10.1162/TACL.a.19).
 
 ## What the numbers mean
 
@@ -58,7 +67,11 @@ a high number under `first` or `fresh` means something went wrong. Give each slo
   or `length`, replies over the token limit, empty replies and replies that only think
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
-- **`whole_reply_ms`** is the time to the end of the reply, with the same rule for misses.
+- **`whole_reply_ms`** is the time to the last piece of text, with the same rule for misses. It
+  depends on how much the model writes, so compare it together with `tokens` and
+  `hit_token_cap`: a setup that stops early looks faster.
+- **`context_full`** counts replies cut off before `max_tokens` because the context was full.
+  They are failures.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
   from the first request until the client is done with the last one, including requests
   that stalled and then failed.
