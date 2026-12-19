@@ -64,8 +64,9 @@ EXIT_CODES = {"complete": 0, "incomplete": 3}
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
-_BENCHMARKS = re.compile(r"(^|/)(llama-(bench|batched-bench|perplexity)|harbor|evalscope|inspect)(\s|$)|-m (evalscope|inspect_ai)\b")
-_SERVERS = re.compile(r"(^|/)(llama-(server|cli|completion)|vllm|mlx_lm\.\w+)(\s|$)|-m (vllm|mlx_lm|sglang)\b|ollama runner")
+# Matched against running programs, not against text that merely mentions them.
+_BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai"}
+_SERVERS = {"llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
 _ANSWERED = ("stop", "max_tokens")  # any other stop reason is not a model's finished reply
 _HEARTBEAT_SECONDS = 2.0
 # What must not change between attempts that share one set of replies.
@@ -385,10 +386,23 @@ def readiness_problem(sample: Mapping[str, Any], competing: bool) -> Optional[st
     return None
 
 
+def _running_programs(listing: str) -> List[str]:
+    """Program names from `ps` lines. For Python, the script or module it runs."""
+    names = []
+    for line in listing.splitlines():
+        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[A-Za-ln-z]\S*\s+)*(?:-m\s+)?(\S+)", line)
+        target = python.group(1) if python else (line.split() or [""])[0]
+        name = target.rsplit("/", 1)[-1]
+        names.append(name.split(".")[0] if python else name)
+        if re.match(r"\s*\S*ollama runner\b", line):
+            names.append("llama-server")
+    return names
+
+
 def competing_benchmark(servers: bool = True) -> bool:
     """With servers=False an idle model server is allowed: it may be the one being measured."""
-    lines = _output("ps", "-axo", "command").splitlines()
-    return any(_BENCHMARKS.search(line) or (servers and _SERVERS.search(line)) for line in lines)
+    unwanted = _BENCHMARKS | _SERVERS if servers else _BENCHMARKS
+    return any(name in unwanted for name in _running_programs(_output("ps", "-axo", "args")))
 
 
 @contextlib.contextmanager

@@ -220,7 +220,10 @@ class ReadinessTests(unittest.TestCase):
                 ("/x/llama-server -m a", True, False), ("python -m vllm.entrypoints.openai.api_server", True, False),
                 ("/usr/bin/ollama runner --model x", True, False), ("/v/bin/mlx_lm.server --port 1", True, False),
                 ("/v/bin/harbor run -p d", True, True), ("python -I -m evalscope.cli.cli eval", True, True),
-                ("/x/llama-batched-bench -m a", True, True), ("vim llama-server.md", False, False), ("python -m http.server", False, False)):
+                ("/x/llama-batched-bench -m a", True, True), ("/v/bin/python3.12 /v/bin/harbor run", True, True),
+                ("/v/bin/python /v/bin/vllm serve m", True, False), ("vim llama-server.md", False, False), ("python -m http.server", False, False),
+                ("/bin/bash -c pgrep -f /x/llama-server -m a", False, False), ("grep evalscope notes.txt", False, False),
+                ("python3 -c print('/x/llama-server -m a')", False, False), ("rg harbor run", False, False)):
             with self.subTest(line), mock.patch.object(lane, "_output", return_value="COMMAND\n%s\n" % line):
                 self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
 
