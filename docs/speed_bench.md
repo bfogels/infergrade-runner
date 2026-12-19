@@ -70,7 +70,7 @@ a fresh test cache. It changes the runtime selection for other Runner work.
 Skip this step if you already have a configured selection.
 
 ```bash
-infergrade-runner runtime install --runtime-id llama-cpp-b9050-macos-arm64-metal
+infergrade-runner runtime install --runtime-id llama-cpp-b13368-macos-aarch64-metal
 infergrade-runner runtime status
 ```
 

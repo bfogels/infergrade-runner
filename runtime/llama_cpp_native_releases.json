@@ -1,10 +1,668 @@
 {
-  "release": "v0.6.0",
-  "binary_release": "b11429",
+  "release": "v1.2.0",
+  "binary_release": "b13368",
   "runtimes": [
     {
-      "runtime_id": "llama-cpp-b11429-glibc228-x86_64-cuda",
+      "runtime_id": "llama-cpp-b13368-glibc228-x86_64-cuda",
       "channel": "reviewed_candidate",
+      "backend": "llama.cpp",
+      "accelerator": "cuda",
+      "version_label": "llama.cpp v1.2.0 \u00b7 portable Linux x86_64 (glibc 2.28) \u00b7 CUDA",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "x86_64",
+        "human": "Linux x86_64 / CUDA (glibc 2.28 ABI)",
+        "minimum_glibc": "2.28",
+        "minimum_glibcxx": "3.4.25"
+      },
+      "archive": {
+        "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cuda-x64.tar.gz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1,
+        "format": "tar.gz",
+        "checksum_source": "infergrade_ci_archive_and_github_release_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-glibc228-x86_64-cuda",
+      "compatibility_notes": [
+        "InferGrade build from pinned upstream source on Rocky Linux 8 (glibc 2.28, gcc-toolset-12); every packaged ELF stays within glibc 2.28 and GLIBCXX_3.4.25.",
+        "Runs on Ubuntu 20.04+, Debian 10+, RHEL/Rocky/Alma 8+, Amazon Linux 2023, Fedora and Arch; loaded on Ubuntu 22.04/24.04, Debian 12, Rocky 9 and Amazon Linux 2023 in CI.",
+        "Bundles cuBLAS and cudart 12.8 plus the CUDA EULA; NCCL is disabled as in upstream release builds. Needs an NVIDIA driver from the R525+ series (R570+ recommended).",
+        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
+        "Exact model generation and benchmark qualification are separate checks."
+      ],
+      "provenance": "InferGrade CI build from checksum-pinned upstream source; archive SHA-256 and size pinned to the GitHub release digest. No independent signature.",
+      "build_origin": {
+        "publisher": "infergrade",
+        "upstream_commit": "7b923e60af99239b876f33c192b736623ab573cf",
+        "source_archive_sha256": "f9de435f3b356d0be32198a3db551c100dcf2f6a4c85afb9c0f69a986a422fc0",
+        "build_workflow": "https://github.com/bfogels/infergrade-runner/actions/runs/50495106894",
+        "minimum_glibc": "2.28",
+        "gpu_execution_verified": false,
+        "cuda": "12.8.1",
+        "cuda_architectures": [
+          50,
+          61,
+          70,
+          75,
+          80,
+          86,
+          89,
+          90,
+          120
+        ]
+      }
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-macos-aarch64-metal",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "metal",
+      "version_label": "llama.cpp v1.2.0 \u00b7 macos aarch64 \u00b7 METAL",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "macos",
+        "arch": "aarch64",
+        "human": "macos aarch64 / METAL"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-macos-arm64.tar.gz",
+        "sha256": "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c",
+        "size_bytes": 17629551,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-macos-aarch64-metal",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Native execution; Docker is optional for advanced sandboxed checks."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b12977-macos-x86_64-cpu",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cpu",
+      "version_label": "llama.cpp v1.1.1 \u00b7 macos x86_64 \u00b7 CPU",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b12977",
+        "semantic_version": "v1.1.1",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1"
+      },
+      "platform": {
+        "system": "macos",
+        "arch": "x86_64",
+        "human": "macos x86_64 / CPU"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-x64.tar.gz",
+        "sha256": "3c8fd1a9910907f13bb47481499222bad2ad47d23772347cb1c16663ace83a0f",
+        "size_bytes": 12780508,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-macos-x86_64-cpu",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Native execution; Docker is optional for advanced sandboxed checks.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build.",
+        "Upstream no longer publishes this platform; this is the last release that did. Models that need a newer llama.cpp will not open here."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-windows-x86_64-cpu",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cpu",
+      "version_label": "llama.cpp v1.2.0 \u00b7 windows x86_64 \u00b7 CPU",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "windows",
+        "arch": "x86_64",
+        "human": "windows x86_64 / CPU"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip",
+        "sha256": "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f",
+        "size_bytes": 27446602,
+        "format": "zip",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli.exe",
+        "llama-server.exe",
+        "llama-perplexity.exe",
+        "llama-completion.exe"
+      ],
+      "binary_names": {
+        "cli": "llama-cli.exe",
+        "server": "llama-server.exe",
+        "perplexity": "llama-perplexity.exe"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cpu",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Native execution; Docker is optional for advanced sandboxed checks.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-windows-x86_64-cuda",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cuda",
+      "version_label": "llama.cpp v1.2.0 \u00b7 windows x86_64 \u00b7 CUDA",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "windows",
+        "arch": "x86_64",
+        "human": "windows x86_64 / CUDA"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cuda-12.4-x64.zip",
+        "sha256": "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654",
+        "size_bytes": 389543210,
+        "format": "zip",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [
+        {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-bin-win-cuda-12.4-x64.zip",
+          "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+          "size_bytes": 391443627,
+          "format": "zip",
+          "checksum_source": "github_release_asset_digest"
+        }
+      ],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli.exe",
+        "llama-server.exe",
+        "llama-perplexity.exe",
+        "llama-completion.exe"
+      ],
+      "binary_names": {
+        "cli": "llama-cli.exe",
+        "server": "llama-server.exe",
+        "perplexity": "llama-perplexity.exe"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-cuda",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-windows-x86_64-vulkan",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "vulkan",
+      "version_label": "llama.cpp v1.2.0 \u00b7 windows x86_64 \u00b7 Vulkan (AMD / Intel GPUs)",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "windows",
+        "arch": "x86_64",
+        "human": "windows x86_64 / VULKAN"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-vulkan-x64.zip",
+        "sha256": "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07",
+        "size_bytes": 30696248,
+        "format": "zip",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli.exe",
+        "llama-server.exe",
+        "llama-perplexity.exe",
+        "llama-completion.exe"
+      ],
+      "binary_names": {
+        "cli": "llama-cli.exe",
+        "server": "llama-server.exe",
+        "perplexity": "llama-perplexity.exe"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-windows-x86_64-vulkan",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Vulkan runs on AMD and Intel GPUs through the installed graphics driver, which provides vulkan-1.dll.",
+        "A request for Vulkan fails rather than reporting CPU execution as GPU evidence."
+      ],
+      "provenance": "Official upstream release asset with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-glibc228-x86_64-cpu",
+      "channel": "reviewed_candidate",
+      "backend": "llama.cpp",
+      "accelerator": "cpu",
+      "version_label": "llama.cpp v1.2.0 \u00b7 portable Linux x86_64 (glibc 2.28) \u00b7 CPU",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "x86_64",
+        "human": "Linux x86_64 / CPU (glibc 2.28 ABI)",
+        "minimum_glibc": "2.28",
+        "minimum_glibcxx": "3.4.25"
+      },
+      "archive": {
+        "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cpu-x64.tar.gz",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size_bytes": 1,
+        "format": "tar.gz",
+        "checksum_source": "infergrade_ci_archive_and_github_release_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-glibc228-x86_64-cpu",
+      "compatibility_notes": [
+        "InferGrade build from pinned upstream source on Rocky Linux 8 (glibc 2.28, gcc-toolset-12); every packaged ELF stays within glibc 2.28 and GLIBCXX_3.4.25.",
+        "Runs on Ubuntu 20.04+, Debian 10+, RHEL/Rocky/Alma 8+, Amazon Linux 2023, Fedora and Arch; loaded on Ubuntu 22.04/24.04, Debian 12, Rocky 9 and Amazon Linux 2023 in CI.",
+        "Bundles libgomp so minimal servers and containers need no OpenMP package.",
+        "Exact model generation and benchmark qualification are separate checks."
+      ],
+      "provenance": "InferGrade CI build from checksum-pinned upstream source; archive SHA-256 and size pinned to the GitHub release digest. No independent signature.",
+      "build_origin": {
+        "publisher": "infergrade",
+        "upstream_commit": "7b923e60af99239b876f33c192b736623ab573cf",
+        "source_archive_sha256": "f9de435f3b356d0be32198a3db551c100dcf2f6a4c85afb9c0f69a986a422fc0",
+        "build_workflow": "https://github.com/bfogels/infergrade-runner/actions/runs/50495106894",
+        "minimum_glibc": "2.28",
+        "gpu_execution_verified": false
+      }
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-linux-x86_64-cpu",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cpu",
+      "version_label": "llama.cpp v1.2.0 \u00b7 linux x86_64 \u00b7 CPU",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "x86_64",
+        "human": "linux x86_64 / CPU",
+        "minimum_glibc": "2.34",
+        "minimum_glibcxx": "3.4.30"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-x64.tar.gz",
+        "sha256": "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83",
+        "size_bytes": 24501903,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-linux-x86_64-cpu",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Native execution; Docker is optional for advanced sandboxed checks.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build.",
+        "Built by upstream on Ubuntu 22.04, so it links GLIBC_2.34 symbols and cannot load on older glibc."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-linux-x86_64-cuda",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cuda",
+      "version_label": "llama.cpp v1.2.0 \u00b7 linux x86_64 \u00b7 CUDA",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "x86_64",
+        "human": "linux x86_64 / CUDA",
+        "minimum_glibc": "2.38",
+        "minimum_glibcxx": "3.4.32"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        "sha256": "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82",
+        "size_bytes": 242645820,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [
+        {
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
+          "sha256": "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22",
+          "size_bytes": 594379620,
+          "format": "tar.gz",
+          "checksum_source": "github_release_asset_digest"
+        }
+      ],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-linux-x86_64-cuda",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "CUDA requires a compatible NVIDIA driver; no CPU fallback is claimed as CUDA.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build.",
+        "The upstream archive requires glibc 2.38 and is incompatible with standard Ubuntu 22.04 (glibc 2.35).",
+        "The upstream archive also requires libstdc++ GLIBCXX_3.4.32 (GCC 13 runtime)."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-linux-x86_64-vulkan",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "vulkan",
+      "version_label": "llama.cpp v1.2.0 \u00b7 linux x86_64 \u00b7 Vulkan (AMD / Intel GPUs)",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "x86_64",
+        "human": "linux x86_64 / VULKAN",
+        "minimum_glibc": "2.34",
+        "minimum_glibcxx": "3.4.30",
+        "requires_vulkan_loader": true
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-vulkan-x64.tar.gz",
+        "sha256": "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5",
+        "size_bytes": 29003767,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-linux-x86_64-vulkan",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Vulkan runs on AMD and Intel GPUs through the host's Vulkan driver (Mesa RADV/ANV or vendor driver); the archive bundles no driver.",
+        "Requires glibc 2.34 and libstdc++ GLIBCXX_3.4.30: Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch. RHEL/Rocky 9 lacks GLIBCXX_3.4.30.",
+        "A request for Vulkan fails rather than reporting CPU execution as GPU evidence."
+      ],
+      "provenance": "Official upstream release asset with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b13368-linux-aarch64-cpu",
+      "channel": "upstream_release",
+      "backend": "llama.cpp",
+      "accelerator": "cpu",
+      "version_label": "llama.cpp v1.2.0 \u00b7 linux aarch64 \u00b7 CPU",
+      "upstream": {
+        "project": "ggml-org/llama.cpp",
+        "tag": "b13368",
+        "semantic_version": "v1.2.0",
+        "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0"
+      },
+      "platform": {
+        "system": "linux",
+        "arch": "aarch64",
+        "human": "linux aarch64 / CPU",
+        "minimum_glibc": "2.38",
+        "minimum_glibcxx": "3.4.32"
+      },
+      "archive": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-arm64.tar.gz",
+        "sha256": "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580",
+        "size_bytes": 19904357,
+        "format": "tar.gz",
+        "checksum_source": "github_release_asset_digest"
+      },
+      "dependencies": [],
+      "verification": {
+        "sha256": true,
+        "expected_binaries": true,
+        "version_smoke": true,
+        "independent_signature": false
+      },
+      "download": {
+        "enabled": true,
+        "requires_explicit_user_action": true
+      },
+      "expected_binaries": [
+        "llama-cli",
+        "llama-server",
+        "llama-perplexity",
+        "llama-completion"
+      ],
+      "binary_names": {
+        "cli": "llama-cli",
+        "server": "llama-server",
+        "perplexity": "llama-perplexity"
+      },
+      "rollback_runtime_id": "llama-cpp-b11429-linux-aarch64-cpu",
+      "compatibility_notes": [
+        "Pinned upstream release; compatibility qualification is separate from installation.",
+        "Native execution; Docker is optional for advanced sandboxed checks.",
+        "Previous selected builds remain available for rollback; a fresh install has no older build."
+      ],
+      "provenance": "Official upstream release assets with pinned GitHub SHA-256; no independent signature."
+    },
+    {
+      "runtime_id": "llama-cpp-b11429-glibc228-x86_64-cuda",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cuda",
       "version_label": "llama.cpp v0.6.0 \u00b7 portable Linux x86_64 (glibc 2.28) \u00b7 CUDA",
@@ -82,7 +740,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-ubuntu22-x86_64-cuda",
-      "channel": "reviewed_candidate",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cuda",
       "version_label": "llama.cpp v0.6.0 \u00b7 Ubuntu 22 compatible x86_64 \u00b7 CUDA",
@@ -127,7 +785,7 @@
         "server": "llama-server",
         "perplexity": "llama-perplexity"
       },
-      "rollback_runtime_id": "llama-cpp-b11429-linux-x86_64-cuda",
+      "rollback_runtime_id": "llama-cpp-b11429-ubuntu22-x86_64-cuda",
       "compatibility_notes": [
         "InferGrade build from pinned upstream source, compiled against Ubuntu 22.04 glibc 2.35.",
         "All four executable version and extracted-archive loader checks passed without the build tree or LD_LIBRARY_PATH.",
@@ -179,7 +837,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-ubuntu22-x86_64-cpu",
-      "channel": "reviewed_candidate",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 Ubuntu 22 compatible x86_64 \u00b7 CPU",
@@ -224,7 +882,7 @@
         "server": "llama-server",
         "perplexity": "llama-perplexity"
       },
-      "rollback_runtime_id": "llama-cpp-b11429-linux-x86_64-cpu",
+      "rollback_runtime_id": "llama-cpp-b11429-ubuntu22-x86_64-cpu",
       "compatibility_notes": [
         "InferGrade build from pinned upstream source, compiled against Ubuntu 22.04 glibc 2.35.",
         "All four executable version and relocated loader checks passed on Ubuntu 22.04.",
@@ -242,7 +900,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-macos-aarch64-metal",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "metal",
       "version_label": "llama.cpp v0.6.0 \u00b7 macos aarch64 \u00b7 METAL",
@@ -286,7 +944,7 @@
         "server": "llama-server",
         "perplexity": "llama-perplexity"
       },
-      "rollback_runtime_id": "llama-cpp-b9050-macos-arm64-metal",
+      "rollback_runtime_id": "llama-cpp-b11429-macos-aarch64-metal",
       "compatibility_notes": [
         "Pinned upstream release; compatibility qualification is separate from installation.",
         "Native execution; Docker is optional for advanced sandboxed checks."
@@ -295,7 +953,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-macos-x86_64-cpu",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 macos x86_64 \u00b7 CPU",
@@ -349,7 +1007,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-windows-x86_64-cpu",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 windows x86_64 \u00b7 CPU",
@@ -403,7 +1061,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-windows-x86_64-cuda",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cuda",
       "version_label": "llama.cpp v0.6.0 \u00b7 windows x86_64 \u00b7 CUDA",
@@ -465,7 +1123,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-windows-x86_64-vulkan",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "vulkan",
       "version_label": "llama.cpp v0.6.0 \u00b7 windows x86_64 \u00b7 Vulkan (AMD / Intel GPUs)",
@@ -519,7 +1177,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-glibc228-x86_64-cpu",
-      "channel": "reviewed_candidate",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 portable Linux x86_64 (glibc 2.28) \u00b7 CPU",
@@ -584,7 +1242,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-linux-x86_64-cpu",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 linux x86_64 \u00b7 CPU",
@@ -640,7 +1298,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-linux-x86_64-cuda",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cuda",
       "version_label": "llama.cpp v0.6.0 \u00b7 linux x86_64 \u00b7 CUDA",
@@ -706,7 +1364,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-linux-x86_64-vulkan",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "vulkan",
       "version_label": "llama.cpp v0.6.0 \u00b7 linux x86_64 \u00b7 Vulkan (AMD / Intel GPUs)",
@@ -764,7 +1422,7 @@
     },
     {
       "runtime_id": "llama-cpp-b11429-linux-aarch64-cpu",
-      "channel": "upstream_release",
+      "channel": "previous_release",
       "backend": "llama.cpp",
       "accelerator": "cpu",
       "version_label": "llama.cpp v0.6.0 \u00b7 linux aarch64 \u00b7 CPU",
@@ -777,7 +1435,9 @@
       "platform": {
         "system": "linux",
         "arch": "aarch64",
-        "human": "linux aarch64 / CPU"
+        "human": "linux aarch64 / CPU",
+        "minimum_glibc": "2.38",
+        "minimum_glibcxx": "3.4.32"
       },
       "archive": {
         "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11429/llama-b11429-bin-ubuntu-arm64.tar.gz",

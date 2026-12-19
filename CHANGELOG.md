@@ -7,6 +7,14 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
+  and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
+  move to v1.1.1, the last release llama.cpp built for them. The previous build
+  stays available for rollback.
+- Tells people when a newer llama.cpp is ready: "Update llama.cpp" on Desktop
+  Home, and `runtime_update` in `infergrade-runner runtime status`. Nothing is
+  downloaded or switched until they choose it.
+- Opens a tracking issue when the default llama.cpp falls behind upstream.
 - Counts a llama.cpp response toward natural completion time only when the
   server reports a recognized answer ending. Previously saved timings stay unchanged.
 

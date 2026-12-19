@@ -24,7 +24,6 @@ MODEL_SHA256 = "047bf46455a544931cff6fef14d7910154c56afbc23ab1c5e56a72e69912c04b
 MODEL_SIZE_BYTES = 1185376
 DEFAULT_POLICY = pathlib.Path(__file__).resolve().parents[1] / "runtime" / "llama_cpp_release_policy.json"
 LEGACY_CANARY_ID = "legacy_llama_tiny_generation_v1"
-RECENT_CANARY_IDS = {"minicpm5_tokenizer"}
 
 
 def load_json(path: pathlib.Path) -> Dict[str, Any]:
@@ -52,15 +51,13 @@ def model_spec(canary_id: str, policy_path: pathlib.Path = DEFAULT_POLICY) -> Di
                 "It does not prove recent architectures, chat templates, benchmark behavior, performance, or support promotion."
             ),
         }
-    if canary_id not in RECENT_CANARY_IDS:
-        raise ValueError(f"unsupported automated model canary: {canary_id}")
     policy = load_json(policy_path)
     row = next(
         (item for item in policy.get("model_canaries", []) if item.get("id") == canary_id),
         None,
     )
-    if not isinstance(row, dict):
-        raise ValueError(f"model canary is missing from runtime policy: {canary_id}")
+    if not isinstance(row, dict) or row.get("automated") is not True:
+        raise ValueError(f"unsupported automated model canary: {canary_id}")
     artifact = str(row.get("artifact") or "")
     if not artifact.startswith("hf://") or "/" not in artifact[5:]:
         raise ValueError(f"{canary_id}: policy artifact must be a pinned Hugging Face file")

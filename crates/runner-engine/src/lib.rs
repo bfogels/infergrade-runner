@@ -99,24 +99,12 @@ use tar::Archive;
 use url::Url;
 
 pub const LLAMA_CPP_RUNTIME_ID: &str = "llama-cpp-homebrew-stable-2026-04";
-pub const RUNTIME_MANIFEST_VERSION: &str = "2026-07-14";
-pub const MANAGED_LLAMA_CPP_MACOS_METAL_RUNTIME_ID: &str = "llama-cpp-b9050-macos-arm64-metal";
-pub const CANDIDATE_LLAMA_CPP_MACOS_METAL_RUNTIME_ID: &str = "llama-cpp-b9994-macos-arm64-metal";
+pub const RUNTIME_MANIFEST_VERSION: &str = "2026-12-19";
 pub const WINDOWS_CUDA_PREVIEW_RUNTIME_ID: &str = "llama-cpp-windows-cuda-cli-preview-2026-05";
 pub const WINDOWS_CUDA_BINARY_SET: &str = "llama_cpp_windows_cuda_x86_64";
 pub const WINDOWS_CUDA_CLAIM_BOUNDARY: &str =
     "Windows/NVIDIA CUDA is preview-only until a pinned, checksummed runtime and full Hub loop are proven.";
 pub const RUNTIME_CANDIDATE_MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const MANAGED_LLAMA_CPP_MACOS_METAL_TAG: &str = "b9050";
-const MANAGED_LLAMA_CPP_MACOS_METAL_ARCHIVE_URL: &str =
-    "https://github.com/ggml-org/llama.cpp/releases/download/b9050/llama-b9050-bin-macos-arm64.tar.gz";
-const MANAGED_LLAMA_CPP_MACOS_METAL_SHA256: &str =
-    "d334fa44e42a143ec6e49924f9630136c0b5fedc5a615508636ba9c8d08eb5d3";
-const CANDIDATE_LLAMA_CPP_MACOS_METAL_TAG: &str = "b9994";
-const CANDIDATE_LLAMA_CPP_MACOS_METAL_ARCHIVE_URL: &str =
-    "https://github.com/ggml-org/llama.cpp/releases/download/b9994/llama-b9994-bin-macos-arm64.tar.gz";
-const CANDIDATE_LLAMA_CPP_MACOS_METAL_SHA256: &str =
-    "39aeba4d7cd04803ea15760f01af6990c35487b8a83446fa0e7bb394b5c5f3c5";
 const RUNTIME_RECEIPT_MAX_FILES: usize = 4096;
 const RUNTIME_RECEIPT_MAX_PATH_CHARS: usize = 512;
 const RUNTIME_RECEIPT_MAX_FILE_SIZE: u64 = 1_u64 << 50;
@@ -224,128 +212,25 @@ pub fn load_selected_llama_cpp_runtime() -> Value {
     }
 }
 
+/// Every managed llama.cpp pin lives in this one file. `binary_release` names
+/// the build fresh installs get; `scripts/update_llama_cpp_runtime_pins.py`
+/// rewrites the file and `docs/llama_cpp_update_procedure.md` says when.
+fn bundled_native_releases() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../runtime/llama_cpp_native_releases.json"
+    ))
+    .expect("bundled native runtime manifest must be valid JSON")
+}
+
 pub fn managed_llama_cpp_runtime_manifest() -> Value {
-    let mut manifest = json!({
+    let native = bundled_native_releases();
+    json!({
         "manifest_version": RUNTIME_MANIFEST_VERSION,
         "runtime_family": "llama.cpp",
         "channels": managed_llama_cpp_runtime_channels(),
-        "runtimes": [
-            {
-                "runtime_id": CANDIDATE_LLAMA_CPP_MACOS_METAL_RUNTIME_ID,
-                "channel": "reviewed_candidate",
-                "backend": "llama.cpp",
-                "accelerator": "metal",
-                "version_label": "llama.cpp b9994 macOS arm64",
-                "upstream": {
-                    "project": "ggml-org/llama.cpp",
-                    "tag": CANDIDATE_LLAMA_CPP_MACOS_METAL_TAG,
-                    "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b9994",
-                },
-                "platform": {
-                    "system": "macos",
-                    "arch": "aarch64",
-                    "human": "macOS Apple Silicon",
-                },
-                "archive": {
-                    "url": CANDIDATE_LLAMA_CPP_MACOS_METAL_ARCHIVE_URL,
-                    "sha256": CANDIDATE_LLAMA_CPP_MACOS_METAL_SHA256,
-                    "size_bytes": 10751774_u64,
-                    "format": "tar.gz",
-                    "checksum_source": "github_release_asset_digest",
-                    "signature_url": Value::Null,
-                },
-                "verification": {
-                    "sha256": true,
-                    "expected_binaries": true,
-                    "version_smoke": true,
-                    "independent_signature": false,
-                    "notes": [
-                        "The GitHub release asset exposes a SHA-256 digest, but no independent signature asset was found during v0.2.2 planning.",
-                        "Do not describe this runtime as independently signed until a signature lane exists.",
-                    ],
-                },
-                "download": {
-                    "enabled": true,
-                    "requires_explicit_user_action": true,
-                    "message": "Download only runs after explicit user action. InferGrade verifies SHA-256, expected binaries, and version smoke before selecting this runtime.",
-                },
-                "expected_binaries": ["llama-cli", "llama-server", "llama-perplexity"],
-                "binary_names": {
-                    "cli": "llama-cli",
-                    "server": "llama-server",
-                    "perplexity": "llama-perplexity",
-                },
-                "rollback_runtime_id": MANAGED_LLAMA_CPP_MACOS_METAL_RUNTIME_ID,
-                "compatibility_notes": [
-                    "Reviewed candidate for explicit Gemma 4 canary work; not InferGrade Stable.",
-                    "Windows and Linux remain preview/partial until separate runtime lanes are validated.",
-                    "Native first-run evidence remains experimental/informational.",
-                ],
-                "provenance": "Upstream ggml-org/llama.cpp GitHub release asset with pinned SHA-256 digest; Gemma 4 E4B behavior canary completed on Apple M1 Pro; no independent signature verified.",
-            },
-            {
-                "runtime_id": MANAGED_LLAMA_CPP_MACOS_METAL_RUNTIME_ID,
-                "channel": "infergrade_stable",
-                "backend": "llama.cpp",
-                "accelerator": "metal",
-                "version_label": "llama.cpp b9050 macOS arm64",
-                "upstream": {
-                    "project": "ggml-org/llama.cpp",
-                    "tag": MANAGED_LLAMA_CPP_MACOS_METAL_TAG,
-                    "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b9050",
-                },
-                "platform": {
-                    "system": "macos",
-                    "arch": "aarch64",
-                    "human": "macOS Apple Silicon",
-                },
-                "archive": {
-                    "url": MANAGED_LLAMA_CPP_MACOS_METAL_ARCHIVE_URL,
-                    "sha256": MANAGED_LLAMA_CPP_MACOS_METAL_SHA256,
-                    "size_bytes": 8641914_u64,
-                    "format": "tar.gz",
-                    "checksum_source": "github_release_asset_digest",
-                    "signature_url": Value::Null,
-                },
-                "verification": {
-                    "sha256": true,
-                    "expected_binaries": true,
-                    "version_smoke": true,
-                    "independent_signature": false,
-                    "notes": [
-                        "Retained as InferGrade Stable while the b9994 compatibility matrix is incomplete.",
-                        "This runtime predates Gemma 4 support and should not be used for Gemma 4 evidence.",
-                    ],
-                },
-                "download": {
-                    "enabled": true,
-                    "requires_explicit_user_action": true,
-                    "message": "Stable install remains explicit. InferGrade verifies SHA-256, expected binaries, and version smoke before selecting this runtime.",
-                },
-                "expected_binaries": ["llama-cli", "llama-server", "llama-perplexity"],
-                "binary_names": {
-                    "cli": "llama-cli",
-                    "server": "llama-server",
-                    "perplexity": "llama-perplexity",
-                },
-                "rollback_runtime_id": LLAMA_CPP_RUNTIME_ID,
-                "compatibility_notes": [
-                    "Current stable macOS Apple Silicon runtime.",
-                    "Does not support Gemma 4 GGUF artifacts.",
-                ],
-                "provenance": "Stable upstream ggml-org/llama.cpp release asset with pinned SHA-256 digest; no independent signature verified.",
-            }
-        ],
-    });
-    let native: Value = serde_json::from_str(include_str!(
-        "../../../runtime/llama_cpp_native_releases.json"
-    ))
-    .expect("bundled native runtime manifest must be valid JSON");
-    manifest["runtimes"]
-        .as_array_mut()
-        .unwrap()
-        .extend(native["runtimes"].as_array().unwrap().iter().cloned());
-    manifest
+        "default_release": native["binary_release"],
+        "runtimes": native["runtimes"],
+    })
 }
 
 pub fn managed_llama_cpp_runtime_channels() -> Value {
@@ -714,13 +599,15 @@ pub fn container_runtime_readiness() -> Value {
 
 pub fn verified_runtime_download_policy() -> Value {
     let manifest = managed_llama_cpp_runtime_manifest();
-    let stable_entry = manifest["runtimes"].as_array().and_then(|entries| {
-        entries
-            .iter()
-            .find(|entry| entry["channel"] == "infergrade_stable")
-    });
-    let verifier_status = match stable_entry {
-        Some(entry) if verify_runtime_download_manifest(entry).is_ok() => "ready",
+    let verifier_status = match manifest["runtimes"].as_array() {
+        Some(entries)
+            if !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(|entry| verify_runtime_download_manifest(entry).is_ok()) =>
+        {
+            "ready"
+        }
         _ => "unavailable",
     };
     json!({
@@ -781,7 +668,7 @@ fn recommended_runtime_for_platform(system: &str, arch: &str, accelerator: &str)
     )
 }
 
-/// First manifest entry for this platform and accelerator that the host can
+/// First current manifest entry for this platform and accelerator that the host can
 /// actually load. A GPU request never falls back to a CPU build on its own:
 /// the caller gets the reasons and can opt into CPU explicitly.
 fn recommended_runtime_for_host(
@@ -800,7 +687,7 @@ fn recommended_runtime_for_host(
             entry["platform"]["system"] == system
                 && entry["platform"]["arch"] == arch
                 && entry["accelerator"] == accelerator
-                && entry["upstream"]["tag"] == "b11429"
+                && entry["channel"] != "previous_release"
         })
     {
         match host_compat::entry_host_incompatibility(entry, facts) {
@@ -1214,6 +1101,40 @@ pub fn llama_cpp_runtime_plan(selected_runtime: Value) -> Value {
     })
 }
 
+fn build_number(tag: Option<&str>) -> Option<u64> {
+    tag?.strip_prefix('b')?.parse().ok()
+}
+
+/// Says whether a newer pinned build is waiting. Only a runtime InferGrade
+/// installed itself is compared: a binary the user chose is never called old.
+/// This never downloads or switches anything.
+fn llama_cpp_runtime_update(selected: &Value, recommended: &Value) -> Value {
+    let selection = &selected["selection"];
+    if selected["status"] != "selected" || selection["source"] != "managed_download" {
+        return json!({"status": "not_applicable"});
+    }
+    let tag = selection
+        .pointer("/upstream/tag")
+        .or_else(|| selection.pointer("/upstream/release"))
+        .and_then(Value::as_str);
+    let recommended_tag = recommended.pointer("/upstream/tag").and_then(Value::as_str);
+    match (build_number(tag), build_number(recommended_tag)) {
+        (Some(current), Some(latest)) if current < latest => json!({
+            "status": "available",
+            "selected_runtime_id": selection["runtime_id"],
+            "recommended_runtime_id": recommended["runtime_id"],
+            "command": "infergrade-runner runtime install",
+            "message": format!(
+                "A newer llama.cpp is ready: {} (you have {}). Newer models may not open until you install it. Your current build stays available for rollback.",
+                recommended["version_label"].as_str().unwrap_or("pinned build"),
+                selection["version_label"].as_str().unwrap_or("an older build"),
+            ),
+        }),
+        (Some(_), Some(_)) => json!({"status": "current"}),
+        _ => json!({"status": "unknown"}),
+    }
+}
+
 pub fn llama_cpp_runtime_status() -> Value {
     let selected_runtime = load_selected_llama_cpp_runtime();
     let mut selected_status = selected_runtime.clone();
@@ -1266,6 +1187,8 @@ pub fn llama_cpp_runtime_status() -> Value {
             "evidence_note": "No native-first-run evidence can be produced until a runtime is selected or installed.",
         });
     }
+    plan["runtime_update"] =
+        llama_cpp_runtime_update(&selected_status, &plan["recommended_runtime"]);
     plan["runtime_channels"] = managed_llama_cpp_runtime_channels();
     plan["update_policy"] = json!({
         "automatic_updates": false,
@@ -3126,7 +3049,10 @@ mod tests {
             ("macos", "aarch64", "metal"),
         ] {
             let entry = recommended_runtime_for_platform(system, arch, accelerator);
-            assert_eq!(entry["upstream"]["semantic_version"], "v0.6.0");
+            assert_eq!(
+                entry["upstream"]["semantic_version"],
+                bundled_native_releases()["release"]
+            );
             assert!(verify_runtime_download_manifest(&entry).is_ok());
             assert!(entry["expected_binaries"]
                 .as_array()
@@ -3150,19 +3076,19 @@ mod tests {
             vulkan_loader: Some(true),
         };
         let cpu = recommended_runtime_for_host("linux", "x86_64", "cpu", &ubuntu22);
-        assert_eq!(cpu["runtime_id"], "llama-cpp-b11429-ubuntu22-x86_64-cpu");
+        assert_eq!(cpu["runtime_id"], "llama-cpp-b13368-glibc228-x86_64-cpu");
         let vulkan = recommended_runtime_for_host("linux", "x86_64", "vulkan", &ubuntu22);
-        assert_eq!(vulkan["runtime_id"], "llama-cpp-b11429-linux-x86_64-vulkan");
+        assert_eq!(vulkan["runtime_id"], "llama-cpp-b13368-linux-x86_64-vulkan");
         assert!(verify_runtime_download_manifest(&vulkan).is_ok());
 
-        // Glibc 2.28 hosts skip the Ubuntu 22 CPU build and get the next compatible one.
+        // The same portable CPU build covers glibc 2.28 hosts.
         let rhel8 = HostFacts {
             glibc: Some("2.28".into()),
             glibcxx_minor: Some(25),
             vulkan_loader: Some(false),
         };
         let cpu = recommended_runtime_for_host("linux", "x86_64", "cpu", &rhel8);
-        assert_eq!(cpu["runtime_id"], "llama-cpp-b11429-glibc228-x86_64-cpu");
+        assert_eq!(cpu["runtime_id"], "llama-cpp-b13368-glibc228-x86_64-cpu");
         assert!(verify_runtime_download_manifest(&cpu).is_ok());
 
         // Older than any published build: refuse before download, no CPU hint for a CPU request.
@@ -3196,7 +3122,7 @@ mod tests {
             },
         ] {
             let cuda = recommended_runtime_for_host("linux", "x86_64", "cuda", &facts);
-            assert_eq!(cuda["runtime_id"], "llama-cpp-b11429-glibc228-x86_64-cuda");
+            assert_eq!(cuda["runtime_id"], "llama-cpp-b13368-glibc228-x86_64-cuda");
             assert!(verify_runtime_download_manifest(&cuda).is_ok());
         }
         // Too old for every CUDA build: report reasons and the explicit CPU opt-in.
@@ -3226,7 +3152,7 @@ mod tests {
             .contains("libvulkan.so.1"));
         assert_eq!(
             vulkan["incompatible_builds"][0]["runtime_id"],
-            "llama-cpp-b11429-linux-x86_64-vulkan"
+            "llama-cpp-b13368-linux-x86_64-vulkan"
         );
         let none =
             recommended_runtime_for_host("linux", "aarch64", "vulkan", &HostFacts::default());
@@ -4010,42 +3936,46 @@ mod tests {
         assert_eq!(manifest["manifest_version"], RUNTIME_MANIFEST_VERSION);
         assert_eq!(manifest["channels"]["runtime_family"], "llama.cpp");
         let runtimes = manifest["runtimes"].as_array().expect("runtime entries");
-        let candidate = runtimes
+        let default_tag = manifest["default_release"].as_str().expect("default tag");
+        let current = runtimes
             .iter()
-            .find(|entry| entry["runtime_id"] == "llama-cpp-b9994-macos-arm64-metal")
-            .expect("macOS Metal candidate entry");
-        assert_eq!(candidate["channel"], "reviewed_candidate");
-        assert_eq!(candidate["backend"], "llama.cpp");
-        assert_eq!(candidate["accelerator"], "metal");
-        assert_eq!(candidate["platform"]["system"], "macos");
-        assert_eq!(candidate["platform"]["arch"], "aarch64");
-        assert_eq!(candidate["upstream"]["tag"], "b9994");
+            .find(|entry| {
+                entry["platform"]["system"] == "macos"
+                    && entry["accelerator"] == "metal"
+                    && entry["upstream"]["tag"] == default_tag
+            })
+            .expect("current macOS Metal entry");
         assert_eq!(
-            candidate["archive"]["url"],
-            "https://github.com/ggml-org/llama.cpp/releases/download/b9994/llama-b9994-bin-macos-arm64.tar.gz"
+            current["archive"]["url"],
+            format!("https://github.com/ggml-org/llama.cpp/releases/download/{default_tag}/llama-{default_tag}-bin-macos-arm64.tar.gz")
         );
-        assert_eq!(
-            candidate["archive"]["sha256"],
-            "39aeba4d7cd04803ea15760f01af6990c35487b8a83446fa0e7bb394b5c5f3c5"
-        );
-        let stable = manifest["runtimes"]
-            .as_array()
-            .expect("runtimes")
-            .iter()
-            .find(|entry| entry["runtime_id"] == "llama-cpp-b9050-macos-arm64-metal")
-            .expect("stable macOS runtime");
-        assert_eq!(stable["channel"], "infergrade_stable");
-        assert_eq!(candidate["rollback_runtime_id"], stable["runtime_id"]);
-        assert_eq!(candidate["download"]["enabled"], true);
-        assert_eq!(candidate["download"]["requires_explicit_user_action"], true);
-        assert!(candidate["download"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("explicit user action"));
-        assert_eq!(candidate["verification"]["independent_signature"], false);
-        assert_eq!(candidate["expected_binaries"][0], "llama-cli");
-        assert!(verify_runtime_download_manifest(candidate).is_ok());
-        assert!(verify_runtime_download_manifest(stable).is_ok());
+        assert_eq!(current["expected_binaries"][0], "llama-cli");
+        assert_eq!(current["verification"]["independent_signature"], false);
+        // Every build a fresh install can get has an older, installable rollback.
+        for entry in runtimes {
+            assert!(
+                verify_runtime_download_manifest(entry).is_ok(),
+                "{}",
+                entry["runtime_id"]
+            );
+            assert_eq!(entry["download"]["requires_explicit_user_action"], true);
+            let rollback = runtimes
+                .iter()
+                .find(|other| other["runtime_id"] == entry["rollback_runtime_id"])
+                .expect("rollback entry");
+            assert_eq!(rollback["channel"], "previous_release");
+            if entry["channel"] != "previous_release" {
+                assert!(
+                    build_number(rollback["upstream"]["tag"].as_str())
+                        < build_number(entry["upstream"]["tag"].as_str()),
+                    "{}",
+                    entry["runtime_id"]
+                );
+            }
+        }
+        // Upstream stopped building Intel Macs; they stay on its last release.
+        let intel = recommended_runtime_for_platform("macos", "x86_64", "cpu");
+        assert_eq!(intel["runtime_id"], "llama-cpp-b12977-macos-x86_64-cpu");
         assert_eq!(
             verified_runtime_download_policy()["manifest_verifier"],
             "ready"
@@ -4053,9 +3983,75 @@ mod tests {
         if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
             assert_eq!(
                 recommended_llama_cpp_runtime()["runtime_id"],
-                "llama-cpp-b11429-macos-aarch64-metal"
+                "llama-cpp-b13368-macos-aarch64-metal"
             );
         }
+    }
+
+    #[test]
+    fn runtime_update_is_announced_only_for_older_managed_builds() {
+        let recommended = json!({
+            "runtime_id": "new", "version_label": "llama.cpp v1.2.0",
+            "upstream": {"tag": "b13368"},
+        });
+        let selected = |source: &str, upstream: Value| {
+            json!({"status": "selected", "selection": {
+                "runtime_id": "old", "version_label": "llama.cpp b9050",
+                "source": source, "upstream": upstream,
+            }})
+        };
+        let old = llama_cpp_runtime_update(
+            &selected("managed_download", json!({"tag": "b9050"})),
+            &recommended,
+        );
+        assert_eq!(old["status"], "available");
+        assert_eq!(old["selected_runtime_id"], "old");
+        assert_eq!(old["recommended_runtime_id"], "new");
+        let message = old["message"].as_str().unwrap();
+        assert!(
+            message.contains("v1.2.0") && message.contains("b9050"),
+            "{message}"
+        );
+        // Signed-catalog selections record the build as `release`.
+        let catalog = selected("managed_download", json!({"release": "b10069"}));
+        assert_eq!(
+            llama_cpp_runtime_update(&catalog, &recommended)["status"],
+            "available"
+        );
+        for (tag, status) in [
+            ("b13368", "current"),
+            ("b14000", "current"),
+            ("local", "unknown"),
+        ] {
+            let value = selected("managed_download", json!({"tag": tag}));
+            assert_eq!(
+                llama_cpp_runtime_update(&value, &recommended)["status"],
+                status
+            );
+        }
+        // A forked build's number is not comparable with upstream's, and a
+        // machine with no pinned build must not be told to install one.
+        let fork = selected("managed_download", json!({"release": "prism-b9596"}));
+        assert_eq!(
+            llama_cpp_runtime_update(&fork, &recommended)["status"],
+            "unknown"
+        );
+        let none = json!({"runtime_id": "llama-cpp-native-manual"});
+        assert_eq!(
+            llama_cpp_runtime_update(&catalog, &none)["status"],
+            "unknown"
+        );
+        // The user's own binary is never called old.
+        let own = selected("selected_existing", json!({"tag": "b9050"}));
+        assert_eq!(
+            llama_cpp_runtime_update(&own, &recommended)["status"],
+            "not_applicable"
+        );
+        let nothing = json!({"status": "not_selected", "selection": Value::Null});
+        assert_eq!(
+            llama_cpp_runtime_update(&nothing, &recommended)["status"],
+            "not_applicable"
+        );
     }
 
     #[test]
@@ -4750,7 +4746,7 @@ mod tests {
         if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
             assert_eq!(
                 plan["recommended_runtime"]["runtime_id"],
-                "llama-cpp-b11429-macos-aarch64-metal"
+                "llama-cpp-b13368-macos-aarch64-metal"
             );
             assert_eq!(plan["recommended_runtime"]["accelerator"], "metal");
         }
@@ -5047,13 +5043,13 @@ mod tests {
         assert!(local_binary.exists());
         assert_eq!(load_selected_llama_cpp_runtime()["status"], "not_selected");
 
-        let managed_root = managed_runtime_install_root(MANAGED_LLAMA_CPP_MACOS_METAL_RUNTIME_ID)
+        let managed_root = managed_runtime_install_root("llama-cpp-b13368-macos-aarch64-metal")
             .expect("managed root");
         fs::create_dir_all(&managed_root).expect("managed runtime root");
         fs::write(managed_root.join("llama-cli"), b"managed llama-cli")
             .expect("managed runtime binary");
         let managed_selection = json!({
-            "runtime_id": MANAGED_LLAMA_CPP_MACOS_METAL_RUNTIME_ID,
+            "runtime_id": "llama-cpp-b13368-macos-aarch64-metal",
             "source": "managed_download",
             "channel": "infergrade_stable",
             "binaries": {

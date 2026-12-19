@@ -40,6 +40,14 @@ def _parse_timestamp(value: str) -> dt.datetime:
     return parsed.astimezone(dt.timezone.utc)
 
 
+def _valid_timestamp(value: Any) -> bool:
+    try:
+        _parse_timestamp(str(value or ""))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def load_json(path: pathlib.Path) -> Dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         value = json.load(handle)
@@ -57,6 +65,15 @@ def validate_policy(policy: Dict[str, Any], root: pathlib.Path = ROOT) -> List[s
         failures.append("policy pins must be a non-empty list")
         return failures
 
+    if not any(pin.get("user_default") for pin in pins):
+        failures.append("policy must track at least one user_default pin")
+    failures.extend(
+        f"{row.get('id')}: automated canaries need a valid model_released_at"
+        for row in policy.get("model_canaries", [])
+        if row.get("automated") and not _valid_timestamp(row.get("model_released_at"))
+    )
+    if not any(row.get("automated") for row in policy.get("model_canaries", [])):
+        failures.append("policy must have at least one automated model canary")
     seen_ids = set()
     for pin in pins:
         pin_id = str(pin.get("id") or "")
@@ -66,6 +83,9 @@ def validate_policy(policy: Dict[str, Any], root: pathlib.Path = ROOT) -> List[s
         seen_ids.add(pin_id)
         if not value:
             failures.append(f"{pin_id}: pin value is missing")
+        release_tag = str(pin.get("release_tag") or value)
+        if pin.get("user_default") and not (release_tag[:1] == "b" and release_tag[1:].isdigit()):
+            failures.append(f"{pin_id}: a user_default pin needs a bNNNN release tag")
         if pin.get("kind") == "commit" and (
             len(value) != 40 or not all(character in "0123456789abcdefABCDEF" for character in value)
         ):
@@ -137,6 +157,60 @@ def validate_policy(policy: Dict[str, Any], root: pathlib.Path = ROOT) -> List[s
             if needle not in source_path.read_text(encoding="utf-8"):
                 failures.append(f"{pin_id}: source pin does not match {relative}: {needle!r}")
     return failures
+
+
+def update_status(
+    policy: Dict[str, Any], latest_release: Optional[Dict[str, Any]], now_utc: dt.datetime
+) -> Dict[str, Any]:
+    """Say whether the build people actually get has fallen behind, and why.
+
+    Only pins marked ``user_default`` count: a fresh candidate nobody installs
+    by default must not hide a stale default.
+    """
+    intake = policy["intake"]
+    reasons: List[str] = []
+    latest_tag = str((latest_release or {}).get("tag_name") or "")
+    published = str((latest_release or {}).get("published_at") or "")
+    stable_name = str(((latest_release or {}).get("semantic_release") or {}).get("tag") or "")
+    # Upstream tags a nightly several times a day. Only a vX.Y.Z release counts.
+    if latest_tag and published and stable_name:
+        available_days = max(0, (now_utc - _parse_timestamp(published)).days)
+        for pin in policy["pins"]:
+            if not pin.get("user_default"):
+                continue
+            pinned = str(pin.get("release_tag") or pin["value"])
+            if int(pinned[1:]) < int(latest_tag[1:]) and available_days >= int(intake["update_due_after_days"]):
+                reasons.append(
+                    f"`{pin['id']}` is on {pinned}; upstream stable {stable_name} ({latest_tag}) "
+                    f"has been out for {available_days} days."
+                )
+    canaries = [
+        (_parse_timestamp(row["model_released_at"]), row["family"])
+        for row in policy["model_canaries"]
+        if row.get("automated")
+    ]
+    newest, family = max(canaries)
+    canary_age = (now_utc - newest).days
+    if canary_age > int(intake["recent_canary_max_age_days"]):
+        reasons.append(
+            f"The newest automated model check uses {family}, released {canary_age} days ago. "
+            "Replace it with a current model so an unsupported architecture is noticed."
+        )
+    return {"due": bool(reasons), "reasons": reasons, "latest_stable": stable_name or None}
+
+
+def render_issue(report: Dict[str, Any]) -> str:
+    lines = ["The llama.cpp build that InferGrade installs by default needs attention.", ""]
+    lines.extend(f"- {reason}" for reason in report["update"]["reasons"])
+    lines.extend(
+        [
+            "",
+            "Follow `docs/llama_cpp_update_procedure.md`. The daily runtime intake updates this issue "
+            "and closes it once nothing is due. It never changes a pin by itself.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def build_report(
@@ -269,6 +343,7 @@ def build_report(
             "latest_release_published_at": latest_published_at,
             "latest_release_url": latest_url,
         },
+        "update": update_status(policy, latest_release, now_utc),
         "candidate_available": bool(latest_tag) and not any(item["matches_latest_release"] for item in pins),
         "stable_promotion_automatic": bool(policy["intake"]["automatic_stable_promotion"]),
         "runner_release_required": bool(policy["intake"]["runner_release_required"]),
@@ -643,6 +718,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         "# llama.cpp runtime intake",
         "",
         f"Latest upstream release: `{upstream['latest_release_tag'] or 'not queried'}`",
+        f"Update due: `{'yes' if report['update']['due'] else 'no'}`",
         f"Candidate available: `{'yes' if report['candidate_available'] else 'no'}`",
         f"Automatic stable promotion: `{'yes' if report['stable_promotion_automatic'] else 'no'}`",
         f"Runner release required for delivery: `{'yes' if report['runner_release_required'] else 'no'}`",
@@ -783,6 +859,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--report-json", type=pathlib.Path)
     parser.add_argument("--report-markdown", type=pathlib.Path)
     parser.add_argument(
+        "--issue-markdown",
+        type=pathlib.Path,
+        help="Write the tracking-issue text here, only when an update is due.",
+    )
+    parser.add_argument(
         "--archive-receipt",
         action="append",
         type=pathlib.Path,
@@ -849,6 +930,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.report_markdown:
         args.report_markdown.parent.mkdir(parents=True, exist_ok=True)
         args.report_markdown.write_text(markdown, encoding="utf-8")
+    if args.issue_markdown and report["update"]["due"]:
+        args.issue_markdown.parent.mkdir(parents=True, exist_ok=True)
+        args.issue_markdown.write_text(render_issue(report), encoding="utf-8")
     print(markdown)
 
     if args.require_current and latest and report["candidate_available"]:

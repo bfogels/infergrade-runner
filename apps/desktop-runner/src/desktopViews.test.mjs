@@ -281,3 +281,13 @@ test("Settings has one Hugging Face heading after token hydration", async () => 
   const html = renderSettings({ components: { hf: { state: {}, render: renderHf } } });
   assert.equal((html.match(/<h2[^>]*>Hugging Face<\/h2>/g) || []).length, 1);
 });
+test("Home offers a llama.cpp update beside the main action, not instead of it", () => {
+  assert.match(renderHome(ready), /data-home-runtime-update hidden/);
+  const html = renderHome({ ...ready, runtimeUpdate: "A newer llama.cpp is ready: <v1.2.0>" });
+  assert.doesNotMatch(html, /data-home-runtime-update hidden/);
+  assert.match(html, /Choose a benchmark in Hub/);
+  assert.match(html, /&lt;v1\.2\.0&gt;/);
+  assert.match(html, /data-install-runtime-update[^>]*>Update llama\.cpp</);
+  // Switching builds under a running benchmark would invalidate it.
+  assert.match(renderHome({ ...ready, running: true, runtimeUpdate: "x" }), /data-install-runtime-update[^>]*disabled/);
+});

@@ -179,7 +179,8 @@ infergrade-runner runtime install
   protocol exists, retention is deliberately conservative.
 - Explicit CLI paths and `INFERGRADE_LLAMA_CPP_*` environment variables override managed selection.
 - Doctor reports whether native binaries came from `custom_path`, `environment_path`, `managed_runtime`, or `system_path`.
-- The Rust manifest includes macOS Apple Silicon `llama.cpp` GitHub release assets with pinned SHA-256 digests, expected binaries, compatibility notes, and rollback metadata. b9050 remains InferGrade Stable; signed-catalog b10069 is a reviewed candidate with exact MiniCPM5 and Gemma 4 qualification only.
+- `runtime/llama_cpp_native_releases.json` holds every managed pin: current builds, and the previous generation as `previous_release` for rollback. Each has a SHA-256 digest, expected binaries and compatibility notes. Signed-catalog b10069 is a separate reviewed candidate with exact MiniCPM5 and Gemma 4 qualification only.
+- `infergrade-runner runtime status` reports `runtime_update: available` when a runtime InferGrade installed is older than the current pin. Nothing is downloaded or switched until the user asks. A binary the user selected is never reported as old.
 - Rust managed runtime install is explicit: it downloads only after a user command/action, verifies SHA-256, extracts into the InferGrade runtime cache, checks expected binaries, runs a version smoke, and writes the selected runtime record.
 - The upstream GitHub release asset digest is useful, but it is not an independent signature. Do not describe the runtime as independently signed until a signature lane exists.
 - A signed InferGrade catalog authenticates InferGrade's target assertion; it

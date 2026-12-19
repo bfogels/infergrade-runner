@@ -32,13 +32,15 @@ class LlamaCppRuntimePolicyTests(unittest.TestCase):
 
     def test_source_pin_drift_is_a_hard_failure(self):
         policy = copy.deepcopy(self.policy)
-        policy["pins"][0]["locations"][0]["needle"] = "ARG LLAMA_CPP_REF=not-the-pin"
+        pin = next(item for item in policy["pins"] if item["id"] == "container_linux_cpu_candidate")
+        pin["locations"][0]["needle"] = "ARG LLAMA_CPP_REF=not-the-pin"
         failures = self.module.validate_policy(policy, root=ROOT)
         self.assertTrue(any("source pin does not match" in item for item in failures))
 
     def test_short_commit_pin_is_rejected(self):
         policy = copy.deepcopy(self.policy)
-        policy["pins"][0]["value"] = "14d3ba45f"
+        pin = next(item for item in policy["pins"] if item["id"] == "container_linux_cpu_candidate")
+        pin["value"] = "14d3ba45f"
         failures = self.module.validate_policy(policy, root=ROOT)
         self.assertTrue(any("full 40-character" in item for item in failures))
 
@@ -78,7 +80,7 @@ class LlamaCppRuntimePolicyTests(unittest.TestCase):
         )
         self.assertTrue(report["candidate_available"])
         self.assertFalse(report["stable_promotion_automatic"])
-        self.assertFalse(report["runner_release_required"])
+        self.assertTrue(report["runner_release_required"])
         self.assertTrue(any(pin["review_due"] for pin in report["pins"] if pin["channel"] == "infergrade_stable"))
 
     def test_tracked_reviewed_candidate_is_not_reported_as_new(self):
@@ -89,6 +91,91 @@ class LlamaCppRuntimePolicyTests(unittest.TestCase):
         }
         report = self.module.build_report(self.policy, latest_release=latest)
         self.assertFalse(report["candidate_available"])
+
+    def _stable(self, build, published, semantic="v1.3.0"):
+        release = {"tag_name": build, "published_at": published, "html_url": "https://github.com/x"}
+        if semantic:
+            release["semantic_release"] = {"tag": semantic}
+        return release
+
+    def _current_policy(self):
+        """Today's policy with every default on the managed build, so each test moves one thing."""
+        policy = copy.deepcopy(self.policy)
+        for pin in policy["pins"]:
+            if pin.get("user_default"):
+                pin["release_tag"] = "b13368"
+        return policy
+
+    def _due(self, policy, release, day):
+        now = dt.datetime.fromisoformat(day).replace(tzinfo=dt.timezone.utc)
+        return self.module.build_report(policy, latest_release=release, now=now)["update"]
+
+    def test_policy_tracks_the_build_fresh_installs_get(self):
+        manifest = json.loads((ROOT / "runtime" / "llama_cpp_native_releases.json").read_text(encoding="utf-8"))
+        pin = next(item for item in self.policy["pins"] if item["id"] == "native_managed_default")
+        self.assertTrue(pin["user_default"])
+        self.assertEqual(pin["value"], manifest["binary_release"])
+        self.assertEqual(pin["semantic_version"], manifest["release"])
+
+    def test_update_is_due_once_a_newer_stable_release_has_settled(self):
+        policy, release = self._current_policy(), self._stable("b14000", "2027-01-01T00:00:00Z")
+        self.assertFalse(self._due(policy, release, "2027-01-07")["due"])
+        due = self._due(policy, release, "2027-01-08")
+        self.assertTrue(due["due"])
+        self.assertIn("native_managed_default", due["reasons"][0])
+        self.assertIn("v1.3.0", due["reasons"][0])
+
+    def test_nightlies_older_releases_and_the_pinned_build_are_never_due(self):
+        policy = self._current_policy()
+        for release in (
+            self._stable("b14000", "2027-01-01T00:00:00Z", semantic=None),
+            self._stable("b13368", "2026-12-16T00:00:00Z"),
+            self._stable("b13000", "2026-12-04T00:00:00Z"),
+            None,
+        ):
+            self.assertFalse(self._due(policy, release, "2027-02-01")["due"], release)
+
+    def test_a_fresh_candidate_does_not_hide_a_stale_default(self):
+        # The gap this rule closes: the default was behind while a candidate looked current.
+        policy = self._current_policy()
+        pin = next(item for item in policy["pins"] if item["id"] == "native_managed_default")
+        pin["value"] = pin["release_tag"] = "b11429"
+        policy["pins"].append({"id": "candidate", "channel": "reviewed_candidate", "kind": "release_tag",
+                               "value": "b13368", "upstream_published_at": "2026-12-16T00:00:00Z"})
+        due = self._due(policy, self._stable("b13368", "2026-12-16T00:00:00Z", "v1.2.0"), "2026-12-30")
+        self.assertTrue(due["due"])
+        self.assertEqual(len(due["reasons"]), 1)
+
+    def test_an_old_model_check_is_due_even_when_the_pin_is_current(self):
+        due = self._due(self._current_policy(), None, "2027-06-01")
+        self.assertTrue(due["due"])
+        self.assertIn("LFM3", due["reasons"][0])
+
+    def test_policy_requires_a_default_pin_and_a_dated_automated_canary(self):
+        policy = copy.deepcopy(self.policy)
+        for pin in policy["pins"]:
+            pin.pop("user_default", None)
+        for row in policy["model_canaries"]:
+            row.pop("model_released_at", None)
+        failures = " ".join(self.module.validate_policy(policy, root=ROOT))
+        self.assertIn("at least one user_default pin", failures)
+        self.assertIn("valid model_released_at", failures)
+
+    def test_issue_text_is_written_only_when_something_is_due(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            (folder / "policy.json").write_text(json.dumps(self._current_policy()), encoding="utf-8")
+            for build, published, expected in (
+                ("b13368", "2020-01-01T00:00:00Z", False), ("b99999", "2020-01-01T00:00:00Z", True)):
+                (folder / "latest.json").write_text(json.dumps(self._stable(build, published)), encoding="utf-8")
+                issue = folder / (build + ".md")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main([
+                        "--policy", str(folder / "policy.json"),
+                        "--latest-release-json", str(folder / "latest.json"),
+                        "--issue-markdown", str(issue)]), 0)
+                self.assertEqual(issue.exists(), expected)
+            self.assertIn("llama_cpp_update_procedure.md", issue.read_text(encoding="utf-8"))
 
     def test_stable_pin_age_triggers_review_without_forcing_latest(self):
         report = self.module.build_report(

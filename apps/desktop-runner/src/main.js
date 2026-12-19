@@ -44,6 +44,7 @@ import {
   userSafeStartFailure,
   userSafeTokenFailure,
   userSafeUpdateFailure,
+  runtimeUpdateNotice,
 } from "./desktopHelpers.js";
 
 const SIDECAR_NAME = "binaries/infergrade-sidecar";
@@ -185,6 +186,7 @@ let lastAssignmentEventType = "";
 let pendingUpdate = null;
 let lastNormalizedApiUrl = "https://api.infergrade.com/";
 let llamaRuntimeReadiness = "Inspect the plan before running local llama.cpp jobs.";
+let llamaRuntimeUpdate = "";
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
@@ -370,7 +372,7 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,verified:hubConnectionVerified,
+  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
@@ -2105,6 +2107,7 @@ function runtimeCommandArgs(extraArgs = []) {
 }
 
 function runtimePlanSummary(plan = {}) {
+  const updateNotice = runtimeUpdateNotice(plan);
   const recommended = plan.recommended_runtime || {};
   const selected = plan.selected_runtime || {};
   const selectedChannel = plan.selected_channel || {};
@@ -2124,7 +2127,7 @@ function runtimePlanSummary(plan = {}) {
   const update = updatePolicy.automatic_updates === false
     ? "Updates are manual."
     : "";
-  return [runtimeText, `Recommended lane: ${lane}.`, selectedText, channel, update]
+  return [updateNotice, runtimeText, `Recommended lane: ${lane}.`, selectedText, channel, update]
     .filter(Boolean)
     .join(" ");
 }
@@ -2136,7 +2139,7 @@ function populateManagedRuntimeOptions(plan = {}) {
   runtimeIdInput.replaceChildren(new Option("Runner-pinned default", ""));
   const host = plan.recommended_runtime?.platform;
   runtimes.filter((runtime) => !host?.system || (runtime.platform?.system === host.system && runtime.platform?.arch === host.arch)).forEach((runtime) => {
-    const channel = runtime.channel === "infergrade_stable" ? "Stable fallback" : runtime.channel === "upstream_release" ? "Pinned upstream" : "Reviewed candidate";
+    const channel = runtime.channel === "infergrade_stable" ? "Stable fallback" : runtime.channel === "upstream_release" ? "Pinned upstream" : runtime.channel === "previous_release" ? "Previous version" : "Reviewed candidate";
     runtimeIdInput.add(new Option(`${channel} · ${runtime.version_label || runtime.runtime_id}`, runtime.runtime_id));
   });
   if ([...runtimeIdInput.options].some((option) => option.value === current)) runtimeIdInput.value = current;
@@ -2220,6 +2223,7 @@ async function browseExistingRuntime() {
 }
 
 function managedRuntimeInstallSummary(result = {}) {
+  llamaRuntimeUpdate = "";
   const selection = result.selection || {};
   const archive = selection.archive || {};
   const runtimeId = selection.runtime_id || "managed llama.cpp runtime";
@@ -2280,6 +2284,7 @@ async function inspectRuntimePlan({ reconcileStale = false } = {}) {
     ? `Stale selected executable cleared; immutable runtime files were retained. ${runtimePlanSummary(plan)}`
     : runtimePlanSummary(plan);
   llamaRuntimeAvailable = plan?.native_runtime_status === "available";
+  llamaRuntimeUpdate = runtimeUpdateNotice(plan);
   populateManagedRuntimeOptions(plan);
   renderLocalReadinessChecklist();
   appendLog(`llama.cpp runtime plan: ${JSON.stringify(plan)}`);
@@ -3537,6 +3542,7 @@ runtimeSelectExistingButton?.addEventListener("click", () => {
         return;
       }
       llamaRuntimeReadiness = "Installed llama.cpp runtime selected. No install command was run.";
+      llamaRuntimeUpdate = "";
       llamaRuntimeAvailable = true;
       renderLocalReadinessChecklist();
       appendLog(`Selected llama.cpp runtime: ${JSON.stringify(selection)}`);
@@ -3732,6 +3738,12 @@ window.setTimeout(applyPreviewStateFromUrl, 50);
 
 // First-run setup shares the managed installer with Runtime options.
 setupRuntimeButton?.addEventListener("click", () => runtimeInstallManagedButton?.click());
+
+document.querySelector("[data-install-runtime-update]")?.addEventListener("click", () => {
+  // Always the pinned default, whatever older build Settings has selected.
+  if (runtimeIdInput) runtimeIdInput.value = "";
+  runtimeInstallManagedButton?.click();
+});
 
 document.querySelector('[data-home-primary]').onclick=()=>{
  const action=document.querySelector('[data-home-primary]').dataset.action;

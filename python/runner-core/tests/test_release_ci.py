@@ -567,8 +567,17 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("matrix.platform != 'windows-cpu-x64'", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("pull-requests: write", workflow)
-        self.assertNotIn("issues: write", workflow)
         self.assertNotIn("model_compatibility_verified: true", workflow)
+        # One job may write one kind of thing: the tracking issue. It checks out
+        # no code and never runs for a hand-picked release or another branch.
+        self.assertEqual(workflow.count("issues: write"), 1)
+        tracking = workflow.split("\n  track-update:\n", 1)[1].split("\n  verify-candidate-assets:\n", 1)[0]
+        self.assertIn("issues: write", tracking)
+        self.assertNotIn("actions/checkout", tracking)
+        self.assertIn("inputs.release_tag == '' && github.ref == 'refs/heads/main'", tracking)
+        self.assertIn("gh issue close", tracking)
+        self.assertIn("--issue-markdown runtime-intake/update-due.md", workflow)
+        self.assertIn("--canary-id lfm3_recent", workflow)
 
     def test_runtime_catalog_preflight_precedes_both_signing_environments(self):
         release = (ROOT / ".github/workflows/runtime-catalog-release.yml").read_text(encoding="utf-8")
