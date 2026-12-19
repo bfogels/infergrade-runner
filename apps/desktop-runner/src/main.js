@@ -45,6 +45,7 @@ import {
   userSafeTokenFailure,
   userSafeUpdateFailure,
   runtimeUpdateNotice,
+  serialTasks,
 } from "./desktopHelpers.js";
 
 const SIDECAR_NAME = "binaries/infergrade-sidecar";
@@ -189,6 +190,14 @@ let llamaRuntimeReadiness = "Inspect the plan before running local llama.cpp job
 let llamaRuntimeUpdate = "";
 let llamaRuntimeUpdateId = null;
 let llamaRuntimeInstalling = false;
+// Every runtime install goes through this queue, whichever button started it.
+const queueRuntimeInstall = serialTasks((busy) => {
+  llamaRuntimeInstalling = busy;
+  setRuntimeActionDisabled(busy);
+  renderLocalReadinessChecklist();
+});
+// Decisions about what to install must see the result of installs already under way.
+const runtimeInstallsSettled = () => queueRuntimeInstall(() => null);
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
@@ -1375,6 +1384,7 @@ async function runReadinessCheck() {
     }
     await checkRunnerStartupSelfTest({ required: true });
     await checkDesktopReadiness({ required: true });
+    await runtimeInstallsSettled();
     let runtimePlan = await inspectRuntimePlan({ reconcileStale: true });
     if (runtimePlan?.native_runtime_status !== "available") {
       appendLog("Make ready is installing the Runner-pinned managed runtime after the readiness check found no usable selection.");
@@ -2201,10 +2211,10 @@ async function installSelectedCatalogRuntime() {
   renderLocalReadinessChecklist();
   const invoke = await loadTauriInvoke();
   if (!invoke) throw new Error("Open the desktop app to install a reviewed runtime.");
-  const result = await invoke("install_required_runtime_catalog_target", {
+  const result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
     targetName,
     consentRuntimeBuildId: runtimeBuildId,
-  });
+  }));
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
   await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
@@ -2243,6 +2253,8 @@ function runtimeRemovalSummary(result = {}) {
 }
 
 function setRuntimeActionDisabled(disabled) {
+  // One caller finishing must not re-enable the buttons while another install runs.
+  disabled = disabled || llamaRuntimeInstalling;
   if (setupRuntimeButton) setupRuntimeButton.disabled = disabled;
   if (runtimeInstallManagedButton) {
     runtimeInstallManagedButton.disabled = disabled;
@@ -2330,16 +2342,8 @@ async function installRuntimeUpdate() {
   }
 }
 
-// Two installs of one build share a staging folder, so only one may run at a time,
-// whichever button started it.
 async function installManagedRuntime(options = {}) {
-  if (llamaRuntimeInstalling) throw new Error("Another llama.cpp install is already running.");
-  llamaRuntimeInstalling = true;
-  try {
-    return await runManagedRuntimeInstall(options);
-  } finally {
-    llamaRuntimeInstalling = false;
-  }
+  return queueRuntimeInstall(() => runManagedRuntimeInstall(options));
 }
 
 async function runManagedRuntimeInstall({ reinstall = false, runtimeId = runtimeIdInput?.value.trim() || null } = {}) {
@@ -2384,10 +2388,10 @@ async function installRequiredCatalogRuntime() {
   if (!invoke) {
     throw new Error("Open the desktop app to install the required runtime.");
   }
-  const result = await invoke("install_required_runtime_catalog_target", {
+  const result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
     targetName: required.targetName,
     consentRuntimeBuildId: required.runtimeBuildId,
-  });
+  }));
   pendingRequiredRuntime = null;
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
   await refreshRuntimeUpdate();
@@ -2494,16 +2498,17 @@ async function repairManagedRuntimeAndRetry() {
   if (!pendingManagedRuntimeRepair) return null;
   const invoke = await loadTauriInvoke();
   if (!invoke) throw new Error("Open the desktop app to repair the runtime.");
+  await runtimeInstallsSettled();
   const plan = await invoke("llama_cpp_runtime_plan");
   const required = catalogRuntimeRepairRequirement(plan);
   let result;
   if (required) {
     llamaRuntimeReadiness = `Repairing reviewed runtime ${required.runtimeBuildId.slice(0, 12)}…`;
     renderLocalReadinessChecklist();
-    result = await invoke("install_required_runtime_catalog_target", {
+    result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
       targetName: required.targetName,
       consentRuntimeBuildId: required.runtimeBuildId,
-    });
+    }));
   } else {
     result = await installManagedRuntime({ reinstall: plan?.selected_runtime?.status !== "not_selected" });
   }
@@ -3093,6 +3098,7 @@ async function startRunner({ confirmStarted = false } = {}) {
     return { started: false, disposition: startDisposition };
   }
 
+  await runtimeInstallsSettled();
   const runtimePlan = await inspectRuntimePlan();
   if (runtimePlan?.native_runtime_status !== "available") {
     if (runtimePlan?.selected_runtime?.status !== "not_selected") {
