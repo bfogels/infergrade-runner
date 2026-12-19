@@ -416,7 +416,7 @@ class FullRunTests(unittest.TestCase):
         if args[0] == "prepare":
             BOOTSTRAP.write_jsonl(folder / "cases.jsonl", [
                 {"case_id": "m%d" % index, "task_id": "m%d" % index, "answer": "A", "category": "math",
-                 "prompt": "Question %d?\nA. yes\nB. no\nFinal answer letter:" % index} for index in range(25)])
+                 "prompt": "Answer the following multiple-choice question.\n\nQuestion %d?\nA. yes\nB. no\nFinal answer letter:" % index} for index in range(25)])
             BOOTSTRAP.write_json(folder / "benchmark_metadata.json", {"case_count": 25, "selection_sha256": "c" * 64})
             return
         BOOTSTRAP.write_json(folder / "summary.json", {

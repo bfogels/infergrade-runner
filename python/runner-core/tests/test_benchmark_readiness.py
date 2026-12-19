@@ -21,7 +21,7 @@ class BenchmarkReadinessTests(unittest.TestCase):
         self.assertEqual(report["verified_tier_coverage_contract_count"], 4)
         self.assertEqual(report["declared_selection_digest_algorithm_count"], 16)
         self.assertEqual(report["materialized_selection_digest_verified_count"], 8)
-        self.assertEqual(report["runtime_only_selection_digest_contract_count"], 6)
+        self.assertEqual(report["runtime_only_selection_digest_contract_count"], 8)
         self.assertFalse(report["scoped_claim_ready"])
         self.assertFalse(report["broad_surface_ready"])
         self.assertEqual(report["status"], "not_ready")
