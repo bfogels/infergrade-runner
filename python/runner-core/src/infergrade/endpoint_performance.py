@@ -152,6 +152,8 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
             continue
         if not raw:
             continue
+        if raw["metadata"].get("x_request_id") != metadata.get("x_request_id"):
+            raise lane.HarnessError("the client's two records of request %d are for different requests" % number)
         payload, seen = raw.get("payload") or {}, _events(raw)
         if any(payload.get(key) != wanted for key, wanted in sent.items()) \
                 or payload.get("messages") != [{"role": "user", "content": prompts[number % len(prompts)]}]:
@@ -161,8 +163,8 @@ def account(output: Path, request: Mapping[str, Any], prompts: Sequence[str]) ->
                                         ("time_to_first_output_token", "time_to_first_token", "request_latency")]
         row.update({key: seen[key] for key in ("finish_reason", "separate_thinking", "inline_thinking", "tokens", "thinking_tokens")},
                    first_token_ms=first_token, total_ms=total)
-        if raw.get("status") != 200 or not seen["finish_reason"] or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
-            row["outcome"] = "failed"  # an error, a stream cut short, or an ignored token limit
+        if raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
+            row["outcome"] = "failed"  # an error, a filtered or cut stream, or an ignored token limit
         elif seen["first_answer_ms"] is None:
             row["outcome"] = "no_answer"
         elif reported is None or abs(reported - seen["first_content_ms"]) > CLOCK_TOLERANCE_MS:
@@ -183,10 +185,25 @@ def client_seconds(output: Path) -> float:
     return 0.0
 
 
-def client_errors(log: Path) -> List[str]:
-    """Names of error types in the client's log. The log itself can hold prompts, paths and the model name, so it stays private."""
-    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-    return sorted(set(re.findall(r"\b[A-Z][A-Za-z]{2,40}(?:Error|Exception|Timeout)\b", text)))[:20]
+# Error types worth naming when the client fails before any request. Anything else in its log stays private.
+_KNOWN_ERRORS = re.compile(r"\b(ConnectionError|ProxyError|TimeoutError|PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
+                           r"MemoryError|ZMQError|OSError|ValueError|KeyError|RuntimeError|ValidationError|ServiceError|SSLError)\b")
+
+
+def client_errors(private: Path) -> List[str]:
+    """Why requests failed: the type and HTTP code of each failed request, and known error types from the client's log.
+
+    The log itself can hold prompts, paths and the model name, so nothing else is taken from it.
+    """
+    found = set()
+    for path in private.glob("load-*/profile_export.jsonl"):
+        for error in (row.get("error") for row in lane._jsonl(path)):
+            if isinstance(error, dict):
+                code, name = error.get("code"), str(error.get("type"))
+                found.add("HTTP %d" % code if type(code) is int else name if re.fullmatch(r"[A-Z][A-Za-z]{2,40}", name) else "other")
+    log = private / "client.log"
+    found.update(_KNOWN_ERRORS.findall(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""))
+    return sorted(found)
 
 
 def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
@@ -337,7 +354,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
-            "client_errors": client_errors(private / "client.log") if reason else None}
+            "client_errors": client_errors(private) if reason else None}
         write_json_atomic(str(output / "report.json"), report)
         return report
 
