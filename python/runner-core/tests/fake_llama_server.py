@@ -33,7 +33,9 @@ SAMPLER = """0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: 
 
 
 def reply_to(prompt):
-    """Shuffled prompt words, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    if BEHAVIOR.get("answers") == "mrcr":
+        return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):
         kind = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % 6
         return (["ANSWER: A", "ANSWER: B", "ANSWER: C", "ANSWER: D", "I think it is the first one.", ""]

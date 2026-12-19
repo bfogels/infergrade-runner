@@ -10,7 +10,7 @@
         }
       ],
       "lock_file": "evalscope-1.16.0.lock.txt",
-      "lock_sha256": "a8f52eca4bbdb03aeebe92dcc767631146cad397839e6ab06a931847e4831bce",
+      "lock_sha256": "90ca77c9e3f1d3b228c23bb7d68c8de51c0c4a04c4eeba5cf05721037c1ebeb3",
       "python_min": [
         3,
         11
@@ -39,7 +39,15 @@
           "max_bytes": 1539115
         }
       ],
-      "builds_from_source": true
+      "builds_from_source": true,
+      "files": [
+        {
+          "path": "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790",
+          "url": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+          "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+          "max_bytes": 3613922
+        }
+      ]
     },
     "inspect": {
       "packages": [
@@ -169,6 +177,20 @@
         "SuperGPQA-all.jsonl": {
           "sha256": "28b998e70205ee95e540317b5adc06a06552a3961fb50b153df126b833f7a910",
           "size_bytes": 23957124
+        }
+      }
+    },
+    "openai_mrcr": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/openai/mrcr",
+      "commit": "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d",
+      "license": "MIT",
+      "base_url": "https://huggingface.co/datasets/openai/mrcr/resolve/f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d/",
+      "on_request": true,
+      "files": {
+        "2needle/2needle_0.parquet": {
+          "sha256": "1c297b254bf64a31856b74918cd7db889a214503e0b67daa834e84f20df6aa93",
+          "size_bytes": 190822058
         }
       }
     }

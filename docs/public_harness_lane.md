@@ -15,6 +15,7 @@ too small to compare models.
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
+| `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
 
 ## Use it
 
@@ -29,6 +30,12 @@ infergrade public-benchmark rescore --output runs/one
 (about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
 `INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. When a release changes a
 harness's pins, that harness is installed again beside the old copy, which you can delete.
+
+MRCR needs a 191 MB dataset that is fetched only on request:
+`infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
+36,864 tokens of context for it. The panel's lengths were counted with another
+tokenizer, and yours may count more. An item that does not fit is not graded, so the run
+gets no score.
 
 ```json
 {
@@ -121,6 +128,9 @@ Unknown fields are refused. There is no simulated mode.
   In a test with 26 correct replies, adding that line left 1 correct. Nothing in the
   report flags it. Use this panel as a diagnostic only, and never to compare models
   that differ in how they end a reply.
+- **MRCR:** by the harness only. The score is how closely the reply matches the hidden
+  passage, from 0 to 1, so the report gives a mean and no pass count. EvalScope ignores
+  blank space before the required opening code, which OpenAI's own script does not.
 - **Inspect panels:** the whole upstream task runs again against a loopback stub that
   can only repeat saved replies to exactly the same questions. A changed question
   would get no answer, so this also checks the questions. No separate authors' scorer

@@ -1,0 +1,28 @@
+{
+  "schema_version": "infergrade.public_panel.experimental_v1",
+  "panel_id": "mrcr-2needle-12-v1",
+  "benchmark": "openai_mrcr",
+  "harness": "evalscope",
+  "dataset": {
+    "file": "2needle/2needle_0.parquet",
+    "license": "MIT",
+    "rows": 400,
+    "published_as": "openai/mrcr@f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+  },
+  "selection_rule": "Of the items with 2 needles and 16,384 to 32,767 tokens (question and answer, o200k_base), the 12 whose sha256 of 'mrcr-2needle-12-v1:<random_string_to_prepend>' is smallest, kept in file order. Fixed before any model was run on this panel.",
+  "item_ids": [
+    "uSj5uSk4p7",
+    "flkYgcSP2b",
+    "Hohn5ZUx26",
+    "36t1fyZGMp",
+    "MGjq4qONcZ",
+    "c3UuxDeheF",
+    "MNUAFV7og3",
+    "Pay2UCMtPR",
+    "N7Y86Mg6or",
+    "RdpibAIJ1Q",
+    "fEMOERTfDZ",
+    "fTCqldmuKB"
+  ],
+  "rows_sha256": "fb5bcc7d254db506610ec90d30072237f780a6daf8cf682f3afe32722ae9c698"
+}

@@ -177,7 +177,7 @@ class PinTests(unittest.TestCase):
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
-                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26})
+                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
@@ -783,6 +783,48 @@ class AccountingTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.assertEqual(self.statuses(predictions, reviews), expected)
+
+    def test_a_conversation_is_bound_by_every_message_and_scored_as_a_fraction(self):
+        asked = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}]
+        row = {"random_string_to_prepend": "x1", "prompt": json.dumps(asked)}
+        panel = {"benchmark": "openai_mrcr", "harness": "evalscope", "item_ids": ["x1"]}
+
+        def ingest(messages=asked, score=0.25, identifier="x1"):
+            entry = {"index": 0, "messages": messages + [{"role": "assistant", "content": "r"}], "metadata": {"random_string_to_prepend": identifier},
+                     "model_output": {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": "r"}, "stop_reason": "stop"}]},
+                     "sample_score": {"sample_metadata": {"random_string_to_prepend": identifier}, "score": {"status": "success", "value": {"mrcr_score": score}}}}
+            for kind in ("predictions", "reviews"):
+                (self.work / kind / "m/openai_mrcr_default.jsonl").write_text(json.dumps(entry) + "\n")
+            return lane.ingest(self.work, "m", panel, [row], 10)
+
+        self.assertEqual(lane.summarize(ingest(), ("mrcr_score",))["scores"], {"mrcr_score": {"mean": 0.25}})
+        self.assertEqual([ingest(score=score)[0]["status"] for score in (0.0, 1.0, 1.5, -0.1, None, float("nan"))], ["graded"] * 2 + ["ungraded"] * 4)
+        for change in ({"identifier": "x2"}, {"messages": asked[2:]}, {"messages": asked[:1] + [{"role": "assistant", "content": "other"}] + asked[2:]},
+                       {"messages": [dict(asked[0], role="system")] + asked[1:]}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "does not belong"):
+                ingest(**change)
+
+    def test_a_large_dataset_is_fetched_only_when_asked_for(self):
+        spec = {"packages": [], "files": [], "lock_sha256": "x", "name": "evalscope", "scorers": {"big": {
+            "base_url": "https://example.invalid/", "on_request": True, "files": {"a/b.parquet": {"sha256": hashlib.sha256(b"data").hexdigest(), "size_bytes": 4}}}}}
+        panel = {"benchmark": "big", "dataset": {"file": "a/b.parquet"}, "item_ids": ["1"]}
+        target = self.work / "scorers/big/a/b.parquet"
+        with mock.patch.object(lane, "harness_pins", return_value=spec), mock.patch.object(lane, "_install", return_value=self.work), \
+                mock.patch.object(lane, "_site_packages", return_value=self.work), mock.patch.object(lane, "_download", return_value=b"data") as fetch:
+            lane.prepare(self.work, name="evalscope")
+            lane._verify_files(self.work, spec)
+            with self.assertRaisesRegex(lane.HarnessError, "prepare --data big"):
+                lane.read_rows(self.work, panel)
+            self.assertFalse(fetch.called)
+            for _ in range(2):
+                lane.prepare(self.work, name="evalscope", data=("big",))
+            self.assertEqual((fetch.call_count, target.read_bytes()), (1, b"data"))
+            lane._verify_files(self.work, spec)
+            target.write_bytes(b"other")
+            with self.assertRaisesRegex(lane.HarnessError, "was modified"):
+                lane._verify_files(self.work, spec)
+            with self.assertRaisesRegex(lane.HarnessError, "no separate dataset"):
+                lane.prepare(self.work, name="evalscope", data=("ifbench",))
 
     def test_a_benchmark_logged_in_one_file_per_subject_keeps_panel_order(self):
         rows = [{"uuid": u, "field": f, "question": "q" + u, "options": ["x", "y"]} for u, f in (("a", "Law"), ("b", "Art, Music"), ("c", "Law"))]

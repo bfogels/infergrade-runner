@@ -181,6 +181,21 @@ class RealHarnessTests(unittest.TestCase):
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["accuracy"]["run"] > 0, regraded)
         self.assertIsNone(regraded["authors_scorer_identical"])
 
+    def test_mrcr_conversations_are_graded_as_fractions_and_regraded(self):
+        request = dict(make_request(self.work, answers="mrcr"), panel="mrcr-2needle-12-v1")
+        request["server"] = dict(request["server"], context_tokens=40960)
+        try:
+            report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        except lane.HarnessError as error:
+            if "prepare --data" in str(error):
+                self.skipTest("needs `prepare --data openai_mrcr`")
+            raise
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 12))
+        self.assertTrue(0 < report["summary"]["scores"]["mrcr_score"]["mean"] < 0.5, report["summary"])
+        self.assertTrue(all(len(body["messages"]) > 10 for body in self.requests(request)))
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"], regraded)
+
     def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
         request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)

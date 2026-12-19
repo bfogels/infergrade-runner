@@ -21,6 +21,7 @@ import csv
 import hashlib
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -64,11 +65,18 @@ PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **
 SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
 SEED = 1
-METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",),
+METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
-_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid"}
+_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend"}
 _ROW_SUBSET = {"super_gpqa": "field"}
+_CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
+# Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
+_PARQUET_ROWS = (
+    "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
+    "t=pq.read_table(sys.argv[1]); print(t.num_rows)\n"
+    "for r in t.filter(pc.is_in(t[sys.argv[2]],value_set=pa.array(json.loads(sys.argv[3])))).to_pylist(): print(json.dumps(r))\n"
+)
 LIMITS = {  # name: (minimum, maximum)
     "output_tokens_per_item": (1, 65536),
     "total_output_tokens": (1, 50_000_000),
@@ -228,11 +236,26 @@ def list_panels() -> Dict[str, Dict[str, Any]]:
     return {path.stem: load_panel(path.stem) for path in sorted((_resources() / "panels").glob("*.json"))}
 
 
-def panel_rows(panel: Mapping[str, Any], dataset: bytes) -> List[Dict[str, Any]]:
-    """The panel's rows, unchanged and in panel order, from the pinned upstream file."""
+def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The panel's rows from the prepared copy of the pinned file."""
+    path = home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    if not path.is_file():
+        raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+    if path.suffix != ".parquet":
+        return panel_rows(panel, path.read_bytes())
+    done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+    count, _, rows = done.stdout.partition(b"\n")
+    if done.returncode or not count.isdigit():
+        raise HarnessError("the panel's data could not be read")
+    return panel_rows(panel, rows, int(count))
+
+
+def panel_rows(panel: Mapping[str, Any], dataset: bytes, total: Optional[int] = None) -> List[Dict[str, Any]]:
+    """The panel's rows, unchanged and in panel order. `total` is the file's row count when `dataset` is only part of it."""
     rows = [json.loads(line) for line in dataset.decode("utf-8").split("\n") if line.strip()]
     by_id = {row[_ROW_ID[panel["benchmark"]]]: row for row in rows}
-    if len(rows) != panel["dataset"]["rows"] or len(by_id) != len(rows):
+    if (len(rows) if total is None else total) != panel["dataset"]["rows"] or len(by_id) != len(rows):
         raise HarnessError("the dataset does not have the expected rows")
     try:
         chosen = [by_id[item] for item in panel["item_ids"]]
@@ -287,7 +310,26 @@ def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
     raise HarnessError("the harness needs Python %d.%d to %d.%d; pass one with --python" % (low + high))
 
 
-def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope") -> Path:
+def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = ()) -> Path:
+    """Install one harness, then fetch any large dataset that was asked for by name."""
+    spec = harness_pins(load_pins(), name)
+    unknown = [item for item in data if not spec["scorers"].get(item, {}).get("on_request")]
+    if unknown:
+        raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
+    home = _install(cache, python, name)
+    for item in data:
+        scorer = spec["scorers"][item]
+        for rel, pin in scorer["files"].items():
+            target = home / "scorers" / item / rel
+            if not target.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                partial = target.with_name(target.name + ".partial")
+                partial.write_bytes(_download(scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
+                os.replace(partial, target)
+    return home
+
+
+def _install(cache: Path, python: Optional[str], name: str) -> Path:
     """Install the locked harness, scorer and data once. Every download is digest-checked.
 
     A few locked packages exist only as source archives. They are built here with the
@@ -309,7 +351,7 @@ def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope") 
             shutil.rmtree(home)  # an unfinished earlier preparation: ready.json was never written
         home.mkdir(mode=0o700)
         wanted = [(home / "scorers" / name / rel, scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
-                  for name, scorer in spec["scorers"].items() for rel, pin in scorer["files"].items()]
+                  for name, scorer in spec["scorers"].items() if not scorer.get("on_request") for rel, pin in scorer["files"].items()]
         wanted += [(home / "nltk_data" / (item["path"] + ".zip"), item["url"], item["sha256"], item["max_bytes"])
                    for item in spec.get("nltk_data", [])]
         wanted += [(home / item["path"], item["url"], item["sha256"], item["max_bytes"]) for item in spec.get("files", [])]
@@ -397,6 +439,8 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
     for name, scorer in spec["scorers"].items():
         for rel, pin in scorer["files"].items():
             path = home / "scorers" / name / rel
+            if scorer.get("on_request") and not path.exists():
+                continue
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
                 raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
     for item in spec.get("files", []):
@@ -660,7 +704,7 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
     dead = "http://127.0.0.1:9"
     return _base_env({
         **extra,
-        "HOME": str(scratch), "NLTK_DATA": str(home / "nltk_data"), "HF_HUB_OFFLINE": "1",
+        "HOME": str(scratch), "NLTK_DATA": str(home / "nltk_data"), "TIKTOKEN_CACHE_DIR": str(home / "tiktoken"), "HF_HUB_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
         "DO_NOT_TRACK": "1", "HTTP_PROXY": dead, "HTTPS_PROXY": dead, "ALL_PROXY": dead,
         "http_proxy": dead, "https_proxy": dead, "all_proxy": dead,
@@ -715,6 +759,9 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
     if benchmark == "super_gpqa":  # the harness puts its own instruction above the question and the choices
         choices = "\n".join("%s) %s" % (chr(65 + n), option) for n, option in enumerate(row["options"]))
         return not _split(question)[0].endswith("\n\n%s\n\n%s" % (row["question"], choices))
+    if benchmark == "openai_mrcr":  # a whole conversation, with the model's reply after it
+        wanted = [(message["role"], message["content"]) for message in json.loads(row["prompt"])]
+        return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
@@ -727,7 +774,8 @@ def _item(item_id: Any, content: Any, stop: Any, input_tokens: Any, output_token
     """
     answer, reasoning = _split(content)
     real = not error and stop in _ANSWERED and type(output_tokens) is int and 0 < output_tokens <= token_cap
-    graded = real and scores is not None and all(scores.get(name) in (0.0, 1.0) for name in metrics)
+    graded = real and scores is not None and all(
+        scores.get(name) in (0.0, 1.0) or (name in _CONTINUOUS and type(scores.get(name)) is float and 0 < scores[name] < 1) for name in metrics)
     return {"item_id": item_id, "status": "graded" if graded else "ungraded", "model_reply": real,
             "scores": {name: scores[name] for name in metrics} if graded else None, "finish_reason": stop,
             "hit_token_cap": stop == "max_tokens" or (output_tokens or 0) >= token_cap,
@@ -844,6 +892,9 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
     if counts["graded"] == len(items):
         result["scores"] = {}
         for name in metrics:
+            if name in _CONTINUOUS:
+                result["scores"][name] = {"mean": math.fsum(item["scores"][name] for item in items) / len(items)}
+                continue
             passed = int(sum(item["scores"][name] for item in items))
             low, high = wilson_score_interval(passed, len(items), 0.95)
             result["scores"][name] = {"passed": passed, "rate": passed / len(items), "wilson_95": [low, high]}
@@ -1046,7 +1097,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     rows: List[Dict[str, Any]] = []  # Inspect loads its own pinned dataset and is checked item by item
     if panel["harness"] == "evalscope":
-        rows = panel_rows(panel, (home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
+        rows = read_rows(home, panel)
         (private / "dataset" / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):
@@ -1204,7 +1255,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     comparison = {}
     for metric in metrics:
         first = [scores[metric] for scores in original]
-        comparison[metric] = {"run": int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
+        comparison[metric] = {"run": math.fsum(first) if metric in _CONTINUOUS else int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
         if official:
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
@@ -1299,14 +1350,14 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
         raise HarnessError("regrading changed the saved replies")
-    rows = panel_rows(panel, (home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
+    rows = read_rows(home, panel)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 
 def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str) -> Dict[str, List[float]]:
     """IFBench only: Ai2's own evaluation script, unchanged, on the same replies."""
     scorer = home / "scorers" / panel["benchmark"]
-    rows = panel_rows(panel, (scorer / panel["dataset"]["file"]).read_bytes())
+    rows = read_rows(home, panel)
     saved = {row["index"]: row for path in _native_files(private / "harness", "predictions", label, panel["benchmark"]) for row in _jsonl(path)}
     (scratch / "input.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
     (scratch / "replies.jsonl").write_text("".join(
@@ -1330,6 +1381,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
+    ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr",), help="Also fetch this large dataset (MRCR: 191 MB).")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)
     execute.add_argument("--output", required=True, help="A new folder, or the folder of the run to resume.")
@@ -1346,7 +1398,7 @@ def command(args: argparse.Namespace) -> int:
             names = sorted(load_pins()["harnesses"]) if args.harness == "all" else [args.harness]
             for name in names:
                 say("preparing %s" % name)
-                prepare(cache, args.python, name)
+                prepare(cache, args.python, name, tuple(args.data) if name == "evalscope" else ())
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":
