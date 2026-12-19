@@ -62,7 +62,7 @@ def smoke(cli, output):
     accelerator = "metal" if (system, arch) == ("macos", "aarch64") else "cpu"
     candidates = [row for row in manifest["runtimes"]
                   if row["platform"]["system"] == system and row["platform"]["arch"] == arch
-                  and row["accelerator"] == accelerator and row["upstream"].get("tag") == "b11429"]
+                  and row["accelerator"] == accelerator and row["upstream"].get("tag") == manifest["default_release"]]
     if not candidates:
         raise ValueError(f"Expected a pinned {system}/{arch}/{accelerator} runtime")
     entry = candidates[0]
