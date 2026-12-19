@@ -70,8 +70,12 @@ jobs:
           gh api repos/ggml-org/llama.cpp/git/matching-refs/tags/v --jq '.[].ref' \
             | sed -nE 's#^refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$#\1#p' | sort -V | tail -n 30 \
             | while read -r tag; do
-                gh api "repos/ggml-org/llama.cpp/releases/tags/${tag}" --jq '{tag_name, published_at, draft}' \
-                  || echo "::warning::no release details for ${tag}" >&2
+                # Some tags have no release. Any other failure must stop the run:
+                # a missing date can make an overdue update look current.
+                if ! gh api "repos/ggml-org/llama.cpp/releases/tags/${tag}" \
+                  --jq '{tag_name, published_at, draft}' 2> runtime-intake/lookup-error.txt; then
+                  grep -q 'HTTP 404' runtime-intake/lookup-error.txt || { cat runtime-intake/lookup-error.txt >&2; exit 1; }
+                fi
               done | jq -s 'map(select(.tag_name))' > runtime-intake/stable-releases.json
 
       - name: Read inspected release tag
@@ -177,41 +181,6 @@ jobs:
             runtime-intake/update-due.md
             runtime-intake/archive-receipts/
           retention-days: 14
-
-  # A report nobody opens let the default fall ten weeks behind. Keep one open
-  # issue while an update is due, and close it when nothing is.
-  track-update:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.release_tag == '' && github.ref == 'refs/heads/main')
-    needs: inspect
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - name: Download intake report
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: llama-cpp-runtime-intake-${{ github.run_id }}
-          path: runtime-intake/
-
-      - name: Open, refresh or close the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TITLE: llama.cpp runtime update due
-        run: |
-          number="$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
-            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')"
-          if [[ -f runtime-intake/update-due.md ]]; then
-            if [[ -n "${number}" ]]; then
-              gh issue edit "${number}" --body-file runtime-intake/update-due.md
-            else
-              gh issue create --title "${TITLE}" --body-file runtime-intake/update-due.md
-            fi
-          elif [[ -n "${number}" ]]; then
-            gh issue close "${number}" --comment "Nothing is due: the default build and the model check are current."
-          fi
 
   verify-candidate-assets:
     if: github.event_name == 'workflow_dispatch' && inputs.verify_candidate_assets

@@ -22,9 +22,10 @@ but not the build people actually got, and the daily report was never opened.
 - **The model check is old.** The newest automated canary model was released more
   than 180 days ago (`intake.recent_canary_max_age_days`).
 
-The daily `llama.cpp Runtime Intake` workflow keeps one GitHub issue open, titled
+The daily `llama.cpp Runtime Intake` workflow works this out and stays read-only.
+After it, `llama.cpp Update Tracking` keeps one GitHub issue open, titled
 "llama.cpp runtime update due", while either is true, and closes it afterwards.
-It never changes a pin.
+Neither changes a pin.
 
 Stable releases come out roughly every ten days, so expect to take about every
 second one. Take one sooner when a popular new model needs it.

@@ -2312,24 +2312,37 @@ async function refreshRuntimeUpdate() {
 
 async function installRuntimeUpdate() {
   if (!llamaRuntimeUpdateId || llamaRuntimeInstalling) return;
-  llamaRuntimeInstalling = true;
-  const notice = llamaRuntimeUpdate;
   llamaRuntimeUpdate = "Installing the new llama.cpp. This can take several minutes.";
   renderLocalReadinessChecklist();
   try {
     await installManagedRuntime({ runtimeId: llamaRuntimeUpdateId });
+    if (currentStatusTone === "error") {
+      setStatus(childProcess ? "Listening" : "Idle", childProcess ? "good" : "idle");
+    }
   } catch (error) {
-    llamaRuntimeUpdate = `The update did not finish, so your current llama.cpp is still selected. ${notice}`;
+    llamaRuntimeUpdate = "The update did not finish, so your current llama.cpp is still selected. Try again.";
+    llamaRuntimeReadiness = llamaRuntimeUpdate;
     setStatus("Runtime install failed", "error");
     appendLog(`Could not install the llama.cpp update: ${error.message || error}`);
   } finally {
-    llamaRuntimeInstalling = false;
     setRuntimeActionDisabled(false);
     renderLocalReadinessChecklist();
   }
 }
 
-async function installManagedRuntime({ reinstall = false, runtimeId = runtimeIdInput?.value.trim() || null } = {}) {
+// Two installs of one build share a staging folder, so only one may run at a time,
+// whichever button started it.
+async function installManagedRuntime(options = {}) {
+  if (llamaRuntimeInstalling) throw new Error("Another llama.cpp install is already running.");
+  llamaRuntimeInstalling = true;
+  try {
+    return await runManagedRuntimeInstall(options);
+  } finally {
+    llamaRuntimeInstalling = false;
+  }
+}
+
+async function runManagedRuntimeInstall({ reinstall = false, runtimeId = runtimeIdInput?.value.trim() || null } = {}) {
   llamaRuntimeReadiness = reinstall
     ? "Replacing the selected llama.cpp runtime with the managed runtime. Local binaries are not deleted."
     : "Installing the recommended llama.cpp runtime. This can take a minute...";
