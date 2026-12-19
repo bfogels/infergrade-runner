@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import Counter
 import concurrent.futures
 import contextlib
 import csv
@@ -46,7 +47,12 @@ REQUEST_VERSION = "infergrade.public_harness_request.experimental_v1"
 REPORT_VERSION = "infergrade.public_harness_report.experimental_v1"
 RESCORE_VERSION = "infergrade.public_harness_rescore.experimental_v1"
 # Greedy, thinking off. Every field is sent to the harness's own generation config.
-PROTOCOLS = {"paired_v1": {"temperature": 0.0, "seed": 1, "thinking": False}}
+# A GGUF file can carry its own sampling defaults, and llama-server applies them to
+# whatever a request leaves out: LFM3 brings a repetition penalty of 1.1. So the paired
+# protocol switches every extra sampler off by name, and the server's log must agree.
+PROTOCOLS = {"paired_v1": {"temperature": 0.0, "seed": 1, "thinking": False, "plain_greedy": {
+    "repeat_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0, "dry_multiplier": 0.0,
+    "xtc_probability": 0.0, "mirostat": 0}}}
 PASS_METRICS = ("prompt_level_loose", "prompt_level_strict")
 LIMITS = {  # name: (minimum, maximum)
     "output_tokens_per_item": (1, 65536),
@@ -202,7 +208,7 @@ def panel_rows(panel: Mapping[str, Any], dataset: bytes) -> List[Dict[str, Any]]
 # Preparation (the only step that uses the network) --------------------------------
 
 def default_cache() -> Path:
-    return Path(os.environ.get("INFERGRADE_HARNESS_CACHE_DIR") or Path.home() / ".cache" / "infergrade" / "harness")
+    return Path(os.environ.get("INFERGRADE_HARNESS_CACHE_DIR") or Path.home() / ".cache" / "infergrade" / "harness").resolve()
 
 
 def harness_home(pins: Mapping[str, Any], cache: Path) -> Path:
@@ -459,11 +465,14 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     return seen
 
 
-def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]]) -> Optional[str]:
-    """Why replies from this server must not join replies from earlier attempts."""
-    earlier = [attempt["server"] for attempt in attempts if attempt.get("server")]
+def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], carried: int) -> Optional[str]:
+    """Why replies from this server must not join the carried ones.
+
+    Only attempts that began asking count. One refused before that left no replies.
+    """
+    earlier = [attempt["server"] for attempt in attempts if attempt.get("asked")]
     if not earlier:
-        return None
+        return "saved replies have no record of the server that wrote them; start a new folder" if carried else None
     if not seen["build"] or not seen["chat_template_sha256"] or not seen["served_model_sha256"]:
         return "this server does not identify itself, so an interrupted run cannot be resumed; start a new folder"
     changed = sorted({key for server in earlier for key in _SERVER_IDENTITY if server.get(key) != seen[key]})
@@ -492,7 +501,7 @@ def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     protocol, limits = PROTOCOLS[request["protocol"]], request["limits"]
     return {"temperature": protocol["temperature"], "seed": protocol["seed"],
             "max_tokens": limits["output_tokens_per_item"], "timeout": limits["request_timeout_seconds"],
-            "extra_body": {"chat_template_kwargs": {"enable_thinking": protocol["thinking"]}}}
+            "extra_body": {"chat_template_kwargs": {"enable_thinking": protocol["thinking"]}, **protocol["plain_greedy"]}}
 
 
 def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, Any], base: str,
@@ -721,10 +730,31 @@ def _libraries_digest(binary: Path) -> str:
     return _digest([[name, _sha256_file(folder / name)] for name in names])
 
 
-def _answered_requests(log: Path, start: int) -> Dict[str, int]:
-    """How often the server answered a chat request, by HTTP status."""
-    codes = re.findall(rb"POST /v1/chat/completions \S+ (\d{3})", log.read_bytes()[start:]) if log.is_file() else []
-    return {code.decode(): codes.count(code) for code in sorted(set(codes))}
+def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
+    """What llama-server itself logged: the length of every generation and each sampler it used."""
+    data = log.read_bytes()[start:] if log.is_file() else b""
+    lengths = [int(n) for n in re.findall(rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens", data)]
+    samplers = set()
+    for block in re.findall(rb"sampler params:([^|]*)", data):
+        values = dict(re.findall(rb"(\w+) = (-?[\d.]+)", block))
+        samplers.add(tuple((name, float(values[key.encode()]) if key.encode() in values else None)
+                           for name, key in (("temperature", "temp"), *((k, k) for k in PROTOCOLS["paired_v1"]["plain_greedy"]))))
+    return {"generations": len(lengths), "output_tokens": sum(lengths), "lengths": lengths,
+            "samplers": [dict(sampler) for sampler in sorted(samplers, key=repr)]}
+
+
+def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
+    """Every saved reply needs its own logged generation of the same length, under the requested sampler."""
+    if Counter(item["output_tokens"] for item in items if item.get("model_reply")) - Counter(evidence["lengths"]):
+        return "server_log_does_not_account_for_every_reply"
+    protocol = PROTOCOLS[request["protocol"]]
+    if evidence["samplers"] != [{"temperature": protocol["temperature"], **protocol["plain_greedy"]}]:
+        return "server_used_another_sampler"
+    return None
+
+
+def _without_lengths(evidence: Mapping[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in evidence.items() if key != "lengths"}
 
 
 def _trim_partial_line(path: Path) -> None:
@@ -732,7 +762,7 @@ def _trim_partial_line(path: Path) -> None:
     if path.is_file():
         data = path.read_bytes()
         if data and not data.endswith(b"\n"):
-            path.write_bytes(data[:data.rfind(b"\n") + 1])
+            os.truncate(path, data.rfind(b"\n") + 1)
 
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
@@ -799,7 +829,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
                       ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
-    started, reason, seen, requests_seen = time.monotonic(), None, None, None
+    started, reason, seen = time.monotonic(), None, None
     deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
     server_log, log_start = private / "server.log", 0
     peak = {"pressure_level": before["pressure_level"], "swap_used_mb": before["swap_used_mb"]}
@@ -832,11 +862,14 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             seen = observe_server(base, request, server_log if managed else None, log_start)
-            problem = setting_problem(request, seen) or server_change(seen, attempts)
+            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
+            # On disk before the first question, so replies always have a recorded author.
+            attempt.update(server=seen, asked=True)
+            write_json_atomic(str(record_path), record)
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home"), private / "harness.log", private))
@@ -864,23 +897,24 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = "memory_pressure_critical"
             if reason is None:
                 reason = "finished" if child.returncode == 0 else "harness_failed"
+            if reason == "finished":
+                after = observe_server(base, request, server_log if managed else None, log_start)
+                if any(after[key] != seen[key] for key in _SERVER_IDENTITY):
+                    reason = "server_changed_during_the_run"
     except HarnessError as error:
         reason = "refused: %s" % error
         raise
     finally:
-        if managed:
-            requests_seen = _answered_requests(server_log, log_start)
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
-                       server_requests=requests_seen, machine_peak=peak, machine_after=machine_sample())
+                       server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
         write_json_atomic(str(record_path), record)
     items = ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items)
     # A harness that ends between two checks must not slip past a limit.
     reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"]) or reason
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
-    answered = sum("output_tokens" in item for item in items)
-    if managed and reason == "finished" and _answered_requests(server_log, 0).get("200", 0) < answered:
-        reason = "server_log_does_not_account_for_every_reply"
+    if managed and reason == "finished":
+        reason = evidence_problem(request, _server_evidence(server_log), items) or reason
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
