@@ -54,23 +54,32 @@ Unknown fields are refused. There is no simulated mode.
 - **Same questions.** A panel is a list of item ids chosen by a written rule
   before any model ran. Every saved reply and grade must carry the pinned item's
   id and question, and each grade must be for the saved reply.
-- **Same harness.** Every installed harness file is compared with the published
-  package on each run. Scorer and data files have fixed digests.
+- **Same harness.** On each run every EvalScope file is compared with a pinned copy
+  of the published package's file list, and the authors' scorer and data with fixed
+  digests. Other dependencies are digest-checked when downloaded, not on each run.
 - **Same requests.** A test compares all 30 request bodies with a plain EvalScope
   call that loads the dataset itself. They are identical.
 - **Settings that took effect.** A managed server must confirm its context size,
-  its chat template and its GPU layers, or no question is asked.
+  its chat template and its GPU layers in this attempt, or no question is asked.
+- **One server per run.** A resume is refused if the server's build, model, chat
+  template, context, slots or GPU layers changed, or if it does not report them.
+- **Real replies only.** EvalScope stores some server errors as if they were
+  replies. An item counts only if the model finished it, with a token count inside
+  the cap.
 - **One outcome per item.** Missing, repeated and failed items are counted over
   all scheduled items. There is no score unless every item was graded.
-- **Limits.** Output tokens, total tokens and wall time, including model loading
-  and earlier attempts. The total-token limit is checked after each reply, so one
-  reply can pass it; that run gets no score.
-- **A calm machine.** On macOS a run starts only at normal memory pressure with
-  no other local benchmark, and stops at critical pressure.
+- **Limits.** Output tokens, total tokens and wall time, including model loading,
+  earlier attempts and killed ones. The total-token limit is checked after each
+  reply, so one reply can pass it; that run gets no score.
+- **A calm machine.** On macOS a run starts only at normal memory pressure, and
+  stops at critical pressure. No run starts beside another benchmark. A managed run
+  also refuses to start beside another local model server. An attached run cannot
+  tell which server is being measured, so other servers are your responsibility.
 
 `rescore` regrades the saved replies twice without a model server: with the
 harness, and with the benchmark authors' own code at a pinned commit. EvalScope
 carries its own version of the IFBench scorer, so agreement is worth checking.
+This proves the scoring of the saved text, not where the text came from.
 
 ## Files
 
@@ -84,8 +93,13 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 
 - `paired_v1` only: greedy, thinking requested off. The report says what the
   template and replies showed. `none_observed` is not proof that thinking was off.
-- EvalScope retries a failed request up to five times. Managed runs record how
-  many requests the server answered, so retries are visible.
-- The server binary is identified by digest only. It is not matched to a managed
-  Runner build.
+- EvalScope makes up to five attempts per question and its client library retries
+  inside each, so one question can send up to 15 requests. Managed runs record how
+  many the server answered. Tokens from discarded retries are not counted.
+- The server is identified by the digest of its binary and of the shared libraries
+  beside it. Libraries stored elsewhere, as Homebrew does, are not covered. It is
+  not matched to a managed Runner build.
+- Split GGUF files are refused.
+- If only the small supervisor process beside the server is killed, the server
+  keeps running and has to be stopped by hand.
 - No GPU placement evidence beyond the server's own report.

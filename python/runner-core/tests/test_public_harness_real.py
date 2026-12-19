@@ -72,6 +72,12 @@ class RealHarnessTests(unittest.TestCase):
         self.assertTrue(regraded["harness_regrade_identical"], regraded)
         print("authors' scorer comparison:", json.dumps(regraded["metrics"]), file=sys.stderr)
 
+    def test_a_server_error_that_evalscope_stores_as_a_reply_never_scores(self):
+        request = make_request(self.work, rejects="This model's maximum context length is 2048 tokens. Please reduce the length.")
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["summary"]["graded"]), ("incomplete", None, 0))
+        self.assertEqual(report["summary"]["ungraded"], 30, "EvalScope no longer stores this error as a reply; update the docs")
+
     def test_requests_equal_a_direct_upstream_call(self):
         """Same items sent by plain EvalScope with its own dataset loading: no extra instruction, grammar or setting."""
         request = make_request(self.work)
