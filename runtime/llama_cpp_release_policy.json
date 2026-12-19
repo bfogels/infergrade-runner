@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "2026-08-02",
+  "policy_version": "2026-12-19",
   "upstream": {
     "repository": "ggml-org/llama.cpp",
     "latest_release_api": "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
@@ -12,11 +12,36 @@
     "stable_pin_review_after_days": 30,
     "automatic_candidate_discovery": true,
     "automatic_stable_promotion": false,
-    "runner_release_required": false,
-    "candidate_delivery": "signed_runtime_catalog",
-    "claim_boundary": "A newer upstream release is a candidate, not an InferGrade-supported runtime, until the compatibility gates pass."
+    "runner_release_required": true,
+    "candidate_delivery": "runner_release",
+    "claim_boundary": "A newer upstream release is a candidate, not an InferGrade-supported runtime, until the compatibility gates pass.",
+    "update_due_after_days": 7,
+    "recent_canary_max_age_days": 180
   },
   "pins": [
+    {
+      "id": "native_managed_default",
+      "channel": "upstream_release",
+      "kind": "release_tag",
+      "value": "b13368",
+      "semantic_version": "v1.2.0",
+      "user_default": true,
+      "upstream_published_at": "2026-12-16T10:53:23Z",
+      "locations": [
+        {
+          "path": "runtime/llama_cpp_native_releases.json",
+          "needle": "\"binary_release\": \"b13368\""
+        },
+        {
+          "path": "scripts/build_linux_cuda_runtime.sh",
+          "needle": "build_number=13368"
+        },
+        {
+          "path": "scripts/build_linux_cuda_runtime.sh",
+          "needle": "source_commit=7b923e60af99239b876f33c192b736623ab573cf"
+        }
+      ]
+    },
     {
       "id": "container_linux_cpu_candidate",
       "channel": "reviewed_candidate",
@@ -45,7 +70,9 @@
           "path": "python/runner-core/src/infergrade/adapters/llama_cpp.py",
           "needle": "_PINNED_LLAMA_CPP_REF = \"9f102a1407ed5d73b8c954f32edab50f8dfa3f58\""
         }
-      ]
+      ],
+      "release_tag": "b8508",
+      "user_default": true
     },
     {
       "id": "macos_arm64_metal_catalog_candidate",
@@ -57,32 +84,6 @@
         {
           "path": "runtime/catalog/catalog-source.json",
           "needle": "\"release\": \"b10069\""
-        }
-      ]
-    },
-    {
-      "id": "macos_arm64_metal_bundled_fallback_candidate",
-      "channel": "reviewed_candidate",
-      "kind": "release_tag",
-      "value": "b9994",
-      "upstream_published_at": "2026-07-14T05:29:11Z",
-      "locations": [
-        {
-          "path": "crates/runner-engine/src/lib.rs",
-          "needle": "const CANDIDATE_LLAMA_CPP_MACOS_METAL_TAG: &str = \"b9994\";"
-        }
-      ]
-    },
-    {
-      "id": "macos_arm64_metal_stable",
-      "channel": "infergrade_stable",
-      "kind": "release_tag",
-      "value": "b9050",
-      "upstream_published_at": "2026-05-07T07:34:00Z",
-      "locations": [
-        {
-          "path": "crates/runner-engine/src/lib.rs",
-          "needle": "const MANAGED_LLAMA_CPP_MACOS_METAL_TAG: &str = \"b9050\";"
         }
       ]
     },
@@ -146,7 +147,21 @@
       "sha256": "81b64d05a23b17b34c475f42b3e72fbde62d4b92cc34541f7a8031d0752deafa",
       "size_bytes": 688065920,
       "purpose": "Exercise the MiniCPM5 tokenizer and standard-depth assistant path.",
-      "hardware_scope": "owned_apple_silicon"
+      "hardware_scope": "owned_apple_silicon",
+      "automated": true,
+      "model_released_at": "2026-05-21T00:00:00Z"
+    },
+    {
+      "id": "lfm3_recent",
+      "family": "LFM3",
+      "artifact": "hf://LiquidAI/LFM3-1.7B-GGUF/LFM3-1.7B-QAD-Q4_0.gguf",
+      "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+      "sha256": "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
+      "size_bytes": 1049615680,
+      "automated": true,
+      "model_released_at": "2026-10-24T00:00:00Z",
+      "purpose": "Catch a build that is too old for current models: b11429 and earlier cannot open this architecture.",
+      "hardware_scope": "ci_or_owned_hardware"
     },
     {
       "id": "qwen36_large",

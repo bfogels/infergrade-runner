@@ -29,6 +29,7 @@ import {
   userSafeStartFailure,
   userSafeUpdateFailure,
   userSafeTokenFailure,
+  runtimeUpdateNotice,
 } from "./desktopHelpers.js";
 
 test("maps assignment progress to stable user-facing stages", () => {
@@ -698,4 +699,14 @@ test("Hub upload and completion failures keep their phase even on HTTP 403 or 40
   }
   assert.equal(assignmentFailureRecovery("HTTP GET failed 404").kind, "retry_artifact_download");
   assert.equal(assignmentFailureRecovery("Completion could not be confirmed by a grader.").kind, "unknown");
+});
+
+test("runtime update notice speaks only when the engine reports one", () => {
+  assert.equal(runtimeUpdateNotice({ runtime_update: { status: "available", message: "Newer build." } }), "Newer build.");
+  for (const status of ["current", "unknown", "not_applicable"]) {
+    assert.equal(runtimeUpdateNotice({ runtime_update: { status, message: "ignored" } }), "");
+  }
+  assert.equal(runtimeUpdateNotice({}), "");
+  assert.equal(runtimeUpdateNotice(null), "");
+  assert.equal(runtimeUpdateNotice({ runtime_update: { status: "available" } }), "");
 });
