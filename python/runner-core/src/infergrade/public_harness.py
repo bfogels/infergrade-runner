@@ -390,10 +390,10 @@ def _running_programs(listing: str) -> List[str]:
     """Program names from `ps` lines. For Python, the script or module it runs."""
     names = []
     for line in listing.splitlines():
-        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[A-Za-ln-z]\S*\s+)*(?:-m\s+)?(\S+)", line)
+        # Options before the script are skipped; "-c" is code, so nothing is named.
+        python = re.match(r"\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-(?![cm]\s)\S+\s+)*(?:-m\s+)?(\S+)", line)
         target = python.group(1) if python else (line.split() or [""])[0]
-        name = target.rsplit("/", 1)[-1]
-        names.append(name.split(".")[0] if python else name)
+        names.append(target.rsplit("/", 1)[-1].split(".")[0])
         if re.match(r"\s*\S*ollama runner\b", line):
             names.append("llama-server")
     return names
