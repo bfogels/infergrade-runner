@@ -50,7 +50,7 @@ from infergrade.reasoning_constraint_stress_v2_qualification import (
     validate_tier_cases,
 )
 from infergrade.generation_policies import resolve_generation_policy
-from infergrade.model_chat_template import reply_cap, summarize_replies
+from infergrade.model_chat_template import reply_cap, summarize_replies, transcript_arguments
 from infergrade.native_evaluators import EVALUATORS
 from infergrade.selection_identity import (
     SORTED_JSON_STRING_ARRAY_SHA256_V1,
@@ -4580,6 +4580,7 @@ def _generate_predictions(
                     adapter.validate_native_chat_checkpoint(
                         request, _generation_prompt_for_case(spec, case),
                         constraints[index] if constraints else None, saved,
+                        **transcript_arguments(request, spec.benchmark_id),
                     )
     except (OSError, ValueError) as exc:
         if not resuming:
@@ -4597,6 +4598,7 @@ def _generate_predictions(
         case_id = case.get("case_id") or case.get("task_id") or stable_hash(case, length=12)
         constraint = constraints[index - 1] if constraints else None
         constraint_args = {"answer_constraint": constraint} if constraint else {}
+        constraint_args.update(transcript_arguments(request, spec.benchmark_id))
         if constraint_protocol:
             constraint_args["constraint_protocol"] = constraint_protocol
         checkpoint_prediction = completed_checkpoint.get(str(case_id))
