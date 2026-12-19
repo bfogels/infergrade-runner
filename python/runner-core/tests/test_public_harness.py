@@ -184,7 +184,7 @@ class PinTests(unittest.TestCase):
             if panel["harness"] != "inspect":
                 continue
             self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
-            self.assertEqual(len(panel["item_sha256"]), len(panel["item_ids"]))
+            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
             pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
             self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
 
@@ -819,7 +819,8 @@ class InspectLogTests(unittest.TestCase):
         self.logs = Path(temporary.name)
         self.samples = [self.sample(7, "q7"), self.sample(9, "q9")]
         self.panel = {"benchmark": "mmlu_pro", "harness": "inspect", "item_ids": [9, 7], "strata": ["math", "law"],
-                      "item_sha256": [lane.inspect_log.item_digest(s) for s in reversed(self.samples)]}
+                      "item_sha256": [lane.inspect_log.item_digest(s) for s in reversed(self.samples)],
+                      "sent_sha256": [hashlib.sha256(s["messages"][0]["content"].encode()).hexdigest() for s in reversed(self.samples)]}
 
     def sample(self, item, question, grade="C", reply="ANSWER: A", **output):
         return {"id": item, "input": question, "choices": ["x", "y"], "target": "A",
@@ -858,7 +859,9 @@ class InspectLogTests(unittest.TestCase):
         swapped = dict(self.samples[0], messages=self.samples[0]["messages"][:1] + [{"role": "assistant", "content": "other"}])
         extra = dict(self.samples[0], messages=[{"role": "system", "content": "be brief"}] + self.samples[0]["messages"])
         other = dict(self.samples[0], messages=[{"role": "user", "content": "What is 1+1?"}] + self.samples[0]["messages"][1:])
-        for samples, message in (([self.sample(8, "q8")], "never scheduled"), ([changed], "pinned question"),
+        # The question is still in there, but the choices are swapped and an instruction is added.
+        reworded = dict(self.samples[0], messages=[{"role": "user", "content": "Be brief. Question: q7 Options: y x"}] + self.samples[0]["messages"][1:])
+        for samples, message in (([self.sample(8, "q8")], "never scheduled"), ([reworded], "as the benchmark asks"), ([changed], "pinned question"),
                                  ([self.sample(7, "q8")], "pinned question"), ([swapped], "different reply"), ([extra], "as the benchmark asks"),
                                  ([other], "as the benchmark asks")):
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):

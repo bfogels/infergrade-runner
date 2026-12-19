@@ -107,13 +107,11 @@ def _text(content: Any) -> str:
     return content if isinstance(content, str) else "".join(part.get("text") or "" for part in content or [])
 
 
-def _asked_exactly(sample: Mapping[str, Any]) -> bool:
-    """One question, one reply, and the pinned question and choices are in what was sent."""
+def _asked_exactly(sample: Mapping[str, Any], sent_sha256: str) -> bool:
+    """One question, one reply, and the question is byte for byte what plain Inspect sends for this item."""
     messages = sample.get("messages") or []
-    if [message.get("role") for message in messages] != ["user", "assistant"]:
-        return False
-    sent = _text(messages[0].get("content"))
-    return all(str(part) in sent for part in [sample.get("input"), *(sample.get("choices") or [])])
+    return ([message.get("role") for message in messages] == ["user", "assistant"]
+            and hashlib.sha256(_text(messages[0].get("content")).encode()).hexdigest() == sent_sha256)
 
 
 def entries(path: Optional[Path], panel: Mapping[str, Any]) -> Dict[int, List[Dict[str, Any]]]:
@@ -126,7 +124,7 @@ def entries(path: Optional[Path], panel: Mapping[str, Any]) -> Dict[int, List[Di
         index = positions[sample["id"]]
         if item_digest(sample) != panel["item_sha256"][index]:
             raise ValueError("saved reply for item %s does not answer the pinned question" % sample["id"])
-        if not _asked_exactly(sample):
+        if not _asked_exactly(sample, panel["sent_sha256"][index]):
             raise ValueError("item %s was not asked as the benchmark asks it" % sample["id"])
         output, messages = sample["output"], sample.get("messages") or []
         choice = output["choices"][0]
