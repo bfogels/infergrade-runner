@@ -160,7 +160,7 @@ class PinTests(unittest.TestCase):
                 self.assertIn("%s==%s " % (package["name"].replace("_", "-"), package["version"]), lock.read_text())
             urls = [item["url"] for item in spec.get("nltk_data", [])] + [s["base_url"] for s in spec["scorers"].values()]
             for url in urls:
-                self.assertRegex(url, r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/")
+                self.assertRegex(url, r"^https://(raw\.githubusercontent\.com/[^/]+/[^/]+|huggingface\.co/datasets/[^/]+/[^/]+/resolve)/[0-9a-f]{40}/")
             for pin in spec.get("datasets", {}).values():
                 self.assertRegex(pin["revision"], r"\A[0-9a-f]{40}\Z")
 
@@ -177,7 +177,7 @@ class PinTests(unittest.TestCase):
     def test_every_panel_is_complete_and_balanced(self):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
-                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46})
+                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
@@ -196,7 +196,7 @@ class PinTests(unittest.TestCase):
 
     def test_changed_rows_are_refused(self):
         rows = [{"key": "0", "prompt": "a"}, {"key": "1", "prompt": "b"}]
-        panel = {"dataset": {"rows": 2}, "item_ids": ["1"], "rows_sha256": hashlib.sha256(lane._canonical_row(rows[1]).encode()).hexdigest()}
+        panel = {"benchmark": "ifbench", "dataset": {"rows": 2}, "item_ids": ["1"], "rows_sha256": hashlib.sha256(lane._canonical_row(rows[1]).encode()).hexdigest()}
         data = "".join(json.dumps(row) + "\n" for row in rows).encode()
         self.assertEqual(lane.panel_rows(panel, data), [rows[1]])
         for changed in (data.replace(b'"b"', b'"c"'), data + data, data.replace(b'"1"', b'"9"')):
@@ -490,7 +490,7 @@ class RunTests(unittest.TestCase):
 
     def interrupted(self, request, answers=1):
         """Run, and press Ctrl-C once this many answers are saved. The stand-in server must be slow."""
-        saved = lane._native_file(self.out / "private/harness", "predictions", request["model"]["label"], "ifbench")
+        saved = self.out / "private/harness/predictions" / request["model"]["label"] / "ifbench_default.jsonl"
 
         def press():
             for _ in range(600):
@@ -743,7 +743,7 @@ class AccountingTests(unittest.TestCase):
         self.work = Path(temporary.name)
         self.rows = [{"key": "a", "prompt": "qa"}, {"key": "b", "prompt": "qb"}]
         for kind in ("predictions", "reviews"):
-            lane._native_file(self.work, kind, "m", "ifbench").parent.mkdir(parents=True)
+            (self.work / kind / "m").mkdir(parents=True)
 
     def messages(self, row, reply):
         return [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": reply}]
@@ -759,8 +759,8 @@ class AccountingTests(unittest.TestCase):
             "sample_metadata": row, "score": {"status": status, "value": {name: value for name in lane.METRICS["ifbench"]}}}}) + "\n"
 
     def statuses(self, predictions, reviews):
-        lane._native_file(self.work, "predictions", "m", "ifbench").write_text(predictions)
-        lane._native_file(self.work, "reviews", "m", "ifbench").write_text(reviews)
+        (self.work / "predictions/m/ifbench_default.jsonl").write_text(predictions)
+        (self.work / "reviews/m/ifbench_default.jsonl").write_text(reviews)
         items = lane.ingest(self.work, "m", {"benchmark": "ifbench", "harness": "evalscope", "item_ids": ["a", "b"]}, self.rows, 10)
         self.assertTrue(lane.summarize(items, lane.METRICS["ifbench"])["scores"] is None or {i["status"] for i in items} == {"graded"})
         return [item["status"] for item in items]
@@ -783,6 +783,35 @@ class AccountingTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.assertEqual(self.statuses(predictions, reviews), expected)
+
+    def test_a_benchmark_logged_in_one_file_per_subject_keeps_panel_order(self):
+        rows = [{"uuid": u, "field": f, "question": "q" + u, "options": ["x", "y"]} for u, f in (("a", "Law"), ("b", "Art, Music"), ("c", "Law"))]
+        panel = {"benchmark": "super_gpqa", "harness": "evalscope", "item_ids": ["a", "b", "c"]}
+
+        def save(order, last="A) x\nB) y"):
+            for kind in ("predictions", "reviews"):
+                for path in (self.work / kind / "m").glob("*"):
+                    path.unlink()
+            count = {}
+            for row, score in order:
+                index = count[row["field"]] = count.get(row["field"], -1) + 1
+                asked = {"role": "user", "content": "Answer this.\n\n%s\n\n%s" % (row["question"], last)}
+                both = {"index": index, "messages": [asked, {"role": "assistant", "content": "r"}], "metadata": {"uuid": row["uuid"]},
+                        "model_output": {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": "r"}, "stop_reason": "stop"}]},
+                        "sample_score": {"sample_metadata": {"uuid": row["uuid"]}, "score": {"status": "success", "value": {"accuracy": score}}}}
+                for kind in ("predictions", "reviews"):
+                    with (self.work / kind / "m" / ("super_gpqa_%s.jsonl" % row["field"])).open("a") as out:
+                        out.write(json.dumps(both) + "\n")
+            return lane.ingest(self.work, "m", panel, rows, 10)
+
+        items = save([(rows[1], 1.0), (rows[0], 0.0), (rows[2], 1.0)])
+        self.assertEqual([(item["item_id"], item["scores"]["accuracy"]) for item in items], [("a", 0.0), ("b", 1.0), ("c", 1.0)])
+        self.assertEqual(lane.progress(self.work, "m", panel), (3, 9))
+        self.assertEqual(len(lane.native_logs(self.work, "m", panel)), 4)
+        for order, last, message in (([(rows[2], 1.0), (rows[0], 1.0)], "A) x\nB) y", "does not belong"), ([(rows[0], 1.0)], "A) y\nB) x", "does not belong"),
+                                     ([(dict(rows[0], field="History"), 1.0)], "A) x\nB) y", "never scheduled")):
+            with self.subTest(message=message, last=last), self.assertRaisesRegex(lane.HarnessError, message):
+                save(order, last)
 
     def test_logs_that_belong_to_other_items_or_replies_are_refused(self):
         a, b = self.rows

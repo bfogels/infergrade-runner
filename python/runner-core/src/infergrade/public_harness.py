@@ -64,7 +64,11 @@ PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **
 SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
 SEED = 1
-METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
+METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",),
+           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
+# EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
+_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid"}
+_ROW_SUBSET = {"super_gpqa": "field"}
 LIMITS = {  # name: (minimum, maximum)
     "output_tokens_per_item": (1, 65536),
     "total_output_tokens": (1, 50_000_000),
@@ -227,7 +231,7 @@ def list_panels() -> Dict[str, Dict[str, Any]]:
 def panel_rows(panel: Mapping[str, Any], dataset: bytes) -> List[Dict[str, Any]]:
     """The panel's rows, unchanged and in panel order, from the pinned upstream file."""
     rows = [json.loads(line) for line in dataset.decode("utf-8").split("\n") if line.strip()]
-    by_id = {row["key"]: row for row in rows}
+    by_id = {row[_ROW_ID[panel["benchmark"]]]: row for row in rows}
     if len(rows) != panel["dataset"]["rows"] or len(by_id) != len(rows):
         raise HarnessError("the dataset does not have the expected rows")
     try:
@@ -394,7 +398,7 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
         for rel, pin in scorer["files"].items():
             path = home / "scorers" / name / rel
             if not path.is_file() or _sha256_file(path) != pin["sha256"]:
-                raise HarnessError("the %s scorer was modified: %s" % (name, rel))
+                raise HarnessError("a pinned %s file was modified: %s" % (name, rel))
     for item in spec.get("files", []):
         if not (home / item["path"]).is_file() or _sha256_file(home / item["path"]) != item["sha256"]:
             raise HarnessError("a prepared file is missing or was modified: %s; run prepare again" % item["path"])
@@ -676,8 +680,18 @@ def _jsonl(path: Path) -> List[Dict[str, Any]]:
     return rows
 
 
-def _native_file(work: Path, kind: str, label: str, benchmark: str) -> Path:
-    return work / kind / label / (benchmark + "_default.jsonl")
+def _native_files(work: Path, kind: str, label: str, benchmark: str) -> List[Path]:
+    return sorted((work / kind / label).glob(benchmark + "_*.jsonl"))
+
+
+def _places(panel: Mapping[str, Any], rows: List[Mapping[str, Any]]) -> Dict[Tuple[str, int], int]:
+    """(log file, index in it) to panel position. EvalScope numbers items separately in each subset."""
+    field, seen, places = _ROW_SUBSET.get(panel["benchmark"]), {}, {}
+    for position, row in enumerate(rows):
+        subset = row[field] if field else "default"
+        places["%s_%s.jsonl" % (panel["benchmark"], subset), seen.setdefault(subset, 0)] = position
+        seen[subset] += 1
+    return places
 
 
 def _split(content: Any) -> Tuple[str, str]:
@@ -692,12 +706,16 @@ def _reply(prediction: Mapping[str, Any]) -> Tuple[str, str]:
     return _split(prediction["model_output"]["choices"][0]["message"]["content"])
 
 
-def _binding_problem(row: Mapping[str, Any], asked: Any, recorded: Any) -> bool:
+def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorded: Any) -> bool:
     """True unless a log row names the pinned item and carries its exact question."""
     question = asked[0].get("content") if isinstance(asked, list) and asked and isinstance(asked[0], dict) else None
-    return (not isinstance(recorded, dict) or recorded.get("key") != row["key"]
-            or recorded.get("prompt", row["prompt"]) != row["prompt"]
-            or question is None or _split(question)[0] != row["prompt"])
+    key = _ROW_ID[benchmark]
+    if not isinstance(recorded, dict) or recorded.get(key) != row[key] or question is None:
+        return True
+    if benchmark == "super_gpqa":  # the harness puts its own instruction above the question and the choices
+        choices = "\n".join("%s) %s" % (chr(65 + n), option) for n, option in enumerate(row["options"]))
+        return not _split(question)[0].endswith("\n\n%s\n\n%s" % (row["question"], choices))
+    return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
 def _item(item_id: Any, content: Any, stop: Any, input_tokens: Any, output_tokens: Any, seconds: Any, error: Any,
@@ -746,7 +764,7 @@ def progress(work: Path, label: str, panel: Mapping[str, Any]) -> Tuple[int, int
     """(answered items, output tokens) saved so far."""
     if panel["harness"] == "inspect":
         return inspect_log.progress(work)
-    rows = _jsonl(_native_file(work, "predictions", label, panel["benchmark"]))
+    rows = [row for path in _native_files(work, "predictions", label, panel["benchmark"]) for row in _jsonl(path)]
     return len(rows), sum(((row.get("model_output") or {}).get("usage") or {}).get("output_tokens") or 0 for row in rows)
 
 
@@ -754,8 +772,7 @@ def native_logs(work: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
     if panel["harness"] == "inspect":
         latest = inspect_log.latest_log(work)
         return [latest] if latest else []
-    return [path for kind in ("predictions", "reviews")
-            for path in [_native_file(work, kind, label, panel["benchmark"])] if path.is_file()]
+    return [path for kind in ("predictions", "reviews") for path in _native_files(work, kind, label, panel["benchmark"])]
 
 
 def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]],
@@ -767,22 +784,22 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     Log position alone proves nothing. Every prediction and every review must carry
     the pinned item's id and question, and a review must grade the saved reply.
     """
-    benchmark = panel["benchmark"]
-    predictions: Dict[int, List[Dict[str, Any]]] = {}
-    for row in _jsonl(_native_file(work, "predictions", label, benchmark)):
-        predictions.setdefault(row.get("index"), []).append(row)
-    reviews: Dict[int, List[Dict[str, Any]]] = {}
-    for row in _jsonl(_native_file(work, "reviews", label, benchmark)):
-        reviews.setdefault(row.get("index"), []).append(row)
-    if (set(predictions) | set(reviews)) - set(range(len(panel["item_ids"]))):
-        raise HarnessError("the harness recorded items that were never scheduled")
-    for index, logged in predictions.items():
-        for entry in logged:
-            if _binding_problem(rows[index], entry.get("messages"), entry.get("metadata")):
+    benchmark, places = panel["benchmark"], _places(panel, rows)
+    logged: Dict[str, Dict[int, List[Dict[str, Any]]]] = {"predictions": {}, "reviews": {}}
+    for kind, found_rows in logged.items():
+        for path in _native_files(work, kind, label, benchmark):
+            for row in _jsonl(path):
+                if (path.name, row.get("index")) not in places:
+                    raise HarnessError("the harness recorded items that were never scheduled")
+                found_rows.setdefault(places[path.name, row["index"]], []).append(row)
+    predictions, reviews = logged["predictions"], logged["reviews"]
+    for index, found in predictions.items():
+        for entry in found:
+            if _binding_problem(benchmark, rows[index], entry.get("messages"), entry.get("metadata")):
                 raise HarnessError("saved reply %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
-    for index, logged in reviews.items():
-        for entry in logged:
-            if _binding_problem(rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
+    for index, found in reviews.items():
+        for entry in found:
+            if _binding_problem(benchmark, rows[index], entry.get("messages"), (entry.get("sample_score") or {}).get("sample_metadata")):
                 raise HarnessError("saved grade %d does not belong to pinned item %s" % (index, panel["item_ids"][index]))
     items = []
     for index, item_id in enumerate(panel["item_ids"]):
@@ -805,6 +822,8 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
             item = _item(item_id, choice["message"]["content"], choice.get("stop_reason"), usage.get("input_tokens"),
                          usage.get("output_tokens"), output.get("time"), output.get("error"),
                          score.get("value") if score.get("status") == "success" else None, metrics, token_cap)
+            if "strata" in panel:
+                item["stratum"] = panel["strata"][index]
         items.append(item)
     return items
 
@@ -1031,7 +1050,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         (private / "dataset" / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):
-        _trim_partial_line(_native_file(work, kind, label, panel["benchmark"]))
+        for path in _native_files(work, kind, label, panel["benchmark"]):
+            _trim_partial_line(path)
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
                       ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
@@ -1178,7 +1198,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         scratch = Path(temporary)
         grade = _regrade_inspect if panel["harness"] == "inspect" else _regrade_evalscope
         again = grade(home, private, scratch, panel, label, identity)
-        official = _authors_grades(home, private, scratch, panel, label) if benchmark in spec["scorers"] else None
+        # SuperGPQA pins only a dataset here, not a separate scorer.
+        has_scorer = "run_eval.py" in spec["scorers"].get(benchmark, {}).get("files", {})
+        official = _authors_grades(home, private, scratch, panel, label) if has_scorer else None
     comparison = {}
     for metric in metrics:
         first = [scores[metric] for scores in original]
@@ -1273,8 +1295,9 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
     request = {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
     _offline(harness_command(home, request, panel, _closed_base(), private / "dataset", work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
-    replies = [_native_file(folder, "predictions", label, panel["benchmark"]) for folder in (work, private / "harness")]
-    if _sha256_file(replies[0]) != _sha256_file(replies[1]):
+    replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
+               for folder in (work, private / "harness")]
+    if replies[0] != replies[1]:
         raise HarnessError("regrading changed the saved replies")
     rows = panel_rows(panel, (home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]).read_bytes())
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
@@ -1284,7 +1307,7 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
     """IFBench only: Ai2's own evaluation script, unchanged, on the same replies."""
     scorer = home / "scorers" / panel["benchmark"]
     rows = panel_rows(panel, (scorer / panel["dataset"]["file"]).read_bytes())
-    saved = {row["index"]: row for row in _jsonl(_native_file(private / "harness", "predictions", label, panel["benchmark"]))}
+    saved = {row["index"]: row for path in _native_files(private / "harness", "predictions", label, panel["benchmark"]) for row in _jsonl(path)}
     (scratch / "input.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
     (scratch / "replies.jsonl").write_text("".join(
         json.dumps({"prompt": row["prompt"], "response": _reply(saved[i])[0]}) + "\n" for i, row in enumerate(rows)), encoding="utf-8")
