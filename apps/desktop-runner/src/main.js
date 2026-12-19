@@ -1384,6 +1384,7 @@ async function runReadinessCheck() {
     }
     await checkRunnerStartupSelfTest({ required: true });
     await checkDesktopReadiness({ required: true });
+    await runtimeInstallsSettled();
     let runtimePlan = await inspectRuntimePlan({ reconcileStale: true });
     if (runtimePlan?.native_runtime_status !== "available") {
       appendLog("Make ready is installing the Runner-pinned managed runtime after the readiness check found no usable selection.");

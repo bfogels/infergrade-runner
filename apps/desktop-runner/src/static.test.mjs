@@ -528,6 +528,7 @@ test("every runtime install goes through the one-at-a-time queue", () => {
   assert.match(main, /queueRuntimeInstall\(\(\) => runManagedRuntimeInstall\(options\)\)/);
   assert.equal((main.match(/invoke\("install_managed_llama_cpp_runtime"/g) || []).length, 1);
   assert.match(main, /disabled = disabled \|\| llamaRuntimeInstalling;/);
-  // Repairing and starting both wait before deciding what to install.
-  assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 2);
+  // Checking readiness, repairing and starting all wait before deciding what to install.
+  assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 3);
+  assert.match(main, /setRuntimeActionDisabled\(busy\);\n  renderLocalReadinessChecklist\(\);/);
 });
