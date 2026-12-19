@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import endpoint_performance as perf, public_harness as lane, transport
 from .atomic_json import write_json_atomic
@@ -116,9 +116,11 @@ class Stop:
 
     def __init__(self) -> None:
         self.reason: Optional[str] = None
+        self.halt = False  # someone wants this worker to end, whatever happens to the job
 
     def request(self, reason: str) -> None:
         self.reason = self.reason or reason
+        self.halt = self.halt or reason == "interrupted"
 
 
 def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
@@ -146,16 +148,28 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
     return report
 
 
-def busy(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
-    """Why this machine should not measure anything now."""
-    managed = any(setup["server"].get("mode") == "managed" for setup in setups.values())
-    return lane.readiness_problem(lane.machine_sample(), lane.competing_benchmark(servers=managed))
+def ready_now(setups: Mapping[str, Mapping[str, Any]]) -> Tuple[List[str], Optional[str]]:
+    """The setups that could run at this moment, and why the others cannot.
+
+    An attached server is running already, so only managed setups need every other server gone.
+    """
+    sample, ready, problem = lane.machine_sample(), [], None
+    found = {managed: lane.readiness_problem(sample, lane.competing_benchmark(servers=managed))
+             for managed in {setup["server"].get("mode") == "managed" for setup in setups.values()}}
+    for name, setup in sorted(setups.items()):
+        why = found[setup["server"].get("mode") == "managed"]
+        problem = problem or why
+        if not why:
+            ready.append(name)
+    return ready, problem
 
 
 def reason_text(error: BaseException) -> str:
     """Fixed wording only. Text from another program, which can hold paths or replies, stays here."""
     if str(error) == "Another public benchmark run is active.":
         return "not started: another benchmark is running"
+    if isinstance(error, lane.HarnessError) and str(error).endswith("try again later"):
+        return "not started: the port of the earlier attempt is in use"
     if isinstance(error, lane.HarnessError):
         return str(error) if str(error).startswith("not started: ") else str(error).split(": ")[0]
     return str(error) if isinstance(error, JobError) else "unexpected %s" % type(error).__name__
@@ -172,6 +186,10 @@ class Queue:
             status, body = transport._json_request(self.api_url, "/v1/experimental-jobs" + path, method="POST", payload=dict(payload), api_token=self.api_token, timeout=30)
         except (OSError, HTTPException, ValueError):
             raise Unreachable("the Hub cannot be reached") from None
+        except transport.RunnerTokenInvalidError:
+            if path == "/claim":
+                raise
+            raise Unreachable("this machine is no longer paired") from None  # a finished result stays saved
         if status == 429 or status >= 500:
             raise Unreachable("the Hub is busy (HTTP %d)" % status)
         return status, body if isinstance(body, dict) else {}
@@ -202,7 +220,7 @@ class Queue:
         """Give the job back or report that it failed. False if the Hub may not know yet."""
         with contextlib.suppress(Unreachable):
             status, _body = self.call("/%s/%s" % (job_id, action), {"claim_id": claim_id, "reason": reason[:300], "started": started})
-            return status == 200 or status in (404, 409, 410)
+            return status not in (401, 403)
         return False
 
 
@@ -219,8 +237,9 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
 
     def listen() -> None:
         with contextlib.suppress(BlockingIOError):
-            heard = ear.recv(4096)
-            if stop.reason is None and {signal.SIGINT, signal.SIGTERM} & set(heard):
+            heard = set(ear.recv(4096))
+            # Once there is a reason, the SIGTERMs are our own. A Ctrl-C never is.
+            if signal.SIGINT in heard or (signal.SIGTERM in heard and stop.reason is None):
                 stop.request("interrupted")
 
     def beat() -> None:
@@ -235,8 +254,9 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
                     if queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id})[0] in (404, 409, 410):
                         stop.request("lost")
 
-    def interrupted(*_args: Any) -> None:
-        stop.request("interrupted")
+    def interrupted(number: int, _frame: Any) -> None:
+        if number == signal.SIGINT or stop.reason is None:
+            stop.request("interrupted")
 
     before = {number: signal.signal(number, interrupted) for number in (signal.SIGINT, signal.SIGTERM)}
     wakeup = signal.set_wakeup_fd(mouth.fileno(), warn_on_full_buffer=False)
@@ -258,21 +278,22 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
 def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
     """Claim and finish at most one job. Returns what happened to it."""
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if threading.current_thread() is not threading.main_thread():
+        raise JobError("the worker must run in the main thread, or it could not be stopped")
     with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"):
         pending = state / "claim.json"
         claim_id = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             claim_id = lane._load(pending)["claim_id"]
+        ready, problem = sorted(setups), None  # an earlier claim has to be finished first
         if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
-            problem = busy(setups)
-            if problem:
-                return {"claimed": False, "status": "busy", "reason": problem}
+            ready, problem = ready_now(setups)
             claim_id = uuid.uuid4().hex
             write_json_atomic(str(pending), {"claim_id": claim_id}, durable=True)  # kept until this claim is settled
-        claimed = queue.claim(claim_id, {"types": list(TYPES), "setups": sorted(setups)})
+        claimed = queue.claim(claim_id, {"types": list(TYPES), "setups": sorted(setups), "ready": ready})
         if claimed is None:
             pending.unlink()
-            return {"claimed": False}
+            return {"claimed": False} if ready else {"claimed": False, "status": "busy", "reason": problem}
         job_id, stop = claimed["job_id"], Stop()
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
@@ -280,7 +301,7 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say)
         if status != "unconfirmed":
             pending.unlink()
-        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.reason == "interrupted"}
+        return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
@@ -290,7 +311,7 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
     try:
         job = validate_job(claimed["job"])
         folder.mkdir(exist_ok=True, mode=0o700)
-        if failed.is_file():  # it failed before, and the Hub did not hear about it
+        if failed.is_file() and not (folder / "result.json").is_file():  # it failed before, and the Hub did not hear about it
             raise JobError(lane._load(failed)["reason"])
         if (folder / "job.json").is_file() and lane._load(folder / "job.json") != job:
             raise JobError("the Hub changed a job this Runner already started")

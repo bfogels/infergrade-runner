@@ -32,7 +32,7 @@ A job is a type, a setup name, and names and numbers from a closed list. A path,
 address, a command or an unknown field is refused by the Hub and again by this Runner.
 The worker never installs anything. If a benchmark is not prepared, the job fails and
 says so. Examples that both sides must accept and refuse:
-`schemas/experimental/experimental_jobs_v1.examples.json`.
+`python/runner-core/tests/experimental_jobs_v1.examples.json`.
 
 Only the `paired_v1` protocol can be queued. `reference_v1` needs a sampler quoted from
 a model card, which this job format cannot carry yet.
@@ -55,6 +55,10 @@ confirms the job, the claim and the digest of the exact report.
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
 in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is
 how the worker knows what it already ran, so use one folder per machine and keep it.
+
+If the pairing expires or is revoked, finished results stay in that folder, but a new
+pairing counts as a new machine and cannot send them. The Hub accepts jobs for a machine
+only after its worker has been started once.
 
 ## What is sent back
 

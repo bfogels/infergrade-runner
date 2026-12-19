@@ -12,7 +12,7 @@ from infergrade import endpoint_performance as perf
 from infergrade import experimental_jobs as jobs
 from infergrade import public_harness as lane
 
-EXAMPLES = json.loads((Path(__file__).resolve().parents[3] / "schemas/experimental/experimental_jobs_v1.examples.json").read_text())
+EXAMPLES = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text())
 PANEL_JOB, SPEED_JOB = EXAMPLES["valid"][:2]
 
 
@@ -33,7 +33,8 @@ class FakeHub:
 
     def act(self, action, claim, payload):
         if action == "claim":
-            if self.status == "queued" or (self.status == "claimed" and claim == self.claim_id):
+            self.offer = payload
+            if (self.status == "queued" and self.job.get("setup", "small-q4") in payload["ready"] + ["other"]) or (self.status == "claimed" and claim == self.claim_id):
                 self.status, self.claim_id = "claimed", claim
                 return 200, {"job": {"job_id": "job-00000001", "job": self.job}}
             return 200, {"job": None}
@@ -235,10 +236,60 @@ class ExperimentalJobTests(unittest.TestCase):
 
     def test_a_busy_machine_does_not_claim(self):
         hub, self.busy = FakeHub(PANEL_JOB), "memory pressure is elevated"
-        self.assertEqual((self.once(hub)["status"], hub.calls), ("busy", []))
+        self.assertEqual((self.once(hub)["status"], hub.status, hub.offer["setups"], hub.offer["ready"]), ("busy", "queued", ["small-q4"], []))
         with mock.patch.object(lane, "run", side_effect=RuntimeError("Another public benchmark run is active.")):
             self.busy = None
             self.assertEqual((self.once(hub)["status"], hub.status, hub.started), ("released", "queued", False))
+
+    def test_an_attached_server_does_not_make_its_own_setup_busy(self):
+        self.setups["managed-q4"] = {"model": {"label": "m"}, "server": {"mode": "managed"}}
+        with mock.patch.object(lane, "competing_benchmark", side_effect=lambda servers: servers), \
+                mock.patch.object(lane, "readiness_problem", side_effect=lambda _sample, other: "another local model server is running" if other else None):
+            self.assertEqual(jobs.ready_now(self.setups), (["small-q4"], "another local model server is running"))
+            hub = FakeHub(PANEL_JOB)
+            self.assertEqual((self.once(hub)["status"], hub.offer["setups"]), ("completed", ["managed-q4", "small-q4"]))
+
+    def test_ctrl_c_after_the_hub_took_the_job_back_still_ends_the_worker(self):
+        hub = FakeHub(PANEL_JOB)
+
+        def both():
+            with lane._Stop() as stop:
+                hub.status = "cancelled"
+                for _ in range(500):
+                    if stop.reason:
+                        break
+                    threading.Event().wait(0.01)
+                os.kill(os.getpid(), signal.SIGINT)
+        self.during = both
+        outcome = self.once(hub)
+        self.assertEqual((outcome["status"], outcome["stop"]), ("lost", True))
+
+    def test_a_pairing_that_ends_during_a_run_keeps_the_result(self):
+        hub = FakeHub(PANEL_JOB)
+        queue = jobs.Queue("http://127.0.0.1:1")
+        with mock.patch.object(jobs.transport, "_json_request", side_effect=jobs.transport.RunnerTokenInvalidError("revoked")):
+            with self.assertRaises(jobs.transport.RunnerTokenInvalidError):
+                queue.claim("a" * 32, {})
+            self.assertFalse(queue.complete("job-00000001", "a" * 32, {"x": 1}))
+        original = hub.act
+        hub.act = lambda action, claim, payload: (_ for _ in ()).throw(jobs.Unreachable("x")) if action == "result" else original(action, claim, payload)
+        self.assertEqual(self.once(hub)["status"], "unconfirmed")
+        (self.work / "state/job-00000001/failed.json").write_text(json.dumps({"reason": "old"}))
+        hub.act = original
+        self.assertEqual((self.once(hub)["status"], len(self.ran)), ("completed", 1))
+
+    def test_only_the_main_thread_may_work(self):
+        errors = []
+
+        def elsewhere():
+            try:
+                self.once(FakeHub(PANEL_JOB))
+            except jobs.JobError as error:
+                errors.append(str(error))
+        thread = threading.Thread(target=elsewhere)
+        thread.start()
+        thread.join()
+        self.assertIn("main thread", errors[0])
 
     def test_only_a_final_refusal_fails_a_finished_job(self):
         for status, expected in ((401, "unconfirmed"), (403, "unconfirmed"), (400, "failed"), (413, "failed")):
@@ -281,6 +332,7 @@ class ExperimentalJobTests(unittest.TestCase):
 
     def test_refusals_say_why_without_private_text(self):
         for error, reason, status in ((lane.HarnessError("not started: memory pressure is elevated"), "not started: memory pressure is elevated", "queued"),
+                                      (lane.HarnessError("port 5 of the earlier run is taken; try again later"), "not started: the port of the earlier attempt is in use", "queued"),
                                       (lane.HarnessError("the authors' scorer failed: REPLY /srv/x"), "the authors' scorer failed", "failed"),
                                       (ValueError("/srv/x"), "unexpected ValueError", "failed")):
             with self.subTest(reason), tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "run", side_effect=error):
