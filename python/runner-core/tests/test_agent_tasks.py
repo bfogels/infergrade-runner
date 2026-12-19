@@ -123,7 +123,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -149,6 +149,7 @@ class AccountingTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(module, name, return_value=value))
             stack.enter_context(mock.patch.object(agents, "_server", server))
             stack.enter_context(mock.patch.object(lane, "observe_server", side_effect=lambda *_args: after or now[0]))
+            stack.enter_context(mock.patch.object(agents, "_listed", side_effect=lambda *_args: listed.pop(0) if listed else "same"))
             stack.enter_context(mock.patch.object(agents, "_reported_context", side_effect=lambda *_args: now[0]["vllm"]))
             stack.enter_context(mock.patch.object(lane, "leashed", harbor))
             return ran, [agents.run(request, self.work / "out", self.work / "cache", resume=resumed or n > 0) for n in range(times)]
@@ -189,6 +190,29 @@ class AccountingTests(unittest.TestCase):
                 self.work = Path(folder)
                 _ran, reports = self.whole_runs(self.attached(), [], 1, after=after)
                 self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"]), ("server_changed_during_the_run", []))
+
+    def test_another_model_under_the_same_name_is_noticed_if_the_server_tells(self):
+        _ran, reports = self.whole_runs(self.attached(), [], 1, listed=["q8", "q2"])
+        self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"]), ("server_changed_during_the_run", []))
+        listing = {"data": [{"id": "m", "root": "/models/q8", "created": 1}]}
+        with mock.patch.object(lane, "_http_json", side_effect=lambda _url: listing):
+            first = agents._listed("b", {"model_name": "m"})
+            listing = {"data": [{"id": "m", "root": "/models/q8", "created": 2}]}
+            self.assertEqual(agents._listed("b", {"model_name": "m"}), first)
+            listing = {"data": [{"id": "m", "root": "/models/q2", "created": 2}]}
+            self.assertNotEqual(agents._listed("b", {"model_name": "m"}), first)
+
+    def test_a_gpu_line_from_an_earlier_attempt_proves_nothing(self):
+        private = self.work / "private"
+        (private / "home").mkdir(parents=True)
+        deadline = agents.time.monotonic() + 30
+
+        def start(request):
+            with lane._Stop() as stop, agents._server(agents.validate_request(request), private, stop, deadline) as (_base, _process, seen):
+                return seen["gpu_layers_offloaded"]
+        self.assertEqual(start(agent_request(self.work)), 10)
+        with self.assertRaisesRegex(lane.HarnessError, "any layer runs on the GPU"):
+            start(agent_request(self.work, no_gpu=True))
 
     def test_one_run_on_a_server_that_does_not_identify_itself_is_fine(self):
         anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)

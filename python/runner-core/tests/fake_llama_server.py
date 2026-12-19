@@ -138,7 +138,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line without a device
-    print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
+    if not BEHAVIOR.get("no_gpu"):
+        print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")

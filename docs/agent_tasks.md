@@ -97,7 +97,8 @@ closed terminal they can stay behind until you run `--resume`.
   count is a minimum, so rely on `wall_seconds` there.
 - A run on an attached server can be resumed only if the server identifies its build,
   model and chat template, as llama-server does. vLLM and SGLang do not, so finish such
-  a run in one go. A server that changes during a run ends it.
+  a run in one go. A change that the server reports ends the run. A model swapped under
+  the same name without any sign of it cannot be noticed, so do not touch the server.
 - `output_tokens` is the agent's own count, which leaves out replies cut off at the
   length limit. `server_output_tokens` comes from the server's log and is the better
   number, but it leaves out replies that were cancelled when time ran out.

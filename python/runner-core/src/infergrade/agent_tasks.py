@@ -281,13 +281,14 @@ def _server(request: Mapping[str, Any], private: Path, stop: Any, deadline: floa
     managed, panel = request["server"]["mode"] == "managed", _as_panel(request)
     with contextlib.ExitStack() as stack:
         port, log, process = lane._free_port() if managed else None, private / "server.log", None
+        log_start = log.stat().st_size if log.is_file() else 0  # an earlier attempt's GPU line proves nothing about this server
         base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
         if managed:
             # Unlike the question panels, an agent resends its whole history every turn, so prompts are cached.
             launch = [argument for argument in lane.server_command(panel, port) if argument != "--no-cache-prompt"]
             process = stack.enter_context(lane.leashed(launch, lane._base_env({"HOME": str(private / "home")}), log, private))
         lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop, min(deadline, time.monotonic() + (600 if managed else 10)), lambda: None)
-        seen = lane.observe_server(base, panel, log if managed else None)
+        seen = lane.observe_server(base, panel, log if managed else None, log_start)
         problem = lane.setting_problem(panel, seen)
         if problem:
             raise lane.HarnessError(problem)
@@ -347,7 +348,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         previous = output / "report.json"
         if previous.exists():
             previous.rename(private / ("report-%s.json" % uuid.uuid4().hex))
-        reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
+        reason = _run_trials(request, record, pins, dataset, guard, home, output, offered.get("architecture"), say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
     summary = summarize(record["trials"], schedule, record["set_aside"])
     complete = reason is None and summary["graded"] == schedule
@@ -362,7 +363,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
 
 
 def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mapping[str, Any], dataset: Path, guard: Path, home: Path, output: Path,
-                say: Callable[[str], None]) -> Optional[str]:
+                docker_kind: Optional[str], say: Callable[[str], None]) -> Optional[str]:
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
@@ -403,7 +404,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             if problem:
                 say(problem)
                 return "server_cannot_be_matched_to_the_earlier_attempt"
-            session = {"server": seen, "server_after": None, "context_tokens": context, "asked": False}
+            if any(session["asked"] and session["docker"] != docker_kind for session in record["sessions"]):
+                return "docker_changed_since_the_earlier_attempt"
+            session = {"server": seen, "server_after": None, "context_tokens": context, "asked": False, "docker": docker_kind,
+                       "listed_sha256": None if managed else _listed(base, request["server"])}
             record["sessions"].append(session)
             record["server"], env = {**seen, "context_tokens_for_the_agent": context}, environment(home, private / "home", record["run_id"])
             for task, trial in schedule:
@@ -437,7 +441,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     clean_up(record["run_id"])
                     put_back(record["image"])
                     note(None)
-                outcome = read_trial(jobs / "job", task)
+                try:
+                    outcome = read_trial(jobs / "job", task)
+                except (OSError, ValueError, KeyError, TypeError):  # cut off while it was being written
+                    outcome = {"status": "ungraded", "passed": None, "ending": "no_result"}
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
                     record["output_tokens"] += outcome.get("output_tokens") or 0
                 if reason:
@@ -467,12 +474,21 @@ def _swapped(base: str, panel: Mapping[str, Any], server: Mapping[str, Any], ses
     """Whether the attached server still is the one this session started with."""
     try:
         after = lane.observe_server(base, panel, None)
-        context = after["context_tokens_per_slot"] or _reported_context(base, server)
+        context, listed = after["context_tokens_per_slot"] or _reported_context(base, server), _listed(base, server)
     except (lane.HarnessError, OSError, ValueError, KeyError, TypeError):
         return "server_gone"
-    if lane._replaced(session["server"], after) or context != session["context_tokens"]:
+    if lane._replaced(session["server"], after) or context != session["context_tokens"] or listed != session["listed_sha256"]:
         session["server_after"] = after
         return "server_changed_during_the_run"
+    return None
+
+
+def _listed(base: str, server: Mapping[str, Any]) -> Optional[str]:
+    """Digest of where the server says this model comes from. vLLM names the folder there."""
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        for model in lane._http_json(base + "/models")["data"]:
+            if model["id"] == server.get("model_name"):
+                return lane._digest([model.get("root"), model.get("parent")])
     return None
 
 
