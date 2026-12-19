@@ -177,6 +177,14 @@ def client_seconds(output: Path) -> float:
     return 0.0
 
 
+def log_tail(log: Path, *folders: Path, lines: int = 25) -> List[str]:
+    """The end of the client's log for an incomplete run, without local folders. It logs no prompts or replies."""
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    for folder in sorted((str(folder) for folder in (*folders, Path.home())), key=len, reverse=True):
+        text = text.replace(folder, "<folder>")
+    return [line.strip()[:300] for line in text.splitlines() if line.strip()][-lines:]
+
+
 def percentile(values: Sequence[Optional[float]], share: float) -> Optional[float]:
     """Nearest rank over every scheduled request. None if that rank is a request with no answer."""
     ranked = sorted(math.inf if value is None else value for value in values)
@@ -324,7 +332,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             "workload_sha256": panel["rows_sha256"], "client": client, "reported_server": seen,
             "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
             "machine_before": before, "machine_after": lane.machine_sample(),
-            "wall_seconds": round(time.monotonic() - started, 3), "levels": levels}
+            "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
+            "client_log_tail": log_tail(private / "client.log", output, home) if reason else None}
         write_json_atomic(str(output / "report.json"), report)
         return report
 

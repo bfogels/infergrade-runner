@@ -168,6 +168,13 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
 
+    def test_the_log_excerpt_hides_local_folders(self):
+        log = self.folder / "client.log"
+        log.write_text("".join("line %d\n" % n for n in range(40)) + "\nfailed in %s/private and %s/x\n" % (self.folder, Path.home()))
+        tail = perf.log_tail(log, self.folder)
+        self.assertEqual((len(tail), tail[-1]), (25, "failed in <folder>/private and <folder>/x"))
+        self.assertEqual(perf.log_tail(self.folder / "absent", self.folder), [])
+
     def test_percentile_counts_every_request(self):
         self.assertEqual(perf.percentile([1, 2, 3, 4], 0.5), 2)
         self.assertEqual(perf.percentile([1] * 19 + [None], 0.95), 1)
@@ -190,7 +197,8 @@ class RealClientTests(unittest.TestCase):
 
     def test_two_load_levels_on_a_managed_server(self):
         report = self.run_perf(performance_request(self.work))
-        self.assertEqual((report["state"], report["evidence_tier"], report["request"]["slots"]), ("complete", "managed_local_run", 2))
+        self.assertEqual((report["state"], report["evidence_tier"], report["request"]["slots"]), ("complete", "managed_local_run", 2),
+                         "\n".join(report["client_log_tail"] or []))
         self.assertEqual([(level["concurrency"], level["summary"]["answered"], level["summary"]["on_time"]) for level in report["levels"]],
                          [(1, 6, 6), (2, 6, 6)])
         self.assertEqual([level["summary"]["peak_in_flight"] for level in report["levels"]], [1, 2])
