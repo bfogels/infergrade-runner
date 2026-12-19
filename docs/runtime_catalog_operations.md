@@ -211,8 +211,8 @@ lifetime, is an open decision for the repository owner.
 1. Stage it within a few days of signing, on a full, freshly fetched checkout:
    `python3 scripts/stage_runtime_catalog_renewal.py`. On a Mac, set
    `OPENSSL_BIN` to an OpenSSL 3 binary first. The script advances only the
-   snapshot and timestamp, goes past every version in the local history, runs
-   the keyless preflight and prints the last moment the timestamp can still be
+   snapshot and timestamp, goes past every version in the history of `main` and
+   the current branch, runs the keyless preflight and prints the last moment the timestamp can still be
    signed. Commit on top of `main` and run
    `python3 -I -B scripts/check_catalog_reservations.py` before merging. That
    check decides whether the versions are free.

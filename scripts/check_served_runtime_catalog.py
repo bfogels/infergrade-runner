@@ -65,7 +65,7 @@ def fetch_role(base_url, role, *, attempts=3, pause=5, opener=None):
 
 def plain(text):
     """Reduce a message to one harmless line: no Markdown, links or mentions."""
-    return re.sub(r"[^A-Za-z0-9 .,:;'()/_-]+", " ", str(text)).strip()[:300]
+    return re.sub(r"[^A-Za-z0-9 ,;'()_-]+", " ", str(text)).strip()[:300]
 
 
 def evaluate(files, committed, pinned_root, now, *, warning_days=14, critical_days=7):

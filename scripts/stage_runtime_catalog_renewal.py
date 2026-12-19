@@ -23,7 +23,7 @@ _spec.loader.exec_module(CATALOG)
 
 
 def highest_versions(repo, source, active):
-    """Highest snapshot and timestamp versions in the files or in any known commit of the source.
+    """Highest snapshot and timestamp versions in the files or in the history of main and this branch.
 
     Covers a staged change that was later reverted. Only as complete as the local history, so
     check_catalog_reservations.py on a full checkout of the staged commit stays the authority.
@@ -35,7 +35,8 @@ def highest_versions(repo, source, active):
         done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
         return done.stdout if done.returncode == 0 else ""
 
-    for commit in git("log", "--all", "--full-history", "-m", "--format=%H", "--", path).split():
+    refs = ["HEAD"] + (["origin/main"] if git("rev-parse", "--verify", "-q", "origin/main") else [])
+    for commit in git("log", *refs, "--full-history", "-m", "--format=%H", "--", path).split():
         try:
             versions = json.loads(git("show", "%s:%s" % (commit, path)))["versions"]
             for role in highest:

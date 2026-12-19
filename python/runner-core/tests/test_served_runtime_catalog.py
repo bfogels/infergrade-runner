@@ -113,7 +113,7 @@ class ServedCatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             SERVED.fetch_role("https://example.test/", "root", pause=0, opener=Opener())
         self.assertEqual(str(caught.exception), "could not fetch root.json (HTTP 503)")
-        for marker in "@[]<>`*!#":
+        for marker in "@[]<>`*!#:/.":
             self.assertNotIn(marker, SERVED.plain(bait + "<b>`*!#\n"))
 
     def test_malformed_metadata_is_reported_not_raised(self):
@@ -306,7 +306,8 @@ class TrackingIssueTests(unittest.TestCase):
         self.assertEqual(self.track(status="warning", number=""), ["issue list", "issue create"])
         self.assertNotIn("issue comment", self.track(status="warning"))
         worse = dict(status="critical", served="failure")
-        self.assertIn("issue comment", self.track(body="<!-- state: warning -->", **worse))
+        self.assertEqual(self.track(body="<!-- state: warning -->", **worse),
+                         ["issue list", "issue view", "issue comment", "issue edit"])
         self.assertNotIn("issue comment", self.track(body="<!-- state: blocked -->", **worse))
 
 
