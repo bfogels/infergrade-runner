@@ -116,7 +116,7 @@ class PairedDifferenceTests(unittest.TestCase):
             answer = paired.compare_groups(groups(gains, losses, count, size), 0.03)
             with self.subTest((gains, losses, count)):
                 self.assertEqual((answer["verdict"], answer["interval"]), ("unresolved", None))
-                self.assertTrue(answer["no_interval_because"])
+                self.assertTrue(answer["withheld_because"])
         changed = paired.compare_groups(groups(12, 40, 200, 2), 0.03)
         self.assertEqual((changed["verdict"], changed["change_detected"]), ("damage_beyond_margin", "loss"))
         for options in ({"alpha": 1.5}, {"alpha": 1e-3, "resamples": 4000}):
@@ -134,6 +134,8 @@ class PairedDifferenceTests(unittest.TestCase):
             scores = {str(n): [rng.gauss(0, 0.02)] for n in range(count)}
             with self.subTest(count):
                 self.assertEqual(paired.compare_groups(scores, 0.03)["verdict"], verdict)
+        better = paired.compare_groups({str(n): [0.2 + rng.gauss(0, 0.02)] for n in range(80)}, 0.03)
+        self.assertEqual((better["verdict"], better["change_detected"]), ("unresolved", "gain"))
 
     def test_grouped_losses_at_the_margin_are_rarely_called_safe(self):
         rng, runs = random.Random(5), 200

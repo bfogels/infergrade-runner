@@ -59,6 +59,7 @@ stay out of recommendations.
 - **Continuous scores can collapse on a few items that a small panel never samples.**
   With 3% of items dropping from 1 to 0, 80 groups would be wrongly cleared 8.8% of the
   time. So a continuous panel below 125 groups, at a 3-point margin, is never cleared.
+  Its interval and any detected change are still reported.
 
 ## Limits
 

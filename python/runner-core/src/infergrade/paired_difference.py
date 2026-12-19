@@ -188,11 +188,13 @@ def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, al
         interval: Optional[Interval] = clustered_interval(differences, alpha / 2, **options)
     except TooFewChanges as error:
         interval, reason = None, str(error)
-    if interval and any(value not in (-1, 0, 1) for value in values) and interval[0] > -margin and len(differences) < fewest_items(margin, alpha):
+    answer = _answer(interval, math.fsum(values) / len(values), margin, alpha / 2)
+    if answer["verdict"] == "no_damage_beyond_margin" and any(value not in (-1, 0, 1) for value in values) \
+            and len(differences) < fewest_items(margin, alpha):
         # Continuous scores can collapse completely on a few items that a small panel never samples.
-        interval, reason = None, "fewer than %d groups cannot rule out a rare collapse" % fewest_items(margin, alpha)
-    return {"groups": len(differences), "items": len(values), **_answer(interval, math.fsum(values) / len(values), margin, alpha / 2),
-            "no_interval_because": reason}
+        # The interval and any detected change still stand.
+        answer["verdict"], reason = "unresolved", "fewer than %d groups cannot rule out a rare collapse" % fewest_items(margin, alpha)
+    return {"groups": len(differences), "items": len(values), **answer, "withheld_because": reason}
 
 
 def transfers(interval: Interval, tolerance: float) -> bool:
