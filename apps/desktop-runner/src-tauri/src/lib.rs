@@ -2875,7 +2875,7 @@ mod tests {
         if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
             assert_eq!(
                 plan["recommended_runtime"]["runtime_id"],
-                "llama-cpp-b11429-macos-aarch64-metal"
+                "llama-cpp-b13368-macos-aarch64-metal"
             );
             assert_eq!(plan["recommended_runtime"]["accelerator"], "metal");
         }

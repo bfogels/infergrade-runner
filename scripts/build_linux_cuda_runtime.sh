@@ -7,8 +7,10 @@
 #             runs on Ubuntu 20.04+, Debian 10+, RHEL/Rocky 8+, Amazon Linux 2023)
 # The build fails if any packaged binary needs a newer symbol than the target.
 set -euo pipefail
-source_commit=d81235049384534c167caea52b85a694f6103d14
-source_sha256=6b58785f0a82898f4c3442417ff962e2d4b231b1bee5d033902ad90b27901e14
+# llama.cpp v1.2.0. These three lines are the whole source pin for this script.
+build_number=13368
+source_commit=7b923e60af99239b876f33c192b736623ab573cf
+source_sha256=f9de435f3b356d0be32198a3db551c100dcf2f6a4c85afb9c0f69a986a422fc0
 cccl_commit=5fb1013e3c6f72877a2ebd30f54fe5158d64eec4
 cccl_sha256=a87760bed120043b2cb58ee0482e13bb246cf77ec14b49542fb8688842bd91b5
 eula_url=https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html
@@ -79,12 +81,12 @@ if [ "$accelerator" = cuda ]; then
 fi
 cmake -S "$build_dir/source" -B "$build_dir/build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA="$cuda_enabled" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL="$backend_loading" \
-  -DLLAMA_BUILD_NUMBER=11429 -DLLAMA_BUILD_COMMIT="$source_commit" \
+  -DLLAMA_BUILD_NUMBER="$build_number" -DLLAMA_BUILD_COMMIT="$source_commit" \
   -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' \
   -DLLAMA_BUILD_TESTS=OFF "${cmake_extra[@]}" 2>&1 | tee "$output_dir/cmake-configure.txt"
 cmake --build "$build_dir/build" --parallel "$jobs" --target llama-cli llama-completion llama-server llama-perplexity
-package="$build_dir/llama-b11429-$abi-$accelerator"
-archive_name="llama-b11429-bin-$abi-$accelerator-x64.tar.gz"
+package="$build_dir/llama-b$build_number-$abi-$accelerator"
+archive_name="llama-b$build_number-bin-$abi-$accelerator-x64.tar.gz"
 mkdir "$package"
 cp -a "$build_dir/build/bin/." "$package/"
 if [ "$accelerator" = cuda ]; then
@@ -173,15 +175,15 @@ mkdir "$relocated"
 tar -xzf "$output_dir/$archive_name" -C "$relocated"
 rm -rf "$build_dir/build" "$package"
 for binary in llama-cli llama-completion llama-server llama-perplexity; do
-  env -u LD_LIBRARY_PATH "$relocated/llama-b11429-$abi-$accelerator/$binary" --version
-  env -u LD_LIBRARY_PATH ldd "$relocated/llama-b11429-$abi-$accelerator/$binary" > "$output_dir/$binary-relocated-ldd.txt"
+  env -u LD_LIBRARY_PATH "$relocated/llama-b$build_number-$abi-$accelerator/$binary" --version
+  env -u LD_LIBRARY_PATH ldd "$relocated/llama-b$build_number-$abi-$accelerator/$binary" > "$output_dir/$binary-relocated-ldd.txt"
   if grep -q 'not found' "$output_dir/$binary-relocated-ldd.txt"; then exit 1; fi
 done
 
 if [ "$accelerator" = cuda ]; then
   # The NVIDIA driver remains host-owned. CPU CI has no libcuda.so.1, while
   # dynamic backend loading keeps the executable usable for version/CPU checks.
-  backend="$relocated/llama-b11429-$abi-cuda/libggml-cuda.so"
+  backend="$relocated/llama-b$build_number-$abi-cuda/libggml-cuda.so"
   test -f "$backend"
   env -u LD_LIBRARY_PATH ldd "$backend" > "$output_dir/cuda-backend-relocated-ldd.txt"
   if grep 'not found' "$output_dir/cuda-backend-relocated-ldd.txt" | grep -v 'libcuda.so.1'; then exit 1; fi

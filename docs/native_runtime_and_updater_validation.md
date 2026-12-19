@@ -12,7 +12,8 @@ Docker and WSL are optional advanced sandbox tools. Python compatibility
 on PATH; Desktop uses that same Rust engine. Explicit legacy Homebrew/manual
 runtime IDs remain available.
 
-The bundled official semantic release is `v0.6.0`, resolved through its
+The bundled release was `v0.6.0` when this validation was recorded (now v1.2.0; see
+`llama_cpp_update_procedure.md`), resolved through its
 checksum-verified `nightly-tag.txt` to binary release `b11429`. The binary reports
 `0.6.0-dev`, build `11429`, commit `d81235049`; preserve both identities.
 Archives and CUDA companions have exact lengths and SHA-256 pins. Dependencies

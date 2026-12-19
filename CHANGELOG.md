@@ -11,6 +11,18 @@ incremental changes only — see the git history.
   public harness (EvalScope, 30 IFBench questions) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
+- Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
+  and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
+  move to v1.1.1, the last release llama.cpp built for them. The previous build
+  stays available for rollback.
+- Tells people when a newer llama.cpp is ready: "Update llama.cpp" on Desktop
+  Home, and `runtime_update` in `infergrade-runner runtime status`. Nothing is
+  downloaded or switched until they choose it.
+- Opens a tracking issue when the default llama.cpp falls behind upstream.
+- Checks the signed runtime catalog that production serves every day, including a
+  clean install and rollback, and keeps an issue open when it needs renewal. Adds
+  a helper and runbook for staging a renewal. The public catalog itself is still
+  expired until a renewal is signed and deployed.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
