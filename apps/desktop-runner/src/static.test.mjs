@@ -516,3 +516,18 @@ test("desktop legacy support actions stay token-free and out of the visible draw
   assert.ok(rust.includes("load_retry_bundle_payload"));
   assert.ok(rust.includes("upload_desktop_native_first_run"));
 });
+
+test("every runtime install goes through the one-at-a-time queue", () => {
+  const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  const required = main.match(/invoke\("install_required_runtime_catalog_target"/g) || [];
+  const queued = main.match(/queueRuntimeInstall\(\(\) => invoke\("install_required_runtime_catalog_target"/g) || [];
+  assert.ok(required.length > 0);
+  assert.equal(queued.length, required.length);
+  // The managed installer has one caller, and that caller is the queue.
+  assert.equal((main.match(/runManagedRuntimeInstall\(/g) || []).length, 2);
+  assert.match(main, /queueRuntimeInstall\(\(\) => runManagedRuntimeInstall\(options\)\)/);
+  assert.equal((main.match(/invoke\("install_managed_llama_cpp_runtime"/g) || []).length, 1);
+  assert.match(main, /disabled = disabled \|\| llamaRuntimeInstalling;/);
+  // Repairing and starting both wait before deciding what to install.
+  assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 2);
+});

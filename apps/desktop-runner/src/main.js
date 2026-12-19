@@ -194,7 +194,10 @@ let llamaRuntimeInstalling = false;
 const queueRuntimeInstall = serialTasks((busy) => {
   llamaRuntimeInstalling = busy;
   setRuntimeActionDisabled(busy);
+  renderLocalReadinessChecklist();
 });
+// Decisions about what to install must see the result of installs already under way.
+const runtimeInstallsSettled = () => queueRuntimeInstall(() => null);
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
@@ -2494,6 +2497,7 @@ async function repairManagedRuntimeAndRetry() {
   if (!pendingManagedRuntimeRepair) return null;
   const invoke = await loadTauriInvoke();
   if (!invoke) throw new Error("Open the desktop app to repair the runtime.");
+  await runtimeInstallsSettled();
   const plan = await invoke("llama_cpp_runtime_plan");
   const required = catalogRuntimeRepairRequirement(plan);
   let result;
@@ -3093,6 +3097,7 @@ async function startRunner({ confirmStarted = false } = {}) {
     return { started: false, disposition: startDisposition };
   }
 
+  await runtimeInstallsSettled();
   const runtimePlan = await inspectRuntimePlan();
   if (runtimePlan?.native_runtime_status !== "available") {
     if (runtimePlan?.selected_runtime?.status !== "not_selected") {

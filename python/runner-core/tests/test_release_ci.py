@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -592,7 +593,7 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("""contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion)""", workflow)
         for name in ("Download intake report", "Open, refresh or close the tracking issue"):
             after = workflow.split(f"- name: {name}\n", 1)[1].split("\n", 1)[0]
-            self.assertEqual(after.strip(), "if: github.event.workflow_run.conclusion == 'success'")
+            self.assertEqual(after.strip(), "if: ${{ !cancelled() && github.event.workflow_run.conclusion == 'success' }}")
         step = workflow.split("- name: Open, refresh or close the tracking issue", 1)[1]
         title = step.split("TITLE: ", 1)[1].split("\n", 1)[0]
         script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
@@ -625,6 +626,20 @@ else echo "$1 $2 $3" >> calls.txt; fi
                 subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=environment, check=True)
                 calls = folder / "calls.txt"
                 self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
+
+    def test_intake_steps_that_can_hang_fail_before_the_job_limit(self):
+        # GitHub reports a job over its limit as "cancelled", which tracking ignores.
+        workflow = (ROOT / ".github/workflows/llama-cpp-runtime-intake.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  inspect:\n", 1)[1].split("\n  verify-candidate-assets:\n", 1)[0]
+        job_limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.M).group(1))
+        limited = 0
+        for step in job.split("\n      - name: ")[1:]:
+            if re.search(r"\bcurl |\bgh api |verify_llama_cpp_", step):
+                limit = re.search(r"^        timeout-minutes: (\d+)$", step, re.M)
+                self.assertIsNotNone(limit, step.split("\n", 1)[0])
+                limited += int(limit.group(1))
+        self.assertGreater(limited, 0)
+        self.assertLess(limited, job_limit)
 
     @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
     def test_failing_intake_opens_one_issue_and_closes_it_after_a_good_run(self):
