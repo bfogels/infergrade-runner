@@ -721,6 +721,12 @@ def _libraries_digest(binary: Path) -> str:
     return _digest([[name, _sha256_file(folder / name)] for name in names])
 
 
+def _answered_requests(log: Path, start: int) -> Dict[str, int]:
+    """How often the server answered a chat request, by HTTP status."""
+    codes = re.findall(rb"POST /v1/chat/completions \S+ (\d{3})", log.read_bytes()[start:]) if log.is_file() else []
+    return {code.decode(): codes.count(code) for code in sorted(set(codes))}
+
+
 def _trim_partial_line(path: Path) -> None:
     """Drop an unterminated last line, or the harness would append the next reply to it."""
     if path.is_file():
@@ -862,11 +868,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = "refused: %s" % error
         raise
     finally:
-        if managed and server_log.is_file():
-            with server_log.open("rb") as handle:
-                handle.seek(log_start)
-                codes = re.findall(rb"POST /v1/chat/completions \S+ (\d{3})", handle.read())
-            requests_seen = {code.decode(): codes.count(code) for code in sorted(set(codes))}
+        if managed:
+            requests_seen = _answered_requests(server_log, log_start)
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_requests=requests_seen, machine_peak=peak, machine_after=machine_sample())
         write_json_atomic(str(record_path), record)
@@ -874,11 +877,14 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     summary = summarize(items)
     # A harness that ends between two checks must not slip past a limit.
     reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"]) or reason
-    answered = sum("output_tokens" in item for item in items) - done_before
-    if managed and reason == "finished" and (requests_seen or {}).get("200", 0) < answered:
+    # Over the whole log, so replies carried from any earlier attempt need evidence too.
+    answered = sum("output_tokens" in item for item in items)
+    if managed and reason == "finished" and _answered_requests(server_log, 0).get("200", 0) < answered:
         reason = "server_log_does_not_account_for_every_reply"
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
+    if record["state"] != "complete":
+        summary["scores"] = None
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
         "evidence_tier": "managed_local_run" if managed else "community_observation",

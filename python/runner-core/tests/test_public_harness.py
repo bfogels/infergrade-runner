@@ -332,8 +332,8 @@ class RunTests(unittest.TestCase):
         request = make_request(self.work)
         request["limits"]["total_output_tokens"] = 239  # four replies of 60 tokens
         report = lane.run(request, self.out, self.work / "cache", poll_seconds=3)
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"]),
-                         ("incomplete", "output_token_limit", 4))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
+                         ("incomplete", "output_token_limit", 4, None))
 
     def test_loading_the_model_counts_against_the_wall_limit(self):
         request = make_request(self.work, load_seconds=30)
@@ -512,11 +512,24 @@ class RunTests(unittest.TestCase):
         self.assertEqual(report["attempts"][1]["items_already_answered"], kept - 1)
 
     def test_replies_the_server_log_cannot_account_for_never_score(self):
-        with mock.patch.object(lane.re, "findall", side_effect=lambda p, s, *f: [] if b"chat/completions" in (p if type(p) is bytes else b"")
-                               else __import__("re").compile(p).findall(s)):
-            report = self.run_lane(make_request(self.work))
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"]),
-                         ("incomplete", "server_log_does_not_account_for_every_reply"))
+        """Not in the attempt that made them, and not by resuming later."""
+        request, unaccounted = make_request(self.work), "server_log_does_not_account_for_every_reply"
+        with mock.patch.object(lane, "_answered_requests", return_value={}):
+            report = self.run_lane(request)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", unaccounted, None))
+        (self.out / "private/server.log").write_text("")  # the evidence for the carried replies is gone
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], report["attempts"][1]["outcome"], report["summary"]["scores"]), ("incomplete", unaccounted, None))
+        self.assertEqual(report["summary"]["graded"], 4)
+
+    def test_replies_made_before_a_kill_are_accounted_for_after_it(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        record = json.loads((self.out / "run.json").read_text())
+        record["attempts"][0].pop("server_requests")
+        record["attempts"][0]["outcome"] = "running"
+        (self.out / "run.json").write_text(json.dumps(record))
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
 
     def test_command_line_exit_codes(self):
         path = self.work / "request.json"
