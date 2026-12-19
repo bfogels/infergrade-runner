@@ -69,11 +69,12 @@ Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
   or `length`, replies over the token limit, empty replies and replies that only think
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
-- **`whole_reply_ms`** is the time to the last piece of text, with the same rule for misses. It
-  depends on how much the model writes, so compare it together with `tokens` and
-  `hit_token_cap`: a setup that stops early looks faster.
-- **`context_full`** counts replies cut off before `max_tokens`, usually because the context was
-  full. They are failures.
+- **Finished** replies ended by themselves. `finished_ms` is the time to their last piece of
+  text. Failed replies and those that ran into `max_tokens` are misses. So `on_time` says how
+  fast an answer began, and `finished_ms` how long the whole task took. It depends on how much
+  the model writes, so compare it together with `tokens`.
+- **`cut_off_early`** counts replies cut off before `max_tokens`, usually because the context was
+  full, and replies cut off without a token count to show it. They are failures.
 - **On time** means an answer within `first_answer_target_ms`. The rate per second runs
   from the first request until the client is done with the last one, including requests
   that stalled and then failed.

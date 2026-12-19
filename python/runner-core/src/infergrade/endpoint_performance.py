@@ -193,7 +193,7 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
     `planned` holds the messages of every request in order, and repeats if there are fewer of them.
     """
     turns = len(KINDS) if request.get("workload") == DOCUMENTS else 1
-    scheduled, sent = request["load"]["requests_per_level"], request_body(request)
+    scheduled, sent = request["load"]["requests_per_level"], {"model": model_name(request), **request_body(request)}
     timeout_ns = request["limits"]["request_timeout_seconds"] * 1_000_000_000
     records = _by_request(output / "profile_export.jsonl", scheduled, turns)
     raws = _by_request(output / "profile_export_raw.jsonl", scheduled, turns)
@@ -229,8 +229,8 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
                    first_token_ms=first_token, total_ms=total)
         if raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
             row["outcome"] = "failed"  # an error, a filtered or cut stream, or an ignored token limit
-        elif seen["finish_reason"] == "length" and seen["tokens"] is not None and seen["tokens"] < request["reply"]["max_tokens"]:
-            row.update(outcome="failed", context_full=True)  # cut off early, and would otherwise look fast
+        elif seen["finish_reason"] == "length" and (seen["tokens"] or 0) < request["reply"]["max_tokens"]:
+            row.update(outcome="failed", cut_off_early=True)  # or nothing shows that it was not; it would otherwise look fast
         elif seen["first_answer_ms"] is None:
             row["outcome"] = "no_answer"
         elif reported is None or abs(reported - seen["first_content_ms"]) > CLOCK_TOLERANCE_MS:
@@ -303,12 +303,14 @@ def summarize(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking:
     seconds = max((max(ends) - min(starts)) / 1e9, client_took) if starts and ends else None
     answered = [row for row in rows if row["outcome"] == "answered"]
     result: Dict[str, Any] = {"scheduled": len(rows), **count, "hit_token_cap": sum(row.get("finish_reason") == "length" for row in answered),
-                              "context_full": sum(bool(row.get("context_full")) for row in rows),
+                              "cut_off_early": sum(bool(row.get("cut_off_early")) for row in rows),
                               "peak_in_flight": peak_in_flight(rows), "seconds_to_drain": seconds,
                               "tokens": _total(rows, "tokens"), "thinking_tokens": _total(rows, "thinking_tokens"),
                               "prompt_tokens": _total(rows, "prompt_tokens"), "reused_prompt_tokens": _total(rows, "reused_prompt_tokens"),
-                              "whole_reply_ms": {name: percentile([row.get("total_ms") if row["outcome"] == "answered" else None for row in rows], share)
-                                                 for name, share in (("p50", 0.5), ("p95", 0.95))},
+                              # A finished reply ended by itself. One that ran into max_tokens was answered but not finished, so here it is a miss.
+                              "finished": sum(row.get("finish_reason") == "stop" for row in answered),
+                              "finished_ms": {name: percentile([row.get("total_ms") if row["outcome"] == "answered" and row.get("finish_reason") == "stop" else None for row in rows], share)
+                                              for name, share in (("p50", 0.5), ("p95", 0.95))},
                               "first_answer_ms": None, "withheld": None}
     if any(row.get("inline_thinking") for row in rows):
         result["withheld"] = "replies mix thinking into the answer text, so the first answer cannot be timed"

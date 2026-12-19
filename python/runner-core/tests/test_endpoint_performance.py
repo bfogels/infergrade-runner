@@ -18,7 +18,7 @@ from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from test_public_harness import make_request
 
-REQUEST = {"workload": "short-chat-30-v1", "load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
+REQUEST = {"workload": "short-chat-30-v1", "model": {"label": "m"}, "server": {}, "load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
 
 
 def performance_request(work, requests=6, levels=(1, 2), target=2000, thinking=False, **behavior):
@@ -112,7 +112,7 @@ class DocumentTests(unittest.TestCase):
         found = perf.by_kind(rows, 250, False)
         self.assertEqual([(kind, part["scheduled"], part["first_answer_ms"]["p50"], part["on_time"], part["reused_prompt_tokens"]) for kind, part in found.items()],
                          [("first", 2, 100.0, 2, 0), ("follow_up", 2, 200.0, 2, 180), ("fresh", 2, 300.0, 0, 0)])
-        self.assertEqual((found["fresh"]["whole_reply_ms"], found["fresh"]["first_answer_ms"]["p95"]), ({"p50": 1000.0, "p95": None}, None), "a failed request is a miss, not a gap")
+        self.assertEqual((found["fresh"]["finished_ms"], found["fresh"]["first_answer_ms"]["p95"]), ({"p50": 1000.0, "p95": None}, None), "a failed request is a miss, not a gap")
         self.assertIsNone(perf.by_kind([{"outcome": "answered"}], None, False))
         self.assertEqual(perf.unexpected_reuse(rows), 0, "a follow-up may reuse, the others may not")
         rows[0]["reused_prompt_tokens"], rows[2]["reused_prompt_tokens"], rows[1]["reused_prompt_tokens"] = 26, 25, None
@@ -143,7 +143,7 @@ class AccountingTests(unittest.TestCase):
                 metrics["time_to_first_output_token"] = {"value": answers[0] + extra.get("drift", 0)}
             records.append({"metadata": dict(meta, was_cancelled=extra.get("cancelled", False)), "metrics": metrics, "error": extra.get("error")})
             last = {"choices": [{"delta": {}, "finish_reason": extra.get("finish", "stop")}], "usage": extra.get("usage", {"completion_tokens": 2})}
-            payload = {**perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
+            payload = {"model": "m", **perf.request_body(request), "messages": [{"role": "user", "content": "q%d" % (number % 3)}], **extra.get("payload", {})}
             if extra.get("raw", True):
                 raws.append({"metadata": dict(meta, x_request_id=extra.get("raw_id", "id-%d" % number)), "start_perf_ns": 0, "status": extra.get("status", 200), "payload": payload,
                              "responses": [{"perf_ns": ms * 10 ** 6, "packets": [{"value": json.dumps({"choices": [{"delta": {field: text}}]})}]}
@@ -178,10 +178,11 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_reply_cut_off_by_a_full_context_is_a_failure_not_a_fast_answer(self):
         rows = self.rows((self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 2}}), (self.ANSWER, {"finish": "length", "usage": {"completion_tokens": 64}}),
-                         (self.ANSWER, {"finish": "length", "usage": {}}))
+                         (self.ANSWER, {"finish": "length", "usage": {}}), (self.ANSWER, {}), (self.ANSWER, {"usage": {}}))
         summary = perf.summarize(rows, 2000)
-        self.assertEqual([row["outcome"] for row in rows], ["failed", "answered", "answered"])
-        self.assertEqual((summary["context_full"], summary["hit_token_cap"], summary["whole_reply_ms"]), (1, 2, {"p50": 1000.0, "p95": None}))
+        self.assertEqual([row["outcome"] for row in rows], ["failed", "answered", "failed", "answered", "answered"])
+        self.assertEqual((summary["cut_off_early"], summary["hit_token_cap"], summary["finished"], summary["finished_ms"]), (2, 1, 2, {"p50": None, "p95": None}))
+        self.assertEqual(perf.summarize(rows[3:], 2000)["finished_ms"], {"p50": 1000.0, "p95": 1000.0})
 
     def test_timing_is_withheld_when_it_cannot_be_trusted(self):
         for request in (([(300, "content", "<think>hm</think>"), (3000, "content", "Blue")], {}), ([(24, "content", "[THINK]hm[/THINK] Blue")], {}),
@@ -238,7 +239,7 @@ class AccountingTests(unittest.TestCase):
         self.assertIsNone(problem(0, (self.ANSWER, {})))
 
     def test_changed_requests_duplicates_and_strangers_are_refused(self):
-        for change in ({"temperature": 1}, {"messages": [{"role": "user", "content": "other"}]}):
+        for change in ({"temperature": 1}, {"model": "other"}, {"messages": [{"role": "user", "content": "other"}]}):
             with self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
                 self.rows((self.ANSWER, {"payload": change}))
         with self.assertRaisesRegex(lane.HarnessError, "different requests"):
