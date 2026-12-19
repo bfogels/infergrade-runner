@@ -23,8 +23,8 @@
       },
       "archive": {
         "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cuda-x64.tar.gz",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        "size_bytes": 1,
+        "sha256": "8961bf3ad05a9692d29e415c65ac859b04d85eb8bd6b54bf5804acbe49b1ec75",
+        "size_bytes": 824626916,
         "format": "tar.gz",
         "checksum_source": "infergrade_ci_archive_and_github_release_digest"
       },
@@ -376,8 +376,8 @@
       },
       "archive": {
         "url": "https://github.com/bfogels/infergrade-runner/releases/download/managed-llama-cpp-b13368-glibc228-20261219/llama-b13368-bin-glibc228-cpu-x64.tar.gz",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        "size_bytes": 1,
+        "sha256": "151a514b60f2484ce2823a7e1eda4c6f7805783e7a778f6f32c0e6df599da5b7",
+        "size_bytes": 12119108,
         "format": "tar.gz",
         "checksum_source": "infergrade_ci_archive_and_github_release_digest"
       },
