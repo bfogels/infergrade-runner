@@ -210,7 +210,7 @@ class Traffic:
 
     def new_task(self) -> None:
         self.bridge: Optional[Path] = None
-        self.counted, self.reads = (0, 0), 0
+        self.counted, self.reads, self.gone = (0, 0), 0, False
         self.looked = self.started = self.read_at = time.monotonic()
 
     def book(self, count: int) -> None:
@@ -229,6 +229,8 @@ class Traffic:
             return None
         if self.kept.get("unknown"):
             return "traffic_cannot_be_counted"
+        if self.gone:
+            return self.over()  # the task's network is gone, and nothing moves over it any more
         try:
             if self.bridge is None:
                 found = self._networks()
@@ -239,8 +241,11 @@ class Traffic:
                 self.bridge = self.COUNTERS / ("br-" + found[0][:12]) / "statistics"
             elif not self.bridge.parent.exists() and not self._networks():
                 # Docker removed the network at the end of the task. What it moved after the last reading is
-                # within the gap only if that reading was recent.
-                return None if time.monotonic() - self.read_at <= MAX_GAP else self.unknown()
+                # within the gap only if that reading was recent; from then on there is nothing to count.
+                if time.monotonic() - self.read_at > MAX_GAP:
+                    return self.unknown()
+                self.gone = True
+                return self.over()
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):

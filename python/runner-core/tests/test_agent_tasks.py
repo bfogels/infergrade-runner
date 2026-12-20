@@ -609,6 +609,9 @@ class AccountingTests(unittest.TestCase):
             listed.return_value = ""
             clock[0] = 0.5
             self.assertIsNone(traffic.look(), "removed right after a reading: nothing could pass unseen")
+            clock[0] = 30.0
+            self.assertIsNone(traffic.look(), "and a gone network stays gone while Harbor finishes")
+            clock[0] = 0.0
             traffic.new_task()
             (bridge).mkdir(parents=True)
             for name in ("tx_bytes", "rx_bytes"):
