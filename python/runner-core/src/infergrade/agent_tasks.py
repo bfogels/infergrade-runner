@@ -88,13 +88,16 @@ def _as_panel(request: Mapping[str, Any]) -> Dict[str, Any]:
 def job_config(request: Mapping[str, Any], task: Mapping[str, Any], dataset: Path, guard: Path, jobs: Path, base: str, context: int) -> Dict[str, Any]:
     """One Harbor job: one task, once, with no retry."""
     settings, limits = lane.generation_config(_as_panel(request)), request["limits"]
+    # A client timeout inside a turn can make Harbor ask again without a logged generation.
+    # Let the trial or Runner stop it first, including the one-second deadline polling interval.
+    reply_timeout = max(settings["timeout"], limits["wall_seconds"] + 60)
     agent = {"name": "terminus-2", "model_name": "openai/" + (request["server"].get("model_name") or request["model"]["label"]), "base_url": base,
              "kwargs": {"max_turns": limits["turns_per_task"], "suppress_max_turns_warning": True, "record_terminal_session": False,
                         "temperature": settings["temperature"],
                         "model_info": {"max_input_tokens": _room(context, limits), "max_output_tokens": limits["output_tokens_per_reply"],
                                        "input_cost_per_token": 0, "output_cost_per_token": 0},
                         "llm_call_kwargs": {"max_tokens": limits["output_tokens_per_reply"], "seed": settings["seed"], "extra_body": settings["extra_body"],
-                                            "timeout": settings["timeout"]}}}  # without it a reply is cut off after 10 minutes and asked for again
+                                            "timeout": reply_timeout}}}
     return {"job_name": "job", "jobs_dir": str(jobs), "n_concurrent_trials": 1, "n_samples": 1, "quiet": True, "retry": {"max_retries": 0},
             "agent_timeout_multiplier": float(limits["time_multiplier"]), "agents": [agent],
             "environment": {"type": "docker", "delete": True, "extra_docker_compose": [str(guard)]}, "tasks": [{"path": str(dataset / task["name"])}]}
@@ -309,15 +312,19 @@ def unreadable_replies(job: Path) -> int:
     return count
 
 
-def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Mapping[str, Any]] = ()) -> Dict[str, Any]:
+def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Mapping[str, Any]] = (), *, interrupted_tries: int = 0) -> Dict[str, Any]:
     """Counts over every scheduled trial. No score unless the tests ran for all of them."""
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
                               "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
+    if interrupted_tries:  # No timing record survives for these tries, even if the retry earned a grade.
+        result["time_per_task"].update(partial=True, total_seconds=None)
+    # Count a task once for its grade, but charge every recorded try.
+    attempts = [*rows, *set_aside]
     for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
-        result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
+        result[name] = round(sum(row.get(name) or 0 for row in attempts), 1)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
         result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
@@ -405,7 +412,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             record["docker"] = offered
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
-    summary = {**summarize(record["trials"], schedule, record["set_aside"]), "interrupted_tries": record["interrupted_tries"], "unlogged_tokens_at_most": record["unlogged_tokens"]}
+    summary = summarize(record["trials"], schedule, record["set_aside"], interrupted_tries=record["interrupted_tries"])
+    summary.update(interrupted_tries=record["interrupted_tries"], unlogged_tokens_at_most=record["unlogged_tokens"])
     complete = reason is None and summary["graded"] == schedule
     if not complete:
         summary.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
