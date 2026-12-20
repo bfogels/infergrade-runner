@@ -71,7 +71,7 @@ def docker():
     elif ARGS[:2] == ["image", "inspect"]:
         if WORLD.get("no_image"):
             fail("Error response from daemon: No such image: " + ARGS[-1])
-        print("sha256:image")
+        print(WORLD["image_id"])
     elif ARGS[:2] == ["network", "create"]:
         save("network", ARGS[-1], {"labels": values("--label")})
     elif ARGS[:2] == ["network", "ls"]:
@@ -89,7 +89,7 @@ def docker():
             if verb == "top":
                 print("PID\n%d" % thing["pid"])
             elif verb == "inspect":
-                print(values("--format")[0].replace("{{json .State}}", json.dumps(thing.get("state", {"Status": "running"}), separators=(",", ":"))))
+                print(values("--format")[0].replace("{{.Image}}", WORLD.get("running_image", WORLD["image_id"])).replace("{{json .State}}", json.dumps(thing.get("state", {"Status": "running"}), separators=(",", ":"))))
             else:
                 os.kill(thing["pid"], signal.SIGTERM if verb == "stop" else signal.SIGKILL) if running(thing["pid"]) else None
                 deadline = time.time() + 2

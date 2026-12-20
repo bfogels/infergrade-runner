@@ -6,6 +6,7 @@ fixtures/vllm/ say where their wording comes from. Tests with real AIPerf or rea
 import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,14 @@ def vllm_request(folder, levels=(1, 2), requests=6, target=2000, workload=perf.D
             "limits": {"wall_seconds": 90, "request_timeout_seconds": 20}}
 
 
+def with_config(request, **settings):
+    """The same request for a model whose config.json says more."""
+    path = Path(request["model"]["folder"]) / "config.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **settings}))
+    request["model"]["files"]["config.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return request
+
+
 class Host(unittest.TestCase):
     """A machine with a stand-in for Docker and nvidia-smi on its PATH."""
 
@@ -61,7 +70,7 @@ class Host(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def world(self, **facts):
-        (self.state / "world.json").write_text(json.dumps({"logs": str(LOGS), "server": str(HERE / "fake_vllm_server.py"), **facts}))
+        (self.state / "world.json").write_text(json.dumps({"logs": str(LOGS), "server": str(HERE / "fake_vllm_server.py"), "image_id": vllm.load_pin()["config_digest"], **facts}))
 
     def calls(self):
         return [json.loads(line) for line in (self.state / "calls.jsonl").read_text().splitlines()]
@@ -110,7 +119,7 @@ class RequestTests(unittest.TestCase):
         for path, value in ((("server", "extra_args"), "--trust-remote-code"), (("server", "image"), "other"), (("server", "cards"), []), (("server", "cards"), [0, 0]), (("server", "cards"), [1, 0]),
                             (("server", "cards"), [0, 1, 2]), (("server", "cards"), ["0"]), (("server", "cards"), [True]), (("server", "cards"), "all"), (("server", "format"), "nvfp4"), (("server", "format"), "awq --x"),
                             (("server", "context_tokens"), 100), (("server", "max_sessions"), 0), (("server", "memory_share"), 1.0), (("server", "memory_share"), 1), (("server", "memory_share"), 0.905),
-                            (("server", "prefix_caching"), "yes"), (("server", "reasoning_parser"), "/plugins/mine.py"), (("model", "repository"), "stand-in"), (("model", "revision"), "main"),
+                            (("server", "prefix_caching"), "yes"), (("server", "reasoning_parser"), "/plugins/mine.py"), (("server", "reasoning_parser"), "qwen3 --x"), (("server", "reasoning_parser"), ""), (("model", "repository"), "stand-in"), (("model", "revision"), "main"),
                             (("model", "folder"), "models/x"), (("model", "folder"), "/models,target=/etc"), (("model", "label"), "a b"), (("model", "files"), {}),
                             (("model", "files"), {**digests, "modeling_x.py": "0" * 64}), (("model", "files"), {**digests, "../secret.json": "0" * 64}), (("model", "files"), {**digests, "pytorch_model.bin": "0" * 64}),
                             (("model", "files"), {**digests, "config.json": "0"}), (("model", "files"), {"config.json": "0" * 64})):
@@ -132,7 +141,7 @@ class RequestTests(unittest.TestCase):
             command = vllm.run_command(request, cards, 5000, "name", ["--label", "x=y"])
         text = " ".join(command)
         pin = vllm.load_pin()
-        for wanted in ("--publish 127.0.0.1:5000:8000", "--network name", "--pull never", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 2000:0", '--gpus "device=GPU-a,GPU-b"',
+        for wanted in ("--publish 127.0.0.1:5000:8000", "--network name", "--pull never", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 2000:0", "--pids-limit 8192", "--memory %s --memory-swap %s" % ((command[command.index("--memory") + 1],) * 2), '--gpus "device=GPU-a,GPU-b"',
                        "source=%s,target=/model,readonly" % request["model"]["folder"], "--env HF_HUB_OFFLINE=1", "--env HTTPS_PROXY= ", "--tensor-parallel-size 2", "--dtype auto",
                        "--model-impl vllm", "--generation-config vllm", "--enable-prompt-tokens-details", "%s@%s /model" % (pin["image"], pin["digest"])):
             self.assertIn(wanted, text)
@@ -165,6 +174,7 @@ class MachineTests(Host):
         self.refused("driver_too_old", cuda="?")
         self.refused("image_missing", no_image=True)
         self.refused("docker_unavailable", no_daemon=True)
+        self.refused("another image under that name", image_id="sha256:" + "0" * 64)
         self.refused("does not list card 0", cards=0)
         self.refused("another program is computing", other_programs=[["GPU-aaaa", "999999", "300"]])
         self.world(cuda_label="CUDA UMD Version", cuda="13.5", driver="620.10", other_programs=[["GPU-bbbb", "999999", "300"]])
@@ -173,6 +183,48 @@ class MachineTests(Host):
             vllm.check_machine(self.request, "owner")
         with mock.patch.dict(os.environ, PATH=str(self.work)), self.assertRaisesRegex(lane.HarnessError, "docker_unavailable"):
             vllm.check_machine(self.request, "owner")
+
+    def test_a_driver_that_might_work_is_refused_as_our_choice_not_as_a_fact(self):
+        self.refused("limit is Runner's own and cautious", cuda="13.0", driver="580.95.05")
+        self.assertIn("580 or newer", vllm.load_pin()["driver_note"])
+
+    NVFP4 = {"num_bits": 4, "type": "float", "strategy": "tensor_group", "group_size": 16}
+
+    def test_nvfp4_is_refused_however_the_model_says_it(self):
+        """vLLM loads it through compressed-tensors, which is offered."""
+        for settings in ({"quantization_config": {"quant_method": "compressed-tensors", "format": "nvfp4-pack-quantized", "config_groups": {"group_0": {"weights": self.NVFP4}}}},
+                         {"quantization_config": {"quant_method": "compressed-tensors", "format": "mixed-precision", "config_groups": {"group_0": {"format": "nvfp4-pack-quantized", "weights": {"num_bits": 8}}}}},
+                         {"quantization_config": {"quant_method": "compressed-tensors", "format": "unnamed", "config_groups": {"group_0": {"weights": {"num_bits": 8, "type": "int"}}, "group_1": {"weights": self.NVFP4}}}},
+                         {"compression_config": {"quant_method": "compressed-tensors", "config_groups": {"group_0": {"weights": self.NVFP4}}}},
+                         {"text_config": {"quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}}},
+                         {"quantization_config": {"quant_method": "awq", "bits": 4}, "text_config": {"quantization_config": {"quant_method": "compressed-tensors", "config_groups": {"group_0": {"weights": self.NVFP4}}}}},
+                         {"thinker_config": {"text_config": {"compression_config": {"format": "nvfp4-pack-quantized"}}}}):
+            self.request["server"]["format"] = "compressed-tensors"
+            with self.subTest(settings=settings), self.assertRaises(vllm.ServerFailure) as caught:
+                vllm.check_machine(with_config(copy.deepcopy(self.request), **{"quantization_config": None, "compression_config": None, "text_config": None, **settings}), "owner")
+            self.assertEqual(caught.exception.code, "format_not_offered")
+
+    def test_the_real_format_of_the_weights_is_read_from_the_verified_settings(self):
+        def read(**settings):
+            return vllm.weight_format(with_config(self.request, **settings)["model"])
+        self.assertIsNone(read())
+        self.assertEqual(read(quantization_config={"quant_method": "compressed-tensors", "format": "pack-quantized", "config_groups": {"group_0": {"weights": {"num_bits": 4, "type": "int"}}}}),
+                         {"methods": ["compressed-tensors"], "formats": ["pack-quantized"], "weight_types": ["int4"], "four_bit_floats": False})
+        self.assertEqual(read(quantization_config={"quant_method": "compressed-tensors", "format": "float-quantized", "config_groups": {"group_0": {"weights": {"num_bits": 8, "type": "float"}}}})["weight_types"], ["float8"])
+        self.assertEqual(read(quantization_config={"quant_method": "awq", "bits": 4})["weight_types"], ["int4"])
+        self.assertEqual(read(quantization_config={"quant_method": "/srv/alice/x", "format": ["y"]}), {"methods": ["other"], "formats": ["other"], "weight_types": [], "four_bit_floats": False})
+
+    def test_two_runners_with_the_same_path_do_not_share_a_label(self):
+        one, two = self.work / "one", self.work / "two"
+        one.mkdir()
+        two.mkdir()
+        self.assertEqual(vllm.owner_of(one), vllm.owner_of(one))
+        self.assertNotEqual(vllm.owner_of(one), vllm.owner_of(two))
+        (two / "vllm-owner").write_text("")
+        self.assertNotEqual(vllm.owner_of(two), lane._digest(["", vllm.platform.node()])[:16], "a write that was cut short is not a name")
+        before = vllm.owner_of(one)
+        with mock.patch.object(vllm.platform, "node", return_value="another-container"):
+            self.assertNotEqual(vllm.owner_of(one), before, "a copied folder is another Runner too")
 
     def test_the_folder_must_hold_exactly_the_named_files(self):
         folder, model = self.work / "model", self.request["model"]
@@ -212,6 +264,14 @@ class ServerTests(Host):
         self.assertEqual(seen["settings"]["memory_share"], {"requested": 0.9, "effective": 0.9, "source": "/metrics"})
         self.assertEqual(seen["chat_template_sha256"], hashlib.sha256(b"{{ messages }}").hexdigest())
         self.assertNotIn("GPU-aaaa", json.dumps(seen), "card serial numbers stay here")
+        self.assertEqual((seen["weight_format"], seen["settings"]["image"]["effective"]), (None, vllm.load_pin()["digest"]))
+
+    def test_the_running_image_must_be_the_pinned_one(self):
+        self.world(running_image="sha256:" + "0" * 64)
+        self.assertEqual(self.code(vllm_request(self.work / "model")), "setting_not_as_requested")
+        self.world(running_image=vllm.load_pin()["digest"])  # how Docker's newer image store names it
+        with self.server(vllm_request(self.work / "next")) as (_server, seen):
+            self.assertTrue(vllm.still_as_requested(vllm_request(self.work / "same"), seen))
 
     def test_two_cards_and_a_quantized_model(self):
         request = vllm_request(self.work / "model", server={"cards": [0, 1], "format": "awq"})
@@ -261,7 +321,7 @@ class ServerTests(Host):
     def test_failures_at_load_have_names(self):
         for name, code in (("fail_out_of_memory", "out_of_memory_at_load"), ("fail_no_room_for_cache", "out_of_memory_at_load"), ("fail_context_does_not_fit", "context_does_not_fit"),
                            ("fail_context_longer_than_model", "context_longer_than_the_model_allows"), ("fail_unsupported_architecture", "unsupported_architecture"),
-                           ("fail_unsupported_option", "unsupported_option"), ("fail_quantization_mismatch", "unsupported_option")):
+                           ("fail_unsupported_option", "unsupported_option"), ("fail_unknown_reasoning_parser", "unsupported_option"), ("fail_quantization_mismatch", "unsupported_option")):
             with self.subTest(name=name):
                 self.assertEqual(self.code(vllm_request(self.work / name, fails=name + ".txt")), code)
         for name, code in (("fail_driver_too_old", "driver_too_old"), ("fail_no_container_toolkit", "gpu_container_support_missing"), ("fail_image_missing", "image_missing")):
@@ -308,9 +368,10 @@ class StopTests(Host):
         self.assertEqual((server.stopped, self.left()), (True, []))
 
     def test_a_container_that_stays_is_reported(self):
-        with self.server(vllm_request(self.work / "model")) as (server, _seen):
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.server(vllm_request(self.work / "model")) as (server, _seen):
             self.world(keeps_containers=True)
         self.assertFalse(server.stopped)
+        self.assertIn("docker rm -f " + server.name, said.getvalue(), "also when no report is written")
         with self.assertRaisesRegex(lane.HarnessError, "earlier run could not be removed"):
             vllm.check_machine(vllm_request(self.work / "next"), "owner")
         self.world()
@@ -388,7 +449,6 @@ class PrepareTests(Host):
                  **({"lfs": {"oid": hashlib.sha256(data).hexdigest(), "size": len(data)}} if name.endswith(".safetensors") else {})} for name, data in files.items()]
 
     def prepare(self, files, served=None, folder="fetched"):
-        import io
         served = served or files
 
         def opened(request, context=None, timeout=None):
@@ -437,7 +497,8 @@ class RealDockerTests(StopTests):
         super().setUp()
         (self.work / "bin/docker").unlink()
         self.world()
-        for name, value in (("image_reference", self.IMAGE), ("gpu_option", [])):
+        local = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", self.IMAGE], capture_output=True, text=True, check=True).stdout.strip()
+        for name, value in (("image_reference", self.IMAGE), ("image_ids", [local]), ("gpu_option", [])):
             patch = mock.patch.object(vllm, name, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -522,7 +583,7 @@ class RealClientTests(Host):
 
     def test_a_server_that_breaks_during_the_run_is_named_and_not_complete(self):
         for name, behavior, stopped, failure in (("dies", {"dies_after": 2}, "server_exited", "out_of_memory_while_running"), ("engine", {"engine_dies_after": 2}, "server_exited", "container_died"),
-                                                 ("long", {"too_long": True}, "context_too_small", None), ("sampler", {"sampler": {"repetition_penalty": 1.1}}, "server_used_another_sampler", None),
+                                                 ("changes", {"later": {"gpu_memory_utilization": "0.5"}}, "server_changed_during_the_run", None), ("long", {"too_long": True}, "context_too_small", None), ("sampler", {"sampler": {"repetition_penalty": 1.1}}, "server_used_another_sampler", None),
                                                  ("silent", {"silent": True}, "server_log_does_not_account_for_every_reply", None), ("uncounted", {"uncounted": True}, "server_log_does_not_account_for_every_reply", None)):
             with self.subTest(name=name):
                 report = self.run_perf(vllm_request(self.work / ("model-" + name), levels=(1,), **behavior), name)

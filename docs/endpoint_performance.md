@@ -112,6 +112,11 @@ Runner starts one image, [vLLM 0.35.0](https://github.com/vllm-project/vllm/rele
 pinned by digest in [`runtime/vllm_container.json`](../runtime/vllm_container.json). It needs Linux
 on x86-64, Docker, the NVIDIA Container Toolkit, and driver 595.58.03 or newer.
 
+That driver limit is Runner's own, and cautious. NVIDIA and vLLM say that CUDA 13 programs can run on
+driver 580 or newer. Runner asks for the driver that belongs to the image's CUDA 13.2, because the
+image itself asks for it and names no exception for GeForce cards, and because a speed result should
+not depend on a compatibility mode. Nobody here has tried an older driver.
+
 Get the image (10 GB) and one model first. This is the only step that uses the network. It prints
 the `model` part of the request, with a SHA-256 for every file.
 
@@ -134,16 +139,22 @@ infergrade endpoint-performance --prepare-vllm ORG/MODEL@FULL_COMMIT --output /m
 | `max_sessions` | How many requests run at once; at least the highest `concurrency`. It reserves no memory |
 | `memory_share` | Share of each card's memory vLLM may fill. This is a budget, not how busy the card is |
 | `prefix_caching` | Reuse what was read before. Must be off for `short-chat-30-v1`, which repeats its prompts |
-| `reasoning_parser` | Optional, one of vLLM's own names. Needed for `"thinking": true` |
+| `reasoning_parser` | Optional, the name of one of vLLM's own parsers, such as `qwen3`. Needed for `"thinking": true`. vLLM refuses a name it does not know |
+
+`compressed-tensors` covers many formats, so `reported_server.weight_format` names the real one, as
+`config.json` gives it. Weights stored as 4-bit floating-point numbers, such as NVFP4, are refused:
+NVIDIA says that the CUDA version in this image can compute NVFP4 wrongly.
 
 **What the container gets.** The model folder read-only, the chosen cards and one loopback port. It
 runs as an ordinary user without capabilities, credentials, proxies or Docker's socket. It has no
 name server, and answers from outside this machine cannot reach it. It could still open a connection
-to a service on this machine that listens on every address.
+to a service on this machine that listens on every address. It may use at most 90% of the main memory
+and 8,192 processes and threads.
 
 **What is read back.** Each setting in `reported_server.settings` has what was requested, what is in
-use and where that was read: vLLM's start-up log, `/v1/models`, `/version` or `/metrics`. A difference,
-a missing value or a second engine is a refusal. `nvidia-smi` must show the container's own processes
+use and where that was read: vLLM's start-up log, `/v1/models`, `/version`, `/metrics`, or Docker for the
+image that really runs. A difference, a missing value or a second engine is a refusal. The same checks
+run again after the last level. `nvidia-smi` must show the container's own processes
 on exactly the requested cards, each holding at least its part of the weights.
 
 Two settings rest on weaker evidence. `max_sessions` and `sampler_defaults` are read from the options
@@ -160,11 +171,14 @@ that per level.
 
 **When it fails.** The message names one cause, such as `out_of_memory_at_load`, `context_does_not_fit`,
 `unsupported_architecture`, `unsupported_option`, `image_missing` or `driver_too_old`. If it ends during
-a run, the report is incomplete and `server_failure` names the cause.
+a run, the report is incomplete and `server_failure` names the cause. The printed summary shows it too,
+and null means that no server failed. If a question and its reply do not fit, the run stops with
+`context_too_small`, and the failed requests it concerns carry a field of that name.
 
 **Stopping.** The container is removed after every run, after Ctrl-C, and when Runner is killed. If the
 small process that does this is killed too, the next run removes what is left. Only containers and
-networks with Runner's own label are touched. `server_removed` is Docker's confirmation.
+networks with the label of this cache folder on this machine are touched. `server_removed` is Docker's
+confirmation. Without it, Runner prints a warning with the command that removes the container.
 
 ## Cards
 
@@ -216,19 +230,26 @@ This shows time to the first answer, time to finished replies, share on time and
 
 | Label | When |
 |---|---|
-| `controlled` | Same weight files and same settings. Only the engine build differs |
+| `controlled` | Same model files, including settings and tokenizer, same options and same cards. Only the engine build differs |
 | `practical_deployment` | Everything else: two whole setups, each in a format its engine supports |
 
 Nobody can choose the label. A GGUF file and safetensors are never the same weights, so llama.cpp
 against vLLM is always `practical_deployment`, and `not_controlled_because` says why.
 
 The runs must match in workload, load levels, reply limit, thinking mode, answer target, timeout,
-request settings, client, hardware, context per session and number of cards. Otherwise they are refused.
+request settings, client, hardware, context per session, and number and model of the cards. Otherwise
+they are refused.
 A report whose figures do not follow from its own requests is refused too.
 
 `winner` is always empty, because one run of each setup cannot name one. Repeat both in alternating
-order, each time on a fresh server. `weak_spots` and `notes` say what to know before believing a figure,
-for example that the servers counted different prompt lengths for the same questions.
+order, each time on a fresh server.
+
+`weak_spots` and `notes` say what to know before believing a figure. Two examples: only part of a
+model ran on the card, or the two weight files differ, so nothing shows they are the same model.
+
+For llama.cpp, choose a card with `CUDA_VISIBLE_DEVICES` and also set `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+Without it, CUDA counts the cards in its own order, the report calls the card `named`, and the
+comparison cannot be `controlled`.
 
 ## What the numbers mean
 
