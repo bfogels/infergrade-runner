@@ -38,6 +38,8 @@ SAMPLER = """0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: 
 
 def reply_to(prompt):
     """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    if BEHAVIOR.get("replies"):  # [text to find in the question, reply], first match
+        return next((reply for text, reply in BEHAVIOR["replies"] if text in prompt), "")
     if BEHAVIOR.get("answers") == "mrcr":
         return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):

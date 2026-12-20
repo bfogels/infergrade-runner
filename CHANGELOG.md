@@ -13,8 +13,8 @@ incremental changes only — see the git history.
   no weight in any score. Replies cut off by the token cap are counted beside the
   score. Existing scores and default selections are unchanged.
 - Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
-  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro and BBEH
-  panels) against a local model server,
+  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro, BBEH and
+  SciCode panels; SciCode needs Docker) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
   Its comparison shows gained and lost answers, time and length per question, whether

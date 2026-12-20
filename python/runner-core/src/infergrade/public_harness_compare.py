@@ -56,7 +56,7 @@ def load(folder: Path) -> Dict[str, Any]:
     if not evidence.same(lane.summarize(items, metrics), report["summary"]):
         raise lane.HarnessError("a run's summary does not match its items")
     if "observed" in report:  # older reports have none, and it can be worked out from the same items
-        problem = evidence.observed_problem(report, metrics, lane._CONTINUOUS)
+        problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, many_replies=panel["benchmark"] in lane.MANY_REPLIES)
         if problem:
             raise lane.HarnessError("a run cannot be compared: " + problem)
     totals = {name: sum(item["scores"][name] for item in items) / (len(items) if name in lane._CONTINUOUS else 1) for name in metrics}
@@ -68,6 +68,8 @@ def load(folder: Path) -> Dict[str, Any]:
 
 
 def _valid(score: Any, metric: str) -> bool:
+    if metric == lane.scicode.STEPS:  # a count. Its steps are checked through the summary.
+        return type(score) is int and score >= 0
     return type(score) in (int, float) and (0 <= score <= 1 if metric in lane._CONTINUOUS else score in (0, 1))
 
 
@@ -177,9 +179,14 @@ def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: f
     changes: Dict[str, List[float]] = {}
     for a, b in zip(before, after):
         cut = a["hit_token_cap"] or b["hit_token_cap"]
-        change = cut_off_counts if cut and cut_off_counts is not None else b["scores"][metric] - a["scores"][metric]
-        changes.setdefault(str(a["item_id"]), []).append(change)
-    if metric in lane._CONTINUOUS or len(changes) < len(before):  # fractions, or several seeds: whole questions are resampled
+        group = changes.setdefault(str(a["item_id"]), [])
+        if metric == lane.scicode.STEPS:
+            # Every seed and step of a problem stays in one resampling group.
+            steps = lane.scicode.step_changes([a], [b])[a["item_id"]]
+            group.extend([cut_off_counts] * len(steps) if cut and cut_off_counts is not None else steps)
+        else:
+            group.append(cut_off_counts if cut and cut_off_counts is not None else b["scores"][metric] - a["scores"][metric])
+    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS or len(changes) < len(before):  # fractions, or several seeds: whole questions are resampled
         answer = paired.compare_groups(changes, margin, alpha)
     else:
         values = [change for (change,) in changes.values()]
@@ -192,7 +199,7 @@ def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: f
     return answer
 
 
-def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any) -> Dict[str, Any]:
+def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any, many_replies: bool = False) -> Dict[str, Any]:
     """As graded, then with every question that was cut off in either run counted as lost, and as won.
 
     Also where both were cut off, or both were wrong: more room could have changed either.
@@ -202,12 +209,13 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
     ways = {"as_graded": answer, **{name: _judge(before, after, *judged, counts) if cut else answer
                                     for name, counts in (("cut_off_counted_as_lost", -1), ("cut_off_counted_as_won", 1))}}
     depends = [name for name in _STATEMENTS if len({way[name] for way in ways.values()}) > 1]
+    unit = "reply" if many_replies else "question"
     if answer["verdict"] == "withheld":
         label = "withheld"
     elif depends:
-        label = "budget-specific: %s holds only at the limit of %d output tokens per question" % (" and ".join(depends), limit)
+        label = "budget-specific: %s holds only at the limit of %d output tokens per %s" % (" and ".join(depends), limit, unit)
     else:
-        label = "at a limit of %d output tokens per question; counting cut-off replies as lost or as won does not change the outcome" % limit
+        label = "at a limit of %d output tokens per %s; counting cut-off replies as lost or as won does not change the outcome" % (limit, unit)
     shown = ("difference", "interval", *_STATEMENTS)
     return {**answer, "budget_specific": None if answer["verdict"] == "withheld" else bool(depends), "budget_label": label,
             "cut_off_check": {"cut_off_in_either": cut, **{name: {key: way[key] for key in shown} for name, way in ways.items()}}}
@@ -215,7 +223,7 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
 
 def _answers(before: evidence.Items, after: evidence.Items, metric: str) -> Dict[str, Any]:
     """Every answer lands in one of four groups, so a steady total cannot hide changes."""
-    if metric in lane._CONTINUOUS:
+    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS:
         return {"answers": None, "changed_share": None}
     right = [[item["scores"][metric] == 1 for item in items] for items in (before, after)]
     groups = evidence.both(*right, ("both_right", "both_wrong", "gained", "lost"))
@@ -256,7 +264,9 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     pairs = _by_seed(sides)
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
     identity = pairs[0][0]["identity"]
-    metrics, limit = lane.METRICS[lane.load_panel(identity["panel_id"])["benchmark"]], identity["limits"]["output_tokens_per_item"]
+    benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
+    many_replies = benchmark in lane.MANY_REPLIES
+    metrics, limit = lane.METRICS[benchmark], identity["limits"]["output_tokens_per_item"]
     weak = {name: ["seed %d: %s" % (_seed(report), spot) if len(pairs) > 1 else spot for report in reports for spot in weak_spots(report)]
             for name, reports in sides.items()}
     for name, reports in sides.items():
@@ -269,17 +279,19 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
         results[metric] = {
-            **_three_ways(before, after, limit, metric, margin, alpha, any(weak.values())), **_answers(before, after, metric),
+            **_three_ways(before, after, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies), **_answers(before, after, metric),
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
     return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "notes": NOTES,
-            "panel_id": identity["panel_id"], "protocol": identity["protocol"], "output_tokens_per_item_limit": limit, "comparator": models[0], "candidate": models[1],
+            "panel_id": identity["panel_id"], "protocol": identity["protocol"], **evidence.token_limit(limit, many_replies), "comparator": models[0], "candidate": models[1],
             "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},
+            **({"scicode": lane.scicode.comparison({"comparator": before, "candidate": after})} if lane.scicode.STEPS in results else {}),
             "margin": margin, "alpha": alpha, "weak_spots": weak, "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
             "replies_per_side": len(before), "replies_that_differ": sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(before, after)), "metrics": results,
-            "observed": {name: evidence.observed(items, metrics, lane._CONTINUOUS, limit) for name, items in (("comparator", before), ("candidate", after))},
+            "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, many_replies=many_replies)
+                         for name, items in (("comparator", before), ("candidate", after))},
             "whole_run_seconds": {name: math.fsum(attempt["wall_seconds"] for report in reports for attempt in report["attempts"]) for name, reports in sides.items()},
             "side_by_side": evidence.side_by_side(before, after), "repeat": noise}
 
@@ -311,8 +323,11 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
         raise lane.HarnessError("only the limit may differ: " + problem)
     _no_shared_attempt([long, short])
     results: Dict[str, Any] = {}
-    for metric in lane.METRICS[lane.load_panel(long["identity"]["panel_id"])["benchmark"]]:
-        if metric in lane._CONTINUOUS:
+    benchmark = lane.load_panel(long["identity"]["panel_id"])["benchmark"]
+    if benchmark in lane.MANY_REPLIES:
+        raise lane.HarnessError("a per-reply token curve cannot be checked from totals over multiple replies")
+    for metric in lane.METRICS[benchmark]:
+        if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS:
             results[metric] = None
             continue
         derived, real = (evidence.curve(report["items"], metric, limits[1]) for report in (long, short))
