@@ -98,6 +98,7 @@ There is no second scorer. The authors' own script expects another prompt than E
 do not compare these scores with the LongBench v2 leaderboard.
 
 Times in the report were measured under this load. Several at once share the machine, so each answer takes longer.
+With several at once, as many replies can pass the total-token limit before the run stops. Such a run gets no score.
 
 ## Does the load change the answers?
 
