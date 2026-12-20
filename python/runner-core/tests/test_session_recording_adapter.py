@@ -17,7 +17,7 @@ def frame(**fields):
     return b"data: " + json.dumps(fields, ensure_ascii=False).encode("utf-8") + b"\n\n"
 
 
-def chat(chunks, capture=None, *, native=False):
+def chat(chunks, capture=None, *, native=False, eof_ns=None, expected_request=None):
     """Deliver timed reads to the unchanged adapter. Only the transport and clock are stand-ins."""
     sent = []
     now_ns = 0
@@ -32,12 +32,17 @@ def chat(chunks, capture=None, *, native=False):
             while b"\n" in pending:
                 line, _, pending = pending.partition(b"\n")
                 yield line + b"\n"
+        # Charge a delayed close only if the client reads through EOF.
+        if eof_ns is not None:
+            now_ns = eof_ns
         if pending:
             yield pending
 
     @contextmanager
     def open_request(request, timeout):
         sent.append((request.get_method(), request.selector, request.data))
+        if expected_request is not None and sent[-1] != expected_request:
+            raise ValueError("adapter request differs from recording")
         if capture:
             capture.observe("request", id=0, method=request.get_method(), path=request.selector, body=request.data)
             capture.observe("response", id=0, status=200, media_type="text/event-stream")
@@ -61,7 +66,28 @@ def chat(chunks, capture=None, *, native=False):
     return sent, result
 
 
+def replay(path, *, native=False):
+    """Replay one complete synthetic SSE exchange for the fixed adapter request."""
+    record = recording.load_complete(path, expected_requests=1)
+    events = record["events"]
+    end = next(e for e in events if e["event"] == "end")
+    if end["outcome"] != "complete":
+        raise ValueError("unsuccessful transport: " + end["outcome"])
+    response = next(e for e in events if e["event"] == "response")
+    if response["status"] != 200 or response["media_type"] != "text/event-stream":
+        raise ValueError("expected a successful event stream")
+    request = next(e for e in events if e["event"] == "request")
+    expected = request["method"], request["path"], base64.b64decode(request["body_b64"])
+    reads = [(e["at_ns"] - request["at_ns"], base64.b64decode(e["body_b64"])) for e in events if e["event"] == "chunk"]
+    exchange = chat(reads, native=native, expected_request=expected, eof_ns=end["at_ns"] - request["at_ns"])
+    return {"evidence_class": record["evidence_class"], "publishable": False, "exchange": exchange}
+
+
 class AdapterRecordingTests(unittest.TestCase):
+    def check_replay(self, path, sent, result, *, native=False):
+        self.assertEqual(replay(path, native=native),
+                         {"evidence_class": "simulated", "publishable": False, "exchange": (sent, result)})
+
     def test_native_completion_keeps_the_adapter_path_and_prompt(self):
         chunks = [(1_000_000, frame(content="A", tokens_predicted=1, stop=False)),
                   (3_000_000, frame(content="", tokens_predicted=1, stop=True))]
@@ -72,9 +98,63 @@ class AdapterRecordingTests(unittest.TestCase):
             self.assertEqual(chat(chunks, capture, native=True), (sent, result))
             path = capture.close(expected_requests=1)
             events = recording.load_complete(path, expected_requests=1)["events"]
+            self.check_replay(path, sent, result, native=True)
         request = next(e for e in events if e["event"] == "request")
         self.assertEqual((request["method"], request["path"], base64.b64decode(request["body_b64"])), sent[0])
         self.assertEqual([base64.b64decode(e["body_b64"]) for e in events if e["event"] == "chunk"], [b for _, b in chunks])
+
+    def test_native_replay_keeps_the_wait_for_eof_after_the_last_token(self):
+        chunks = [(200_000_000, frame(content="A", tokens_predicted=1, stop=False)),
+                  (1_000_000_000, frame(content="", tokens_predicted=1, stop=True, stop_type="eos"))]
+        with tempfile.TemporaryDirectory() as directory:
+            capture = recording.Recorder(Path(directory), simulated=True)
+            sent, result = chat(chunks, capture, native=True, eof_ns=13_000_000_000)
+            self.assertEqual((result["first_content_ms"], result["elapsed_ms"]), (200, 13_000))
+            path = capture.close(expected_requests=1)
+            self.check_replay(path, sent, result, native=True)
+
+    def test_done_does_not_wait_for_eof_or_count_pre_request_time(self):
+        chunks = [(1_000_000, frame(choices=[{"delta": {"content": "A"}, "finish_reason": "stop"}])),
+                  (2_000_000, b"data: [DONE]\n\n")]
+        with tempfile.TemporaryDirectory() as directory:
+            capture = recording.Recorder(Path(directory), simulated=True)
+            sent, result = chat(chunks, capture)
+            path = capture.close(expected_requests=1)
+            record = json.loads(path.read_bytes())
+            for event in record["events"]:
+                if "id" in event:
+                    event["at_ns"] += 3_000_000_000
+                if event["event"] == "end":
+                    event["at_ns"] += 12_000_000_000
+            path.write_text(json.dumps(record))
+            self.assertEqual(result["elapsed_ms"], 2)
+            self.check_replay(path, sent, result)
+
+    def test_matching_answer_bytes_cannot_hide_another_request_or_failed_exchange(self):
+        chunks = [(1_000_000, frame(choices=[{"delta": {"content": "A"}, "finish_reason": "stop"}]))]
+        with tempfile.TemporaryDirectory() as directory:
+            capture = recording.Recorder(Path(directory), simulated=True)
+            sent, result = chat(chunks, capture)
+            path = capture.close(expected_requests=1)
+            self.check_replay(path, sent, result)
+            original = path.read_bytes()
+            changed = base64.b64encode(sent[0][2] + b" ").decode("ascii")
+            for event, field, value, reason in (
+                ("request", "method", "GET", "request differs"),
+                ("request", "path", "/completion", "request differs"),
+                ("request", "body_b64", changed, "request differs"),
+                ("response", "status", 503, "successful event stream"),
+                ("response", "media_type", "application/json", "successful event stream"),
+                ("end", "outcome", "dropped", "unsuccessful transport"),
+                ("end", "outcome", "cancelled", "unsuccessful transport"),
+                ("end", "outcome", "incomplete", "unsuccessful transport"),
+            ):
+                with self.subTest(field=field, value=value):
+                    record = json.loads(original)
+                    next(e for e in record["events"] if e["event"] == event)[field] = value
+                    path.write_text(json.dumps(record))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        replay(path)
 
     def test_qualification_template_uses_the_existing_json_serializer(self):
         payload = {"messages": [{"role": "user", "content": "line\n☃"}], "chat_template_kwargs": {"enable_thinking": False}}
@@ -114,6 +194,7 @@ class AdapterRecordingTests(unittest.TestCase):
             self.assertEqual((observed, result), (sent, baseline))
             path = capture.close(expected_requests=len(observed))
             record = recording.load_complete(path, expected_requests=len(sent))
+            self.check_replay(path, sent, baseline)
 
         self.assertEqual((record["evidence_class"], record["publishable"]), ("simulated", False))
         events = record["events"]
@@ -123,7 +204,6 @@ class AdapterRecordingTests(unittest.TestCase):
         self.assertEqual((request["method"], request["path"], base64.b64decode(request["body_b64"])), sent[0])
         reads = [(e["at_ns"] - request["at_ns"], base64.b64decode(e["body_b64"])) for e in events if e["event"] == "chunk"]
         self.assertEqual(reads, chunks)
-        self.assertEqual(chat(reads), (sent, baseline))
         return sent, reads, baseline
 
     def test_chat_reproduces_from_recorded_reads_and_clock(self):

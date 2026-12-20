@@ -8,7 +8,14 @@ transport. They never open a listener.
 
 `test_session_recording_adapter` compares the request and complete adapter
 result with capture off, with capture on and after reading the saved chunks
-on a synthetic clock. It also checks a parser that stops at `[DONE]` before
+on a synthetic clock. Its in-process replay helper handles one successful
+event stream for the fixture request. It checks the serialized method, path
+and body before returning any bytes. Failed exchanges cannot supply a
+successful answer. A native completion that reads through EOF includes the
+wait for the connection to close. A chat parser that stops at `[DONE]` does
+not incur that wait.
+
+The tests also check a parser that stops at `[DONE]` before
 the last read. Even if the parser succeeded, the independent byte count
 reveals that the recording is incomplete. This checks a simulated exchange.
 It does not establish real transport coverage or reproduce a benchmark run.
