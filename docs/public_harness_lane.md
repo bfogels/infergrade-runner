@@ -218,7 +218,8 @@ Every report has an `observed` section, and the comparison shows it for both sid
   longest and total. A missing value is counted, ranks as the largest and leaves no total.
 - **Per correct and finished answer:** all time or tokens spent, also on wrong answers,
   divided by the answers that were correct and finished. Empty if there were none. Cut-off
-  and empty replies are never finished.
+  and empty replies are never finished. It depends on the reply limit: a higher one lets
+  hopeless replies run longer.
 - **On time:** the share of all scheduled questions that were correct and finished within
   10, 30, 60, 120 and 240 seconds.
 - `side_by_side` has the ratios, question by question, and is empty if any value is missing.
@@ -240,9 +241,13 @@ infergrade public-benchmark check-curve --longer runs/q4-8k --shorter runs/q4-4k
 
 `--repeat` takes a second run of the comparator's or the candidate's setup. It shows how
 many answers, replies and seconds change when nothing was changed. Any other setup is refused.
-If the repeat changes as many answers as the pair does, the pair shows noise. With greedy
-sampling or the same seed, a repeat only shows how repeatable the machine is. With
-another seed it shows how much another draw changes.
+Look at the direction too, not only at how many answers changed: noise goes both ways. So 0
+gained and 12 lost is a loss, also beside a repeat with 6 gained and 6 lost.
+
+`shows` says what the repeat turned out to be. With greedy sampling or the same seed it
+shows whether the setup repeats itself. With another seed it shows how much another draw
+changes. If another seed changed no reply, the seed had no effect, and the share of changed
+answers stays empty.
 
 ### Several seeds
 
@@ -266,15 +271,18 @@ really answers like the comparator:
 | 3 points | 10% | 1,168 | 690 | 460 | 276 |
 | 3 points | 20% | 2,335 | 1,380 | 920 | 552 |
 | 3 points | 30% | 3,503 | 2,069 | 1,380 | 828 |
-| 5 points | 10% | 421 | 249 | 166 | 100 |
-| 5 points | 20% | 841 | 497 | 331 | 199 |
+| 5 points | 10% | 421 | 249 | 200 | 200 |
+| 5 points | 20% | 841 | 497 | 331 | 200 |
 | 5 points | 30% | 1,261 | 745 | 497 | 298 |
 
 - The second column is `changed_share_in_repeat`, from a repeat with another seed. Measure it first.
 - The sizes are `items_to_clear(changed / seeds, margin, alpha, power=0.9)`, with half the
-  error rate for several seeds, as `compare_groups` uses.
-- Twelve of them were also simulated, 100 to 1,000 comparisons each. The chance was 75 to 82% from
-  199 questions up, 69% at 166 and 67% at 100. So do not use fewer than 200 questions.
+  error rate for several seeds, as `compare_groups` uses, and never fewer than 200. Below
+  that the estimate is too low: at 100 questions the simulated chance was 67%.
+- How it was checked: at least 100 simulated comparisons for every cell. The chance was 73 to 82%, and
+  85 and 98% in the two cells raised most, 5 points and 10% with 3 and 5 seeds.
+- With several seeds and fewer than 10 changed questions there is no interval, so the answer is
+  `unresolved`, even where one seed could have settled it.
 - **Seeds save questions, not time.** Two or more seeds take about 18% more replies in all
   than one seed with more questions.
 - This is the best case. If the change also moves 3% of the questions for good, more seeds

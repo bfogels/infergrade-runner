@@ -172,10 +172,19 @@ class CompareTests(unittest.TestCase):
                 ((-0.06, -0.01), "loss", "unresolved", ("loss_detected", None)), ((0.004, 0.028), "gain", "no_damage_beyond_margin", ("improvement_detected", False)),
                 ((0.04, 0.08), "gain", "no_damage_beyond_margin", ("improvement_detected", True)), ((0.01, 0.06), "gain", "no_damage_beyond_margin", ("improvement_detected", None)),
                 ((-0.02, 0.02), None, "no_damage_beyond_margin", ("equivalent_within_margin", False)), ((-0.02, 0.03), None, "no_damage_beyond_margin", ("unresolved", None)),
-                ((-0.05, 0.02), None, "unresolved", ("unresolved", None)), ((-0.02, 0.02), None, "unresolved", ("unresolved", None)), (None, None, "unresolved", ("unresolved", None)),
+                ((0.47, 0.56), "gain", "unresolved", ("improvement_detected", True)), ((-0.05, 0.02), None, "unresolved", ("unresolved", None)), ((-0.02, 0.02), None, "unresolved", ("unresolved", None)), (None, None, "unresolved", ("unresolved", None)),
                 ((-0.08, -0.04), None, "withheld", ("withheld", None))):
             with self.subTest(interval=interval, verdict=verdict):
                 self.assertEqual(pair.outcome({"interval": interval, "margin": 0.03, "verdict": verdict, "change_detected": change}), expected)
+
+    def test_small_panels_of_fractions_treat_gains_and_losses_alike(self):
+        """12 questions can never be cleared, but a large change shows in either direction."""
+        def both_ways(changes):
+            answers = [paired.compare_groups({str(n): [sign * change] for n, change in enumerate(changes)}, 0.03) for sign in (1, -1)]
+            return [pair.outcome(answer) for answer in answers]
+        self.assertEqual(both_ways([0.45 + n / 100 for n in range(12)]), [("improvement_detected", True), ("loss_detected", True)])
+        self.assertEqual(both_ways([0.01 + n / 5000 for n in range(12)]), [("improvement_detected", None), ("loss_detected", None)])
+        self.assertEqual(both_ways([(-1) ** n * n / 5000 for n in range(12)]), [("unresolved", None)] * 2)
 
     def test_a_gain_and_a_loss_of_one_size_get_the_same_treatment(self):
         one, two = self.made("one", range(100)), self.made("two", range(160), model="b")
@@ -227,7 +236,7 @@ class CompareTests(unittest.TestCase):
             self.assertEqual((found["repeat"]["repeats"], found["repeat"]["items"], found["repeat"]["seeds"]), (side, 350, [1, 1]))
             answer = found["metrics"]["correct"]
             self.assertEqual((answer["changed_share"], answer["changed_share_in_repeat"]), (6 / 350, changed / 350))
-            self.assertIn("nothing about another draw", found["repeat"]["shows"])
+            self.assertIn("the same seed gave other replies", found["repeat"]["shows"])
         self.assertEqual(found["repeat"]["metrics"]["correct"]["answers"], {"both_right": 348, "both_wrong": 0, "gained": 0, "lost": 2})
 
     def test_a_repeat_of_something_else_is_refused(self):
@@ -279,6 +288,37 @@ class CompareTests(unittest.TestCase):
                 self.found(comparator, candidate)
         self.assertEqual(self.found(one, other[0], repeat=other[1])["repeat"]["shows"], "how much another draw changes")
 
+    def test_a_repeat_is_called_what_it_turned_out_to_be(self):
+        q8, q4 = self.drawn("q8", range(5), 1), self.drawn("q4", range(9), 1, "b")
+
+        def copy_replies(name, seed, **change):
+            """Another run of Q4 with exactly the same replies."""
+            def copied(report):
+                for item, other in zip(report["items"], lane._load(q4 / "report.json")["items"]):
+                    item.update(reply_sha256=other["reply_sha256"], **change)
+                report["summary"] = lane.summarize(report["items"], ("correct",))
+            folder = self.drawn(name, range(9), seed, "b")
+            self.edit(folder, copied, seal=True)
+            return folder
+
+        for label, repeat, words, share, weak in (
+                ("another seed that did nothing", copy_replies("idle", 2), "the seed had no effect", None, 1), ("another seed", self.drawn("other", range(12), 2, "b"), "how much another draw changes", 3 / 350, 0),
+                ("the same text after other thinking", copy_replies("thought", 2, output_tokens=51), "how much another draw changes", 0.0, 0),
+                ("the same seed, the same replies", copy_replies("same", 1), "nothing about another draw", 0.0, 0),
+                ("the same seed, other replies", self.drawn("noisy", range(11), 1, "b"), "does not repeat itself", 2 / 350, 0)):
+            with self.subTest(label):
+                found = self.found(q8, q4, repeat=repeat)
+                self.assertIn(words, found["repeat"]["shows"])
+                self.assertEqual((found["metrics"]["correct"]["changed_share_in_repeat"], len(found["repeat"]["weak_spots"])), (share, weak))
+                self.assertEqual(found["repeat"]["metrics"]["correct"]["answers"] is None, share is None)
+
+    def test_a_noisy_repeat_does_not_cancel_a_one_sided_loss(self):
+        found = self.found(self.made("q8", range(20, 26)), self.made("q4", range(14, 32), model="b"), repeat=self.made("q8-again", range(26, 32)))
+        answer, again = found["metrics"]["correct"], found["repeat"]["metrics"]["correct"]
+        self.assertEqual(answer["changed_share"], answer["changed_share_in_repeat"])
+        self.assertEqual([(a["answers"]["gained"], a["answers"]["lost"]) for a in (answer, again)], [(0, 12), (6, 6)])
+        self.assertEqual(answer["outcome"], "loss_detected")
+
     def test_a_seed_without_effect_gets_no_verdict(self):
         runs = [self.drawn("a1", (), 1), self.drawn("a2", (), 2)]
         self.edit(runs[1], lambda report: [item.update(reply_sha256=other["reply_sha256"]) for item, other in zip(report["items"], lane._load(runs[0] / "report.json")["items"])], seal=True)
@@ -309,6 +349,9 @@ class CompareTests(unittest.TestCase):
         real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "hit_token_cap": True}] * 2 + [{"output_tokens": 300}])
         found = pair.check_curve(long, real)
         self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
+        self.assertEqual(found["weak_spots"], {"longer": [], "shorter": []})
+        weak = pair.check_curve(long, self.made("4k-weak", items=[{"inline_think_tag": True}] * 10))["weak_spots"]
+        self.assertEqual((weak["longer"], len(weak["shorter"])), ([], 1))
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "derived": 337, "real": 337})
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "derived": 338, "real": 338})
         moved = pair.check_curve(long, self.made("4k-b", range(1, 11), items=[{}] * 20 + [{"hit_token_cap": True}] * 2))["metrics"]["correct"]
@@ -326,7 +369,7 @@ class CompareTests(unittest.TestCase):
         for margin, changed, *sizes in rows:
             for seeds, size in zip((1, 2, 3, 5), sizes):
                 wanted = paired.items_to_clear(int(changed) / 100 / seeds, int(margin) / 100, alpha=0.05 if seeds == 1 else 0.025, power=0.9)
-                self.assertEqual(int(size.replace(",", "")), wanted, (margin, changed, seeds))
+                self.assertEqual(int(size.replace(",", "")), max(200, wanted), (margin, changed, seeds))
 
     def test_the_command(self):
         self.made("q8"), self.made("q4", model="b")

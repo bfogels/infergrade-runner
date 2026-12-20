@@ -28,6 +28,7 @@ _ITEM_FIELDS = {"scores", "model_reply", "hit_token_cap", "empty_answer", "outpu
 _OTHER_FILE = ("model",)
 _OTHER_DRAW = ("model.label", "generation.seed")
 _OTHER_LIMIT = ("model.label", "generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds")
+_IDLE_SEED = "two seeds gave exactly the same replies, so the seed had no effect"
 _STATEMENTS = ("outcome", "larger_than_margin", "verdict", "change_detected")
 Report = Mapping[str, Any]
 Folders = Union[str, Path, Sequence[Union[str, Path]]]
@@ -124,6 +125,11 @@ def _replies(report: Report) -> List[str]:
     return [item["reply_sha256"] for item in report["items"]]
 
 
+def _drawn(report: Report) -> List[Tuple[Any, ...]]:
+    """What another draw would change: the answer, its length or the thinking before it."""
+    return [(item["reply_sha256"], item["output_tokens"], item["reasoning_characters"]) for item in report["items"]]
+
+
 def _no_shared_attempt(reports: Sequence[Report]) -> None:
     seen: set = set()
     for report in reports:  # only one run can start at a time, so a shared start means shared replies
@@ -159,9 +165,9 @@ def outcome(answer: Mapping[str, Any]) -> Tuple[str, Optional[bool]]:
     if answer["verdict"] == "withheld":
         return "withheld", None
     low, high = answer["interval"] or (-math.inf, math.inf)
-    above = answer["verdict"] == "no_damage_beyond_margin"  # carries the extra rule for small panels of fractions
-    inside = above and high < answer["margin"]
-    larger = True if answer["verdict"] == "damage_beyond_margin" or (above and low > answer["margin"]) else False if inside else None
+    # The verdict also carries the rule that a small panel of fractions can never be cleared.
+    inside = answer["verdict"] == "no_damage_beyond_margin" and high < answer["margin"]
+    larger = True if high < -answer["margin"] or low > answer["margin"] else False if inside else None
     found = {"gain": "improvement_detected", "loss": "loss_detected"}.get(answer["change_detected"])
     return found or ("equivalent_within_margin" if inside else "unresolved"), larger
 
@@ -225,12 +231,15 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
             problems.append("%s: %s" % (name, problem))
             continue
         original = next((report for report in reports if _seed(report) == _seed(repeat)), reports[0])
-        sampled = original["identity"]["generation"]["temperature"] > 0 and _seed(original) != _seed(repeat)
-        return {"repeats": name, "seeds": [_seed(original), _seed(repeat)], "identity_sha256": repeat["identity_sha256"],
-                "shows": "how much another draw changes" if sampled else "how repeatable the machine is, and nothing about another draw",
-                "weak_spots": weak_spots(repeat), "items": len(repeat["items"]),
+        other_seed, changed = _seed(original) != _seed(repeat), _drawn(original) != _drawn(repeat)
+        idle = other_seed and not changed  # then zero changes would pass for a steady model
+        shows = ("nothing: another seed gave exactly the same replies, so the seed had no effect" if idle else "how much another draw changes" if other_seed
+                 else "that this setup does not repeat itself: the same seed gave other replies" if changed
+                 else "that the same seed gives the same replies, and nothing about another draw")
+        return {"repeats": name, "seeds": [_seed(original), _seed(repeat)], "identity_sha256": repeat["identity_sha256"], "shows": shows,
+                "weak_spots": weak_spots(repeat) + ([_IDLE_SEED] if idle else []), "items": len(repeat["items"]),
                 "replies_that_differ": sum(a != b for a, b in zip(_replies(original), _replies(repeat))),
-                "metrics": {metric: _answers(original["items"], repeat["items"], metric) for metric in metrics},
+                "metrics": {metric: {"answers": None, "changed_share": None} if idle else _answers(original["items"], repeat["items"], metric) for metric in metrics},
                 "side_by_side": evidence.side_by_side(original["items"], repeat["items"])}
     raise lane.HarnessError("the repeat is not the same setup as either side (%s)" % "; ".join(problems))
 
@@ -251,8 +260,8 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     weak = {name: ["seed %d: %s" % (_seed(report), spot) if len(pairs) > 1 else spot for report in reports for spot in weak_spots(report)]
             for name, reports in sides.items()}
     for name, reports in sides.items():
-        if len({tuple(_replies(report)) for report in reports}) < len(reports):
-            weak[name].append("two seeds gave exactly the same replies, so the seed had no effect")
+        if len({tuple(_drawn(report)) for report in reports}) < len(reports):
+            weak[name].append(_IDLE_SEED)
     # The same question and seed stand at the same place in both lists.
     before, after = ([item for pair in pairs for item in pair[side]["items"]] for side in (0, 1))
     noise = _noise(repeat, sides, metrics) if repeat else None
@@ -313,4 +322,5 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
     return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
+            "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
             "replies_that_differ": sum(a != b for a, b in zip(_replies(long), _replies(short))), "metrics": results}
