@@ -39,7 +39,9 @@ def speed_result(name="gpu0", devices=None, added=None, accelerator="cuda", chan
         rows = [{"request": n, "outcome": "answered", "first_answer_ms": 50.0 + n, "first_token_ms": 50.0 + n, "total_ms": 400.0, "tokens": load["tokens"],
                  "finish_reason": "length", "started_ns": start + n * 10**9, "ended_ns": start + n * 10**9 + 4 * 10**8} for n in range(load["requests"])]
         levels.append({"concurrency": level, "requests": rows, "summary": perf.summarize(rows, 2000, False, 40.0)})
-    made = shared(packet.SPEED_FIELDS, perf.REPORT_VERSION, accelerator, 4096, max(load["levels"]), client_errors=[], sampler_confirmed_by_server_log=True,
+    made = shared(packet.SPEED_FIELDS, perf.REPORT_VERSION, accelerator, 4096, max(load["levels"]), client_errors=[], engine="llama.cpp",
+                  hardware={"system": "Linux", "architecture": "x86_64", "cpus": 32, "chip": "x", "gpus": ["NVIDIA GeForce RTX 4090, 595.71.05"] * 2 if accelerator == "cuda" else [],
+                            "visible_gpus": {"gpu1": "1", "split": "0,1"}.get(name, "0") if accelerator == "cuda" else None}, sampler_confirmed_by_server_log=True,
                   workload_sha256=lane.load_panel("ifbench-30-v1")["rows_sha256"], wall_seconds=90.0, levels=levels,
                   client={"lock_sha256": lane.load_pins()["harnesses"]["aiperf"]["lock_sha256"]}, runner={"performance_sha256": lane._sha256_file(Path(perf.__file__))},
                   request={"workload": "short-chat-30-v1", "load": {"concurrency": load["levels"], "requests_per_level": load["requests"]}, "first_answer_target_ms": 2000,
@@ -150,6 +152,10 @@ class PacketTests(unittest.TestCase):
                 ("speed", speed("client", to=None), "another version"), ("speed", speed("runner", "performance_sha256", to="x"), "another version"),
                 ("speed", speed("reported_server", to=None), "own report"), ("speed", speed("reported_server", "slots", to=1), "own report"),
                 ("speed", speed("reported_server", "gpu_layers_offloaded", to=24), "every layer"),
+                ("gpu0", speed_result(engine="vllm"), "another engine"), ("gpu0", speed_result(engine_image=None), "expected fields"), ("speed", speed("hardware", to=None), "hardware is not described"),
+                ("speed", speed("hardware", "host", to="alice"), "hardware is not described"), ("speed", speed("hardware", "system", to="Darwin"), "hardware is not described"),
+                ("speed", speed("hardware", "cpus", to=None), "hardware is not described"), ("speed", speed("hardware", "gpus", to=["one"]), "cards of this stage"),
+                ("gpu1", speed_result("gpu1", change=edit("hardware", "visible_gpus", to="0")), "cards of this stage"), ("speed", speed("hardware", "visible_gpus", to=None), "cards of this stage"),
                 ("speed", speed(*row, "tokens", to=None), "no valid measurements"), ("speed", speed(*row, "tokens", to=999), "no valid measurements"),
                 ("speed", speed(*row, "first_answer_ms", to=1.0), "no valid measurements"), ("speed", speed("wall_seconds", to=None), "does not match its requests"),
                 ("speed", speed("levels", 0, "summary", "failed", to=5), "does not match its requests"),

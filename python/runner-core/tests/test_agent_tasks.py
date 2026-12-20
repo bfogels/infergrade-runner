@@ -119,6 +119,14 @@ class AccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "at least 16384"):
             agents.job_config(good, TASK, Path("/d"), Path("/g"), Path("/j"), "x", 8192)  # what an attached server reported
 
+    def test_a_reply_cannot_time_out_and_be_asked_again_before_the_outer_limit(self):
+        for wall in (7200, 14 * 24 * 3600):
+            with self.subTest(wall=wall):
+                request = agents.validate_request(agent_request(self.work, limits={"wall_seconds": wall}))
+                job = agents.job_config(request, TASK, Path("/d"), Path("/g"), Path("/j"), "http://127.0.0.1:9/v1", 32768)
+                self.assertGreater(job["agents"][0]["kwargs"]["llm_call_kwargs"]["timeout"], wall)
+                self.assertEqual(job["retry"]["max_retries"], 0)
+
     def test_the_server_log_must_cover_the_agents_tokens(self):
         panel = agents._as_panel(agent_request(self.work))
 
@@ -299,6 +307,25 @@ class AccountingTests(unittest.TestCase):
         with log.open("a") as handle:
             handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / %d tokens\n" % (
                 ", ".join("%s = %s" % item for item in settings.items()), tokens))
+
+    def test_a_completed_retry_keeps_its_grade_but_cannot_claim_a_total_time(self):
+        request = agent_request(self.work)
+        with self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+
+        def finish(*args, read=agents.read_trial):
+            self.generate(request, 5)
+            return read(*args)
+
+        with mock.patch.object(agents, "read_trial", side_effect=finish):
+            _, (report,) = self.whole_runs(request, [], 1, resumed=True)
+        summary = report["summary"]
+        self.assertEqual((report["state"], summary["passed"], summary["interrupted_tries"]), ("complete", 1, 1))
+        self.assertEqual(summary["unlogged_tokens_at_most"], 512)
+        timing = summary["time_per_task"]
+        self.assertEqual((timing["timed"], timing["median_seconds"]), (1, 90.5))
+        self.assertIsNone(timing["total_seconds"])
+        self.assertTrue(timing["partial"])
 
     def test_tokens_logged_just_before_a_kill_are_charged(self):
         request = agent_request(self.work, limits={"total_output_tokens": 6})

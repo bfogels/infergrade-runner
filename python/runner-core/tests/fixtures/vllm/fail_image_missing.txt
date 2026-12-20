@@ -1,0 +1,4 @@
+# Not from InferGrade hardware. No InferGrade machine has run this image yet.
+# Written from the message of Docker's daemon with --pull never.
+# Values are made up. Replace this file with a recorded log after the first real run.
+docker: Error response from daemon: No such image: vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff

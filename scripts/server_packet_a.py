@@ -55,7 +55,9 @@ LIMITS = {"download_bytes": 2_500_000_000, "free_disk_gb": 12, "download_seconds
 SHARED_FIELDS = {"report_version", "state", "experimental", "evidence_tier", "publishable", "model_label", "reported_server"}
 PANEL_FIELDS = SHARED_FIELDS | {"identity", "identity_sha256", "requested_server", "thinking", "summary", "items", "observed", "attempts", "native_logs"}
 SPEED_FIELDS = SHARED_FIELDS | {"stopped_by", "wall_seconds", "request", "sampler_confirmed_by_server_log", "workload_sha256", "client", "runner",
-                                "levels", "machine_before", "machine_after", "client_errors"}
+                                "levels", "machine_before", "machine_after", "client_errors",
+                                "engine", "hardware"}
+HARDWARE_FIELDS = {"system", "architecture", "cpus", "gpus", "chip", "visible_gpus"}
 # A CPU is far slower, so a rehearsal shortens the replies. Every step is still real.
 REHEARSAL = {"panel_tokens": 96, "requests": 6, "tokens": 32}
 STAGES = ("inventory", "assets", "gpu0", "gpu1", "split", "panel", "speed")
@@ -337,6 +339,19 @@ def _positive(*values: Any) -> bool:
     return all(type(value) in (int, float) and value > 0 for value in values)
 
 
+def _hardware_problem(name: str, report: Mapping[str, Any], accelerator: str) -> Optional[str]:
+    """What the run says it ran on has to fit the stage."""
+    if report["engine"] != "llama.cpp":
+        return "another engine wrote this report"
+    found = report["hardware"]
+    if not isinstance(found, dict) or set(found) != HARDWARE_FIELDS or found["system"] != "Linux" or not _positive(found["cpus"]) \
+            or not isinstance(found["gpus"], list) or not all(isinstance(card, str) for card in found["gpus"]):
+        return "the hardware is not described as expected"
+    if accelerator == "cuda" and (len(found["gpus"]) < 2 or found["visible_gpus"] != {"gpu1": "1", "split": "0,1"}.get(name, "0")):
+        return "the run did not see the cards of this stage"
+    return None
+
+
 def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     load, asked = check_load(accelerator, name), report.get("request") or {}
     wanted = {"workload": "short-chat-30-v1", "load": {"concurrency": load["levels"], "requests_per_level": load["requests"]},
@@ -351,7 +366,7 @@ def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, serve
         return "another version of the code or the load generator wrote this report"
     if report["workload_sha256"] != lane.load_panel(perf.WORKLOADS["short-chat-30-v1"])["rows_sha256"] or not report["sampler_confirmed_by_server_log"]:
         return "the workload or the sampler is not the expected one"
-    problem = _server_problem(report["reported_server"], accelerator, 4096, max(load["levels"]))
+    problem = _hardware_problem(name, report, accelerator) or _server_problem(report["reported_server"], accelerator, 4096, max(load["levels"]))
     if problem:
         return problem
     if [level["concurrency"] for level in report["levels"]] != load["levels"]:

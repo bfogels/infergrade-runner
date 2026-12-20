@@ -88,7 +88,9 @@ agent worked on a task. With fewer than 20 tasks the 95th percentile is the long
 trial counts on its own. It covers waiting for replies, thinking, commands and repeated replies.
 It leaves out setup (`setup_seconds`) and tests (`test_seconds`), which each trial lists. A
 first try that had to be run again counts toward its task; a try that you, a limit
-or a lost server interrupted does not (`interrupted_tries`). A task without a time shows up
+or a lost server interrupted does not (`interrupted_tries`). When that happens, the report
+marks `time_per_task.partial` true and leaves `total_seconds` empty, even if a later try
+earns a grade. Use the remaining times only to describe the recorded tries. A task without a time shows up
 in `without_a_time`, and then there is no total. `passed_in_time` counts the passed tasks whose agent finished before
 the task's time limit, which `time_multiplier` stretches.
 
@@ -115,8 +117,9 @@ closed terminal they can stay behind until you run `--resume`.
   number. It leaves out a reply that was cut short. A server that Runner started handles one
   at a time, so every try that did not finish normally (a timeout, a stop, a kill, a failed
   container) is charged one reply of the maximum length (`unlogged_tokens_at_most`), which
-  counts toward `total_output_tokens`. A reply that takes over two hours is asked for again
-  without a charge. Only an extremely slow setup gets there; `wall_seconds` still holds.
+  counts toward `total_output_tokens`. The client timeout for one reply is at least two hours
+  and extends past the whole run's `wall_seconds` limit. Runner or the task ends the wait
+  before the client could time out and ask again. The task and run limits stay in force.
 - The server keeps earlier prompts cached, unlike in the other lanes, because an agent
   sends its whole history again every turn.
 - The server's context must be at least 16,384 tokens larger than the longest reply.
