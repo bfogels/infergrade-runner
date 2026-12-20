@@ -102,9 +102,9 @@ With several at once, as many replies can pass the total-token limit before the 
 
 ## Does the load change the answers?
 
-Batching and prompt caching change the order of the arithmetic. With greedy sampling a few replies can
-then differ, usually without harm. To see it, run one setup three times with request files that
-differ only in the load:
+Batching and prompt caching change the order of the arithmetic. Even with greedy
+sampling, some replies can then differ. To see whether that costs right answers, run one setup three
+times with request files that differ only in the load:
 
 | File | `concurrency` | `prompt_cache` |
 |---|---|---|
