@@ -51,7 +51,12 @@ agent task that was interrupted starts over.
 | You want | Add |
 |---|---|
 | Leave something out | `--skip agent`, `--skip strong`, `--skip bbeh small-agent-native`, ... |
-| More or less time in all, over every run in this folder | `--hours 14` (1 to 24) |
+| More or less time in all | `--hours 14` (1 to 24) |
+
+**`--hours` is the total for the folder,** and what earlier runs used counts. After 9 hours,
+`--hours 14` allows 5 more, and `--hours 4` allows nothing more. Left out, the folder keeps the
+total it had. If no step fits into what is left, nothing is started, and the archive keeps
+what was measured.
 
 A step that failed stays on record as failed, also if you leave it out later.
 
@@ -65,7 +70,9 @@ A step that failed stays on record as failed, also if you leave it out later.
 | 4 | `strong-agent-native`, `small-agent-native` | 12 Terminal-Bench 2.1 tasks with Harbor and Terminus 2, as in [agent tasks](agent_tasks.md) | 16,384 tokens, 100 turns per task | 5 hours |
 
 Every step also has 15 minutes for checking files and grading again. Before that it downloads 41 GB
-(at most 2 hours). `limits` also lists requests, tokens and GPU-hours for each step. Agent tasks
+(at most 2 hours). With every retry and new start at most 61 GB are received for these files.
+Not counted there are the benchmark tools (about 1.5 GB) and the task images (about 2 GB for
+each agent step, removed afterwards). `limits` also lists requests, tokens and GPU-hours for each step. Agent tasks
 have no limit on requests: the agent asks again for every reply that was cut off, until the
 step's output tokens (4 million) or time run out. No paid service is used.
 

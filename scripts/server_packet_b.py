@@ -78,7 +78,7 @@ STEPS: Tuple[str, ...] = (
 # Hard limits, fixed before any run and shown before anything starts ---------------------------
 
 HOURS, MOST_HOURS = 10, 24  # for the whole packet, downloads included; --hours changes it and is recorded
-LIMITS = {"hours": HOURS, "download_bytes": 41_000_000_000, "download_seconds": 7200, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
+LIMITS = {"hours": HOURS, "download_bytes": 41_000_000_000, "received_per_file": 1.5, "download_seconds": 7200, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
           "continued_at_most": 2, "seconds_beyond_the_run": 900, "agent_needs_seconds": 3600}
 REPLY, CONTEXT = {"standard": 8192, "native": 32768}, {"standard": 24576, "native": 49152}
 SECONDS = {"standard": {"ifbench": 1200, "mmlu": 1200, "bbeh": 3600}, "native": {"ifbench": 3600, "mmlu": 3600, "bbeh": 7200, "scicode": 3600}}
@@ -170,8 +170,9 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int) -> str:
                   "  of their own. Tokens out and time stop the step. One request reads at most %d tokens." % (asked["context_tokens"] - asked["limits"]["output_tokens_per_reply"])]
     download, disk = needed_bytes(accelerator, skip)
     lines += ["", "The packet stops after %d hours in all, downloads included, whatever the steps add up to." % hours,
-              "Downloads: %.0f GB plus benchmark tools and one task image at a time, at most %d hours. Free disk needed: %.0f GB." % (
-                  download / 1e9, LIMITS["download_seconds"] // 3600, disk),
+              "Downloads: %.0f GB of pinned files, at most %d hours. With every retry and new start, at most %.0f GB are received for them." % (
+                  download / 1e9, LIMITS["download_seconds"] // 3600, download * LIMITS["received_per_file"] / 1e9),
+              "Not counted there: the benchmark tools (about 1.5 GB) and the task images (about 2 GB for each agent step). Free disk needed: %.0f GB." % disk,
               "A step that broke off is continued at most %d times. A graded answer is never asked again. No paid service is used." % LIMITS["continued_at_most"]]
     return "\n".join(lines)
 
@@ -243,19 +244,49 @@ def inventory_problem(found: Mapping[str, Any], output: Path, accelerator: str, 
     return disk_problem(output, accelerator, skip, docker_root)
 
 
+class Traffic:
+    """Bytes received for one file, over all tries and all runs in this folder. They are booked on disk before they are read, so a kill cannot make them free."""
+
+    AHEAD = 256 << 20
+
+    def __init__(self, target: Path, size: int) -> None:
+        self.path, self.most = target.with_name(target.name + ".received"), int(size * LIMITS["received_per_file"])
+        self.used = self.booked = int(self.path.read_text()) if self.path.is_file() else 0
+
+    def book(self, count: int) -> None:
+        self.booked = count
+        self.path.write_text(str(count))
+
+    def blocks(self, response: Any) -> Iterator[bytes]:
+        try:
+            while self.used < self.most:
+                wanted = min(1 << 20, self.most - self.used)
+                if self.used + wanted > self.booked:
+                    self.book(min(self.most, self.used + self.AHEAD))
+                block = response.read(wanted)
+                self.used += len(block)
+                if not block:
+                    return
+                yield block
+        finally:
+            self.book(self.used)
+
+
 def fetch(url: str, target: Path, sha256: str, size: int, deadline: float) -> None:
     """A pinned file. A broken connection continues where it stopped, because 37 GB are a lot to start over."""
     if target.is_file() and target.stat().st_size == size and lane._sha256_file(target) == sha256:
         return
-    partial = target.with_suffix(".partial")
+    partial, traffic = target.with_suffix(".partial"), Traffic(target, size)
     for attempt in range(8):
         have = partial.stat().st_size if partial.is_file() else 0
         if have == size:
             break
+        if size - have > traffic.most - traffic.used:
+            raise PacketError("%s would need more traffic than this packet allows: %.1f GB were received for it already" % (target.name, traffic.used / 1e9))
         request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if 0 < have < size else {})
         try:
             with urllib.request.urlopen(request, timeout=60) as response, partial.open("ab" if response.status == 206 else "wb") as handle:
-                for block in iter(lambda: response.read(1 << 20), b""):
+                for block in traffic.blocks(response):
                     if handle.tell() + len(block) > size or time.monotonic() > deadline:
                         raise PacketError("a download was larger or slower than allowed: %s" % target.name)
                     handle.write(block)
@@ -286,7 +317,8 @@ def assets(work: Path, accelerator: str, skip: Sequence[str]) -> Dict[str, Any]:
         lane.prepare(lane.default_cache(), name=name)
     if any("-agent-" in name for name in planned(skip)):
         agent.fetch_tasks(lane.prepare(lane.default_cache(), name="harbor"), agent.load_tasks()["source"])
-    return {"server": str(server), "server_sha256": lane._sha256_file(server)}
+    received = sum(int(path.read_text()) for path in folder.glob("*.received"))
+    return {"server": str(server), "server_sha256": lane._sha256_file(server), "received_bytes": received}
 
 
 class Watch(first.GpuWatch):
@@ -422,12 +454,6 @@ def text_fields() -> Set[str]:
     return first.PANEL_FIELDS | ({"observed"} if hasattr(lane, "public_harness_evidence") else set())
 
 
-def lane_code() -> str:
-    """The digest the benchmark lane records of its own files. It counts the SciCode module too, once there is one."""
-    modules = [lane, lane.inspect_log] + [getattr(lane, name) for name in ("scicode",) if hasattr(lane, name)]
-    return lane._digest([lane._sha256_file(Path(str(module.__file__))) for module in modules])
-
-
 def _whole(value: Any, least: int = 0) -> bool:
     return type(value) is int and value >= least
 
@@ -463,19 +489,17 @@ def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any
     setup, _, mode = name.split("-")
     asked, model, panel = settings(name, accelerator), model_for(setup, accelerator), lane.load_panel(PANELS[name.split("-")[1]])
     identity, items, limits = report["identity"], report["items"], asked["limits"]
-    chosen = SETUPS[setup]["sampler"] if mode == "native" else None
-    started_with = lane.server_command({"model": {"label": model["label"], "path": "<model>"}, "server": {
-        "binary": "<llama-server>", "context_tokens": asked["context_tokens"], "gpu_layers": 99 if accelerator == "cuda" else 0}}, identity["port"])
-    shown = {"experimental": True, "publishable": False, "model_label": model["label"], "requested_server": {"arguments": started_with}}
-    wanted = {"request_version": lane.REQUEST_VERSION, "protocol": asked["protocol"], "sampler": chosen, "limits": limits, "panel_id": asked["panel"],
-              "panel_sha256": lane._digest(panel), "model": {"label": model["label"], "sha256": model["sha256"]},
-              "generation": lane.generation_config({"protocol": asked["protocol"], "limits": limits, "sampler": chosen})}
-    server = {key: value for key, value in identity["server"].items() if key != "beside_binary_sha256"}
-    if (report["report_version"] != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted or {key: report[key] for key in shown} != shown
-            or server != first._asked_server(accelerator, server_sha256, asked["context_tokens"]) or report["identity_sha256"] != lane._digest(identity)):
-        return "this is not the run the packet asks for"
-    if identity["runner"]["lane_sha256"] != lane_code() or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]:
+    request = request_for(name, {"server": "", "server_sha256": server_sha256 or ""}, accelerator, Path())
+    started_with = lane.server_command({"model": {**request["model"], "path": "<model>"}, "server": {**request["server"], "binary": "<llama-server>"}}, identity["port"])
+    del request["server"]["binary"]
+    # Made by the lane itself, so it also names the code files that this panel's run depends on. The packet keeps no list of its own.
+    wanted = lane._identity(request, panel, identity["harness"], identity["port"])
+    given = {**identity, "server": {key: value for key, value in identity["server"].items() if key != "beside_binary_sha256"}}
+    if given["runner"] != wanted["runner"] or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]:
         return "another version of the code or the harness wrote this report"
+    shown = {"report_version": lane.REPORT_VERSION, "experimental": True, "publishable": False, "model_label": model["label"], "requested_server": {"arguments": started_with}}
+    if given != wanted or {key: report[key] for key in shown} != shown or report["identity_sha256"] != lane._digest(identity):
+        return "this is not the run the packet asks for"
     problem = first._server_problem(report["reported_server"], accelerator, asked["context_tokens"], 1)
     if problem:
         return problem
@@ -661,10 +685,14 @@ def forecast(reports: Mapping[str, Mapping[str, Any]], accelerator: str) -> Dict
 
 # Packet --------------------------------------------------------------------------------------------
 
-def start_packet(output: Path, accelerator: str, commit: str, hours: int) -> Dict[str, Any]:
-    """A new packet, or the earlier one with its steps and the time it already used."""
+def start_packet(output: Path, accelerator: str, commit: str, hours: Optional[int]) -> Dict[str, Any]:
+    """A new packet, or the earlier one with its steps and the time it already used.
+
+    `hours` is the total for this folder. Left out, an earlier packet keeps its own. A total may be lower than what
+    is used already. Then nothing more starts, and `highest_hours` still shows what the time was used under.
+    """
     fresh: Dict[str, Any] = {"packet_version": PACKET_VERSION, "accelerator": accelerator, "rehearsal": accelerator != "cuda", "commit": commit, "limits": LIMITS,
-                             "hours": hours, "inventory": None, "assets": None, "steps": {}, "running": None, "spent_seconds": 0.0, "problem": None,
+                             "hours": hours or HOURS, "highest_hours": hours or HOURS, "inventory": None, "assets": None, "steps": {}, "running": None, "spent_seconds": 0.0, "problem": None,
                              "passed": False, "cost": {}, "forecast": None}
     path = output / "packet.json"
     if not path.is_file():
@@ -674,7 +702,9 @@ def start_packet(output: Path, accelerator: str, commit: str, hours: int) -> Dic
         raise PacketError("this folder holds a packet from another version or mode; choose a new folder")
     if earlier["running"]:  # killed in the middle: that time was used
         earlier["spent_seconds"] += earlier["running"]["seconds"] + first.HEARTBEAT
-    return {**fresh, "hours": max(hours, earlier["hours"]), **{key: earlier[key] for key in ("inventory", "assets", "steps", "spent_seconds")}}
+    total = earlier["hours"] if hours is None else hours
+    return {**fresh, "hours": total, "highest_hours": max(total, earlier["highest_hours"]),
+            **{key: earlier[key] for key in ("inventory", "assets", "steps", "spent_seconds", "problem")}}
 
 
 def measured(record: Optional[Mapping[str, Any]]) -> bool:
@@ -691,7 +721,7 @@ def evidence(work: Path, name: str) -> Dict[str, Any]:
             "report_sha256": digest("report.json"), "rescore_sha256": digest("rescore.json")}
 
 
-def run(output: Path, accelerator: str, hours: int = HOURS, skip: Sequence[str] = (), force_failure: Optional[str] = None) -> Dict[str, Any]:
+def run(output: Path, accelerator: str, hours: Optional[int] = None, skip: Sequence[str] = (), force_failure: Optional[str] = None) -> Dict[str, Any]:
     output = output.resolve()
     commit = first.command_output("git", "-C", str(ROOT), "rev-parse", "HEAD").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -716,7 +746,10 @@ def run_steps(output: Path, packet: Dict[str, Any], skip: Sequence[str], force_f
         write_json_atomic(str(output / "packet.json"), packet)
 
     def left() -> float:
-        return packet["hours"] * 3600 - packet["spent_seconds"]
+        return max(0.0, packet["hours"] * 3600 - packet["spent_seconds"])
+
+    def fits(name: str) -> bool:
+        return left() >= seconds_needed(name, accelerator, used_seconds(output / name))
 
     def timed(name: str, most: float, work: Callable[[Mapping[str, bool]], None]) -> Tuple[Optional[str], float, bool]:
         """(problem, seconds, whether the owner asked to stop). The time used is saved while it runs."""
@@ -762,25 +795,35 @@ def run_steps(output: Path, packet: Dict[str, Any], skip: Sequence[str], force_f
 
     def fetched() -> Dict[str, Any]:
         found.update(assets(output, accelerator, skip))
-        return {"runtime_id": first.RUNTIMES[accelerator], "server_sha256": found["server_sha256"]}
+        return {"runtime_id": first.RUNTIMES[accelerator], "server_sha256": found["server_sha256"], "received_bytes": found["received_bytes"]}
 
     remaining = [name for name in planned(skip) if not measured(packet["steps"].get(name))]
-    if remaining and not (prepare("inventory", 300, lambda: first.inventory(accelerator)) and prepare("assets", LIMITS["download_seconds"], fetched)):
+    if not remaining:
+        packet["problem"] = None  # nothing is left that would need the machine
+    elif not any(map(fits, remaining)):
+        print("%.1f of %d hours are used, and no step fits into the rest. Nothing is started; what is here stays as it is." % (packet["spent_seconds"] / 3600, packet["hours"]), flush=True)
+    elif not (prepare("inventory", 300, lambda: first.inventory(accelerator)) and prepare("assets", LIMITS["download_seconds"], fetched)):
         return
     for name in STEPS:
         record = packet["steps"].get(name)
         if measured(record):
             print("%s ... done earlier" % name, flush=True)
         elif name not in remaining:
-            if not (record and record["problem"]) or (record["problem"].startswith(NO_TIME) and not record["seconds"]):  # what was tried and failed stays on record as failed
+            failed = record and record["problem"] and not record["problem"].startswith(NO_TIME)
+            if not failed and (output / name).is_dir():  # killed in the middle, so nothing else is on record
+                packet["steps"][name] = {**evidence(output, name), "skipped": None, "seconds": 0.0, "problem": "started, and left out before it was finished"}
+            elif not failed:  # what was tried and failed stays on record as failed
                 packet["steps"][name] = {"skipped": reason_to_skip(name, skip), "problem": None, "seconds": 0.0}
             print("%s ... skipped: %s" % (name, reason_to_skip(name, skip)), flush=True)
         else:
-            before, used = record["seconds"] if record else 0.0, used_seconds(output / name)
-            if left() < seconds_needed(name, accelerator, used):
-                problem, seconds, stopped = NO_TIME + " %d minutes of the packet's time were left" % max(0, left() // 60), 0.0, False
-            else:
-                problem, seconds, stopped = timed(name, step_seconds(name, accelerator, used), lambda clock: measure(output, name, found, accelerator, clock))  # noqa: B023
+            before = record["seconds"] if record else 0.0
+            if not fits(name):
+                print("%s ... no time: %d minutes are left" % (name, left() // 60), flush=True)
+                if not record or not record["problem"] or (record["problem"].startswith(NO_TIME) and not record["seconds"]):  # what a step already left behind stays on record
+                    packet["steps"][name] = {**evidence(output, name), "skipped": None, "seconds": before, "problem": NO_TIME + " %d minutes of the packet's time were left" % (left() // 60)}
+                save()
+                continue
+            problem, seconds, stopped = timed(name, step_seconds(name, accelerator, used_seconds(output / name)), lambda clock: measure(output, name, found, accelerator, clock))  # noqa: B023
             record = {**evidence(output, name), "skipped": None, "seconds": round(before + seconds, 1)}
             record["problem"] = problem or checked(name, record, lambda file: _load(output / name / file), accelerator, found["server_sha256"])  # noqa: B023
             packet["steps"][name] = record
@@ -865,7 +908,7 @@ def verify(archive: Path, commit: Optional[str] = None) -> Dict[str, Any]:
 
 def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Optional[str]) -> Dict[str, Any]:
     if packet.get("packet_version") != PACKET_VERSION or packet["accelerator"] not in first.RUNTIMES or packet["limits"] != LIMITS \
-            or packet["rehearsal"] != (packet["accelerator"] != "cuda") or type(packet["hours"]) is not int or not 1 <= packet["hours"] <= MOST_HOURS:
+            or packet["rehearsal"] != (packet["accelerator"] != "cuda") or not _whole(packet["hours"], 1) or not _whole(packet["highest_hours"], packet["hours"]) or packet["highest_hours"] > MOST_HOURS:
         raise PacketError("this is not a packet B archive of this version")
     if not re.fullmatch(r"[0-9a-f]{40}", packet["commit"] or "") or (commit and packet["commit"] != commit):
         raise PacketError("the archive does not come from the expected commit")
@@ -893,12 +936,15 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
             problems[name] = problem
     if packet["problem"]:
         problems["packet"] = packet["problem"]
+    received = (packet["assets"] or {}).get("received_bytes", 0)
+    if not _whole(received) or received > needed_bytes(accelerator, [])[0] * LIMITS["received_per_file"]:
+        problems["traffic"] = again["problem"] = "more was downloaded than allowed"
     ready = {"accelerator": (packet["inventory"] or {}).get("accelerator"), "runtime_id": (packet["assets"] or {}).get("runtime_id")}
     if any(measured(record) for record in again["steps"].values()) and (ready != {"accelerator": accelerator, "runtime_id": first.RUNTIMES[accelerator]}
                                                                        or (accelerator == "cuda" and len(packet["inventory"]["gpus"]) < 2)):
         problems["packet"] = again["problem"] = "the machine or the server file is not the one its steps need"
     seconds = sum(record["seconds"] for record in packet["steps"].values())
-    if not seconds - 1 <= packet["spent_seconds"] <= packet["hours"] * 3600 + GRACE + 60:
+    if not seconds - 1 <= packet["spent_seconds"] <= packet["highest_hours"] * 3600 + GRACE + 60:
         problems["time"] = again["problem"] = "the packet took longer than allowed, or its time does not add up"
     conclude(again, load)
     if packet["passed"] != again["passed"] or not first._same(packet["cost"], again["cost"]) or not first._same(packet["forecast"], again["forecast"]):
@@ -919,7 +965,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     words = sorted({word for name in STEPS for word in (name, *name.split("-"))})
     for action in (show, execute):
         action.add_argument("--skip", nargs="+", default=[], choices=words, metavar="STEP", help="Leave out a step, or all steps with this word: small, strong, standard, native, ifbench, mmlu, bbeh, scicode, agent.")
-        action.add_argument("--hours", type=int, default=HOURS, choices=range(1, MOST_HOURS + 1), metavar="N", help="The most time for everything, over all runs in this folder (default %d)." % HOURS)
+        action.add_argument("--hours", type=int, choices=range(1, MOST_HOURS + 1), metavar="N", help="The most time for everything, counting all runs in this folder. Default: what the folder had before, or %d." % HOURS)
         action.add_argument("--rehearse-cpu", action="store_true", help="Same steps with a tiny model on a CPU. Never counts as GPU evidence.")
     check = actions.add_parser("verify")
     check.add_argument("archive", type=Path)
@@ -932,7 +978,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0 if outcome["passed"] else 3
         accelerator = "cpu" if args.rehearse_cpu else "cuda"
         if args.action == "limits":
-            print(describe_limits(accelerator, args.skip, args.hours))
+            print(describe_limits(accelerator, args.skip, args.hours or HOURS))
             return 0
         packet = run(args.output, accelerator, args.hours, args.skip, args.force_failure)
     except (RuntimeError, OSError) as error:

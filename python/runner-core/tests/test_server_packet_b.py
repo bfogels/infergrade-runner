@@ -49,10 +49,9 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
     asked, request = packet.settings(name, accelerator), asked_by(name, accelerator)
     panel = lane.load_panel(asked["panel"])
     metrics, on = lane.METRICS[panel["benchmark"]], name.endswith("native")
-    identity = {"request_version": lane.REQUEST_VERSION, "protocol": asked["protocol"], "sampler": request.get("sampler"), "generation": lane.generation_config(request),
-                "limits": asked["limits"], "model": request["model"], "server": {**request["server"], "beside_binary_sha256": "b"}, "port": 5000,
-                "harness": {"lock_sha256": lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]}, "panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel),
-                "runner": {"lane_sha256": packet.lane_code()}}
+    harness = {"lock_sha256": lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]}
+    identity = lane._identity({**request, "model": {**request["model"], "path": "/m"}}, panel, harness, 5000)
+    identity["server"]["beside_binary_sha256"] = "b"
     content = [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": "reply"}] if on else "reply"
     items = [lane._item(item, content, "stop", 100, tokens(n), seconds(n), None, dict.fromkeys(metrics, float(n % 2)), metrics, 10**6) for n, item in enumerate(panel["item_ids"])]
     if "strata" in panel:
@@ -136,22 +135,41 @@ class PacketCase(unittest.TestCase):
         if "-agent-" not in name and report["state"] == "complete":
             (self.out / name / "rescore.json").write_text(json.dumps(regrade or regrade_of(report)))
 
-    def run_packet(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT, **options):
+    @contextlib.contextmanager
+    def stand_ins(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT):
+        """Everything but the packet's own logic. `looked` and `fetched` count what would touch the machine and the network."""
         def measure(work, name, found, acc, clock):
             self.ran.append(name)
             during(name, clock)
             self.leave(name, acc, (reports or {}).get(name) or report_for(name, acc), place=(places or {}).get(name))
 
-        patches = [mock.patch.object(first, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
-                   mock.patch.object(first, "inventory", return_value={"accelerator": accelerator, "gpus": [GPU, GPU]}), mock.patch.object(packet, "inventory_problem", return_value=None),
-                   mock.patch.object(packet, "assets", return_value={"server": "/s", "server_sha256": SERVER}), mock.patch.object(packet, "measure", side_effect=measure)]
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as shown:
-            for patch in patches:
+            for patch in (mock.patch.object(first, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
+                          mock.patch.object(packet, "inventory_problem", return_value=None), mock.patch.object(packet, "measure", side_effect=measure)):
                 stack.enter_context(patch)
+            self.looked = stack.enter_context(mock.patch.object(first, "inventory", return_value={"accelerator": accelerator, "gpus": [GPU, GPU]}))
+            self.fetched = stack.enter_context(mock.patch.object(packet, "assets", return_value={"server": "/s", "server_sha256": SERVER, "received_bytes": 5}))
             try:
-                return packet.run(self.out, accelerator, **options)
+                yield
             finally:
                 self.shown = shown.getvalue()
+
+    def run_packet(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT, **options):
+        with self.stand_ins(accelerator, reports, during, places, commit):
+            return packet.run(self.out, accelerator, **options)
+
+    def command(self, *arguments):
+        """The same through the command line, as the owner types it. Returns the exit code and what is on record."""
+        self.ran.clear()
+        with self.stand_ins():
+            code = packet.main(["run", "--output", str(self.out), *arguments])
+        return code, self.saved()
+
+    def saved(self, **change):
+        """What is on record, after changing it."""
+        saved = {**json.loads((self.out / "packet.json").read_text()), **change}
+        (self.out / "packet.json").write_text(json.dumps(saved))
+        return saved
 
     def verdict(self, commit=None):
         return packet.verify(self.out / "packet-b.tar.gz", commit)
@@ -246,6 +264,21 @@ class PacketTests(PacketCase):
         self.assertIn("expected fields", self.problem(name, {key: value for key, value in report.items() if key != "observed"}))
         for observed in (None, {}, {**report["observed"], "finished": 1}, {**report["observed"], "observed_version": "x"}):
             self.assertIn("lengths and times", self.problem(name, {**report, "observed": observed}))
+
+    def test_the_lane_names_its_own_code_for_each_panel(self):
+        """A copy of that list in the packet would refuse good runs as soon as a panel gets an adapter of its own."""
+        real, name = lane._identity, "small-mmlu-native"
+
+        def with_adapter(request, panel, harness, port):
+            made = real(request, panel, harness, port)
+            if panel["benchmark"] == "mmlu_pro":
+                made["runner"]["lane_sha256"] = "a" * 64
+            return made
+
+        older = {step: text_report(step) for step in (name, "small-bbeh-native")}
+        with mock.patch.object(lane, "_identity", with_adapter):
+            self.assertIn("another version", self.problem(name, older[name]))
+            self.assertEqual((self.problem(name, text_report(name)), self.problem("small-bbeh-native", older["small-bbeh-native"])), ("accepted", "accepted"))
 
     def test_each_weak_agent_result_is_refused(self):
         name = "strong-agent-native"
@@ -377,6 +410,58 @@ class PacketTests(PacketCase):
         self.assertTrue(self.run_packet(hours=14)["passed"])
         self.assertEqual((self.ran, self.verdict()["passed"]), (["small-bbeh-native", "strong-bbeh-native"], True))
 
+    def test_the_hours_given_are_the_total_and_left_out_they_stay(self):
+        self.assertEqual(self.command("--hours", "14", "--skip", "native")[1]["hours"], 14)
+        for used, arguments, total, started in (
+                (3600, ["--hours", "1"], 1, []),  # one hour is used, so a total of one hour leaves nothing
+                (2400, ["--hours", "2"], 2, ["small-ifbench-native"]),  # 80 minutes are left, which is enough for one short panel
+                (7200, [], 2, []),  # left out: stays at two, and does not go back up to ten
+                (2400, [], 2, ["small-ifbench-native"]),
+                (3600, ["--hours", "18"], 18, [name for name in MEASURED if "native" in name])):
+            with self.subTest(arguments=arguments, used=used):
+                before = self.saved(spent_seconds=float(used), steps={name: record for name, record in self.saved()["steps"].items() if "native" not in name})
+
+                def slow(name, _clock):  # the first step takes the rest of a short total
+                    if total == 2:
+                        packet_time[0] += 3000
+                packet_time, clock = [0.0], time.monotonic
+                self.ran.clear()
+                with self.stand_ins(during=slow), mock.patch.object(packet.time, "monotonic", side_effect=lambda: clock() + packet_time[0]):
+                    code = packet.main(["run", "--output", str(self.out), *arguments])
+                after = self.saved()
+                self.assertEqual((after["hours"], self.ran), (total, started))
+                self.assertEqual((self.looked.called, self.fetched.called), (bool(started), bool(started)), "no time, no work, not even a look at the machine")
+                self.assertEqual({name: after["steps"][name] for name in before["steps"]}, before["steps"], "what was measured stays")
+                found = self.verdict(COMMIT)
+                self.assertEqual((code, found["passed"], len(found["measured"])), (0 if total == 18 else 3, total == 18, 6 + len(started)))
+                self.assertNotIn("time", found["problems"])
+
+    def test_without_time_a_packet_keeps_its_archive_and_its_reasons(self):
+        def stop(name, _clock):
+            if name == "strong-agent-native":
+                raise first.PacketError("what went wrong")
+        self.run_packet(during=stop, skip=["small-agent-native"])
+        self.saved(spent_seconds=36000.0)
+        evidence = {name: data for name, data in self.archived().items() if "report" in name}
+        for arguments, total in (([], 10), (["--hours", "10"], 10), (["--hours", "3"], 3), ([], 3)):
+            code, after = self.command(*arguments)
+            self.assertEqual((code, self.ran, self.looked.called, self.fetched.called, after["hours"], after["spent_seconds"]), (3, [], False, False, total, 36000.0))
+            self.assertIn("Nothing is started", self.shown)
+            self.assertEqual(after["steps"]["strong-agent-native"]["problem"], "what went wrong", "a step keeps its own reason")
+            self.assertEqual({name: data for name, data in self.archived().items() if "report" in name}, evidence)
+            found = self.verdict()
+            self.assertEqual((len(found["measured"]), "time" in found["problems"]), (len(MEASURED) - 2, False), "ten hours were used while ten were allowed")
+
+    def test_a_step_killed_in_the_middle_cannot_be_left_out_unseen(self):
+        def kill(name, _clock):
+            if name == "strong-mmlu-native":
+                (self.out / name).mkdir()
+                raise SystemExit
+        with self.assertRaises(SystemExit):
+            self.run_packet(during=kill)
+        outcome = self.run_packet(skip=["strong-mmlu-native"])
+        self.assertEqual((outcome["passed"], outcome["steps"]["strong-mmlu-native"]["problem"]), (False, "started, and left out before it was finished"))
+
     def test_a_step_that_broke_off_needs_only_the_rest_of_its_time(self):
         """Asking for its whole limit again would refuse a panel that has ten minutes to go."""
         self.run_packet(skip=["native"])
@@ -482,13 +567,14 @@ class PacketTests(PacketCase):
         with self.assertRaisesRegex(packet.PacketError, "differs from the packet summary"):
             packet.verify(self.sealed({name: data for name, data in files.items() if name != "strong-agent-native/report.json"}))
         for change, message in (
-                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"),
+                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"), (edit("highest_hours", to=99), "not a packet B archive"), (edit("highest_hours", to=9), "not a packet B archive"),
                 (edit("packet_version", to="x"), "not a packet B archive"), (edit("commit", to=None), "expected commit"), (edit("spent_seconds", to=10.0**6), "does not follow"),
                 (edit("cost", "strong-agent-native", "passed", to=12), "does not follow"), (edit("forecast", "strong", "agent_tasks_30", "hours", "expected", to=0.1), "does not follow"),
                 (edit("steps", "strong-mmlu-native", "devices", to={"CPU": 1.0}), "does not follow"), (edit("steps", "strong-mmlu-native", "skipped", to="left out by the owner"), "cannot be right"),
                 (edit("steps", "small-scicode-native", "skipped", to="left out by the owner"), "cannot be right"), (edit("steps", "strong-mmlu-native", to=None), "missing required parts"), (edit("steps", to=[]), "missing required parts"),
                 (edit("assets", "server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow"), (edit("inventory", "gpus", to=[GPU]), "does not follow"), (edit("inventory", to=None), "does not follow"),
-                (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("assets", "runtime_id", to="x"), "does not follow")):
+                (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("assets", "runtime_id", to="x"), "does not follow"),
+                (edit("assets", "received_bytes", to=62 * 10**9), "does not follow")):
             with self.subTest(message=message), self.assertRaisesRegex(packet.PacketError, message):
                 packet.verify(changed(change))
         for name, change in (("small-mmlu-native", edit("items", 0, "seconds", to=1.0)), ("small-mmlu-native", edit("items", 0, "scores", "correct", to=1.0)),
@@ -605,19 +691,64 @@ class StepTests(PacketCase):
 
         for options, starts in (({}, [0, 4000]), ({"honest": False}, [0, 4000])):  # a server may ignore the range and send everything
             asked.clear()
-            target.unlink(missing_ok=True)
+            for leftover in self.out.iterdir():
+                leftover.unlink()
             with mock.patch.object(packet.urllib.request, "urlopen", side_effect=lambda request, timeout: serve(request, timeout, **options)), mock.patch.object(packet.time, "sleep"):  # noqa: B023
                 packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + 60)
                 packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + 60)
             self.assertEqual((target.read_bytes(), asked), (content, starts))
         for data, late, message in ((content[:-1] + b"x", 60, "not the pinned file"), (content + b"x", 60, "larger or slower"), (content, -1, "larger or slower"), (content[:-1], 60, "did not finish")):
             asked.clear()
-            target.unlink(missing_ok=True)
-            target.with_suffix(".partial").unlink(missing_ok=True)
+            for leftover in self.out.iterdir():
+                leftover.unlink()
             with self.subTest(message=message), mock.patch.object(packet.urllib.request, "urlopen", side_effect=lambda request, timeout: serve(request, timeout, (None,), data=data)), \
                     mock.patch.object(packet.time, "sleep"), self.assertRaisesRegex(packet.PacketError, message):  # noqa: B023
                 packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + late)
             self.assertFalse(target.exists())
+
+    def test_what_is_received_is_limited_over_all_tries_and_runs(self):
+        self.out.mkdir()
+        content, target = b"0123456789" * 100, self.out / "model.gguf"
+        digest, sent = hashlib.sha256(content).hexdigest(), []
+
+        class Answer(io.BytesIO):
+            def read(self, size=-1):
+                block = super().read(size)
+                sent.append(len(block))
+                return block
+
+        def serve(parts, honest):
+            def answer(request, timeout):
+                start = int((request.get_header("Range") or "bytes=0-")[6:-1]) if honest else 0
+                made = Answer(content[start:start + parts] if honest else content[:parts])
+                made.status = 206 if start else 200
+                return made
+            return mock.patch.object(packet.urllib.request, "urlopen", side_effect=answer)
+
+        def fetch():
+            packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + 60)
+
+        with mock.patch.object(packet.time, "sleep"):
+            with serve(400, honest=False), self.assertRaisesRegex(packet.PacketError, "more traffic than this packet allows"):
+                fetch()  # ignores every range request and always breaks off at 400 of 1,000 bytes
+            self.assertLessEqual(sum(sent), 1500)
+            used = sum(sent)
+            with serve(1000, honest=False), self.assertRaisesRegex(packet.PacketError, "more traffic"):
+                fetch()  # a new run does not start counting again
+            self.assertEqual((sum(sent), int((self.out / "model.gguf.received").read_text())), (used, used))
+            (self.out / "model.gguf.received").unlink()
+            target.with_suffix(".partial").unlink()
+            sent.clear()
+            with serve(300, honest=True):
+                fetch()  # an honest server that keeps breaking off costs nothing extra
+            self.assertEqual((target.read_bytes(), sum(sent)), (content, 1000))
+        traffic = packet.Traffic(self.out / "big.gguf", 10**9)
+        next(traffic.blocks(mock.Mock(read=lambda size: b"x" * size)))
+        self.assertEqual(int((self.out / "big.gguf.received").read_text()), 1 << 20, "closed in order: exactly what came")
+        reading = packet.Traffic(self.out / "kill.gguf", 10**9).blocks(mock.Mock(read=lambda size: b"x" * size))
+        next(reading)
+        self.assertEqual(int((self.out / "kill.gguf.received").read_text()), packet.Traffic.AHEAD, "a kill now would have it booked already")
+        reading.close()
 
     def test_a_machine_that_would_fail_at_night_is_refused_first(self):
         self.out.mkdir()
@@ -691,10 +822,6 @@ def judge_every_edit(case, out, name, server_sha256):
 
 
 class ForecastTests(unittest.TestCase):
-    def test_the_code_digest_is_the_one_the_lane_records(self):
-        request = lane.validate_request(packet.request_for("small-mmlu-standard", {"server": "/s", "server_sha256": SERVER}, "cuda", Path("/w")))
-        self.assertEqual(lane._identity(request, lane.load_panel("mmlu-pro-28-v1"), {}, 1)["runner"]["lane_sha256"], packet.lane_code())
-
     def test_the_thirty_tasks_are_the_measured_twelve_and_eighteen_like_them(self):
         pins = agent.load_tasks()
         self.assertLessEqual(set(pins["sample_12"]), set(pins["sample_30"]))
