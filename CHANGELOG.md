@@ -17,6 +17,9 @@ incremental changes only — see the git history.
   SciCode panels; SciCode needs Docker) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
+  Its comparison shows gained and lost answers, time and length per question, whether
+  cut-off replies could change the result, and the noise of a repeat. `reference_v1`
+  requests can name a seed, and runs with several seeds are compared together.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
   token, and counts every request that failed or never answered. Besides short prompts it

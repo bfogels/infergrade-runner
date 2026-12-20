@@ -236,18 +236,19 @@ class LogTests(unittest.TestCase):
 
     def test_a_missing_reply_time_never_makes_a_problem_look_fast(self):
         def in_time(item, deadline=10):
-            return item["seconds"] is not None and item["seconds"] <= deadline
+            seen = lane.public_harness_evidence.observed([item], ("main_problem",), set(), 100, many_replies=True)["metrics"]["main_problem"]
+            return {row["seconds"]: row["items"] for row in seen["correct_and_finished_within_seconds"]}[deadline] == 1
 
         slow = copy.deepcopy(self.samples[1])
         slow["events"][0]["output"]["time"] = 12.0
         item = self.ingest(slow, self.samples[0])[0]
-        self.assertEqual((item["seconds"], in_time(item), in_time(item, 13)), (13.0, False, True))
+        self.assertEqual((item["seconds"], in_time(item), in_time(item, 30)), (13.0, False, True))
         for broken in (None, 0, 0.0, -12.0, math.nan, math.inf, "12", True):
             slow["events"][0]["output"]["time"] = broken
             with self.subTest(broken):
                 items = self.ingest(slow, self.samples[0])
                 # The other two replies took one second. That is not the time of the problem.
-                self.assertEqual((items[0]["seconds"], in_time(items[0], 10**9), items[0]["steps"][0]["seconds"]), (None, False, None))
+                self.assertEqual((items[0]["seconds"], in_time(items[0], 240), items[0]["steps"][0]["seconds"]), (None, False, None))
                 self.assertEqual((items[0]["status"], items[0]["scores"]), ("graded", {"subproblems": 3, "main_problem": 1.0}), "grades do not depend on the clock")
                 self.assertEqual(items[1]["seconds"], 1.0)
                 summary = lane.summarize(items, lane.METRICS["scicode"])
@@ -418,7 +419,7 @@ class IntervalTests(unittest.TestCase):
 class ReportTests(unittest.TestCase):
     """A finished and regraded run, as `compare` reads it."""
 
-    def report(self, folder, grades, started):
+    def report(self, folder, grades, started, seed=1):
         panel = lane.load_panel("scicode-59-v1")
         rows = []
         for item_id, steps, passing in zip(panel["item_ids"], panel["steps"], grades):
@@ -426,8 +427,8 @@ class ReportTests(unittest.TestCase):
             rows.append({"item_id": item_id, "status": "graded", "model_reply": True, "scores": {"subproblems": steps * passing, "main_problem": float(passing)}, "steps": parts,
                          "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
                          "reply_sha256": str(started), "reply_tokens": [1] * steps})
-        identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "protocol": "paired_v1", "model": {"label": "m", "sha256": str(started)},
-                    "generation": {"seed": 1}, "limits": {"output_tokens_per_item": 256}}
+        identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "protocol": "paired_v1", "model": {"label": "m", "sha256": str(started % 2)},
+                    "generation": {"seed": seed}, "limits": {"output_tokens_per_item": 256}}
         report = {"report_version": lane.REPORT_VERSION, "state": "complete", "identity": identity, "identity_sha256": lane._digest(identity), "items": rows,
                   "evidence_tier": "managed_local_run", "thinking": {"requested": "off"}, "attempts": [{"started_unix": started, "wall_seconds": 1.0}], "summary": lane.summarize(rows, lane.METRICS["scicode"])}
         counts = {name: int(sum(row["scores"][name] for row in rows)) for name in lane.METRICS["scicode"]}
@@ -452,12 +453,25 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(shown["scientific_background"])
         self.assertEqual(shown["infergrade_check"]["passed_without_steps_in_doubt"]["candidate"], {"subproblems": sum(lane.load_panel("scicode-59-v1")["steps"][:40]), "main_problem": 40})
 
+    def test_a_second_seed_adds_steps_but_no_new_problems(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            one = [self.report(work / "a1", [1] * 59, 1), self.report(work / "a2", [0] * 59, 3, seed=2)]
+            two = [self.report(work / "b2", [0] * 59, 4, seed=2), self.report(work / "b1", [0] + [1] * 58, 2)]
+            steps = compare.run(one, two, 0.03, 0.05)["metrics"]
+        self.assertEqual((steps["subproblems"]["groups"], steps["subproblems"]["items"], steps["main_problem"]["groups"]), (59, 536, 59))
+        self.assertAlmostEqual(steps["subproblems"]["difference"], -lane.load_panel("scicode-59-v1")["steps"][0] / 536)
+
     def test_comparisons_use_problems_as_the_unit(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
             one = self.report(work / "a", [1] * 40 + [0] * 19, 1)
             two = self.report(work / "b", [0] * 25 + [1] * 15 + [0] * 19, 2)
-            found = compare.run(one, two, 0.03, 0.05)["metrics"]
+            result = compare.run(one, two, 0.03, 0.05)
+            found, seen = result["metrics"], result["observed"]["comparator"]
+            self.assertEqual((seen["curves"], seen["output_tokens_per_item_limit"], seen["output_tokens_per_reply_limit"]), (None, None, 256), "no curve from totals over many replies")
+            self.assertEqual((seen["metrics"]["subproblems"], seen["metrics"]["main_problem"]["correct_and_finished_within_tokens"]), (None, None))
+            self.assertIn("output tokens per reply", found["subproblems"]["budget_label"])
             lost = sum(lane.load_panel("scicode-59-v1")["steps"][:25])
             self.assertEqual((found["subproblems"]["groups"], found["subproblems"]["items"]), (59, 268))
             self.assertAlmostEqual(found["subproblems"]["difference"], -lost / 268)

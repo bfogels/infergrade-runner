@@ -130,6 +130,18 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((len(ours), ordered(ours)), (28, ordered(direct)))
         self.assertEqual({hashlib.sha256(body["messages"][0]["content"].encode()).hexdigest() for body in direct}, set(panel["sent_sha256"]))
 
+    def test_a_chosen_seed_reaches_the_server_through_both_harnesses(self):
+        sampler = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        for panel, size in (("mmlu-pro-28-v1", 28), ("ifbench-30-v1", 30)):
+            with self.subTest(panel):
+                request = dict(make_request(self.work, answers="letters", thinks=True), panel=panel, protocol="reference_v1", sampler=sampler, seed=7)
+                report = lane.run(request, self.work / panel, self.cache, poll_seconds=0.1)
+                self.assertEqual((report["state"], report["identity"]["generation"]["seed"]), ("complete", 7), report["attempts"])
+                self.assertEqual([body["seed"] for body in self.requests(request)], [7] * size)
+                Path(request["model"]["path"] + ".requests").unlink()
+                self.assertTrue(lane.rescore(self.work / panel, self.cache)["harness_regrade_identical"])
+                self.assertEqual(public_harness_compare.load(self.work / panel), report)
+
     def test_bbeh_sends_the_upstream_question_and_nothing_else(self):
         request = dict(make_request(self.work, answers="bbeh"), panel="bbeh-mini-46-v1")
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
