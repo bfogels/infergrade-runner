@@ -50,11 +50,11 @@ def rows(late=(0, 0, 0), fast_ms=500.0, late_ms=9000.0):
 SPEC = tuner.validate_spec(invented.make_spec())
 
 
-def run_of(setup=ONE, cell=HERE, purpose="layout", number=1, spec=SPEC, seconds=100.0, used=None, free=9000, **options):
-    """One simulated run. The target is 95% within 1,500 ms."""
-    settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 280, "requests": options.pop("requests", rows()), "seconds": seconds,
+def run_of(setup=ONE, cell=HERE, purpose="layout", number=1, spec=SPEC, seconds=100.0, used=None, free=9000, rounds=1, **options):
+    """One simulated run. The target is 95% within 1,500 ms. A long run repeats the same requests."""
+    settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 280 * rounds, "requests": options.pop("requests", rows()) * rounds, "seconds": seconds * rounds,
                 "longest_request_tokens": cell[0] - 512, "unexpected_reuse": 0, "cards": cards(spec, used or tuner.cards_for(spec, setup), free=free)}
-    return tuner.make_trial(spec, tuner.Proposal(number, purpose, setup, *cell), **{**settings, **options})
+    return tuner.make_trial(spec, tuner.Proposal(number, purpose, setup, *cell, rounds=rounds), **{**settings, **options})
 
 
 class SpecTests(unittest.TestCase):
@@ -122,6 +122,7 @@ class JudgeTests(unittest.TestCase):
         self.assertAlmostEqual(tuner.at_most(0, 90, 0.05), 0.95 ** 90)
         self.assertAlmostEqual(tuner.at_most(1, 90, 0.05), 0.95 ** 90 + 90 * 0.05 * 0.95 ** 89)
         self.assertAlmostEqual(tuner.at_most(90, 90, 0.05), 1.0)
+        self.assertAlmostEqual(tuner.at_most(500, 10000, 0.05), 0.51, places=2)  # a two-hour run
         most = 30 * tuner.STARTS[1]  # questions of one kind a finalist can be asked
         self.assertLessEqual(tuner.at_most(0, most, 0.02), tuner.PASS_RISK, "98% can be confirmed")
         self.assertGreater(tuner.at_most(0, most, 0.01), tuner.PASS_RISK, "99% cannot, so it is refused")
@@ -239,7 +240,7 @@ class SearchTests(unittest.TestCase):
             if isinstance(found, str):
                 result = run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, outcome=found, requests=())
             else:
-                result = run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, seconds=found[1], requests=rows(found[0]))
+                result = run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, rounds=step.rounds, seconds=found[1], requests=rows(found[0]))
             return result
         return self.search(execute, spec)
 
@@ -249,7 +250,7 @@ class SearchTests(unittest.TestCase):
         steps = [(trial.proposal.purpose, trial.proposal.setup.layout) for trial in trials]
         self.assertEqual(steps[:3], [("layout", "one_card"), ("layout", "two_copies"), ("layout", "split")])
         self.assertEqual(steps[3:9], [("confirm", name) for name in ("two_copies", "one_card", "one_card", "two_copies", "two_copies", "one_card")])
-        self.assertEqual((found["state"], found["recommended"]["setup"]["layout"], len(found["recommended"]["runs"])), ("met", "two_copies", 3))
+        self.assertEqual((found["state"], found["best"]["setup"]["layout"], len(found["best"]["runs"])), ("met", "two_copies", 3))
         self.assertEqual(found["cheapest_alternative"]["setup"]["layout"], "one_card")
         self.assertAlmostEqual(found["cheapest_alternative"]["trade_off"]["relative_rate"], 0.9)
         self.assertIsNone(found["close_second"])
@@ -272,7 +273,7 @@ class SearchTests(unittest.TestCase):
 
     def test_nothing_is_said_about_an_untested_point(self):
         found, trials = self.answers(lambda setup, context, sessions: "out_of_memory" if context > 16384 else ((0, 0, 0), 100))
-        tested = {(t.proposal.context_tokens, t.proposal.sessions) for t in trials if t.proposal.setup == tuner.Setup(**found["recommended"]["setup"])}
+        tested = {(t.proposal.context_tokens, t.proposal.sessions) for t in trials if t.proposal.setup == tuner.Setup(**found["best"]["setup"])}
         self.assertEqual({(cell["context_tokens"], cell["sessions"]) for cell in found["grid"] if cell["state"] != "untested"}, tested)
         self.assertEqual(len(found["grid"]), 16)
         self.assertNotIn((32768, 8), tested, "a harder point than one that ran out of memory is not tried")
@@ -282,8 +283,8 @@ class SearchTests(unittest.TestCase):
             found, trials = self.answers(lambda *_: ((0, 0, 0), 100), budget={"gpu_hours": hours, "trial_seconds": 600})
             self.assertEqual(found["stopped_by"], "budget_spent")
             self.assertLessEqual(found["budget"]["used_gpu_hours"], hours)
-            self.assertEqual(found["state"], "met" if hours > 0.5 else "unresolved", hours)
-            self.assertEqual(found["recommended"] is None, hours <= 0.5)
+            self.assertEqual(found["state"], "met_in_short_tests" if hours > 0.5 else "unresolved", hours)
+            self.assertEqual(found["best"] is None, hours <= 0.5)
         slow, _ = self.answers(lambda *_: ((30, 30, 30), 100), budget={"gpu_hours": 0.5, "trial_seconds": 600})
         self.assertEqual(slow["state"], "unresolved", "layouts that were not tried leave the question open")
         self.assertIn(None, [entry["reason"] for entry in slow["not_tested"]])
@@ -299,10 +300,10 @@ class SearchTests(unittest.TestCase):
 
     def test_below_the_target_when_nothing_meets_it(self):
         found, _ = self.answers(lambda setup, context, sessions: ((0, 0, 0), 100) if sessions == 1 else ((30, 0, 30), 100), budget={"gpu_hours": 20.0, "trial_seconds": 600})
-        self.assertEqual((found["state"], found["recommended"]["sessions"]), ("met_below_target", 1))
+        self.assertEqual((found["state"], found["best"]["sessions"]), ("met_below_target", 1))
         self.assertTrue(any("not the load you asked for" in note for note in found["notes"]))
         found, _ = self.answers(lambda *_: ((30, 30, 30), 100), budget={"gpu_hours": 20.0, "trial_seconds": 600})
-        self.assertEqual((found["state"], found["recommended"]), ("not_met", None))
+        self.assertEqual((found["state"], found["best"]), ("not_met", None))
 
     def test_a_start_that_never_came_up_counts_against_the_setup(self):
         """It leaves a log and no report. It used to be ignored, and the answer said that no start had failed."""
@@ -313,9 +314,9 @@ class SearchTests(unittest.TestCase):
             confirming.extend([step.number] if step.purpose == "confirm" else [])
             if step.purpose == "confirm" and len(confirming) in (1, 3):
                 return tuner.trial_without_report(spec, step, "error: could not load model")
-            return run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec)
+            return run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, rounds=step.rounds)
         found, _ = self.search(execute, spec)
-        self.assertEqual((found["state"], found["recommended"]), ("unresolved", None), "not at the target and not with fewer sessions either")
+        self.assertEqual((found["state"], found["best"]), ("unresolved", None), "not at the target and not with fewer sessions either")
         self.assertIn("the server failed in 1 of 2 starts (never came up)", [row["reason"] for row in found["at_target"]])
         self.assertEqual([(row["starts"], row["did_not_start"], row["server_died"]) for row in found["failed_starts"]][0], (2, 1, 0))
         text = tuner.render(found)
@@ -327,31 +328,31 @@ class SearchTests(unittest.TestCase):
         def rule(setup, context, sessions):
             return "did_not_start" if sessions > 4 and setup.layout == "two_copies" else ((0, 0, 0), 50 if setup.layout == "two_copies" else 100)
         found, _ = self.answers(rule, budget={"gpu_hours": 20.0, "trial_seconds": 600})
-        self.assertEqual(found["recommended"]["setup"]["layout"], "one_card")
-        self.assertIn("its server never came up in 1 of 5 starts in this search, and nothing explains why", [row["reason"] for row in found["at_target"]])
+        self.assertEqual(found["best"]["setup"]["layout"], "one_card")
+        self.assertIn("its server never came up in 1 of 6 starts in this search, and nothing explains why", [row["reason"] for row in found["at_target"]])
 
     def test_a_setup_that_died_at_another_load_must_show_more(self):
         def rule(setup, context, sessions):
             return "server_died" if sessions > 4 and setup.layout == "two_copies" else ((0, 0, 0), 50 if setup.layout == "two_copies" else 100)
         found, trials = self.answers(rule, budget={"gpu_hours": 20.0, "trial_seconds": 600})
-        best = found["recommended"]
+        best = found["best"]
         self.assertEqual((best["setup"]["layout"], len(best["runs"]), best["reliability"]["at_other_loads"]["failed"]), ("two_copies", 5, 1))
         self.assertIn("At other loads its server failed in 1 of", tuner.render(found))
 
     def test_the_confidence_stands_beside_the_recommendation(self):
         found, _ = self.answers(lambda *_: ((0, 0, 0), 118))
-        seen = found["recommended"]["reliability"]
-        self.assertEqual((seen["starts"], seen["failed_or_slow"], round(seen["failed_or_slow_could_be_up_to"], 2)), (4, 0, 0.53))
+        seen = found["best"]["reliability"]
+        self.assertEqual((seen["starts"], seen["failed_or_slow"], round(seen["failed_or_slow_could_be_up_to"], 2)), (5, 0, 0.45))  # the search, three confirmations and the long run
         lines = tuner.render(found).splitlines()
-        at = next(n for n, line in enumerate(lines) if line.startswith("Best of the confirmed setups"))
-        self.assertEqual(lines[at + 1], "  0 of 4 starts failed or were slow. A server that does so in up to 53% of its starts could still look like this.")
-        self.assertEqual(lines[at + 2], "  Each test lasted about 118 seconds. Slowdown from heat or long use was not tested.")
+        at = next(n for n, line in enumerate(lines) if line.startswith("Recommended: "))
+        self.assertEqual(lines[at + 1], "  0 of 5 starts failed or were slow. A server that does so in up to 45% of its starts could still look like this.")
+        self.assertEqual(lines[at + 2], "  Each short test lasted about 118 seconds.")
 
     def test_a_slow_start_lowers_the_confidence_even_if_the_setup_passes(self):
         spec = tuner.validate_spec(invented.make_spec(options={"layouts": ["one_card"], "caches": ["native"], "batches": ["standard"]}))
-        found, _ = self.search(lambda step: run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, requests=rows((2, 0, 0) if step.number == 3 else (0, 0, 0))), spec)
-        seen = found["recommended"]["reliability"]
-        self.assertEqual((found["state"], seen["starts"], seen["failed_or_slow"], round(seen["failed_or_slow_could_be_up_to"], 2)), ("met", 5, 1, 0.66))
+        found, _ = self.search(lambda step: run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, spec, rounds=step.rounds, requests=rows((2, 0, 0) if step.number == 3 else (0, 0, 0))), spec)
+        seen = found["best"]["reliability"]
+        self.assertEqual((found["state"], seen["starts"], seen["failed_or_slow"], round(seen["failed_or_slow_could_be_up_to"], 2)), ("met", 6, 1, 0.58))
 
     def test_what_the_search_cannot_show_is_always_said(self):
         for rule in (lambda *_: ((0, 0, 0), 100), lambda *_: ((30, 30, 30), 100), lambda *_: "out_of_memory"):
@@ -376,26 +377,26 @@ class SearchTests(unittest.TestCase):
     def test_a_cheaper_alternative_is_cheaper(self):
         seconds = {"one_card": 50, "two_copies": 90, "split": 60}
         found, _ = self.answers(lambda setup, *_: ((0, 0, 0), seconds[setup.layout]))
-        self.assertEqual(found["recommended"]["setup"]["layout"], "one_card")
+        self.assertEqual(found["best"]["setup"]["layout"], "one_card")
         self.assertIsNone(found["cheapest_alternative"])
         self.assertIn("already uses one card", found["no_cheaper_because"])
         self.assertEqual(found["runner_up"]["setup"]["layout"], "split")
-        self.assertIn("Cheaper alternative: none, because the recommended setup already uses one card.", tuner.render(found))
+        self.assertIn("Cheaper alternative: none, because the best setup already uses one card.", tuner.render(found))
 
     def test_an_open_setup_with_fewer_cards_is_named_next_to_the_recommendation(self):
         for objective in tuner.OBJECTIVES:
             found, _ = self.answers(lambda setup, *_: ((2, 0, 0), 100) if setup.layout == "one_card" else ((0, 0, 0), 100), objective=objective)
-            self.assertEqual((found["recommended"]["cards"], found["still_open"]["cheaper"]), ([0, 1], [ONE.name]))
+            self.assertEqual((found["best"]["cards"], found["still_open"]["cheaper"]), ([0, 1], [ONE.name]))
             self.assertIn("Still open, and it uses fewer cards: %s" % ONE.name, tuner.render(found))
             self.assertIn("still open", found["no_cheaper_because"])
 
     def test_fewest_cards(self):
         seconds = {"one_card": 200, "two_copies": 50, "split": 60}
         found, _ = self.answers(lambda setup, *_: ((0, 0, 0), seconds[setup.layout]), objective="fewest_cards")
-        self.assertEqual((found["recommended"]["setup"]["layout"], found["runner_up"]["setup"]["layout"]), ("one_card", "two_copies"))
+        self.assertEqual((found["best"]["setup"]["layout"], found["runner_up"]["setup"]["layout"]), ("one_card", "two_copies"))
         # With time for only one finalist, the smaller one is confirmed.
         found, _ = self.answers(lambda setup, *_: ((0, 0, 0), seconds[setup.layout]), objective="fewest_cards", budget={"gpu_hours": 0.75, "trial_seconds": 600})
-        self.assertEqual((found["recommended"]["setup"]["layout"], found["stopped_by"]), ("one_card", "budget_spent"))
+        self.assertEqual((found["best"]["setup"]["layout"], found["stopped_by"]), ("one_card", "budget_spent"))
 
     def test_fewer_people_get_more_time_for_the_same_questions(self):
         self.assertEqual([tuner.run_limit(SPEC, sessions) for sessions in (1, 2, 4, 8)], [2400, 1200, 600, 600])
@@ -418,7 +419,7 @@ class SearchTests(unittest.TestCase):
 
     def test_quality_at_this_load(self):
         def rule(step):
-            return run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, seconds={"one_card": 100, "two_copies": 50, "split": 200}[step.setup.layout])
+            return run_of(step.setup, (step.context_tokens, step.sessions), step.purpose, step.number, rounds=step.rounds, seconds={"one_card": 100, "two_copies": 50, "split": 200}[step.setup.layout])
 
         def checks(outcome, cell=HERE, evidence="simulated"):
             return {"quality_version": tuner.QUALITY_VERSION, "evidence": evidence, "checks": [
@@ -426,13 +427,13 @@ class SearchTests(unittest.TestCase):
         best = {}
         for name, quality in (("none", None), ("good", checks("no_loss")), ("loss", checks("loss")), ("elsewhere", checks("loss", (16384, 1)))):
             found, _ = self.search(rule, quality=quality)
-            best[name] = (found["recommended"]["setup"]["layout"], found["recommended"]["quality"]["outcome"], any("Quality at this load was not checked" in note for note in found["notes"]))
+            best[name] = (found["best"]["setup"]["layout"], found["best"]["quality"]["outcome"], any("Quality at this load was not checked" in note for note in found["notes"]))
         self.assertEqual(best, {"none": ("two_copies", "not_checked", True), "good": ("two_copies", "no_loss", False),
                                 "loss": ("one_card", "not_checked", True), "elsewhere": ("two_copies", "not_checked", True)})
         with self.assertRaisesRegex(lane.HarnessError, "measured quality checks cannot join a simulated search"):
             self.search(rule, quality=checks("no_loss", evidence="measured"))
         found, _ = self.search(rule, quality=checks("no_loss"))
-        self.assertEqual(found["recommended"]["quality"]["report_sha256"], DIGEST)
+        self.assertEqual(found["best"]["quality"]["report_sha256"], DIGEST)
         for wrong in ("", "none", "A" * 64):
             broken = checks("no_loss")
             broken["checks"][0]["report_sha256"] = wrong
@@ -442,7 +443,7 @@ class SearchTests(unittest.TestCase):
     def test_equal_setups_are_called_equal_and_the_smaller_one_wins(self):
         speed = iter([100, 99, 300] + [100, 99, 101, 98, 99, 100] * 5)
         found, _ = self.answers(lambda *_: ((0, 0, 0), next(speed)))
-        self.assertEqual((found["recommended"]["setup"]["layout"], found["close_second"]), ("one_card", TWO.name))
+        self.assertEqual((found["best"]["setup"]["layout"], found["close_second"]), ("one_card", TWO.name))
 
 
 class SimulatedStudyTests(unittest.TestCase):
@@ -450,11 +451,11 @@ class SimulatedStudyTests(unittest.TestCase):
     SEEDS = range(1000, 1025)
 
     # What the docs say it does badly, with the most false answers allowed here. Every other surface allows one.
-    BAD = {"fails in 30 to 100% of starts": 2, "fails in 5 to 30% of starts": 14, "slow in 10 to 40% of starts": 14, "slows down as it runs": 25,
-           "slow after a run on both cards": 7, "late answers come in bursts": 15}
+    BAD = {"fails in 30 to 100% of starts": 2, "fails in 5 to 30% of starts": 13, "slow in 10 to 40% of starts": 11, "slows down, time constant 30 minutes": 7,
+           "slow after a run on both cards": 3}
 
     def test_every_surface(self):
-        least = {"smooth": 22, "memory cliff": 21, "splitting helps": 22, "two copies help": 20, "caching hides slow first questions": 20, "two engines": 21}
+        least = {"smooth": 22, "memory cliff": 21, "splitting helps": 22, "two copies help": 18, "caching hides slow first questions": 20, "two engines": 18}
         for surface in invented.SURFACES:
             found = invented.study(surface, self.SEEDS)
             false = sum(count for name, count in found["outcomes"].items() if name.startswith("false"))
@@ -462,11 +463,97 @@ class SimulatedStudyTests(unittest.TestCase):
                 self.assertEqual(found["over_budget"], 0)
                 self.assertGreaterEqual(found["outcomes"]["best"], least.get(surface, 0), found)
                 self.assertLessEqual(false, self.BAD.get(surface, 1), found)
+                if "time constant" in surface:
+                    self.assertGreater(found["false_before_the_long_run"], 15, "this is what the long run is for")
 
     def test_close_to_the_target(self):
         for share, most in ((0.90, 0), (0.94, 1), (0.95, 2)):
             self.assertLessEqual(invented.borderline(share, self.SEEDS)["search_says_met"], most)
-        self.assertGreaterEqual(invented.borderline(0.995, self.SEEDS)["search_says_met"], 19)
+        self.assertGreaterEqual(invented.borderline(0.995, self.SEEDS)["search_says_met"], 15)
+
+
+class LongRunTests(unittest.TestCase):
+    """One server start under load for at least 20 minutes, judged by its last 270 requests."""
+
+    def long(self, late_in_each_round, rounds=12, seconds=110.0, **options):
+        requests = [row for number in range(rounds) for row in rows(late_in_each_round(number))]
+        settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 1.0, "requests": requests, "seconds": seconds * rounds, "longest_request_tokens": 15872, "unexpected_reuse": 0, "cards": cards(SPEC)}
+        return tuner.make_trial(SPEC, tuner.Proposal(9, "long", ONE, *HERE, rounds=rounds), **{**settings, **options})
+
+    def state(self, trial):
+        verdict = tuner.judge(SPEC, [run_of(number=n, purpose="confirm") for n in (1, 2, 3)] + [trial])
+        return verdict.state, verdict.reason
+
+    def test_the_end_is_judged_by_itself(self):
+        self.assertEqual(self.state(self.long(lambda number: (0, 0, 0)))[0], "meets_target")
+        warm = self.long(lambda number: (4, 0, 4) if number >= 9 else (0, 0, 0))
+        self.assertGreater(sum(row.on_time for row in warm.requests) / len(warm.requests), 0.97)
+        self.assertEqual(self.state(warm), ("too_slow", "12 of 90 first questions were late or unanswered in the last part of 22 minutes under load"))
+        self.assertEqual(self.state(self.long(lambda number: (1, 0, 0) if number >= 9 else (0, 0, 0)))[0], "unresolved")  # 3 of 90 could be 5%
+
+    def test_the_whole_run_must_hold_too(self):
+        self.assertIn("in the whole run", self.state(self.long(lambda number: (4, 0, 0) if number < 8 else (0, 0, 0)))[1])
+
+    def test_a_long_run_that_is_not_one(self):
+        missing = self.long(lambda number: (0, 0, 0), requests=rows() * 11)
+        self.assertEqual((missing.outcome, missing.reason), ("unusable", "not every scheduled request is accounted for"))
+        book = tuner.Book(SPEC, [run_of(), self.long(lambda number: (0, 0, 0), seconds=500.0)])
+        self.assertEqual(book.rate(ONE, HERE), 0.9, "finalists are still chosen by the short search runs")
+        self.assertEqual(self.state(self.long(lambda number: (0, 0, 0), rounds=10))[1], "the long run lasted only 18 minutes")
+        self.assertEqual(self.state(self.long(lambda number: (0, 0, 0), cannot_pass=tuner.TIME_LIMIT)), ("unresolved", tuner.TIME_LIMIT))
+        self.assertEqual(self.state(self.long(lambda number: (0, 0, 0), cards=None))[0], "meets_target")  # no result, so it neither helps nor hurts
+        spec = invented.make_spec()
+        for minutes in (9, 121):
+            spec["budget"]["long_run_minutes"] = minutes
+            with self.assertRaisesRegex(lane.HarnessError, "from 10 to 120"):
+                tuner.validate_spec(spec)
+
+    def search(self, warm_late=(), **changes):
+        """Every setup is fine in short tests. Those named have late answers at the end of a long run."""
+        spec = tuner.validate_spec(invented.make_spec(**changes))
+
+        def execute(step):
+            rate = {"two_copies": 90.0, "split": 100.0, "one_card": 110.0}[step.setup.layout]
+            requests = [row for number in range(step.rounds) for row in rows((9, 0, 9) if step.purpose == "long" and step.setup.layout in warm_late and number >= step.rounds - 4 else (0, 0, 0))]
+            return tuner.make_trial(spec, step, evidence="simulated", outcome="ran", gpu_seconds=2 * rate * step.rounds, requests=requests, seconds=rate * step.rounds,
+                                    longest_request_tokens=step.context_tokens - 512, unexpected_reuse=0, cards=cards(spec, tuner.cards_for(spec, step.setup)))
+        return invented.tune(spec, execute)
+
+    def test_only_a_long_run_makes_a_recommendation(self):
+        found, trials = self.search()
+        runs = [trial for trial in trials if trial.proposal.purpose == "long"]
+        self.assertEqual((len(runs), found["state"], found["recommended"]), (1, "met", found["best"]["name"]))
+        self.assertGreaterEqual(runs[0].seconds, 1200)
+        text = tuner.render(found)
+        self.assertIn("\nAnswer: the target is met, also at the end of a long run.\n", text)
+        self.assertRegex(text, r"first +start 100.0% on time, median 500 ms  \|  end 100.0%, 500 ms")
+        early = tuner.answer(SPEC, trials[:trials.index(runs[0])])
+        self.assertEqual((early["state"], early["recommended"]), ("met_in_short_tests", None))
+        self.assertTrue(tuner.render(early).splitlines()[1].endswith("in short tests only. Long use was not tested."))
+        self.assertNotIn("ecommend", tuner.render(early))
+
+    def test_a_setup_that_fails_warm_hands_over_to_the_next(self):
+        plain = {"layouts": list(tuner.LAYOUTS), "caches": ["native"], "batches": ["standard"]}
+        found, trials = self.search(("two_copies",), options=plain, budget={"gpu_hours": 8.0, "trial_seconds": 600})
+        self.assertEqual([trial.proposal.setup.layout for trial in trials if trial.proposal.purpose == "long"][0], "two_copies")
+        self.assertEqual((found["state"], found["best"]["setup"]["layout"] != "two_copies", [run["met_the_target"] for run in found["long_runs"]]), ("met", True, [False, True]))
+        self.assertIn("start 100.0% on time, median 500 ms  |  end  70.0%, 500 ms", tuner.render(found))
+        found, _ = self.search(("two_copies",), options=plain, budget={"gpu_hours": 2.67, "trial_seconds": 600})
+        self.assertEqual((found["state"], found["recommended"]), ("met_in_short_tests", None))
+        self.assertIn("Another setup or load failed its long run.", tuner.render(found).splitlines()[1])
+
+    def test_its_cost_is_kept_from_the_start(self):
+        spec = tuner.validate_spec(invented.make_spec(budget={"gpu_hours": 3.0, "trial_seconds": 600, "long_run_minutes": 20}))
+        self.assertEqual(tuner.Book(spec, []).left, 3.0 * 3600 - 2 * 2400)
+        small = tuner.validate_spec(invented.make_spec(budget={"gpu_hours": 2.0, "trial_seconds": 600}))
+        self.assertEqual(tuner.Book(small, []).left, 2.0 * 3600)
+        self.assertIn("more than half of the budget", tuner.long_refusal(small))
+
+    def test_the_lane_cannot_do_it_yet(self):
+        spec = tuner.validate_spec(measured_spec())
+        proposal = tuner.Proposal(1, "long", tuner.setups(spec)[0], *tuner.target_cell(spec), rounds=12)
+        with self.assertRaisesRegex(lane.HarnessError, "cannot repeat its 90 requests on one server start yet"):
+            tuner.performance_request(spec, proposal)
 
 
 class SeparationTests(unittest.TestCase):
@@ -554,7 +641,9 @@ class AdapterTests(unittest.TestCase):
         found, trials = invented.tune(self.spec, execute)
         self.assertEqual({trial.proposal.setup.layout for trial in trials}, {"one_card", "split"})
         self.assertEqual([(entry["name"], "two servers behind one address" in entry["reason"]) for entry in found["not_tested"]], [("m-q4 · llama_cpp · two copies", True)])
-        self.assertEqual((found["evidence"], found["notice"], found["state"]), ("measured", None, "met"))
+        self.assertEqual((found["evidence"], found["notice"], found["state"]), ("measured", None, "met_in_short_tests"))
+        self.assertIn("cannot repeat its 90 requests on one server start yet", found["no_recommendation_because"])
+        self.assertNotIn("ecommend", tuner.render(found).replace(found["no_recommendation_because"], ""))
         self.assertTrue(any("not how longer documents perform" in note for note in found["not_covered"]))
         self.assertIn("needs a window of at least 6656", next(cell["reason"] for cell in found["grid"] if cell["context_tokens"] == 4096))
 
@@ -735,8 +824,9 @@ class CommandTests(unittest.TestCase):
                 break
         self.assertEqual(planned["stopped_by"], "finished")
         code, out, _ = self.run_cli("report")
-        self.assertEqual(code, 0)
-        self.assertIn("Best of the confirmed setups: m-q4", out)
+        self.assertEqual(code, 3, "short tests alone are no answer")
+        self.assertIn("Best in short tests: m-q4", out)
+        self.assertTrue(out.startswith("Answer: the target is met in short tests only. Long use was not tested."))
         self.assertNotIn("SIMULATED", out)
         self.assertRegex(out, "Repeat it with: env .*/00[0-9]/request.json --output NEW_FOLDER")
         code, out, _ = self.run_cli("report", "--json")

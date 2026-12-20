@@ -59,6 +59,9 @@ CLEAR_ROOM = 0.8  # one run is enough only if the time at the required share is 
 CLEARLY_LATE = 1.5  # and one run can reject only on answers more than 50% late, because starts differ
 SEARCH_RUNS = 3  # runs of one point while searching, before it is left unresolved
 STARTS = (3, 5)  # fresh server starts for a finalist: at least, at most
+# The long run: one server start, the target load without a pause, and its last part judged by itself.
+LONG_MINUTES = (10, 20, 120)  # least, default, most
+END_ROUNDS = 3  # of 90 requests at the end, as many as three starts give
 START_RISK = 0.05  # for how often a server could fail although its starts looked clean
 SIMILAR = 0.85  # setups within 15% of the best rate are all confirmed, at most three
 WEIGHTS_AT_LEAST = 0.85  # of the file must be on the cards; an engine may keep the word table in main memory
@@ -84,10 +87,11 @@ class Setup:
 @dataclass(frozen=True)
 class Proposal:
     number: int
-    purpose: str  # layout, repeat, diagnose, tune, confirm or boundary
+    purpose: str  # layout, repeat, diagnose, tune, confirm, long or boundary
     setup: Setup
     context_tokens: int
     sessions: int
+    rounds: int = 1  # of the 90 requests, one after the other on one server start
 
 
 @dataclass(frozen=True)
@@ -185,13 +189,15 @@ def validate_spec(payload: Any) -> Dict[str, Any]:
 
     asked = lane._exact(spec["requests"], "requests", {"longest_tokens": int, "reply_tokens": int, "thinking": bool})
     target = lane._exact(spec["target"], "target", {"first_answer_ms": int, "share": float})
-    budget = lane._exact(spec["budget"], "budget", {"gpu_hours": float, "trial_seconds": int})
+    budget = {"long_run_minutes": LONG_MINUTES[1], **lane._exact(spec["budget"], "budget", {"gpu_hours": float, "trial_seconds": int}, {"long_run_minutes": int})}
     if min(asked["longest_tokens"], asked["reply_tokens"], target["first_answer_ms"]) < 1 or not 1 <= spec["sessions"] <= SESSIONS[-1]:
         raise lane.HarnessError("requests and target.first_answer_ms must be above 0, and sessions from 1 to %d" % SESSIONS[-1])
     if not 0.5 <= target["share"] <= 0.98:  # five starts of 30 questions of each kind cannot confirm more
         raise lane.HarnessError("target.share must be from 0.5 to 0.98")
     if not budget["gpu_hours"] > 0 or not 60 <= budget["trial_seconds"] <= 7200:
         raise lane.HarnessError("budget.gpu_hours must be above 0, and budget.trial_seconds from 60 to 7200")
+    if not LONG_MINUTES[0] <= budget["long_run_minutes"] <= LONG_MINUTES[2]:
+        raise lane.HarnessError("budget.long_run_minutes must be from %d to %d: anything shorter says little about a warm card" % (LONG_MINUTES[0], LONG_MINUTES[2]))
     checked = {**spec, "cards": cards, "engines": engines, "models": models, "options": options, "requests": asked, "target": target, "budget": budget}
     longest = WORKLOADS[spec["workload"]][1]
     if longest is not None and asked["longest_tokens"] > longest:
@@ -227,6 +233,20 @@ def request_tokens(spec: Mapping[str, Any], context: int) -> int:
 def run_limit(spec: Mapping[str, Any], sessions: int) -> int:
     """Seconds one run may take. Fewer people at once need longer for the same 90 questions."""
     return math.ceil(spec["budget"]["trial_seconds"] * max(1.0, spec["sessions"] / sessions))
+
+
+def long_limit(spec: Mapping[str, Any]) -> int:
+    """Seconds the long run may take in all: twice its length, for loading and for a server that slows down."""
+    return 120 * spec["budget"]["long_run_minutes"]
+
+
+def long_refusal(spec: Mapping[str, Any]) -> Optional[str]:
+    """Why there can be no long run. A restart would cool the cards, so several short runs do not add up to one."""
+    if spec["evidence"] == "measured":
+        return "the performance lane cannot repeat its 90 requests on one server start yet"
+    if spec["budget"]["gpu_hours"] * 3600 < 2 * long_limit(spec) * len(spec["cards"]):
+        return "it could take more than half of the budget"
+    return None
 
 
 def setups(spec: Mapping[str, Any]) -> List[Setup]:
@@ -280,6 +300,7 @@ def performance_request(spec: Mapping[str, Any], proposal: Proposal) -> Tuple[Di
     if spec["evidence"] != "measured":
         raise lane.HarnessError("a simulated plan has no real request")
     refused = lane_refusal(spec, proposal.setup, proposal.context_tokens, proposal.sessions)
+    refused = refused or (long_refusal(spec) if proposal.purpose == "long" else None)
     if refused:
         raise lane.HarnessError("not possible yet: %s" % refused)
     model = next(model for model in spec["models"] if model["label"] == proposal.setup.model)
@@ -314,7 +335,7 @@ def make_trial(spec: Mapping[str, Any], proposal: Proposal, *, evidence: str, ou
         raise lane.HarnessError("a run must say how many GPU seconds it took")
     if outcome == "ran":
         reason = reason or _placement_problem(spec, proposal.setup, cards)
-        if len(requests) != REQUESTS or not seconds:
+        if len(requests) != REQUESTS * proposal.rounds or not seconds:
             reason = reason or "not every scheduled request is accounted for"
         outcome = "unusable" if reason else outcome
         wanted = request_tokens(spec, proposal.context_tokens)
@@ -445,7 +466,10 @@ def trial_without_report(spec: Mapping[str, Any], proposal: Proposal, server_log
 @lru_cache(maxsize=None)
 def at_most(misses: int, scheduled: int, rate: float) -> float:
     """The chance of this many misses or fewer if each request misses at this rate."""
-    return min(1.0, sum(math.comb(scheduled, n) * rate ** n * (1 - rate) ** (scheduled - n) for n in range(misses + 1)))
+    if misses >= scheduled or rate >= 1:
+        return float(misses >= scheduled)
+    ways = math.lgamma(scheduled + 1)  # in logarithms, because a long run has too many requests for plain numbers
+    return min(1.0, math.fsum(math.exp(ways - math.lgamma(n + 1) - math.lgamma(scheduled - n + 1) + n * math.log(rate) + (scheduled - n) * math.log(1 - rate)) for n in range(misses + 1)))
 
 
 def could_fail(bad: int, starts: int) -> float:
@@ -465,6 +489,27 @@ def slow_start(spec: Mapping[str, Any], trial: Trial) -> bool:
 
 def _count(number: int, word: str) -> str:
     return "%s %s%s" % ("one" if number == 1 else number, word, "" if number == 1 else "s")
+
+
+def long_parts(trial: Trial) -> Dict[str, Tuple[Request, ...]]:
+    return {"start": trial.requests[:REQUESTS], "end": trial.requests[-END_ROUNDS * REQUESTS:], "whole run": trial.requests}
+
+
+def judge_long(spec: Mapping[str, Any], trial: Trial) -> Optional[Verdict]:
+    """None if the setup still meets the target at the end. An average would let the cool start hide a warm end."""
+    minutes, allowed, parts = (trial.seconds or 0) / 60, round(1 - spec["target"]["share"], 9), long_parts(trial)
+    weak = None
+    for part in ("end", "whole run"):  # the whole run as well, because it has the most requests to show a rare problem
+        for kind in dict.fromkeys(row.kind for row in parts[part]):
+            rows = [row for row in parts[part] if row.kind == kind]
+            late, asked, missed = sum(row.on_time is False for row in rows), sum(row.on_time is not None for row in rows), sum(not row.on_time for row in rows)
+            said = "%d of %d %s questions were late or unanswered in the %s of %d minutes under load" % (late, len(rows), kind.replace("_", "-"), "whole run" if part == "whole run" else "last part", minutes)
+            if late and 1 - at_most(late - 1, asked, allowed) <= SLOW_RISK:
+                return Verdict("too_slow", said, failed=True)
+            weak = weak or (said + ", too close to the target" if at_most(missed, len(rows), allowed) > PASS_RISK else None)
+    short = "the long run lasted only %d minutes" % minutes if minutes < spec["budget"]["long_run_minutes"] else None
+    problem = trial.cannot_pass or short or weak
+    return Verdict("unresolved", problem, failed=True) if problem else None
 
 
 def judge(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[str] = None) -> Verdict:
@@ -515,6 +560,9 @@ def judge(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[st
     weak = [kind for kind, group in groups.items() if not enough(group) and (confirming or not clear(group))]
     if weak or not enough(rows):
         return Verdict("unresolved", "too close to the target after %s (%s)" % (runs, ", ".join(weak) or "overall"), again=True, close=True)
+    warm = next((judge_long(spec, trial) for trial in trials if trial.proposal.purpose == "long" and trial.outcome == "ran"), None)
+    if warm:
+        return warm
     if quality == "loss":
         return Verdict("quality_loss", "answers were worse than the reference at this load", failed=True)
     return Verdict("meets_target", "on time in %s" % runs)
@@ -562,6 +610,9 @@ class Book:
             self.runs.setdefault((where.setup, where.context_tokens, where.sessions), []).append(trial)
         self.used = sum(trial.gpu_seconds for trial in trials)
         self.left = spec["budget"]["gpu_hours"] * 3600 - self.used
+        self.long_cost = long_limit(spec) * len(spec["cards"])
+        if not long_refusal(spec) and not any(trial.proposal.purpose == "long" for trial in trials):
+            self.left -= self.long_cost  # kept for the long run from the start
         self._verdicts: Dict[Tuple[Setup, int, int], Verdict] = {}
         self._confirmed: Dict[Cell, List[Setup]] = {}
 
@@ -598,7 +649,7 @@ class Book:
 
     def rate(self, setup: Setup, cell: Cell, fresh: bool = False) -> float:
         """Median over starts. Finalists are chosen by the search runs and ranked by the fresh ones."""
-        runs = self.fresh(setup, cell) if fresh else [trial for trial in self.at(setup, cell) if trial.proposal.purpose != "confirm"]
+        runs = self.fresh(setup, cell) if fresh else [trial for trial in self.at(setup, cell) if trial.proposal.purpose not in ("confirm", "long")]
         return median([trial.rate for trial in runs if trial.outcome == "ran"] or [0.0])
 
     def size(self, setup: Setup) -> int:
@@ -665,6 +716,10 @@ class Book:
         if step is None:
             return Stop("finished")
         purpose, setup, cell = step
+        if purpose == "long":  # `choose` has checked that it fits
+            usual = median([trial.seconds for trial in self.fresh(setup, cell)])
+            rounds = max(END_ROUNDS + 1, math.ceil(1.1 * 60 * self.spec["budget"]["long_run_minutes"] / usual))
+            return Proposal(len(self.trials) + 1, purpose, setup, *cell, rounds=rounds)
         if self.left < self.cap(cell):  # a run starts only if its whole time limit still fits
             return Stop("budget_spent")
         return Proposal(len(self.trials) + 1, purpose, setup, *cell)
@@ -687,8 +742,28 @@ class Book:
             if step:
                 return step
             if self.confirmed(cell):
-                return self.boundary(cell)
+                return self.long(cell) or self.boundary(cell)
         return None
+
+    def long_runs(self, setup: Setup, cell: Cell) -> List[Trial]:
+        return [trial for trial in self.at(setup, cell) if trial.proposal.purpose == "long"]
+
+    def lasting(self, setup: Setup, cell: Cell) -> bool:
+        """Whether it still met the target at the end of a long run."""
+        return self.passes(setup, cell) and any(trial.outcome == "ran" for trial in self.long_runs(setup, cell))
+
+    def long(self, cell: Cell) -> Optional[Tuple[str, Setup, Cell]]:
+        """For the best confirmed setup. If it fails at the end, the next one becomes the best."""
+        best = self.confirmed(cell)[0]
+        return None if self.lasting(best, cell) or self.no_long(best, cell) else ("long", best, cell)
+
+    def no_long(self, setup: Setup, cell: Cell) -> Optional[str]:
+        kept = 0 if any(trial.proposal.purpose == "long" for trial in self.trials) else self.long_cost
+        if long_refusal(self.spec):
+            return long_refusal(self.spec)
+        if len(self.long_runs(setup, cell)) > 1:
+            return "two long runs gave no result"
+        return "the budget left is too small for it" if self.left + kept < self.long_cost else None
 
     def layouts(self, cell: Cell) -> Optional[Tuple[str, Setup, Cell]]:
         for setup in setups(self.spec):
@@ -841,6 +916,18 @@ def _next_failure(book: Book, setup: Setup, start: Cell, axis: int) -> Dict[str,
     return {"observed": False, "highest_pass": passed, "text": "No failure was seen above %d %s, so this is not a maximum." % (passed, word)}
 
 
+def _long_run(book: Book, trial: Trial) -> Dict[str, Any]:
+    """The first 90 requests beside the last part, for one long run."""
+    where, sides = trial.proposal, {}
+    verdict = judge_long(book.spec, trial) if trial.outcome == "ran" else None
+    for part, rows in long_parts(trial).items() if trial.outcome == "ran" else ():
+        sides[part.replace(" ", "_")] = {kind: {"on_time_share": sum(bool(row.on_time) for row in rows if row.kind == kind) / sum(row.kind == kind for row in rows),
+                                                "median_first_answer_ms": perf.percentile([row.first_answer_ms for row in rows if row.kind == kind], 0.5)}
+                                         for kind in dict.fromkeys(row.kind for row in rows)}
+    return {"run": where.number, "name": where.setup.name, "context_tokens": where.context_tokens, "sessions": where.sessions, "outcome": trial.outcome,
+            "minutes_under_load": (trial.seconds or 0) / 60, "met_the_target": trial.outcome == "ran" and verdict is None, "reason": verdict.reason if verdict else trial.reason, **sides}
+
+
 def _trade_off(best: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
     slower = max(((kind, part["first_answer_ms_at_share"]) for kind, part in other["by_kind"].items() if part["first_answer_ms_at_share"] is not None),
                  key=lambda pair: pair[1], default=(None, None))
@@ -851,8 +938,10 @@ def _trade_off(best: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
 
 def _not_covered(spec: Mapping[str, Any], trials: Sequence[Trial]) -> List[str]:
     """What no run of this search can show. Always part of the answer."""
-    seconds = [trial.seconds for trial in trials if trial.seconds]
-    found = ["Slowdown from heat or long use was not tested.%s" % (" Each test kept the server under load for about %d seconds (the longest for %d)." % (median(seconds), max(seconds)) if seconds else ""),
+    seconds = [trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose != "long"]
+    longest_run = max((trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose == "long"), default=0)
+    found = [("Only setups with a long run were tested for slowdown from heat or long use, and only for %d minutes.%s" % (longest_run / 60, "%s") if longest_run
+              else "Slowdown from heat or long use was not tested.%s") % (" Each short test kept the server under load for about %d seconds (the longest for %d)." % (median(seconds), max(seconds)) if seconds else ""),
              "Requests that arrive on their own schedule or in bursts were not tested. Each person waited for an answer before asking again.",
              "Setups were ranked by %s. Ranking by %s does not exist yet." % (spec["objective"].replace("_", " "), " or ".join(name.replace("_", " ") for name in OBJECTIVES_MISSING))]
     longest = WORKLOADS[spec["workload"]][1]
@@ -871,12 +960,13 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
     untried = book.not_tested(book.target)
     # Anything but a shown limit leaves the question open, a failed start too. A setup that cannot be run yet is listed instead.
     open_ = [setup for setup, verdict in at_target.items() if verdict.state in ("unresolved", "meets_target")] + [setup for setup, reason in untried if reason is None]
+    lasting = bool(here) and book.lasting(book.confirmed(here)[0], here)
     if here == book.target:
-        state = "met"
+        state = "met" if lasting else "met_in_short_tests"
     elif open_ or not at_target or stopped == "not_finished" or (here is None and stopped != "finished"):
         state = "unresolved"
     else:
-        state = "not_met" if here is None else "met_below_target"
+        state = "not_met" if here is None else "met_below_target" if lasting else "met_below_target_in_short_tests"
     result: Dict[str, Any] = {
         "answer_version": ANSWER_VERSIONS[spec["evidence"]], "evidence": spec["evidence"], "notice": SIMULATED if spec["evidence"] == "simulated" else None,
         "experimental": True, "publishable": False, "spec_sha256": lane._digest(spec), "state": state, "stopped_by": stopped,
@@ -884,7 +974,7 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
         "asked": {"context_tokens": book.target[0], "sessions": book.target[1], "longest_request_tokens": spec["requests"]["longest_tokens"],
                   "reply_tokens": spec["requests"]["reply_tokens"], **spec["target"], "reserve_mb_per_card": spec["reserve_mb_per_card"], "objective": spec["objective"],
                   "objectives_that_do_not_exist_yet": list(OBJECTIVES_MISSING)},
-        "recommended": None, "close_second": None, "still_open": {"faster": [], "cheaper": []}, "cheapest_alternative": None, "no_cheaper_because": None, "runner_up": None,
+        "best": None, "recommended": None, "no_recommendation_because": None, "long_runs": [_long_run(book, trial) for trial in trials if trial.proposal.purpose == "long"], "close_second": None, "still_open": {"faster": [], "cheaper": []}, "cheapest_alternative": None, "no_cheaper_because": None, "runner_up": None,
         "next_failure": None, "best_unconfirmed": None,
         "at_target": [{"name": setup.name, "state": verdict.state, "reason": verdict.reason, "starts": len(book.at(setup, book.target))} for setup, verdict in at_target.items()],
         "failed_starts": [{"name": setup.name, "context_tokens": context, "sessions": sessions, "starts": len(runs),
@@ -896,7 +986,8 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
     if here:
         ranked = book.confirmed(here)
         first, best = ranked[0], _describe(book, ranked[0], here)
-        result.update(recommended=best, grid=_grid(book, first), next_failure={"sessions": _next_failure(book, first, here, 1), "context": _next_failure(book, first, here, 0)})
+        result.update(best=best, recommended=first.name if lasting else None,
+                      no_recommendation_because=None if lasting else "no long run: %s" % (book.no_long(first, here) or "the search did not get to it"), grid=_grid(book, first), next_failure={"sessions": _next_failure(book, first, here, 1), "context": _next_failure(book, first, here, 0)})
         result["close_second"] = next((setup.name for setup in ranked[1:] if book.alike(first, setup, here)), None)
         maybe = [setup for setup in book.order(book.tested(here), here) if setup not in ranked and not book.verdict(setup, here).failed]
         unseen = [setup for setup, reason in book.not_tested(here) if reason is None]
@@ -910,7 +1001,7 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
                 other = _describe(book, setup, here)
                 result[key] = {**other, "trade_off": _trade_off(best, other)}
         if not cheaper:
-            result["no_cheaper_because"] = "the recommended setup already uses one card" if book.size(first) == 1 else \
+            result["no_cheaper_because"] = "the best setup already uses one card" if book.size(first) == 1 else \
                 "a setup with fewer cards is still open" if result["still_open"]["cheaper"] else "no tested setup with fewer cards met the target"
         if best["quality"]["outcome"] != "no_loss":
             notes.append("Quality at this load was %s." % ("not checked" if best["quality"]["outcome"] == "not_checked" else "checked, and the result is unresolved")
@@ -931,14 +1022,15 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
     return result
 
 
+def _ms(side: Mapping[str, Any]) -> str:
+    return "?" if side["median_first_answer_ms"] is None else "%d" % side["median_first_answer_ms"]
+
+
 def render(found: Mapping[str, Any]) -> str:
     """The answer for a reader. Everything in it is also in the JSON."""
     asked, lines = found["asked"], []
     if found["notice"]:
         lines.append(found["notice"])
-    lines.append("Asked: %s, requests up to %d tokens, %.0f%% of answers begin within %d ms. Ranked by %s." % (
-        _count(asked["sessions"], "session"), asked["longest_request_tokens"], 100 * asked["share"], asked["first_answer_ms"], asked["objective"].replace("_", " ")))
-
     def evidence(part: Mapping[str, Any]) -> str:
         return "%s, %s at %d tokens, %.2f on-time replies per second, %s" % (
             part["name"], _count(part["sessions"], "session"), part["context_tokens"], part["on_time_per_second"] or 0, "confirmed" if part["confirmed"] else "not confirmed")
@@ -952,12 +1044,19 @@ def render(found: Mapping[str, Any]) -> str:
         if seen["without_result"]:
             said.append("  %s gave no result: %s" % (_count(len(seen["without_result"]), "more run"), "; ".join(dict.fromkeys(seen["without_result"]))))
         return said
-    best, close = found["recommended"], found["best_unconfirmed"]
-    lines.append({"met": "Answer: the target is met.", "met_below_target": "Answer: no tested setup met the target. This is the closest that works.",
-                  "not_met": "Answer: no tested setup met the target.", "unresolved": "Answer: unresolved."}[found["state"]])
+    best, close = found["best"], found["best_unconfirmed"]
+    untested = " Long use was not tested." if best and not found["recommended"] else ""
+    untested += " Another setup or load failed its long run." if untested and any(run["outcome"] == "ran" and not run["met_the_target"] for run in found["long_runs"]) else ""
+    lines.append({"met": "Answer: the target is met, also at the end of a long run.", "met_in_short_tests": "Answer: the target is met in short tests only.",
+                  "met_below_target": "Answer: no tested setup met the target. This is the closest that works, also at the end of a long run.",
+                  "met_below_target_in_short_tests": "Answer: no tested setup met the target. This is the closest that works in short tests.",
+                  "not_met": "Answer: no tested setup met the target.", "unresolved": "Answer: unresolved."}[found["state"]] + untested)
+    lines.append("Asked: %s, requests up to %d tokens, %.0f%% of answers begin within %d ms. Ranked by %s." % (
+        _count(asked["sessions"], "session"), asked["longest_request_tokens"], 100 * asked["share"], asked["first_answer_ms"], asked["objective"].replace("_", " ")))
     if best:
-        lines += ["Best of the confirmed setups: " + evidence(best), *reliability(best)]
-        lines.append("  Each test lasted about %d seconds. Slowdown from heat or long use was not tested." % best["seconds_under_load"]["median"])
+        lines += [("Recommended: " if found["recommended"] else "Best in short tests: ") + evidence(best), *reliability(best)]
+        lines.append("  Each short test lasted about %d seconds." % best["seconds_under_load"]["median"]
+                     + ("" if found["recommended"] else " Slowdown from heat or long use was not tested (%s)." % found["no_recommendation_because"]))
         lines += ["  Still open, and it uses fewer cards: %s" % name for name in found["still_open"]["cheaper"]]
         lines += ["  Still open, and it looked faster: %s" % name for name in found["still_open"]["faster"]]
         if found["close_second"]:
@@ -966,6 +1065,12 @@ def render(found: Mapping[str, Any]) -> str:
         lines += ["  " + found["next_failure"][axis]["text"] for axis in ("sessions", "context")]
         if found["no_cheaper_because"]:
             lines.append("Cheaper alternative: none, because %s." % found["no_cheaper_because"])
+    for run in found["long_runs"]:
+        lines.append("Long run of %s, %s at %d tokens, %d minutes under load: %s" % (run["name"], _count(run["sessions"], "session"), run["context_tokens"], run["minutes_under_load"],
+                                                                                     "met the target at the end" if run["met_the_target"] else run["reason"] or run["outcome"].replace("_", " ")))
+        for kind, first in run.get("start", {}).items():
+            lines.append("  %-10s start %5.1f%% on time, median %s ms  |  end %5.1f%%, %s ms" % (
+                kind.replace("_", "-"), 100 * first["on_time_share"], _ms(first), 100 * run["end"][kind]["on_time_share"], _ms(run["end"][kind])))
     for title, other in (("Cheaper alternative", found["cheapest_alternative"]), ("Runner-up", found["runner_up"])):
         if other:
             lines += ["%s: %s" % (title, evidence(other)), *reliability(other)]
@@ -1012,7 +1117,7 @@ def read_runs(spec: Mapping[str, Any], runs: Path) -> Tuple[List[Trial], Optiona
         saved = lane._exact(lane._load(folder / "proposal.json"), "proposal", {"proposal_version": str, "evidence": str, "spec_sha256": str, "proposal": dict})
         if (saved["proposal_version"], saved["evidence"], saved["spec_sha256"]) != (PROPOSAL_VERSION, spec["evidence"], lane._digest(spec)):
             raise lane.HarnessError("run %s was planned for another specification" % name)
-        fields = lane._exact(saved["proposal"], "proposal", {"number": int, "purpose": str, "setup": dict, "context_tokens": int, "sessions": int})
+        fields = lane._exact(saved["proposal"], "proposal", {"number": int, "purpose": str, "setup": dict, "context_tokens": int, "sessions": int, "rounds": int})
         proposal = Proposal(**{**fields, "setup": _setup(fields["setup"])})
         if proposal.number != number:
             raise lane.HarnessError("run %s holds the proposal of another run" % name)
@@ -1067,11 +1172,11 @@ def command(args: argparse.Namespace) -> int:
         if args.tuner_action == "report":
             found = answer(spec, trials, quality)
             print(json.dumps(found, indent=2) if args.json else render(found))
-            if found["recommended"] and not args.json:
-                number = found["recommended"]["runs"][0]
+            if found["best"] and not args.json:
+                number = found["best"]["runs"][0]
                 again = next(trial.proposal for trial in trials if trial.proposal.number == number)
                 print("Repeat it with: " + _command_line(performance_request(spec, again)[1], runs / ("%03d" % number) / "request.json", "NEW_FOLDER"))
-            return 0 if found["state"] != "unresolved" else 3
+            return 0 if found["state"] in ("met", "met_below_target", "not_met") else 3
         step = waiting or Book(spec, trials, quality).next()
         if isinstance(step, Stop):
             print(json.dumps({"next": None, "stopped_by": step.why, "detail": step.detail}, indent=2))

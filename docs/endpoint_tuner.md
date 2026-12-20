@@ -11,19 +11,25 @@ feed no score or recommendation elsewhere.
 
 **Status.** Tested only against invented servers. No real server has been tuned.
 
-**What it gets wrong.** On invented servers it recommended a setup that does not hold up in
+**Today it recommends nothing.** A recommendation needs one long run on one server start, and the
+performance lane cannot do that yet. Until then the best answer is "met in short tests only".
+A short test lasts about two minutes. On invented servers that slow down with time, short tests alone
+named a setup that does not hold up in 70 to 89% of searches.
 
-- 94% of searches if the server slows down while it runs, because each test lasts about two minutes,
-- 47% if late answers come in bursts,
-- 42% if 10 to 40% of starts are slow, and 30% if 5 to 30% of starts fail.
+**What it still gets wrong with the long run.** On invented servers it recommended a setup that does
+not hold up in
 
-Treat a recommendation as the best candidate for a long test, not as proof.
-[All rates](#how-often-it-is-wrong) are below.
+- 33% of searches if 10 to 40% of starts are slow, and 27% if 5 to 30% of starts fail,
+- 69% if warming up has a time constant of 30 minutes and there is budget to try many setups. With
+  15 minutes it is 25%, with 5 minutes 2%.
+
+[All rates, and what it would cost to lower them](#how-often-it-is-wrong), are below.
 
 **What it cannot try yet.** The performance lane starts one llama.cpp server on one card or
-split across two. It cannot start vLLM for the tuner, put two copies behind one address, or
-change cache or batch settings. Its document requests have up to about 2,700 tokens, so a
-specification with longer ones is refused. Whatever could not be tested is listed in the answer.
+split across two. It cannot start vLLM for the tuner, put two copies behind one address,
+change cache or batch settings, or repeat its 90 requests on one server start. Its document requests
+have up to about 2,700 tokens, so a specification with longer ones is refused. Whatever could not be
+tested is listed in the answer.
 
 ## Use
 
@@ -35,7 +41,7 @@ infergrade endpoint-tune report --spec spec.json --runs runs
 `plan` writes `runs/001/request.json` and prints the command that runs it. Do that, then ask
 for the next plan. The plan depends only on the specification and the results so far, so you
 can stop and continue at any time. `report` works at any point; `--json` gives everything.
-It exits with 0 for an answer, 3 for unresolved and 2 for a refusal.
+It exits with 0 for an answer, 3 if it is unresolved or rests on short tests only, and 2 for a refusal.
 
 ```json
 {
@@ -54,7 +60,7 @@ It exits with 0 for an answer, 3 for unresolved and 2 for a refusal.
   "target": {"first_answer_ms": 2000, "share": 0.95},
   "reserve_mb_per_card": 2048,
   "objective": "on_time_per_second",
-  "budget": {"gpu_hours": 4.0, "trial_seconds": 600}
+  "budget": {"gpu_hours": 4.0, "trial_seconds": 600, "long_run_minutes": 20}
 }
 ```
 
@@ -66,6 +72,9 @@ It exits with 0 for an answer, 3 for unresolved and 2 for a refusal.
   first answer, and most people at once.
 - `trial_seconds` is the time limit of one run at your number of sessions. Runs with fewer
   sessions get more, because the same 90 questions take them longer.
+- `long_run_minutes` is from 10 to 120, and 20 if left out. Twice that time on every card is kept from
+  the start, for loading and for a server that slows down: 1.3 GPU-hours with two cards. If that is
+  more than half of the budget there is no long run, and the answer says so.
 - A model may have `"dense_cache": {"layers": 32, "kv_heads": 8, "head_dim": 128}`. Leave it
   out unless the model stores its cache this way.
 - All listed cards are charged for the length of every run, used or not.
@@ -93,7 +102,9 @@ List every card, including unused ones.
    slow or too close: try one session, and if that is fast enough, smaller batches.
 4. **Confirm** the best two or three, and one that needs fewer cards, on at least three fresh
    server starts each, in alternating order. The runs that picked them no longer count.
-5. **Go outward** from the winner and the runner-up to more sessions and larger windows until
+5. **One long run** for the best confirmed setup, [see below](#the-long-run). If it fails, the next
+   setup becomes the best and gets its own, if the budget allows.
+6. **Go outward** from the winner and the runner-up to more sessions and larger windows until
    something fails. If nothing works at your target, try fewer sessions instead.
 
 A run starts only if its whole time limit still fits in the budget.
@@ -115,6 +126,43 @@ at most 10% of the time, and badly enough to fail at most 1% of the time. **This
 late requests are independent of each other.** If they come in bursts, far more bad setups pass
 (see below). 98% is the highest share you can ask for, because five starts cannot confirm more.
 
+## The long run
+
+The 90 requests are repeated without a pause on **one server start**, at your number of sessions.
+Restarting would let the cards cool, so several short runs prove nothing about a warm card.
+
+The **last 270 requests** are judged by themselves, because an average would let the cool start hide a
+warm end. The counts are those of a finalist: at most 1 late of 90 per kind. The whole run must hold
+too, because it has the most requests to show a rare problem. The answer puts the first 90 requests
+beside the last 270.
+
+**Why 20 minutes.** We have not measured how long these cards take to settle. Twenty minutes is four
+time constants if that is 5 minutes, which leaves 2% of the change unseen. At 15 minutes a quarter is
+unseen, and at 30 minutes half. The table shows what each length misses on invented servers that slow
+down by 30 to 80%, with 20 GPU-hours, so that the search can try one setup after another:
+
+| Long run | False if the time constant is 5 minutes | 15 minutes | 30 minutes | GPU-hours kept, two cards |
+|---|---|---|---|---|
+| 10 minutes | 5% | 56% | 85% | 0.67 |
+| **20 minutes, the default** | 2% | 25% | 69% | 1.33 |
+| 40 minutes | 0.5% | 2% | 7% | 2.67 |
+| 60 minutes | 0.8% | 1% | 0.8% | 4.00 |
+
+Every further setup that gets a long run is another chance to pass by luck. With only 4 GPU-hours
+there is usually time for one, so the rates in the main table below are lower.
+
+**What the performance lane needs for it.** It takes each number of sessions once, with at most 90
+requests. Levels of 1, 2, 3 and then 4 sessions on one start are possible, but the lighter load warms
+the cards less, and the client restarts in between. That could show a miss, not a pass. Needed is an
+optional `load.rounds` (default 1) for document workloads with one number of sessions:
+
+- one server start and one client run that asks the 30 conversations `rounds` times in order, with a
+  fresh random mark each time and no pause in between,
+- one row per request, numbered through, with its kind and times as now, kept even if the time limit ends it,
+- `rounds` in the report's request, and the cards' temperature per round, to see whether it settled.
+
+## What prevents a pass
+
 **Failed starts.** A setup whose server died never passes at that load, and must show five fresh
 starts instead of three at any other. One whose server never came up, for any reason but
 memory, cannot pass at any load, because nothing explains the failure. The answer lists every
@@ -131,9 +179,12 @@ begun after the one before it ended, so a copied run is refused. A report from a
 
 ## The answer
 
-- **Recommended:** the confirmed setup with the most replies per second that began on time
+- **First line:** met, met in short tests only, not met, or unresolved. Without a long run it says
+  that long use was not tested, and nothing is called recommended.
+- **Best setup:** the confirmed one with the most replies per second that began on time
   and ended by themselves. If another is too close to tell apart, it says so and prefers
-  fewer cards.
+  fewer cards. `recommended` in the JSON is empty until it has passed its long run.
+- **Long runs:** start and end side by side, also for setups that failed.
 - **Right below it, how sure that is:** how many starts failed or were slow, and how often the
   server could still do so without it having shown. After four clean starts that is up to 53% of
   starts, after three 63%. Also how long each test lasted.
@@ -146,7 +197,7 @@ begun after the one before it ended, so a copied run is refused. A report from a
   unresolved, untested, each with its number of starts. Nothing is filled in for a point that was
   not run. "(1)" means that the cell rests on one run.
 - **Not tested:** every option you asked for that was not tried at your load, and why.
-- **Not covered:** slowdown from heat or long use, requests in bursts or on their own schedule,
+- **Not covered:** slowdown that takes longer than the runs, requests in bursts or on their own schedule,
   and the objectives that do not exist yet.
 - **Unresolved** if the budget ran out, the results are too close, or a server failed to start.
 
@@ -166,64 +217,82 @@ Without one the answer says that quality at this load was not checked.
 
 **These are simulations.** They show how the rules behave on invented servers whose true answer
 is known. They say nothing about any engine, card or model. Each row is 400 invented machines
-with 4 GPU-hours each, worst first. "False" is a recommended setup that does not truly meet the
-target, or a wrong statement that none does. "One run each" is a simple rule for comparison: run each
-layout once and take the fastest whose average share meets the target.
+with 4 GPU-hours each, worst first. "False" is a wrong statement that nothing meets the target, or a
+setup that does not truly meet it: before the long run one named as the best, after it one that is
+recommended. "Short tests only" is the share whose best setup
+never got its long run, so nothing was recommended.
 
-| Invented server | **False** | Right | Works, but slower than the best | Unresolved | False with one run each |
-|---|---|---|---|---|---|
-| **Slows down by 30 to 80% as it runs** | **94%** | 6% | 0% | 0% | 93% |
-| **Late answers come 8 to 20 at a time** | **47%** | 8% | 3% | 42% | 77% |
-| **Slow in 10 to 40% of starts** | **42%** | 57% | 1% | 0% | 73% |
-| **Fails in 5 to 30% of starts** | **30%** | 69% | 0% | 1% | 81% |
-| Slow after a run that used both cards | 10% | 11% | 4% | 75% | 0% |
-| Fails in 30 to 100% of starts | 0.5% | 97% | 0% | 3% | 35% |
-| Noisy, close to the target | 0.5% | 15% | 0% | 85% | 25% |
-| Caching hides slow first questions | 0% | 97% | 3% | 1% | 34% |
-| Two copies help | 0% | 95% | 0% | 6% | 3% |
-| Splitting helps | 0% | 98% | 0% | 2% | 0% |
-| Runs out of memory suddenly | 0% | 93% | 7% | 0% | 0% |
-| Smooth | 0% | 93% | 7% | 0% | 0% |
-| Two engines | 0% | 99% | 0% | 1% | 0% |
-| Nothing meets the target | 0% | 100% | 0% | 0% | 0% |
+| Invented server | False before the long run | **False after it** | Right | Works, but slower than the best | Short tests only | Unresolved |
+|---|---|---|---|---|---|---|
+| **Slow in 10 to 40% of starts** | 40% | **33%** | 55% | 2% | 8% | 2% |
+| **Fails in 5 to 30% of starts** | 44% | **27%** | 66% | 0.2% | 5% | 2% |
+| **Slows down by 30 to 80%, time constant 30 minutes** | 89% | **14%** | 7% | 0% | 53% | 26% |
+| Late answers come 8 to 20 at a time | 34% | **3%** | 2% | 1% | 10% | 84% |
+| Slows down by 30 to 80%, time constant 15 minutes | 89% | **3%** | 4% | 0% | 57% | 36% |
+| Fails in 30 to 100% of starts | 4% | **1%** | 93% | 0.2% | 3% | 4% |
+| Slow after a run that used both cards | 0% | **0.5%** | 2% | 3% | 4% | 91% |
+| Slows down by 30 to 80%, time constant 5 minutes | 70% | **0%** | 2% | 0% | 21% | 77% |
+| Smooth | 0% | **0%** | 93% | 7% | 0% | 0% |
+| Runs out of memory suddenly | 0% | **0%** | 93% | 7% | 0% | 0.2% |
+| Noisy, close to the target | 0% | **0%** | 6% | 0% | 5% | 89% |
+| Splitting helps | 0% | **0%** | 94% | 0% | 0% | 6% |
+| Two copies help | 0% | **0%** | 83% | 0% | 7% | 10% |
+| Caching hides slow first questions | 0% | **0%** | 93% | 4% | 3% | 1% |
+| Two engines | 0% | **0%** | 85% | 0.2% | 13% | 2% |
+| Nothing meets the target | 0% | **0%** | 8% | 0% | 0% | 93% |
 
 "Right" is a setup within 5% of the true best rate, or a correct statement that none meets the
-target. A server that slows down is judged at its warm speed.
+target. A server that slows down is judged fully warm. A time constant is the time for about two
+thirds of the change.
 
-- **A short test cannot see a slow change.** Warming up takes 15 minutes in these servers, and a
-  test puts them under load for about 2.
-- **Few starts cannot see a rare problem.** Three to five starts miss many servers that are bad in
-  every fifth one. That is why the answer gives the number beside the recommendation.
-- If one run slows the next, the error goes the other way: 72 of 158 cells marked "too slow" were wrong.
-- In the eight rows without such problems, 2 of 3,297 cells marked "meets target" and 4 of 3,193
-  marked "too slow" were wrong.
-- The median search took 0.8 to 3.4 of its 4 GPU-hours. None went over.
-- With 1 GPU-hour most rows have more unresolved searches and no more false ones. Two get worse:
-  failing starts give 46% false answers (5 to 30% of starts) and 4% (30 to 100%), because fewer
-  starts are seen.
+- **The shares above are of all searches, not of the recommendations.** Of those actually made, wrong were:
+  66% at a time constant of 30 minutes (54 of 82), 59% with bursts (13 of 22), 39% at 15 minutes (11 of
+  28), 37% with slow starts and 29% with failing ones. In the slowdown and burst rows hardly any setup
+  truly works, so what passes is mostly luck.
+- **The long run costs answers.** More searches end unresolved or with short tests only, because a third of the
+  budget is kept for it. With 1 GPU-hour there is no long run and so never a recommendation.
+- If one run slows the next, good setups look too slow. Nine of ten such searches end unresolved.
+- None of the searches went over its budget.
 
-**Close to the target it prefers no answer, unless late requests come together.** This is one setup
-whose true share on time is known, with a target of 95%:
+**What it would cost to catch slow and failing starts.** Each cell has the false share after the long run and
+the median GPU-hours of a search with no budget limit, from 200 machines:
 
-| True share | 90% | 92% | 94% | 95% | 96% | 97% | 98% | 99% | 99.5% |
-|---|---|---|---|---|---|---|---|---|---|
-| The search says it meets the target | 0% | 0% | 0% | 0.5% | 2% | 8% | 24% | 55% | 85% |
-
-| Late requests come | one at a time | 8 at a time | 20 at a time |
+| Setting | Slow in 10 to 40% of starts | Fails in 5 to 30% of starts | Late answers in bursts |
 |---|---|---|---|
-| Says a true 94% meets 95% | 0% | 9% | 30% |
-| Says a true 90% meets 95% | 0% | 0.8% | 11% |
+| **3 starts, 20 minutes: the default** | 32%, 2.7 h | 32%, 2.4 h | 9%, 6.3 h |
+| 6 starts | 14%, 3.2 h | 19%, 3.0 h | 10%, 7.7 h |
+| 9 starts | 7%, 3.8 h | 8%, 3.7 h | 10%, 8.6 h |
+| 12 starts | 4%, 4.3 h | 7%, 4.2 h | 8%, 9.3 h |
+| 20 starts | 1%, 5.8 h | 2%, 5.6 h | 6%, 10.8 h |
+| 40 minutes | 32%, 3.3 h | 32%, 3.1 h | 6%, 7.5 h |
+| 60 minutes | 31%, 4.1 h | 28%, 3.9 h | 5%, 8.5 h |
+| 120 minutes | 31%, 6.3 h | 26%, 6.1 h | 3%, 10.8 h |
 
-With three layouts to choose from there are three chances for this, so the rate in the first
-table is higher.
+- **Slow or failing starts:** 9 fresh starts per finalist bring both below 10%, for about 1.1 to 1.3
+  more GPU-hours. A longer run does not help, because it is still one start.
+- **Bursts:** the long run already brings them below 10%, because it asks about a thousand questions. With short
+  tests alone, 20 starts per finalist still left 21% false.
 
-To repeat the tables (about two minutes):
+**Close to the target it prefers no answer.** This is one setup whose true share on time is known,
+with a target of 95%:
+
+| True share | 90 to 94% | 95% | 96% | 97% | 98% | 99% | 99.5% |
+|---|---|---|---|---|---|---|---|
+| Met in short tests | 0% | 0.5% | 2% | 8% | 24% | 55% | 85% |
+| Met, after the long run | 0% | 0.3% | 0% | 2% | 12% | 37% | 70% |
+
+If late requests come 20 at a time, a true 94% passes the short tests in 30% of searches and the long
+run in 5%. With 8 at a time it is 9% and 0%.
+
+To repeat the tables (about 15 minutes, mostly for `--cost`). The table of lengths uses `--gpu-hours 20
+--minutes N` with `--surface "slows down, time constant 5 minutes"` and so on:
 
 ```bash
 export PYTHONPATH=python/runner-core/src:python/runner-core/tests
 python3 python/runner-core/tests/simulated_endpoints.py --seeds 400
 python3 python/runner-core/tests/simulated_endpoints.py --seeds 400 --gpu-hours 1
 python3 python/runner-core/tests/simulated_endpoints.py --seeds 400 --borderline
+python3 python/runner-core/tests/simulated_endpoints.py --seeds 200 --cost
 ```
 
 ## Keeping simulations apart

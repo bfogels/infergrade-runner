@@ -36,7 +36,7 @@ SURFACES = {
     "fails in 30 to 100% of starts": {"fails": {"two_copies": (0.3, 1.0)}},
     "fails in 5 to 30% of starts": {"fails": {"two_copies": (0.05, 0.3)}},
     "slow in 10 to 40% of starts": {"slow_starts": {"two_copies": (0.1, 0.4)}},
-    "slows down as it runs": {"read_per_k": 50, "heat": (0.3, 0.8)},
+    **{"slows down, time constant %d minutes" % minutes: {"read_per_k": 50, "heat": (0.3, 0.8), "heat_seconds": 60 * minutes} for minutes in (5, 15, 30)},
     "slow after a run on both cards": {"tired": 1.6},
     "late answers come in bursts": {"bursts": (0.04, 0.10), "burst": (8, 20)},
 }
@@ -131,9 +131,9 @@ class Server:
         start = rng.lognormvariate(0, self.p["start_spread"]) * (self.p["tired"] if before else 1)
         start *= self.p["slow_by"] if rng.random() < self.slow.get(step.setup.layout, 0.0) else 1
         begins = 1 - (1 - self.late_share) ** (1 / self.burst)  # the chance that a burst starts at any one request
-        bursts = [rng.random() < begins for _ in range(tuner.REQUESTS + self.burst)]
-        requests, busy, limit = [], 0.0, tuner.run_limit(self.spec, step.sessions)
-        for number in range(tuner.REQUESTS):
+        bursts = [rng.random() < begins for _ in range(tuner.REQUESTS * step.rounds + self.burst)]
+        requests, busy, limit = [], 0.0, tuner.long_limit(self.spec) if step.purpose == "long" else tuner.run_limit(self.spec, step.sessions)
+        for number in range(tuner.REQUESTS * step.rounds):
             kind, factor = KINDS[number % 3], start * (1 + self.heat * (1 - math.exp(-busy / step.sessions / self.p["heat_seconds"])))
             time = None if rng.random() < self.p["stall"] else times[kind] * factor * rng.lognormvariate(0, self.p["spread"])
             if time is not None and any(bursts[number:number + self.burst]):
@@ -176,13 +176,21 @@ class Borderline(Server):
 
 def borderline(share, seeds, burst=0):
     """How often one run settles it, and how often the whole search says that the target is met."""
-    one, met = Counter(), 0
+    one, short, met = Counter(), 0, 0
     for seed in seeds:
         server = Borderline(share, seed, burst)
         first = server.execute(tuner.Proposal(1, "layout", tuner.setups(server.spec)[0], *tuner.target_cell(server.spec)))
         one[tuner.judge(server.spec, [first]).state] += 1
-        met += tune(server.spec, server.execute)[0]["state"] == "met"
-    return {"true_share": share, "late_at_a_time": burst, "seeds": len(seeds), "one_run": dict(one), "search_says_met": met}
+        found, trials = tune(server.spec, server.execute)
+        short += before_the_long_run(server, trials)[0]["state"] in ("met", "met_in_short_tests")
+        met += found["state"] == "met"
+    return {"true_share": share, "late_at_a_time": burst, "seeds": len(seeds), "one_run": dict(one), "met_in_short_tests": short, "search_says_met": met}
+
+
+def before_the_long_run(server, trials):
+    """The answer as it was when only short tests had run, and the GPU-hours until then."""
+    until = next((number for number, trial in enumerate(trials) if trial.proposal.purpose == "long"), len(trials))
+    return tuner.answer(server.spec, trials[:until]), sum(trial.gpu_seconds for trial in trials[:until]) / 3600
 
 
 def mark(server, found):
@@ -191,7 +199,7 @@ def mark(server, found):
     able = {setup for setup in server.everything(asked) if not server.truth(setup, *asked)[0]}
     nothing = "false: said nothing meets the target" if able else "right: nothing meets the target"
     unresolved = "unresolved, though a setup meets the target" if able else "unresolved, and nothing meets the target"
-    best, outcome = found["recommended"], {"not_met": nothing, "met_below_target": nothing}.get(found["state"], unresolved)
+    best, outcome = found["best"], {"not_met": nothing, "met_below_target": nothing, "met_below_target_in_short_tests": nothing}.get(found["state"], unresolved)
     if best:
         here = (best["context_tokens"], best["sessions"])
         limits, rate = server.truth(tuner.Setup(**best["setup"]), *here)
@@ -222,26 +230,36 @@ def simple_tuner(server):
     return bool(passed) and bool(server.truth(max(passed, key=passed.get), *asked)[0])
 
 
-OUTCOMES = ("best", "works, and says a faster one is open", "works, but a faster one exists", "right: nothing meets the target",
+OUTCOMES = ("best", "works, and says a faster one is open", "works, but a faster one exists", "right: nothing meets the target", "met in short tests only",
             "unresolved, though a setup meets the target", "unresolved, and nothing meets the target", "false: recommended a setup that fails", "false: said nothing meets the target")
 
 
-def study(surface, seeds, gpu_hours=4.0):
-    counts, cells, hours, runs, seconds, over, simple = Counter(), Counter(), [], [], [], 0, 0
-    for seed in seeds:
-        server = Server(surface, seed, make_spec(surface, gpu_hours))
-        found, trials = tune(make_spec(surface, gpu_hours), server.execute)
-        outcome, notes = mark(server, found)
-        counts[outcome] += 1
-        cells.update(notes)
-        hours.append(found["budget"]["used_gpu_hours"])
-        runs.append(len(trials))
-        seconds += [trial.seconds for trial in trials if trial.seconds]
-        over += hours[-1] > gpu_hours
-        simple += simple_tuner(Server(surface, seed, make_spec(surface, gpu_hours)))
-    return {"surface": surface, "seeds": len(hours), "gpu_hours": gpu_hours, "outcomes": {name: counts[name] for name in OUTCOMES}, "cells": dict(cells),
-            "median_gpu_hours": round(median(hours), 2), "most_gpu_hours": round(max(hours), 2), "median_runs": median(runs), "median_seconds_under_load": round(median(seconds)),
-            "over_budget": over, "false_with_one_run_each": simple}
+def study(surface, seeds, gpu_hours=4.0, starts=None, minutes=None):
+    """Many searches on one surface. `starts` and `minutes` try other settings than the tuner's own."""
+    counts, cells, hours, short_hours, runs, seconds, over, simple, short = Counter(), Counter(), [], [], [], [], 0, 0, 0
+    own, tuner.STARTS = tuner.STARTS, (starts, starts + 2) if starts else tuner.STARTS
+    try:
+        for seed in seeds:
+            spec = make_spec(surface, gpu_hours)
+            spec["budget"].update({"long_run_minutes": minutes} if minutes else {})
+            server = Server(surface, seed, spec)
+            found, trials = tune(spec, server.execute)
+            outcome, notes = mark(server, found)
+            counts["met in short tests only" if found["best"] and not found["recommended"] else outcome] += 1
+            cells.update(notes)
+            early, spent = before_the_long_run(server, trials)
+            short += mark(server, early)[0].startswith("false")
+            short_hours.append(spent)
+            hours.append(found["budget"]["used_gpu_hours"])
+            runs.append(len(trials))
+            seconds += [trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose != "long"]
+            over += hours[-1] > gpu_hours
+            simple += simple_tuner(Server(surface, seed, make_spec(surface, gpu_hours)))
+    finally:
+        tuner.STARTS = own
+    return {"surface": surface, "seeds": len(hours), "gpu_hours": gpu_hours, "starts": starts, "long_run_minutes": minutes, "outcomes": {name: counts[name] for name in OUTCOMES},
+            "cells": dict(cells), "false_before_the_long_run": short, "median_gpu_hours": round(median(hours), 2), "median_gpu_hours_before_the_long_run": round(median(short_hours), 2),
+            "most_gpu_hours": round(max(hours), 2), "median_runs": median(runs), "median_seconds_under_load": round(median(seconds)), "over_budget": over, "false_with_one_run_each": simple}
 
 
 if __name__ == "__main__":
@@ -249,14 +267,18 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", type=int, default=300)
     parser.add_argument("--gpu-hours", type=float, default=4.0)
     parser.add_argument("--surface", choices=sorted(SURFACES))
+    parser.add_argument("--minutes", type=int, help="Length of the long run, instead of the default.")
     parser.add_argument("--borderline", action="store_true", help="Study one setup close to the target instead.")
+    parser.add_argument("--cost", action="store_true", help="What more starts or a longer run would buy, with no limit on the budget.")
     chosen = parser.parse_args()
     print(tuner.SIMULATED)
     if chosen.borderline:
-        for share in (0.90, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 0.995):
-            print(json.dumps(borderline(share, range(chosen.seeds))), flush=True)
-        for share in (0.90, 0.94):
-            for burst in (1, 8, 20):
-                print(json.dumps(borderline(share, range(chosen.seeds), burst)), flush=True)
-    for name in () if chosen.borderline else [chosen.surface] if chosen.surface else SURFACES:
-        print(json.dumps(study(name, range(chosen.seeds), chosen.gpu_hours)), flush=True)
+        for share, burst in [(share, 0) for share in (0.90, 0.92, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 0.995)] + [(share, burst) for share in (0.90, 0.94) for burst in (1, 8, 20)]:
+            print(json.dumps(borderline(share, range(chosen.seeds), burst)), flush=True)
+    elif chosen.cost:
+        for name in ("slow in 10 to 40% of starts", "fails in 5 to 30% of starts", "late answers come in bursts"):
+            for starts, minutes in [(n, None) for n in (3, 6, 9, 12, 16, 20)] + [(None, n) for n in (40, 60, 120)]:
+                print(json.dumps(study(name, range(chosen.seeds), 1000.0, starts, minutes)), flush=True)
+    else:
+        for name in [chosen.surface] if chosen.surface else SURFACES:
+            print(json.dumps(study(name, range(chosen.seeds), chosen.gpu_hours, minutes=chosen.minutes)), flush=True)
