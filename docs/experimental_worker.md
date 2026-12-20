@@ -30,6 +30,9 @@ The setup file stays here. When the worker asks for work, the Hub learns only th
 
 A job is a type, a setup name, and names and numbers from a closed list. A path, an
 address, a command or an unknown field is refused by the Hub and again by this Runner.
+The SciCode panels run code that the model wrote, in a closed container on this machine. The Hub
+can ask for them only if you prepared them here with `--scicode`; see
+[SciCode](public_harness_lane.md#scicode).
 The worker never installs anything. If a benchmark is not prepared, the job fails and
 says so. Examples that both sides must accept and refuse:
 `python/runner-core/tests/experimental_jobs_v1.examples.json`.

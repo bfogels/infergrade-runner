@@ -13,13 +13,22 @@ incremental changes only — see the git history.
   no weight in any score. Replies cut off by the token cap are counted beside the
   score. Existing scores and default selections are unchanged.
 - Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
-  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro and BBEH
-  panels) against a local model server,
+  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro, BBEH and
+  SciCode panels; SciCode needs Docker) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
   Its comparison shows gained and lost answers, time and length per question, whether
   cut-off replies could change the result, and the noise of a repeat. `reference_v1`
   requests can name a seed, and runs with several seeds are compared together.
+  Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
+  a setup still answers well at the load it was chosen for. `check-load` judges the change
+  on questions that took no part in choosing the settings.
+- Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
+  tool conversations, graded by the unmodified harness, with a tool for auditing how often its
+  checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.
+  Finish, regrade and compare earlier `public-benchmark` runs with the Runner version that made
+  them: this one refuses to resume any of them, to compare them with new runs, and to
+  regrade earlier Inspect runs.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
   token, and counts every request that failed or never answered. Besides short prompts it
@@ -27,6 +36,22 @@ incremental changes only — see the git history.
   that may reuse what the server has read, and reports show how long finished replies took. Run `public-benchmark prepare` again to get them.
 - Lets `endpoint-performance` start and stop a pinned vLLM container on Linux with NVIDIA cards,
   and adds `--compare` for two finished runs. It has not run on a real card yet.
+- Adds the experimental `engine-qualification` command. It compares a new llama.cpp build
+  with the one in use on pinned current models: loading, device, memory, chat template, tool
+  calls, thinking, answers and speed. The result is qualified, rejected or not proven, for
+  exactly those files. It changes no pin and offers nothing.
+- Adds the experimental `index-components` command and a draft of the rules that decide
+  whether a public benchmark is fit to be shown as a component of a capability index. It
+  finds every benchmark run in a folder, holds each component against three gates and usually
+  answers "insufficient evidence". The rules are not frozen. There is no combined number and
+  no automatic winner, and nothing feeds an existing score.
+- Adds memory, use, power and temperature of each NVIDIA card to `endpoint-performance` reports,
+  read with `nvidia-smi` about once per second, and says whose memory it is.
+- Adds four long document workloads to `endpoint-performance`, one each for 4K, 8K, 16K and 32K
+  context, made of whole public contracts, and lets document workloads run for
+  longer on one server start, with figures for every 90 requests. `contract-chat-30-4k-v2` replaces the 4K workload's first version, which held one contract
+  twice. Run `public-benchmark prepare --harness aiperf --data cuad`
+  to get them.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build

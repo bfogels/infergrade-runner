@@ -54,17 +54,25 @@ def _reached(unit: str, within: int, reached: int, scheduled: int) -> Dict[str, 
     return {unit: within, "items": reached, "share": reached / scheduled}
 
 
-def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], limit: int) -> Dict[str, Any]:
+def token_limit(limit: int, many_replies: bool) -> Dict[str, Optional[int]]:
+    """A limit on a single reply does not bound a conversation or a whole problem."""
+    if many_replies:
+        return {"output_tokens_per_item_limit": None, "output_tokens_per_reply_limit": limit}
+    return {"output_tokens_per_item_limit": limit}
+
+
+def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], limit: int, *, multi_timing: Optional[str] = None) -> Dict[str, Any]:
     """One run, or all runs of one setup. Shares are always of every scheduled item."""
+    many_replies = multi_timing is not None
     seconds, tokens = (spread([measured(item, name) for item in items]) for name in ("seconds", "output_tokens"))
     result: Dict[str, Any] = {
-        "observed_version": OBSERVED_VERSION, "output_tokens_per_item_limit": limit, "scheduled": len(items),
+        "observed_version": OBSERVED_VERSION, **token_limit(limit, many_replies), "scheduled": len(items),
         "finished": sum(map(finished, items)), "cut_off": sum(item["hit_token_cap"] for item in items),
         "empty": sum(item["empty_answer"] for item in items),
         "only_thinking": sum(item["empty_answer"] and item["reasoning_characters"] > 0 for item in items),
         # Cut off, or with thinking in the visible text: the reply may not hold a final answer.
         "uncertain": sum(item["inline_think_tag"] or (item["hit_token_cap"] and not item["empty_answer"]) for item in items),
-        "seconds": seconds, "output_tokens": tokens, "timing": TIMING, "curves": CURVES, "metrics": {}}
+        "seconds": seconds, "output_tokens": tokens, "timing": TIMING + ". Uses " + multi_timing if multi_timing else TIMING, "curves": None if many_replies else CURVES, "metrics": {}}
     for metric in metrics:
         if metric in continuous:
             result["metrics"][metric] = None  # neither right nor wrong, so there is no correct answer to count
@@ -79,7 +87,7 @@ def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], 
                for name, total in (("seconds", seconds["total"]), ("output_tokens", tokens["total"]))},
             "correct_and_finished_within_seconds": [_reached("seconds", limit_s, sum(time is not None and time <= limit_s for time in times), len(items))
                                                     for limit_s in SECONDS],
-            "correct_and_finished_within_tokens": curve(items, metric, limit)}
+            "correct_and_finished_within_tokens": None if many_replies else curve(items, metric, limit)}
     return result
 
 
@@ -94,13 +102,37 @@ def same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
-def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str]) -> Optional[str]:
+def generation_problem(attempts: Sequence[Mapping[str, Any]], items: Items, *, many_replies: bool) -> Optional[str]:
+    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it."""
+    if not attempts:
+        return "the report has no attempts"
+    generated = 0
+    for attempt in attempts:
+        logged = attempt.get("server_logged") if isinstance(attempt, dict) else None
+        count = logged.get("generations") if isinstance(logged, dict) else None
+        if type(count) is not int or count < 0:
+            return "an attempt has no valid server generation count"
+        generated += count
+    required = len(items)
+    if many_replies:
+        lengths = [item.get("reply_tokens") for item in items]
+        if any(not isinstance(tokens, list) or not tokens for tokens in lengths):
+            return "a multi-reply item lacks its per-reply record"
+        required = sum(len(tokens) for tokens in lengths)
+    if generated < required:
+        return "the server logged only %d generations for %d replies" % (generated, required)
+    if generated > required + len(attempts) - 1:
+        return "the server generated %d replies for %d questions, so some were asked again" % (generated, len(items))
+    return None
+
+
+def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str], *, multi_timing: Optional[str] = None) -> Optional[str]:
     """Why the `observed` section of a complete report cannot stand: it is worked out again from the report's items."""
     shown = report["observed"]
     if not isinstance(shown, dict) or shown.get("observed_version") != OBSERVED_VERSION:
         return "another Runner version worked out its lengths and times"
     limit = report["identity"]["limits"]["output_tokens_per_item"]
-    return None if same(observed(report["items"], metrics, continuous, limit), shown) else "its lengths and times do not match its items"
+    return None if same(observed(report["items"], metrics, continuous, limit, multi_timing=multi_timing), shown) else "its lengths and times do not match its items"
 
 
 def both(before: Sequence[bool], after: Sequence[bool], names: Sequence[str]) -> Dict[str, int]:
@@ -109,9 +141,9 @@ def both(before: Sequence[bool], after: Sequence[bool], names: Sequence[str]) ->
     return {name: counted[pair] for name, pair in zip(names, ((True, True), (False, False), (False, True), (True, False)))}
 
 
-def side_by_side(before: Items, after: Items) -> Dict[str, Any]:
+def side_by_side(before: Items, after: Items, *, multi_timing: Optional[str] = None) -> Dict[str, Any]:
     """Length, time and finished replies on the same questions. Ratios are candidate over comparator."""
-    result: Dict[str, Any] = {"timing": TIMING, "finished": both(list(map(finished, before)), list(map(finished, after)),
+    result: Dict[str, Any] = {"timing": TIMING + ". Uses " + multi_timing if multi_timing else TIMING, "finished": both(list(map(finished, before)), list(map(finished, after)),
                                                                  ("both", "neither", "only_candidate", "only_comparator"))}
     for name in ("seconds", "output_tokens"):
         pairs = [(measured(a, name), measured(b, name)) for a, b in zip(before, after)]
