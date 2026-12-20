@@ -190,6 +190,16 @@ class MachineTests(Host):
 
     NVFP4 = {"num_bits": 4, "type": "float", "strategy": "tensor_group", "group_size": 16}
 
+    def test_every_declared_four_bit_float_is_refused_and_nothing_else(self):
+        for method, refused in (("nvfp4", True), ("mxfp4", True), ("fp4", True), ("modelopt_fp4", True), ("MXFP4", True), ("fp8", False), ("awq", False), ("mxfp8", False)):
+            model = with_config(self.request, quantization_config={"quant_method": method, "bits": 4})["model"]
+            with self.subTest(method=method):
+                self.assertEqual(vllm.weight_format(model)["four_bit_floats"], refused)
+        for bits, kind, refused in ((4, "float", True), ("4", "FLOAT", True), (8, "float", False), (4, "int", False)):
+            nested = {"quant_method": "x", "schemes": [{"layers": {"weights": {"num_bits": bits, "type": kind}}}]}
+            with self.subTest(bits=bits, kind=kind):
+                self.assertEqual(vllm.weight_format(with_config(self.request, quantization_config=nested)["model"])["four_bit_floats"], refused)
+
     def test_nvfp4_is_refused_however_the_model_says_it(self):
         """vLLM loads it through compressed-tensors, which is offered."""
         for settings in ({"quantization_config": {"quant_method": "compressed-tensors", "format": "nvfp4-pack-quantized", "config_groups": {"group_0": {"weights": self.NVFP4}}}},

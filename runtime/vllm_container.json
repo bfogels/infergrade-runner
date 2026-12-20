@@ -22,7 +22,7 @@
     "https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html",
     "https://docs.vllm.ai/en/stable/getting_started/installation/gpu/"
   ],
-  "known_issue": "NVIDIA says cuBLAS in CUDA 13.2 Update 1 can give wrong results for NVFP4 weights. vLLM would load them through compressed-tensors, so Runner reads config.json and refuses 4-bit floating-point weights.",
+  "known_issue": "NVIDIA says cuBLAS in CUDA 13.2 Update 1 can give wrong results for NVFP4 weights. vLLM would load them through compressed-tensors, so Runner reads config.json and refuses any model for which it names an FP4 format or describes 4-bit floating-point numbers.",
   "formats": {
     "bfloat16": {
       "dtype": "bfloat16",
