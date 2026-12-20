@@ -170,6 +170,40 @@
       "finding": "named_in_source"
      }
     ],
+    "file_metadata": {
+     "level": "inspected",
+     "evidence_class": "externally_reported",
+     "source": "page",
+     "repository": "Maker/New-3B-GGUF",
+     "file": "New-3B-Q4_K_M.gguf",
+     "architecture": "llama"
+    },
+    "quantizations": [
+     {
+      "repository": "Maker/New-3B-GGUF",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "files": [
+       {
+        "level": "discovered",
+        "evidence_class": "externally_reported",
+        "source": "page",
+        "file": "New-3B-Q4_K_M.gguf",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "size_bytes": 2000000000,
+        "parts": 1
+       },
+       {
+        "level": "discovered",
+        "evidence_class": "externally_reported",
+        "source": "page",
+        "file": "New-3B-Q8_0.gguf",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "size_bytes": 3500000000,
+        "parts": 1
+       }
+      ]
+     }
+    ],
     "highest_level": "parsed",
     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
    },
@@ -1683,6 +1717,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -1738,6 +1806,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -1790,6 +1892,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -1847,6 +1983,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -1899,6 +2069,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -1956,6 +2160,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -2009,6 +2247,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "loaded",
@@ -2066,6 +2338,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "inspected",
      "statement": "The published metadata was read. No engine build has been tested on these files."
     }
@@ -2119,6 +2425,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -2567,6 +2907,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -2630,6 +3004,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -2683,6 +3091,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -2740,6 +3182,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -2793,6 +3269,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -2850,6 +3360,40 @@
        "finding": "named_in_source"
       }
      ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
      "highest_level": "parsed",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
@@ -2903,6 +3447,40 @@
        "build": "b13368",
        "tested": false,
        "finding": "metadata_and_word_list_read"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
       }
      ],
      "highest_level": "parsed",
@@ -3171,6 +3749,899 @@
      },
      "highest_level": "inspected",
      "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a test of a file with another digest",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a test of a file that is listed but is not the one shown",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a test without a shown file",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a test where the shown file is not listed",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a test where the shown file is in another repository",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Other/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a test where the shown file is listed with two digests",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+         "size_bytes": 2000000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a tested fact outside the engine facts",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested.",
+     "other_options": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+     ]
+    }
+   },
+   {
+    "why": "a tested fact nested inside an engine fact",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source",
+       "other_options": [
+        {
+         "level": "parsed",
+         "evidence_class": "observed",
+         "source": "page",
+         "tested": true,
+         "build": "b13526",
+         "engine": "llama.cpp",
+         "platform": "linux-x64-cpu",
+         "finding": "metadata_and_word_list_read",
+         "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+         "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+       ]
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "the same build reading and refusing the same file",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "refused_the_metadata",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "the same test twice",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      },
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "repository": "Maker/New-3B-GGUF",
+      "file": "New-3B-Q4_K_M.gguf",
+      "architecture": "llama"
+     },
+     "quantizations": [
+      {
+       "repository": "Maker/New-3B-GGUF",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "files": [
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q4_K_M.gguf",
+         "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+         "size_bytes": 2000000000,
+         "parts": 1
+        },
+        {
+         "level": "discovered",
+         "evidence_class": "externally_reported",
+         "source": "page",
+         "file": "New-3B-Q8_0.gguf",
+         "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+         "size_bytes": 3500000000,
+         "parts": 1
+        }
+       ]
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
     }
    },
    {

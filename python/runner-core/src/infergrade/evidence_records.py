@@ -56,6 +56,7 @@ REPORT_KEYS = frozenset((
     "unset", "unset_is_like", "url", "value", "width"))
 # The two places where names are free: the report's sources, and the machines an estimate is set against.
 _FREE_NAMES_AT = re.compile(r"report\.sources|report\.memory\.estimates\[[0-9]+\]\.machines")
+_TESTED_AT = re.compile(r"report\.engine_support\[[0-9]+\]")
 MACHINE_WORDS = ("within_estimate", "tight_by_estimate", "over_by_estimate", "unknown")
 # A test in which an engine build read a file's metadata. It may hold these keys and nothing else.
 TESTED_FACT_KEYS = frozenset(("level", "evidence_class", "source", "tested", "build", "engine", "platform", "finding",
@@ -249,6 +250,7 @@ def validate_readiness_report(report: Any) -> Dict[str, Any]:
             raise RecordRefused("%s says parsed without a tested build" % path)
         if not isinstance(item.get("source"), str) or item["source"] not in sources:
             raise RecordRefused("%s has no source" % path)
+    _check_tested_facts(report)
     level = highest_level({key: value for key, value in report.items() if key != "highest_level"})
     if report.get("highest_level") != level or report.get("statement") != STATEMENTS[level]:
         raise RecordRefused("the summary does not follow from the facts")
@@ -259,6 +261,39 @@ def validate_readiness_report(report: Any) -> Dict[str, Any]:
         if row.get("status") == "estimated" and not _whole(row.get("cache_bytes")):
             raise RecordRefused("a memory estimate needs a computed cache, not only a file size")
     return report
+
+
+def _shown_file_digests(report: Dict[str, Any]) -> set:
+    """The digests that the report lists for the one file whose metadata it shows."""
+    shown = report.get("file_metadata")
+    rows = report.get("quantizations")
+    if not isinstance(shown, dict) or not _is_fact(shown) or not isinstance(rows, list):
+        return set()
+    found = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("repository") != shown.get("repository") or not isinstance(row.get("files"), list):
+            continue
+        for file in row["files"]:
+            if isinstance(file, dict) and file.get("file") == shown.get("file") and isinstance(shown.get("file"), str):
+                found.add(file.get("sha256") if isinstance(file.get("sha256"), str) else None)
+    return found
+
+
+def _check_tested_facts(report: Dict[str, Any]) -> None:
+    """A tested fact is about the file that the report shows, sits with the engine facts, and is not contradicted."""
+    digests = _shown_file_digests(report)
+    seen = set()
+    for path, item in _dicts(report):
+        if not _is_fact(item) or item.get("evidence_class") != "observed":
+            continue
+        if not _TESTED_AT.fullmatch(path):
+            raise RecordRefused("%s is a tested fact outside the engine facts" % path)
+        if digests != {item["file_sha256"]}:
+            raise RecordRefused("%s is a test of a file that the report does not show" % path)
+        test = (item["engine"], item["build"], item["platform"], item["file_sha256"])
+        if test in seen:
+            raise RecordRefused("%s repeats or contradicts another test of the same build and file" % path)
+        seen.add(test)
 
 
 # --- External observations --------------------------------------------------------------------------------------------

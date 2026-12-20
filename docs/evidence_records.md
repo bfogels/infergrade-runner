@@ -37,6 +37,9 @@ the first three.
   read a named file's metadata is `observed`. Such a fact has a fixed set of keys, with the digests of the engine tool
   and of the file, and no room for anything else. It is `parsed` if the build read the file, and `inspected` if it
   refused. `parsed` does not mean that the model loads.
+- A tested fact must sit under `engine_support`. Its file digest must be the digest that the report lists for the one
+  file whose metadata it shows, so a report without that file cannot hold a tested fact. One engine build on one
+  platform may have one finding for a file.
 - An evidence class outside a fact is refused.
 - **Only listed keys are allowed.** A report has no key for a score, a speed or a recommendation, and a new key must
   be added here first. The only fit it holds is an estimate's word for each machine, such as `within_estimate`. Values under `state`, `status` and `finding` must come from a fixed list. Other text, such
