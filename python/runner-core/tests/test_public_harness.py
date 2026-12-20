@@ -330,6 +330,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["evidence_tier"], report["publishable"]), ("complete", "managed_local_run", False))
         self.assertEqual([i["item_id"] for i in report["items"]], self.panel["item_ids"])
         self.assertEqual(report["summary"]["scores"]["prompt_level_loose"]["passed"], 2)
+        self.assertNotIn("diagnostic", report, "the server packet accepts only the exact fields of a report")
         logged = report["attempts"][0]["server_logged"]
         self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
         self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")

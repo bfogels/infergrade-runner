@@ -1242,13 +1242,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
         "evidence_tier": "managed_local_run" if managed else "community_observation",
-        "publishable": False, "diagnostic": {"headline_weight": 0, "why": DIAGNOSTIC[panel["benchmark"]]} if panel["benchmark"] in DIAGNOSTIC else None, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
+        "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port)},
         "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, "items": items, "attempts": record["attempts"],
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
+    if panel["benchmark"] in DIAGNOSTIC:  # only here, so that other reports keep their exact fields
+        report["diagnostic"] = {"headline_weight": 0, "why": DIAGNOSTIC[panel["benchmark"]]}
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
