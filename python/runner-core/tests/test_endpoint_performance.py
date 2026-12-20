@@ -220,6 +220,85 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual([row["first_answer_ms"] for row in rows][:3], [200, 3000, None])
         self.assertTrue(rows[1]["separate_thinking"])
 
+    def test_error_or_conflicting_finish_cannot_become_a_fast_answer(self):
+        context = {"code": 400, "message": "maximum context length exceeded"}
+        error = {"code": 500, "message": "generation failed"}
+        cases = [
+            ({"error": error}, False, False),
+            ({"error": error, "choices": [{"delta": {"content": "failed"}}]}, False, False),
+            ({"error": context}, False, True),
+            ({"choices": [{"error": context}]}, False, True),
+            ({"choices": [{"error": error}]}, False, False),
+            ({"choices": [{"delta": {"content": "an error in the example"}}]}, True, False),
+            ({"choices": [], "usage": {"completion_tokens": 2}}, True, False),
+            ({"error": None}, True, False),
+        ]
+        for finish in ("stop", "length", "error", "content_filter", None):
+            cases.append(({"choices": [{"finish_reason": finish}]}, finish in ("stop", None), False))
+        for event, valid, too_long in cases:
+            for position in (0, 1):  # before or after the normal stop
+                with self.subTest(event=event, position=position):
+                    def edit(raw, measured):
+                        raw["responses"][-1]["packets"].insert(position, {"value": json.dumps(event)})
+                    rows = self._edited_stream(edit)
+                    self.assertEqual(rows[0]["outcome"], "answered" if valid else "failed")
+                    self.assertEqual(rows[0]["first_answer_ms"], 200 if valid else None)
+                    self.assertIs(rows[0].get("context_too_small", False), too_long)
+                    summary = perf.summarize(rows, 2000)
+                    self.assertEqual((summary["scheduled"], summary["on_time"]), (2, 2 if valid else 1))
+
+    def _edited_stream(self, edit):
+        self.rows((self.ANSWER, {}), (self.ANSWER, {}))
+        paths = [self.folder / name for name in ("profile_export_raw.jsonl", "profile_export.jsonl")]
+        raw, measured = [lane._jsonl(path) for path in paths]
+        edit(raw[0], measured[-1])  # the fixture writes client records in reverse order
+        for path, records in zip(paths, (raw, measured)):
+            path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return perf.account(self.folder, dict(REQUEST, load={"requests_per_level": 2}), [r["payload"]["messages"] for r in raw])
+
+    def test_cancellation_and_overflow_in_either_export_are_misses(self):
+        for source in (0, 1):
+            for key in ("was_cancelled", "context_overflow_skip"):
+                for value in (True, False):
+                    with self.subTest(source=source, key=key, value=value):
+                        def edit(raw, measured):
+                            (raw, measured)[source]["metadata"][key] = value
+                        row = self._edited_stream(edit)[0]
+                        self.assertEqual(row["outcome"], "failed" if value else "answered")
+                        self.assertIs(row.get("context_too_small", False), value and key == "context_overflow_skip")
+
+    def test_named_error_packet_does_not_need_a_json_error_wrapper(self):
+        def edit(raw, measured):
+            raw["responses"][-1]["packets"].insert(0, {"name": "error", "value": "server unavailable"})
+        self.assertEqual(self._edited_stream(edit)[0]["outcome"], "failed")
+
+    def test_context_error_is_not_hidden_by_cancellation_or_a_second_error(self):
+        context = {"code": 400, "message": "maximum context length exceeded"}
+        for where in ("raw", "response", "packet", "event"):
+            def edit(raw, measured):
+                measured["metadata"]["was_cancelled"] = True
+                response = raw["responses"][-1]
+                packet = {"value": json.dumps({"error": {"code": 500}})}
+                response["packets"].append(packet)
+                if where == "event":
+                    packet["value"] = json.dumps({"error": context})
+                else:
+                    {"raw": raw, "response": response, "packet": packet}[where]["error"] = context
+            with self.subTest(where=where):
+                row = self._edited_stream(edit)[0]
+                self.assertEqual(row["outcome"], "failed")
+                self.assertIs(row.get("context_too_small"), True)
+
+    def test_a_repeated_length_finish_still_uses_the_recorded_cap(self):
+        for tokens in (2, 64):
+            def edit(raw, measured):
+                packets = raw["responses"][-1]["packets"]
+                finish = {"choices": [{"finish_reason": "length"}], "usage": {"completion_tokens": tokens}}
+                packets[:1] = [{"value": json.dumps(finish)}] * 2
+            row = self._edited_stream(edit)[0]
+            self.assertEqual(row["outcome"], "answered" if tokens == 64 else "failed")
+            self.assertEqual(row.get("cut_off_early", False), tokens < 64)
+
     def test_context_error_from_the_client_stops_only_some_short_workloads(self):
         from infergrade import endpoint_compare
         from test_endpoint_compare import report

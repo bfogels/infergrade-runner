@@ -169,17 +169,52 @@ def client_settings(home: Path, scratch: Path) -> Dict[str, str]:
     return {"TIKTOKEN_CACHE_DIR": str(home / "tiktoken"), "AIPERF_DATASET_MMAP_BASE_PATH": str(scratch), "TZ": "UTC"}
 
 
+def _context_error(error: Any) -> bool:
+    return isinstance(error, dict) and error.get("code") == 400 and bool(_TOO_LONG.search(str(error.get("message"))))
+
+
 def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
     """What the raw stream shows: when answer text began, how it ended, and the server's token count."""
     first, visible, text, thinking, finish, usage = None, None, [], False, None, {}
+    failed, too_long, completion = False, False, None
+
+    def note_error(error: Any) -> None:
+        nonlocal failed, too_long
+        if error is not None:
+            failed = True
+            too_long = too_long or _context_error(error)
+
+    note_error(raw.get("error"))
     for response in raw.get("responses") or []:
+        note_error(response.get("error"))
         for packet in response.get("packets") or []:
             with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+                note_error(packet.get("error"))
+                named_error = packet.get("name") == "error"
+                if named_error:  # Even plain text or a truncated error must count.
+                    failed = True
                 event = json.loads(packet["value"])
+                note_error(event.get("error"))
+                if named_error or event.get("type") == "error" or event.get("object") == "error":
+                    note_error(event)
                 usage = event.get("usage") or usage
-                for choice in event.get("choices") or []:
+                # One completion is requested. Never splice visible text from
+                # one choice to a successful finish from another.
+                if event.get("id") is not None:
+                    if completion is not None and completion != event["id"]:
+                        failed = True
+                    completion = event["id"]
+                choices = event.get("choices") or []
+                if len(choices) > 1:
+                    failed = True
+                for choice in choices:
+                    note_error(choice.get("error"))
+                    index = choice.get("index", 0)
+                    reason = choice.get("finish_reason")
+                    if type(index) is not int or index != 0 or (reason and finish and reason != finish):
+                        failed = True
+                    finish = reason or finish
                     delta = choice.get("delta") or {}
-                    finish = choice.get("finish_reason") or finish
                     thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
                     if delta.get("content"):
                         now = (response["perf_ns"] - raw["start_perf_ns"]) / _NS
@@ -188,7 +223,8 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
                         text.append(delta["content"])
     answer = "".join(text).lower()
     details = usage.get("completion_tokens_details") or {}
-    return {"first_content_ms": first, "first_answer_ms": visible, "finish_reason": finish, "separate_thinking": thinking,
+    return {"failed": failed, "context_too_small": too_long,
+            "first_content_ms": first, "first_answer_ms": visible, "finish_reason": finish, "separate_thinking": thinking,
             "inline_thinking": any(marker in answer for marker in THINKING_MARKERS),
             "tokens": usage.get("completion_tokens"), "thinking_tokens": details.get("reasoning_tokens"),
             "prompt_tokens": usage.get("prompt_tokens"), "reused_prompt_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")}
@@ -233,16 +269,21 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
         if started and isinstance(error, dict) and error.get("type") == "TimeoutError" and not error.get("code"):
             ended = max(ended or 0, started + timeout_ns)  # the client logs the last event, not the time it gave up
         row.update(started_ns=started, ended_ns=ended)
-        if error or metadata.get("was_cancelled"):
-            row["outcome"] = "failed"
-            if isinstance(error, dict) and error.get("code") == 400 and _TOO_LONG.search(str(error.get("message"))):
-                row["context_too_small"] = True
-            continue
-        if not raw:
-            continue
-        if raw["metadata"].get("x_request_id") != metadata.get("x_request_id"):
+        if raw and raw["metadata"].get("x_request_id") != metadata.get("x_request_id"):
             raise lane.HarnessError("the client's two records of request %d are for different requests" % number)
-        payload, seen = raw.get("payload") or {}, _events(raw)
+        # The two exports can carry different parts of a failure. Preserve a
+        # context stop even when the metrics record only shows cancellation.
+        seen = _events(raw) if raw else None
+        sources = (metadata, raw["metadata"]) if raw else (metadata,)
+        skipped = any(source.get("context_overflow_skip") for source in sources)
+        if skipped or _context_error(error) or (seen and seen["context_too_small"]):
+            row["context_too_small"] = True
+        if error or skipped or any(source.get("was_cancelled") for source in sources):
+            row["outcome"] = "failed"
+            continue
+        if not raw or seen is None:
+            continue
+        payload = raw.get("payload") or {}
         if any(payload.get(key) != wanted for key, wanted in sent.items()) \
                 or payload.get("messages") != planned[number % len(planned)]:
             raise lane.HarnessError("request %d was not sent as requested" % number)
@@ -251,7 +292,7 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
                                         ("time_to_first_output_token", "time_to_first_token", "request_latency")]
         row.update({key: seen[key] for key in ("finish_reason", "separate_thinking", "inline_thinking", "tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")},
                    first_token_ms=first_token, total_ms=total)
-        if raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
+        if seen["failed"] or raw.get("status") != 200 or seen["finish_reason"] not in ("stop", "length") or (seen["tokens"] or 0) > request["reply"]["max_tokens"]:
             row["outcome"] = "failed"  # an error, a filtered or cut stream, or an ignored token limit
         elif seen["finish_reason"] == "length" and (seen["tokens"] or 0) < request["reply"]["max_tokens"]:
             row.update(outcome="failed", cut_off_early=True)  # or nothing shows that it was not; it would otherwise look fast

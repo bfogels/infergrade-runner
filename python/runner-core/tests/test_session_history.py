@@ -202,6 +202,47 @@ class HistoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(lane.HarnessError, "request ID"):
                     self.saved(report)
 
+    def test_saved_success_must_agree_with_the_whole_response_stream(self):
+        report = self.documents()
+        raw = self.private / "load-1/profile_export_raw.jsonl"
+        original = raw.read_text()
+        error = {"error": {"code": 500, "message": "generation failed"}}
+        filtered = {"choices": [{"delta": {}, "finish_reason": "content_filter"}]}
+        for event in (error, filtered):
+            for before_stop in (True, False):
+                with self.subTest(event=event, before_stop=before_stop):
+                    records = [json.loads(line) for line in original.splitlines()]
+                    packets = records[0]["responses"][-1]["packets"]  # stop, then [DONE]
+                    packets.insert(0 if before_stop else 1, {"value": json.dumps(event)})
+                    raw.write_text("".join(json.dumps(row) + "\n" for row in records))
+                    with self.assertRaisesRegex(lane.HarnessError, "requests"):
+                        self.saved(report)
+        raw.write_text(original)
+        self.assertEqual(self.saved(report).rows_checked, 3)
+
+    def test_text_and_stop_must_belong_to_one_completion(self):
+        report = self.documents()
+        raw = self.private / "load-1/profile_export_raw.jsonl"
+        records = lane._jsonl(raw)
+        packets = [response["packets"][0] for response in records[0]["responses"]]
+        for packet in packets:
+            event = json.loads(packet["value"])
+            event["id"] = "one"
+            event["choices"][0]["index"] = 0
+            packet["value"] = json.dumps(event)
+        for identifier, index in (("one", 0), ("two", 0), ("one", 1)):
+            with self.subTest(identifier=identifier, index=index):
+                stop = json.loads(packets[-1]["value"])
+                stop["id"] = identifier
+                stop["choices"][0]["index"] = index
+                packets[-1]["value"] = json.dumps(stop)
+                raw.write_text("".join(json.dumps(row) + "\n" for row in records))
+                if identifier == "one" and index == 0:
+                    self.assertEqual(self.saved(report).rows_checked, 3)
+                else:
+                    with self.assertRaisesRegex(lane.HarnessError, "requests"):
+                        self.saved(report)
+
     def test_a_closed_document_run_cannot_report_a_stop_or_client_errors(self):
         report = self.documents()
         for changed in ({"client_errors": ["TimeoutError"]}, {"stopped_by": "server_exited"},
