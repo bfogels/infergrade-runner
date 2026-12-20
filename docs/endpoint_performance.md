@@ -35,6 +35,7 @@ On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
 |---|---|
 | `short-chat-30-v1` | 30 short prompts, the questions of the IFBench panel |
 | `document-chat-30-v1` | 30 conversations about retrieved documents, 3 questions each, from IBM's [MTRAG](https://github.com/IBM/mt-rag-benchmark) (Apache-2.0) |
+| `contract-chat-30-4k-v2`, `-8k-v1`, `-16k-v1`, `-32k-v1` | 30 conversations about whole contracts, 3 questions each, [for one context window](#long-documents) |
 
 In `document-chat-30-v1` the five retrieved passages, the questions and the earlier answers are
 the dataset's own and never change. Only a short random mark in front differs, so every setup
@@ -45,10 +46,20 @@ reads the same text up to a few tokens. Each conversation asks:
    reuse what it has read.
 3. **`fresh`**: five new passages in front, so nothing can be reused.
 
-`requests_per_level` is a multiple of 3, up to 90, and `concurrency` is how many conversations run
-at once. A question waits for the last answer of its own conversation. Each level reports the
-three kinds under `by_kind`. `context_tokens` must be at least 6,144 plus `max_tokens`. Nothing
-is graded: this says how fast answers come, not whether they are right.
+`context_tokens` must be at least 6,144 plus `max_tokens`.
+
+For every workload that asks in conversations, `requests_per_level` is a multiple of 3 up to 90, or a
+[multiple of 90](#long-runs), and `concurrency` is how many conversations run at once. A question waits for the last answer of its own
+conversation. Each level reports the three kinds under `by_kind`. If a question and its reply do not
+fit and the server refuses it, the run stops with `context_too_small`. A server can instead cut the
+prompt and answer very fast. So `shortened_prompts` counts answered requests whose prompt the server
+counted as under 80% of the tokens sent, by o200k_base, or whose ratio of the two is far below the
+level's median ratio. "Far" is 0.92 times the median for contracts and 0.83 for `document-chat-30-v1`.
+Eight current tokenizers never went below 0.96 and 0.88. A wordier tokenizer therefore cannot hide a
+cut, and a cut to 85% of a contract shows. llama.cpp and vLLM count the whole prompt, reused or not.
+Above 0, the times of that level are too good. Null means the server did not count, so a cut would not
+show, and `--compare` says so. Nothing is graded: this says how fast answers come, not
+whether they are right.
 
 `prompt_tokens` and `reused_prompt_tokens` are the server's own counts over the answered
 requests. Null means it did not report them for every one; vLLM reports reuse only when prompt
@@ -61,6 +72,64 @@ template with a long built-in system prompt is harmless, because every request s
 MTRAG asks to be cited: Katsis et al., *MTRAG: A Multi-Turn Conversational Benchmark for
 Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
 [10.1162/TACL.a.19](https://doi.org/10.1162/TACL.a.19).
+
+### Long documents
+
+Four workloads, each made to fill one context window. The documents are commercial contracts from
+public company filings, in [CUAD](https://huggingface.co/datasets/theatticusproject/cuad) by The
+Atticus Project (CC BY 4.0). Get the data once (40 MB):
+
+```bash
+infergrade public-benchmark prepare --harness aiperf --data cuad
+```
+
+| Name | Window | One request | 90 requests | `context_tokens` at least |
+|---|---|---|---|---|
+| `contract-chat-30-4k-v2` | 4K | 1,931 to 2,995 tokens | 0.22 million | 3,584 plus `max_tokens` |
+| `contract-chat-30-8k-v1` | 8K | 4,962 to 6,593 | 0.52 million | 7,680 plus `max_tokens` |
+| `contract-chat-30-16k-v1` | 16K | 10,992 to 13,967 | 1.1 million | 15,872 plus `max_tokens` |
+| `contract-chat-30-32k-v1` | 32K | 21,724 to 29,034 | 2.2 million | 32,256 plus `max_tokens` |
+
+Each conversation sends:
+
+1. **`first`**: one whole contract and a question about it.
+2. **`follow_up`**: the same, the annotators' answer, and a second question.
+3. **`fresh`**: another whole contract and a question about that one.
+
+`contract-chat-30-4k-v1` held one contract twice under two titles. Use `v2`, whose rule leaves out a
+contract with the same text as one before it. Version 1 stays as it is, so that its runs can still be read.
+
+Contracts are never cut or joined. The questions and answers are the dataset's own, and a random mark
+goes in front. Which contracts and questions are used follows a hash rule written in each workload
+file, fixed before any model was run. No contract is in two workloads, but each is sent in two
+conversations of its own: as `first` in one and as `fresh` in the other, with another mark.
+
+- Tokens are counted with o200k_base, the tokenizer pinned for the client, without the mark and the
+  chat template. Eleven current models were checked and need up to 9% more for the longest request.
+  The room kept above is 11 to 20%, so replies of up to 512 tokens fit the window in the name.
+- **Allow enough time.** At 3,000 prompt tokens per second, one full level of the 32K workload takes
+  8 to 12 minutes of reading alone.
+
+CUAD asks to be cited: Hendrycks et al., *CUAD: An Expert-Annotated NLP Dataset for Legal Contract
+Review*, 2021, [arXiv:2103.06268](https://arxiv.org/abs/2103.06268).
+
+### Long runs
+
+A card can slow down as it warms, which a run of a few minutes does not show. Ask for 180, 270 or more
+requests at one level. Runner then asks all 30 conversations again and again on the same server, without a pause,
+each time with new random marks. To get 20 minutes, divide 1,200 by the seconds that 90 requests took in a
+short run, round up, and multiply by 90. Set `limits.wall_seconds` well above that.
+
+`by_round` has the figures of every 90 requests in order, with the time they began and ended. `requests`
+keeps every single one. `by_minute` of each card has its use, power and temperature on the same clock.
+Judge such a run by its last rounds: an average lets the cool start hide the warm end. The printed
+summary and `--compare` show every round, and call the last one clearly slower if its median time to the
+first answer is over 1.5 times the first round's, its 95th percentile over 2 times, its median time to a
+finished reply over 1.5 times, or its share on time more than 5 points lower. The first round includes a
+cold start, so the rule leans towards saying nothing. It also calls the last round clearly slower if a
+percentile that the first round has is null, because too many requests failed; if its share answered
+is more than 5 points lower; or if the median first answer of one kind of question is over 1.5 times
+the first round's, such as follow-ups that lost what they reused.
 
 ## vLLM
 
@@ -139,6 +208,51 @@ and null means that no server failed. If a question and its reply do not fit, th
 small process that does this is killed too, the next run removes what is left. Only containers and
 networks with the label of this cache folder on this machine are touched. `server_removed` is Docker's
 confirmation. Without it, Runner prints a warning with the command that removes the container.
+
+## Cards
+
+On a machine with `nvidia-smi`, Runner asks it about once per second, from before the server loads
+until after it has stopped. `card_readings` in the report has one entry per card. These are
+observations. They do not say why a server is fast or slow.
+
+| Field | Meaning |
+|---|---|
+| `used_before_load_mib`, `used_after_load_mib`, `used_after_stop_mib` | Memory in use on the card at that moment, by anyone |
+| `used_peak_mib`, `lowest_free_mib` | The most used and the least free while the server ran |
+| `ours_after_load_mib`, `ours_peak_mib` | What the driver counts for the server's own processes |
+| `not_ours_peak_mib` | The most held by everything else: other programs, a desktop, the driver |
+| `used_by_this_run` | Whether one of the server's processes was on this card |
+| `busy_percent`, `power_watts`, `temperature_c` | Mean and peak of the whole card from the end of loading to the end of the last level. Pauses between levels, a few seconds each, are included |
+| `by_minute` | The mean of those three for each minute, with the time it began and how many readings it rests on |
+| `largest_gap_seconds` | The longest time between two readings. A peak in between would go unseen |
+
+**Whose memory it is.** Runner follows the server's process and everything it starts. If it cannot tell
+them from others, `memory_attributable` is false, the `ours` and `not_ours` fields are null, and
+`not_attributable_because` says why:
+
+| Reason | When |
+|---|---|
+| `our_processes_not_listed` | The server should be on a card but nvidia-smi does not show it |
+| `process_memory_not_reported` | The driver gives no memory per process, as on Windows and WSL |
+| `process_owner_unknown` | A listed process could not be found on this machine |
+| `process_list_unreadable` | nvidia-smi listed the cards but not the programs |
+| `server_not_started_by_runner` | The server was attached |
+| `card_not_readable` | nvidia-smi named the card but never read it, for example `[GPU is lost]`. All its figures are null |
+| `another_program_computing` | Memory is still told apart, but `activity_attributable` is false: use, power and temperature are partly another program's |
+| `unlisted_memory_grew` | As above. Memory that no listed process holds grew by more than 1 GiB during the run |
+| `no_reading_before_load` | As above. There is no reading from before the server, so such growth cannot be seen |
+
+The process list has compute programs only. A desktop, a game or another graphics program is not in it,
+so its memory counts as not ours and its use of the card cannot be told apart from ours. Runner notices
+it only when that memory grows during the run, which is why `unlisted_memory_grew` exists. Asking
+nvidia-smi twice per second may itself cost a little time; this was not measured.
+
+**Not measured.** Without a usable `nvidia-smi` the section says `not_measured` and why, with no figures.
+That is always so on a Mac, where only memory pressure is read. A single value the card does not report
+is null. A card that disappears keeps its earlier figures and a long `largest_gap_seconds`.
+
+Memory is sampled, so a short peak between two readings can be missed. The report has no serial numbers,
+card ids, bus ids or process numbers.
 
 ## Comparing two runs
 
@@ -220,8 +334,8 @@ comparison cannot be `controlled`.
 - The [experimental worker](experimental_worker.md) does not accept vLLM setups yet.
 - A managed llama.cpp server keeps only what is still in its slots. It stores no earlier prompts in
   memory, unlike llama-server's default, so someone who returns to an older document waits longer.
-- No GPU memory, use or power is recorded during the load. For vLLM, `placement` has the memory on
-  each card once the model was loaded.
+- Card readings were tested with recorded `nvidia-smi` output and a stand-in program. No NVIDIA card
+  has been read by this code yet.
 - AIPerf talks to itself through socket files in the temporary folder. A long `TMPDIR` on
   macOS can exceed the limit for such paths, and the run then ends with
   `client_records_incomplete`.

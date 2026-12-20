@@ -128,9 +128,37 @@ class PairedDifferenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 paired.compare_groups(bad, margin)
 
+    def test_unseen_group_changes_sign_or_margin(self):
+        # Two equally common small changes plus a rare third outcome.
+        # Even the exactly balanced sample alone occurs more often than alpha.
+        for n, common, rare, probability, truth in ((12, 0.01, -0.99, 0.01, 0.0), (130, -0.029, -0.529, 0.002, -0.03)):
+            self.assertAlmostEqual((1 - probability) * common + probability * rare, truth)
+            self.assertGreater(math.comb(n, n // 2) * ((1 - probability) / 2) ** n, 0.05)
+            for sign in (1, -1):
+                groups = {str(i): [sign * (common + (-1)**i * 0.0001)] for i in range(n)}
+                answer = paired.compare_groups(groups, 0.03)
+                with self.subTest(n=n, sign=sign):
+                    low, high = answer["interval"]
+                    self.assertLessEqual(low, sign * truth)
+                    self.assertGreaterEqual(high, sign * truth)
+                    if n == 12:
+                        self.assertIsNone(answer["change_detected"])
+                    elif sign == 1:
+                        self.assertEqual(answer["verdict"], "unresolved")
+
+    def test_sensitivity_keeps_the_bootstrap_and_weights_whole_groups(self):
+        include = paired._include_unseen_groups
+        narrow = (-0.001, 0.001)
+        equal = include(narrow, 0.0, [1] * 130, 0.025)
+        self.assertAlmostEqual((1 - equal[1]) ** 130, 0.0125)
+        self.assertEqual(include(narrow, 0.0, [4] * 130, 0.025), equal)
+        self.assertGreater(include(narrow, 0.0, [1] * 129 + [4], 0.025)[1], equal[1])
+        self.assertGreater(include(narrow, 0.0, [1] * 130, 0.0025)[1], equal[1])
+        self.assertEqual(include((-0.4, 0.6), 0.0, [1] * 130, 0.025), (-0.4, 0.6))
+
     def test_a_small_panel_cannot_rule_out_a_rare_collapse(self):
         rng = random.Random(3)
-        for count, verdict in ((80, "unresolved"), (130, "no_damage_beyond_margin")):
+        for count, verdict in ((80, "unresolved"), (130, "unresolved"), (160, "no_damage_beyond_margin")):
             scores = {str(n): [rng.gauss(0, 0.02)] for n in range(count)}
             with self.subTest(count):
                 self.assertEqual(paired.compare_groups(scores, 0.03)["verdict"], verdict)
@@ -138,7 +166,7 @@ class PairedDifferenceTests(unittest.TestCase):
         self.assertEqual((better["verdict"], better["change_detected"]), ("unresolved", "gain"))
 
     def test_multiple_binary_draws_obey_the_same_floor_as_question_means(self):
-        for count, verdict in ((80, "unresolved"), (130, "no_damage_beyond_margin")):
+        for count, verdict in ((80, "unresolved"), (130, "unresolved"), (160, "no_damage_beyond_margin")):
             draws = {str(i): [1 if i < 5 else -1 if i < 10 else 0, 0, 0, 0] for i in range(count)}
             means = {key: [sum(values) / len(values)] for key, values in draws.items()}
             with self.subTest(count=count):

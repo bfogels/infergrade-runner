@@ -105,6 +105,59 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 read(*bad)
 
+    def test_a_long_level_shows_a_server_that_slows_down(self):
+        rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "finish_reason": "stop", "first_answer_ms": 500.0 if n < 180 else 3000.0, "total_ms": 4000.0,
+                 "started_ns": 10**18 + n * 10**9, "ended_ns": 10**18 + n * 10**9 + 4 * 10**9} for n in range(270)]
+        rounds = perf.by_round(rows, 2000, False)
+        self.assertEqual([(part["scheduled"], part["on_time"], part["first_answer_ms"]["p95"]) for part in rounds], [(90, 90, 500.0), (90, 90, 500.0), (90, 0, 3000.0)])
+        self.assertEqual((rounds[1]["started_ns"], rounds[1]["ended_ns"]), (rows[90]["started_ns"], rows[179]["ended_ns"]))
+        self.assertIsNone(perf.by_round(rows[:90], 2000, False))
+        self.assertIsNone(perf.by_round([{**row, "kind": None} for row in rows], 2000, False))
+
+    def test_the_rule_for_a_slower_last_round(self):
+        def part(p50, p95, finished=1000.0, share=1.0):
+            return {"first_answer_ms": {"p50": p50, "p95": p95}, "finished_ms": {"p50": finished, "p95": finished}, "on_time_share": share}
+
+        self.assertIsNone(perf.slower_at_the_end([part(100, 200)]))
+        self.assertIsNone(perf.slower_at_the_end([part(100, 200), part(150, 400, 1500, 0.95)]))  # at every limit, not over it
+        for last, said in ((part(151, 200), "median first answer 151 ms"), (part(100, 401), "95th percentile"), (part(100, 200, 1501), "median finished reply"),
+                           (part(100, 200, share=0.94), "94% on time, against 100%"), ({**part(100, 200), "first_answer_ms": None}, "no first answer")):
+            with self.subTest(said=said):
+                self.assertIn(said, perf.slower_at_the_end([part(100, 200), part(100, 200), last]))
+
+    def test_failed_requests_and_one_kind_slowing_down_are_named(self):
+        def level(rows):
+            return perf.by_round(rows, None, False)
+
+        good = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "finish_reason": "stop", "first_answer_ms": 30.0, "total_ms": 400.0,
+                 "started_ns": 10**9 * n + 1, "ended_ns": 10**9 * (n + 1)} for n in range(270)]
+        self.assertIsNone(perf.slower_at_the_end(level(good)))
+        failing = [dict(row, outcome="failed", first_answer_ms=None) if row["request"] >= 180 and row["request"] % 3 != 0 else row for row in good]
+        said = perf.slower_at_the_end(level(failing))
+        self.assertIn("30 of 90 answered, against 90 of 90", said)
+        self.assertIn("median first answer has none", said)
+        lost_reuse = [dict(row, first_answer_ms=1400.0, total_ms=1800.0) if row["request"] >= 180 and row["kind"] == "follow_up" else row for row in good]
+        self.assertIn("median first answer of follow-up questions 1400 ms, against 30 ms in the first", perf.slower_at_the_end(level(lost_reuse)))
+        self.assertNotIn("median first answer 1400", perf.slower_at_the_end(level(lost_reuse)))  # the level's own median hides it
+
+    def test_a_prompt_the_server_counted_far_shorter_is_named(self):
+        known = perf.known_lengths(perf.DOCUMENTS)["lengths"]
+        self.assertEqual(len(known), 90)
+        rows = [{"request": n, "outcome": "answered", "prompt_tokens": known[n] + 40} for n in range(6)]
+        self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 0)
+        rows[4]["prompt_tokens"] = int(0.79 * known[4])
+        self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 1)
+        contracts = perf.known_lengths("contract-chat-30-8k-v1")["lengths"]
+        wordy = [{"request": n, "outcome": "answered", "prompt_tokens": int(1.2 * contracts[n])} for n in range(90)]
+        self.assertEqual(perf.shortened_prompts(wordy, "contract-chat-30-8k-v1"), 0)
+        wordy[7]["prompt_tokens"] = int(0.85 * 1.2 * contracts[7])  # a wordier tokenizer would hide this cut from a fixed limit
+        self.assertEqual(perf.shortened_prompts(wordy, "contract-chat-30-8k-v1"), 1)
+        rows[1]["prompt_tokens"] = None
+        self.assertIsNone(perf.shortened_prompts(rows, perf.DOCUMENTS))
+        self.assertIsNone(perf.shortened_prompts(rows, "short-chat-30-v1"))
+        long = [{"request": n, "outcome": "answered", "prompt_tokens": 10} for n in range(180)]
+        self.assertEqual(perf.shortened_prompts(long, "contract-chat-30-4k-v1"), 180)
+
     def test_each_kind_of_question_is_reported_on_its_own(self):
         rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "first_answer_ms": 100.0 * (n % 3 + 1), "total_ms": 1000.0, "tokens": 5, "prompt_tokens": 100,
                  "reused_prompt_tokens": 90 if n % 3 == 1 else 0, "separate_thinking": False, "finish_reason": "stop"} for n in range(6)]
@@ -221,6 +274,16 @@ class AccountingTests(unittest.TestCase):
         (self.folder / "profile_export_aiperf.json").write_text(json.dumps(
             {"start_time": "2026-12-19T12:53:13.25", "end_time": "2026-12-19T12:53:18.25"}))
         self.assertEqual(perf.summarize(rows, 2000, client_took=perf.client_seconds(self.folder))["seconds_to_drain"], 5.0)
+
+    def test_client_time_accepts_mixed_fractional_precision_across_midnight(self):
+        path = self.folder / "profile_export_aiperf.json"
+        for start, end, seconds in ((".1", ".25", 1.15), (".1234", ".12345", 1.00005), (".123456789", ".123456", 1.0),
+                                    ("", ".250", 1.25), (".123456", "", 0.876544), (".25x", ".25", 0.0), (".", ".25", 0.0)):
+            with self.subTest(start=start, end=end):
+                path.write_text(json.dumps({"start_time": "2026-12-19T23:59:59" + start, "end_time": "2026-12-20T00:00:00" + end}))
+                self.assertEqual(perf.client_seconds(self.folder), seconds)
+        path.write_text(json.dumps({"start_time": 1, "end_time": "2026-12-20T00:00:00"}))
+        self.assertEqual(perf.client_seconds(self.folder), 0.0)
 
     def test_load_and_tokens_are_reported_only_if_known(self):
         rows = self.rows((self.ANSWER, {"seconds": 3}), (self.ANSWER, {"seconds": 3}), (self.ANSWER, {"usage": {}}))

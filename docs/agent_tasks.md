@@ -62,6 +62,14 @@ your router forwards a port to this machine, a task can reach that port like any
 outsider can. Docker is the only wall between a task and this machine, so use a machine
 that holds nothing sensitive.
 
+**Monitor traffic on Linux** with `"traffic_gb": 20` in `limits`. This optional threshold is for supervised
+runs. Runner reserves 2 GB before each image pull and charges the unpacked size of new images. It samples
+the task bridge about once a second. Docker retries and traffic between the final sample and teardown can
+escape measurement. Do not use this as a hard download quota. When the threshold is reached or the next
+reservation would exceed it, the run stops with `traffic_limit`. Unknown usage (including an interrupted pull
+or try, a missing network, or unreadable or reset counters) prevents completion even after resume.
+`free_disk_gb` is checked for the output folder and for the disk with Docker's images.
+
 Names are looked up through public DNS servers (1.1.1.1 and 8.8.8.8). Where a network
 blocks those, tasks do not start.
 
@@ -79,7 +87,8 @@ run. `--resume` runs an interrupted task again from scratch, and an ungraded one
 A graded task is never repeated. Repeating until something passes would inflate the
 score, so a task that stays ungraded leaves the run without one. The summary shows
 `run_again` and `tries_used_up`, and `set_aside` lists the first tries. The files of
-every try are kept under `private/`.
+every try are kept under `private/`. The summary counts turns, unreadable replies and
+reported tokens from both tries. Only the graded try can earn credit.
 
 A new run needs an empty output folder, and nothing already in a folder is deleted.
 

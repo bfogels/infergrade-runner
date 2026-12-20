@@ -176,6 +176,19 @@ def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0
     return {"items": items, "gains": gains, "losses": losses, "flip_rate": rate, **answer, "items_to_clear": plans}
 
 
+def _include_unseen_groups(interval: Interval, mean: float, sizes: Sequence[int], alpha: float) -> Interval:
+    """Also cover one unobserved group type at either extreme of the score range.
+
+    A type with frequency p is missed in n independent draws with probability
+    (1-p)**n. Stress the observed mean at the per-tail threshold, weighting a
+    missed group like the largest observed one. This can only widen the interval.
+    """
+    p = -math.expm1(math.log(alpha / 2) / len(sizes))
+    unseen = p * max(sizes)
+    share = unseen / (unseen + (1 - p) * sum(sizes) / len(sizes))
+    return min(interval[0], mean - share * (1 + mean)), max(interval[1], mean + share * (1 - mean))
+
+
 def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, alpha: float = 0.05, **options: Any) -> Dict[str, Any]:
     """The whole answer for grouped or continuous results. Unresolved if too little changed to tell.
 
@@ -188,7 +201,10 @@ def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, al
         interval: Optional[Interval] = clustered_interval(differences, alpha / 2, **options)
     except TooFewChanges as error:
         interval, reason = None, str(error)
-    answer = _answer(interval, math.fsum(values) / len(values), margin, alpha / 2)
+    mean = math.fsum(values) / len(values)
+    if interval is not None:
+        interval = _include_unseen_groups(interval, mean, [len(group) for group in differences.values()], alpha / 2)
+    answer = _answer(interval, mean, margin, alpha / 2)
     # Repeated binary draws can give a fractional change per question. Extra draws
     # cannot reveal rare failures on questions missing from the panel.
     fractional = any(value not in (-1, 0, 1) for value in values) or any(

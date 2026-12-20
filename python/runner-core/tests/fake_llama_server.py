@@ -7,7 +7,9 @@ appended to <model>.requests so a test can compare what the harness really sent.
 import hashlib
 import http.server
 import json
+import math
 import os
+import queue
 import sys
 import time
 
@@ -18,22 +20,37 @@ def option(name, default=None):
 
 MODEL = option("-m")
 BEHAVIOR = json.loads(open(MODEL, encoding="utf-8").read())
+BUILD = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "build.json")  # switches of this build, whatever the model
+if os.path.exists(BUILD):
+    BEHAVIOR.update(json.loads(open(BUILD, encoding="utf-8").read()))
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
+STARTED = time.monotonic()
+FREE_SLOTS = queue.Queue()
+for number in range(SLOTS):
+    FREE_SLOTS.put(number)
 
 
-SAMPLER = """0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: {chain}
-0.00.881.354 I slot launch_slot_: id  0 | task -1 | sampler params:\x20
+SAMPLER = """{clock} I slot launch_slot_: id {slot:2d} | task -1 | sampler chain: {chain}
+{clock} I slot launch_slot_: id {slot:2d} | task -1 | sampler params:\x20
 \trepeat_last_n = {repeat_last_n}, repeat_penalty = {repeat_penalty:.3f}, frequency_penalty = {frequency_penalty:.3f}, presence_penalty = {presence_penalty:.3f}
 \tdry_multiplier = {dry_multiplier:.3f}, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
 \ttop_k = {top_k}, top_p = {top_p:.3f}, min_p = {min_p:.3f}, xtc_probability = {xtc_probability:.3f}, xtc_threshold = 0.100, typical_p = 1.000, temp = {temperature:.3f}
 \tmirostat = {mirostat}, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
-0.00.881.355 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0"""
+{clock} I slot launch_slot_: id {slot:2d} | task 0 | processing task, is_child = 0"""
+
+
+def clock():
+    """The time since the start as llama-server writes it: minutes, seconds, thousandths, millionths."""
+    now = int((time.monotonic() - STARTED) * 1e6)
+    return "%d.%02d.%03d.%03d" % (now // 60_000_000, now // 1_000_000 % 60, now // 1000 % 1000, now % 1000)
 
 
 def reply_to(prompt):
     """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    if BEHAVIOR.get("replies"):  # [text to find in the question, reply], first match
+        return next((reply for text, reply in BEHAVIOR["replies"] if text in prompt), "")
     if BEHAVIOR.get("answers") == "mrcr":
         return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):
@@ -46,20 +63,78 @@ def reply_to(prompt):
     return " ".join((words[start:] + words[:start])[:60]) + "."
 
 
+def played(messages):
+    """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
+
+    A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
+    """
+    calls = BEHAVIOR["plays"].get(messages[0]["content"])
+    roles = [message["role"] for message in messages]
+    turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
+    step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
+    due = calls[turn] if calls and turn < len(calls) else []
+    due = due[step:step + 1] if not BEHAVIOR.get("at_once") else [] if step else due
+    if not due or due[0][0] is None:
+        return {"role": "assistant", "content": due[0][1] if due else "Turn %d is done." % (turn + 1)}
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call-%d-%d-%d" % (turn, step, n), "type": "function", "function": {"name": name, "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments)}}
+        for n, (name, arguments) in enumerate(due)]}
+
+
+def rendered(body):
+    """A whole prompt: every message, the offered tools and the thinking switch. Each way of breaking it drops one part."""
+    how, tools = BEHAVIOR["renders"], body.get("tools", [])
+    kept = [m for m in (body["messages"][1:] if how == "broken" and len(body["messages"]) > 1 else body["messages"]) if how != "no_calls" or not m.get("tool_calls")]
+    if how == "no_parameters":
+        tools = [{"function": {key: tool["function"][key] for key in ("name", "description")}} for tool in tools]
+    on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
+    return "".join("<|%s|>%s" % (m["role"], m.get("content") or json.dumps(m.get("tool_calls"))) for m in kept) \
+        + json.dumps(tools) + BEHAVIOR.get("ending", "<|assistant|>") + ("<think>" if on else "")
+
+
+def tool_reply(body):
+    """A call of the first offered tool, or one of the ways builds get it wrong."""
+    function = body["tools"][0]["function"]
+    given = json.dumps({name: BEHAVIOR.get("argument", "Istanbul") for name in function["parameters"]["required"]})
+    how = BEHAVIOR.get("calls", "right")
+    if how in ("text", "words"):
+        return {"content": "<tool_call>%s(%s)" % (function["name"], given) if how == "text" else "It is sunny."}
+    return {"content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": function["name"], "arguments": given[:-2] if how == "cut" else given}}]}
+
+
+FAILED_ONCE = set()
+
+
+def token_probabilities(text, drift):
+    """The reply's words as tokens. The second and the seventh are nearly a tie with another word. "flips" takes that one, "early" or late."""
+    def number(word):
+        return int(hashlib.sha256(word.encode()).hexdigest()[:6], 16)
+    rows, flips = [], {"early": 1, "late": 6}.get(BEHAVIOR.get("flips"), math.inf)
+    for place, word in enumerate(text.split()):
+        odds = [(word, -0.1), ("other", -4.0)]
+        if place in (1, 6) and place <= flips:
+            odds = [("either", -0.70), (word, -0.71)] if place == flips else [(word, -0.69), ("either", -0.72)]
+        elif place > flips:
+            odds[0] = (word + "!", -0.1)
+        top = [{"id": number(name), "token": name, "bytes": [], "logprob": odd - drift} for name, odd in odds]
+        rows.append({**top[0], "top_logprobs": top})
+    return rows
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
-    def log_generation(self, body, tokens):
+    def log_generation(self, body, tokens, slot=0):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}))
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
         if not BEHAVIOR.get("silent"):
             print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
-        print("0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0", flush=True)
+        print("%s I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot), flush=True)
 
     def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
@@ -113,33 +188,83 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/apply-template" and not BEHAVIOR.get("identifies", True):
             return self.answer({}, 404)
+        if self.path == "/apply-template" and BEHAVIOR.get("renders"):
+            return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
             on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
             return self.answer({"prompt": "<think>" if on else ""})
+        BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
+        if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
+            return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
+        broken = BEHAVIOR.get("breaks")  # a reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart
+        if broken and body["messages"][0]["content"] == broken["question"] and len(body["messages"]) >= broken["messages"]:
+            with open(MODEL + ".broken", "a+", encoding="utf-8") as count:
+                count.seek(0)
+                if len(count.read()) < broken["times"]:
+                    count.write("x")
+                    return self.answer({"error": {"code": 500, "message": "Failed to parse input at pos 12", "type": "server_error"}}, 500)
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
-        time.sleep(BEHAVIOR.get("delay", 0))
+        size = len(json.dumps(body["messages"]))
+        if size > BEHAVIOR.get("fits", size):  # llama-server's own words
+            return self.answer({"error": {"code": 400, "message": "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (size, BEHAVIOR["fits"]),
+                                          "type": "exceed_context_size_error", "n_prompt_tokens": size, "n_ctx": BEHAVIOR["fits"]}}, 400)
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
+            time.sleep(BEHAVIOR.get("delay", 0))
             return self.stream(body)
+        once = json.dumps(body, sort_keys=True)
+        if BEHAVIOR.get("fails_first") and once not in FAILED_ONCE:
+            FAILED_ONCE.add(once)
+            return self.answer({"error": {"message": "busy"}}, 500)
+        slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
+        try:
+            print("%s I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % (clock(), slot), flush=True)
+            time.sleep(BEHAVIOR.get("delay", 0))
+            self.reply(body, slot)
+        finally:
+            FREE_SLOTS.put(slot)
+
+    def reply(self, body, slot):
         prompt = body["messages"][-1]["content"]
-        message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
+        read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else 5
+        if BEHAVIOR.get("dies_on_answer"):
+            os._exit(1)
+        if read >= CONTEXT:  # the words of llama-server b13368
+            return self.answer({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": read, "n_ctx": CONTEXT, "message":
+                                "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (read, CONTEXT)}}, 400)
+        message = played(body["messages"]) if "plays" in BEHAVIOR else \
+            {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
-        if BEHAVIOR.get("thinks"):
+        asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking"), len(body["messages"]) > 2
+        wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
+        if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
+            message["content"] = "####"
+        if body.get("tools") and "plays" not in BEHAVIOR:
+            message.update(tool_reply(body))
+        if BEHAVIOR.get("leaks") and (asked or BEHAVIOR["leaks"] == "always"):
+            message["content"] = "<think>hidden</think>" + (message["content"] or "")
+        elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
             message["reasoning_content"] = "hidden"
-        self.log_generation(body, tokens or 60)
+        self.log_generation(body, tokens or 60, slot)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
-            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
-            **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
+            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message,
+             **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
+            **({"usage": {"prompt_tokens": read, "completion_tokens": tokens, "total_tokens": read + tokens,
+                          **({} if BEHAVIOR.get("hides_reuse") else {"prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}})}} if tokens else {})})
 
     def log_message(self, *_args):
         pass
 
 
+if BEHAVIOR.get("gpu"):  # such as "MTL0 (Test GPU)"
+    print("0.00.081.826 I llama_prepare_model_devices: using device %s (unknown id) - 12123 MiB free" % BEHAVIOR["gpu"], flush=True)
 if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line without a device
     if not BEHAVIOR.get("no_gpu"):
         print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
+for buffer in BEHAVIOR.get("buffers", []):  # such as "MTL0 model 1000"
+    print("0.00.121.904 I load_tensors: %12s %s buffer size = %8.2f MiB" % (*buffer.split()[:2], float(buffer.split()[2])), flush=True)
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")

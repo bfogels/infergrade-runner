@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from . import __version__
+from . import measurement_provenance as provenance
 from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_evidence as evidence
@@ -36,38 +38,217 @@ Folders = Union[str, Path, Sequence[Union[str, Path]]]
 
 def load(folder: Path) -> Dict[str, Any]:
     """A complete run, exactly as it was regraded. Everything that can be recomputed from its items is."""
+    return load_with_parity(folder)[0]
+
+
+def load_with_parity(folder: Path) -> Tuple[Dict[str, Any], Optional[bool]]:
+    """Return the report and authors' parity from the same verified regrade."""
     try:
         report, again = lane._load(folder / "report.json"), lane._load(folder / "rescore.json")
     except (OSError, ValueError):
         raise lane.HarnessError("each folder needs a finished run and its regrade; run `rescore` first") from None
+    return report, check_parity(report, again)
+
+
+def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
+    """Validate a report and its offline regrade, also when read from a server packet."""
     if report.get("report_version") != lane.REPORT_VERSION or report["state"] != "complete":
         raise lane.HarnessError("only complete runs can be compared")
-    if again.get("report_sha256") != lane._digest(report):
+    if not isinstance(again, dict) or again.get("report_sha256") != lane._digest(report):
         raise lane.HarnessError("the report is not the one that was regraded; run `rescore` again")
+    # A matching digest binds the files but cannot resolve conflicting top-level labels.
+    for document, other_kind in ((report, "rescore_version"), (again, "report_version")):
+        if (other_kind in document or "compare_version" in document or "curve_check_version" in document
+                or document.get("publishable", False) is not False or document.get("stopped_by") is not None
+                or document.get("server_failure")):
+            raise lane.HarnessError("the run or regrade contains conflicting document or completion labels")
+    if provenance.nonmeasurement(report) or provenance.nonmeasurement(again):
+        raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
+    server = report["identity"].get("server")
+    if report["evidence_tier"] == "managed_local_run":
+        if not isinstance(server, dict) or server.get("mode") != "managed":
+            raise lane.HarnessError("a managed run requires a managed server in the recorded settings")
+        # Matching malformed values cannot establish a shared runtime.
+        if "beside_binary_sha256" in server:
+            digest = server["beside_binary_sha256"]
+            if not isinstance(digest, str) or not lane._SHA256.fullmatch(digest):
+                raise lane.HarnessError("invalid managed server library digest")
+        _check_server_counts(report["identity"], report.get("reported_server"))
+        _check_managed_launch(report)
+        _check_managed_attempts(report)
     panel = lane.load_panel(report["identity"]["panel_id"])
     metrics, items = lane.METRICS[panel["benchmark"]], report["items"]
     if report["identity_sha256"] != lane._digest(report["identity"]) or report["identity"]["panel_sha256"] != lane._digest(panel):
         raise lane.HarnessError("a run's settings or panel are not the recorded ones")
+    _check_protocol(report)
     if any(item.get("status") == "graded" and not _ITEM_FIELDS <= item.keys() for item in items):
         raise lane.HarnessError("an older Runner made this report and left out what a comparison needs; run it again")
+    cap = None if panel["benchmark"] in lane.MANY_REPLIES else report["identity"]["limits"]["output_tokens_per_item"]
     if [item["item_id"] for item in items] != panel["item_ids"] or not all(
-            item["status"] == "graded" and item["model_reply"] and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
+            item["status"] == "graded" and _valid_reply(item, cap) and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
         raise lane.HarnessError("a run does not hold one valid grade for every question, in the panel's order")
     if not evidence.same(lane.summarize(items, metrics), report["summary"]):
         raise lane.HarnessError("a run's summary does not match its items")
     if "observed" in report:  # older reports have none, and it can be worked out from the same items
-        problem = evidence.observed_problem(report, metrics, lane._CONTINUOUS)
+        problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, multi_timing=lane.MULTI_TIMING.get(panel["benchmark"]))
         if problem:
             raise lane.HarnessError("a run cannot be compared: " + problem)
-    totals = {name: sum(item["scores"][name] for item in items) / (len(items) if name in lane._CONTINUOUS else 1) for name in metrics}
-    if again.get("identity_sha256") != report["identity_sha256"] or again.get("items") != len(items) or not again.get("harness_regrade_identical") \
-            or again.get("authors_scorer_identical") is False or any(
-                again["metrics"][name]["harness_regrade_mismatches"] or not evidence.same(float(again["metrics"][name]["run"]), float(totals[name])) for name in metrics):
+    return _check_regrade(again, report, panel["benchmark"], metrics)
+
+
+def _check_server_counts(identity: Mapping[str, Any], seen: Any) -> None:
+    """Check each managed run independently. Only require settings the identity records."""
+    if seen is None:
+        seen = {}
+    if not isinstance(seen, dict):
+        raise lane.HarnessError("invalid managed server counts")
+    for key, minimum in (("slots", 1), ("context_tokens_per_slot", 1), ("gpu_layers_offloaded", 0), ("gpu_layers_total", 0)):
+        value = seen.get(key)
+        if value is not None and (type(value) is not int or value < minimum):
+            raise lane.HarnessError("invalid managed server count: " + key)
+    if seen.get("slots") is not None and seen["slots"] > lane.documents.MAX_CONCURRENCY:
+        raise lane.HarnessError("managed server slots exceed the benchmark concurrency limit")
+    offloaded, total = seen.get("gpu_layers_offloaded"), seen.get("gpu_layers_total")
+    if offloaded is not None and total is not None and offloaded > total:
+        raise lane.HarnessError("managed server count exceeds the model's total layers")
+
+    server = identity["server"]
+    if "context_tokens" in server:
+        context = server["context_tokens"]
+        if type(context) is not int or not 512 <= context <= 1_048_576 or seen.get("context_tokens_per_slot") != context:
+            raise lane.HarnessError("context_tokens_per_slot does not confirm the requested context_tokens")
+    if "concurrency" in identity:
+        slots = identity["concurrency"]
+        if type(slots) is not int or not 1 <= slots <= lane.documents.MAX_CONCURRENCY or seen.get("slots") != slots:
+            raise lane.HarnessError("server slots do not confirm the requested concurrency")
+    if "gpu_layers" in server:
+        requested = server["gpu_layers"]
+        if type(requested) is not int or not 0 <= requested <= 999:
+            raise lane.HarnessError("invalid requested gpu_layers")
+        if requested and (not offloaded or not total or offloaded < min(requested, total)):
+            raise lane.HarnessError("the server did not confirm the requested gpu_layers")
+
+
+def _check_managed_launch(report: Report) -> None:
+    """The writer records a redacted command. Check it using the same argument builder."""
+    identity, launch = report["identity"], report.get("requested_server")
+    if launch is None and report.get("model_label") is None:
+        return
+    model = identity.get("model")
+    label = model.get("label") if isinstance(model, dict) else None
+    if not isinstance(label, str) or not label or report.get("model_label") not in (None, label):
+        raise lane.HarnessError("the model label disagrees with the managed run")
+    if launch is None:
+        return
+    port, server = identity.get("port"), identity["server"]
+    if type(port) is not int or not 1 <= port <= 65535 or not {"context_tokens", "gpu_layers"} <= server.keys():
+        raise lane.HarnessError("cannot verify the managed server launch")
+    # The recorded arguments use total context. The identity uses context per slot.
+    slots = identity.get("concurrency") or report["reported_server"].get("slots") or 1
+    request = {"model": {"label": label, "path": "<model>"}, "server": {**server, "binary": "<llama-server>"}}
+    if launch != {"arguments": lane.server_command(request, port, slots)}:
+        raise lane.HarnessError("the recorded server launch disagrees with the managed run")
+
+
+def _check_managed_attempts(report: Report) -> None:
+    """Compare explicit observations without attributing replies to preflight refusals."""
+    seen = dict(report.get("reported_server") or {})
+    attempts = report.get("attempts", [])
+    if not isinstance(attempts, list) or not all(isinstance(a, dict) for a in attempts):
+        raise lane.HarnessError("invalid managed attempts")
+    if attempts and "outcome" in attempts[-1] and attempts[-1]["outcome"] != "finished":
+        raise lane.HarnessError("the last attempt contradicts the run's complete state")
+    for attempt in attempts:
+        observed = attempt.get("server")
+        if observed is None:
+            continue
+        logged = attempt.get("server_logged")
+        generated = isinstance(logged, dict) and logged.get("generations")
+        if attempt is not attempts[-1] and not attempt.get("asked") and not generated:
+            continue
+        if not isinstance(observed, dict):
+            raise lane.HarnessError("invalid server observation on a managed attempt")
+        for key in (*lane._SERVER_IDENTITY, "engine"):
+            value = observed.get(key)
+            if value is None:
+                continue
+            if seen.get(key) is not None and (type(value) is not type(seen[key]) or value != seen[key]):
+                raise lane.HarnessError("server observations disagree across attempts: " + key)
+            seen[key] = value
+    if seen != (report.get("reported_server") or {}):
+        _check_server_counts(report["identity"], seen)
+
+
+def _valid_reply(item: Mapping[str, Any], cap: Optional[int]) -> bool:
+    """Check the receipt against the writer's rules before trusting the cut-off and thinking counts."""
+    if item["model_reply"] is not True or any(type(item[key]) is not bool for key in ("hit_token_cap", "empty_answer", "inline_think_tag")):
+        return False
+    if type(item["reasoning_characters"]) is not int or item["reasoning_characters"] < 0:
+        return False
+    if cap is None:  # Conversation and problem totals can span several replies.
+        return True
+    tokens, stop = item["output_tokens"], item.get("finish_reason")
+    return (type(tokens) is int and 0 < tokens <= cap and stop in lane._ANSWERED
+            and item["hit_token_cap"] == (stop == "max_tokens" or tokens == cap))
+
+
+def _check_protocol(report: Report) -> None:
+    """A shared mismatch survives pairwise checks. Rebuild each run's effective settings first."""
+    identity = report["identity"]
+    protocol, sampler = identity.get("protocol"), identity.get("sampler")
+    if not isinstance(protocol, str) or protocol not in lane.PROTOCOLS:
+        raise lane.HarnessError("unknown generation protocol")
+    if protocol == "reference_v1":
+        lane._check_sampler(sampler)
+    elif sampler is not None:
+        raise lane.HarnessError("the paired protocol does not take a sampler")
+    thinking = report.get("thinking")
+    expected = "on" if lane.PROTOCOLS[protocol]["thinking"] else "off"
+    if not isinstance(thinking, dict) or thinking.get("requested") != expected:
+        raise lane.HarnessError("the requested thinking mode contradicts the protocol")
+    if not isinstance(identity.get("generation"), dict):
+        raise lane.HarnessError("the run has no generation settings")
+    seed = _seed(report)
+    if not 1 <= seed <= lane.MAX_SEED or (seed != lane.SEED and lane.sampler(identity)["temperature"] == 0):
+        raise lane.HarnessError("the seed contradicts the generation protocol")
+    limits = identity.get("limits")
+    for name in ("output_tokens_per_item", "request_timeout_seconds"):
+        low, high = lane.LIMITS[name]
+        value = limits.get(name) if isinstance(limits, dict) else None
+        if type(value) is not int or not low <= value <= high:
+            raise lane.HarnessError("invalid generation limit: " + name)
+    if "prompt_cache" in identity and type(identity["prompt_cache"]) is not bool:
+        raise lane.HarnessError("invalid prompt cache setting")
+    generated = lane.generation_config({**identity, "seed": seed})
+    if lane._digest(generated) != lane._digest(identity["generation"]):
+        raise lane.HarnessError("generation settings contradict the recorded protocol, sampler or limits")
+
+
+def _check_regrade(again: Mapping[str, Any], report: Report, benchmark: str, metrics: Sequence[str]) -> Optional[bool]:
+    """Mirror rescore's parity contract. A top-level flag alone cannot attest to the individual metrics."""
+    items = report["items"]
+    scorer = lane.load_pins()["scorers"].get(benchmark, {})
+    official = "run_eval.py" in scorer.get("files", {})
+    expected = {}
+    for name in metrics:
+        scores = [item["scores"][name] for item in items]
+        # An integer expected value makes evidence.same reject floats, even within rounding tolerance.
+        total = math.fsum(scores) / len(items) if name in lane._CONTINUOUS else int(sum(scores))
+        expected[name] = {"run": total, "harness_regrade_mismatches": []}
+        if official:
+            expected[name].update(authors_scorer=total, authors_scorer_mismatches=[])
+    if (again.get("rescore_version") != lane.RESCORE_VERSION or again.get("model_server_used") is not False
+            or again.get("identity_sha256") != report["identity_sha256"] or not evidence.same(len(items), again.get("items"))
+            or again.get("harness_regrade_identical") is not True or not evidence.same(expected, again.get("metrics"))
+            or again.get("authors_scorer_commit") != (scorer["commit"] if official else None)
+            or again.get("authors_scorer_identical") is not (True if official else None)):
         raise lane.HarnessError("a run's regrade is missing or disagrees with it")
-    return report
+    return again.get("authors_scorer_identical")
 
 
 def _valid(score: Any, metric: str) -> bool:
+    if metric == lane.scicode.STEPS:  # a count. Its steps are checked through the summary.
+        return type(score) is int and score >= 0
     return type(score) in (int, float) and (0 <= score <= 1 if metric in lane._CONTINUOUS else score in (0, 1))
 
 
@@ -101,14 +282,17 @@ def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -
 def weak_spots(report: Report) -> List[str]:
     """Why this run cannot carry a verdict, whatever its scores are."""
     summary, found = report["summary"], []
+    benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
+    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations"}.get(benchmark, "replies")
     if report["evidence_tier"] != "managed_local_run":
         found.append("the server was not started by Runner, so its model file and settings are unproven")
     if summary["empty_answers"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d replies were empty" % (summary["empty_answers"], summary["scheduled"]))
+        found.append("%d of %d %s %s" % (summary["empty_answers"], summary["scheduled"], unit,
+                                      "were empty" if unit == "replies" else "had an empty reply"))
     if summary["hit_token_cap"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d replies were cut off" % (summary["hit_token_cap"], summary["scheduled"]))
+        found.append("%d of %d %s were cut off" % (summary["hit_token_cap"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "off" and summary["items_with_reasoning"] > MAX_STRAY_THINKING * summary["scheduled"]:
-        found.append("thinking was off, yet %d of %d replies hold some" % (summary["items_with_reasoning"], summary["scheduled"]))
+        found.append("thinking was off, yet %d of %d %s hold some" % (summary["items_with_reasoning"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "on" and not summary["items_with_reasoning"]:
         found.append("thinking was on, yet no reply holds any")
     return found
@@ -130,13 +314,49 @@ def _drawn(report: Report) -> List[Tuple[Any, ...]]:
     return [(item["reply_sha256"], item["output_tokens"], item["reasoning_characters"]) for item in report["items"]]
 
 
+def _attempt_starts(report: Report, seen: Collection[int] = ()) -> Tuple[int, ...]:
+    """A retry may start in the same second. Two independent runs cannot share a start."""
+    attempts = report.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        raise lane.HarnessError("missing attempt start times")
+    started = tuple(a.get("started_unix") if isinstance(a, dict) else None for a in attempts)
+    if any(type(t) is not int or not 0 < t <= sys.float_info.max for t in started):
+        raise lane.HarnessError("invalid attempt start time")
+    if any(t in seen for t in started):
+        raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
+    if started != tuple(sorted(started)):
+        raise lane.HarnessError("decreasing attempt start times")
+    return started
+
+
 def _no_shared_attempt(reports: Sequence[Report]) -> None:
     seen: set = set()
-    for report in reports:  # only one run can start at a time, so a shared start means shared replies
-        started = {attempt["started_unix"] for attempt in report["attempts"]}
-        if started & seen:
-            raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
-        seen |= started
+    for report in reports:
+        seen.update(_attempt_starts(report, seen))
+
+
+def _attempt_times(report: Report, *, allow_missing: bool = False) -> List[float]:
+    """Validate even a partial time record before treating the cost as unknown."""
+    minimum, maximum = lane.LIMITS["wall_seconds"]
+    limit = report["identity"]["limits"].get("wall_seconds", maximum)
+    if type(limit) is not int or not minimum <= limit <= maximum:
+        raise lane.HarnessError("invalid wall time limit")
+    attempts = report["attempts"]
+    times = [a["wall_seconds"] for a in attempts if "wall_seconds" in a]
+    if any(type(t) not in (int, float) or not 0 <= t <= limit for t in times) or attempts[-1].get("wall_seconds") == 0:
+        raise lane.HarnessError("invalid attempt wall time")
+    if math.fsum(times) > limit:
+        raise lane.HarnessError("attempts exceed the run's wall time limit")
+    if len(times) != len(attempts):
+        if allow_missing:
+            return []
+        raise lane.HarnessError("missing attempt wall time")
+    return times
+
+
+def _whole_run_seconds(reports: Sequence[Report]) -> float:
+    """Each seed has its own wall budget. An interrupted try can have saved zero seconds."""
+    return math.fsum(t for report in reports for t in _attempt_times(report))
 
 
 def _by_seed(sides: Mapping[str, Sequence[Report]]) -> List[Tuple[Report, Report]]:
@@ -177,9 +397,14 @@ def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: f
     changes: Dict[str, List[float]] = {}
     for a, b in zip(before, after):
         cut = a["hit_token_cap"] or b["hit_token_cap"]
-        change = cut_off_counts if cut and cut_off_counts is not None else b["scores"][metric] - a["scores"][metric]
-        changes.setdefault(str(a["item_id"]), []).append(change)
-    if metric in lane._CONTINUOUS or len(changes) < len(before):  # fractions, or several seeds: whole questions are resampled
+        group = changes.setdefault(str(a["item_id"]), [])
+        if metric == lane.scicode.STEPS:
+            # Every seed and step of a problem stays in one resampling group.
+            steps = lane.scicode.step_changes([a], [b])[a["item_id"]]
+            group.extend([cut_off_counts] * len(steps) if cut and cut_off_counts is not None else steps)
+        else:
+            group.append(cut_off_counts if cut and cut_off_counts is not None else b["scores"][metric] - a["scores"][metric])
+    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS or len(changes) < len(before):  # fractions, or several seeds: whole questions are resampled
         answer = paired.compare_groups(changes, margin, alpha)
     else:
         values = [change for (change,) in changes.values()]
@@ -192,7 +417,7 @@ def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: f
     return answer
 
 
-def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any) -> Dict[str, Any]:
+def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any, many_replies: bool = False) -> Dict[str, Any]:
     """As graded, then with every question that was cut off in either run counted as lost, and as won.
 
     Also where both were cut off, or both were wrong: more room could have changed either.
@@ -202,12 +427,13 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
     ways = {"as_graded": answer, **{name: _judge(before, after, *judged, counts) if cut else answer
                                     for name, counts in (("cut_off_counted_as_lost", -1), ("cut_off_counted_as_won", 1))}}
     depends = [name for name in _STATEMENTS if len({way[name] for way in ways.values()}) > 1]
+    unit = "reply" if many_replies else "question"
     if answer["verdict"] == "withheld":
         label = "withheld"
     elif depends:
-        label = "budget-specific: %s holds only at the limit of %d output tokens per question" % (" and ".join(depends), limit)
+        label = "budget-specific: %s holds only at the limit of %d output tokens per %s" % (" and ".join(depends), limit, unit)
     else:
-        label = "at a limit of %d output tokens per question; counting cut-off replies as lost or as won does not change the outcome" % limit
+        label = "at a limit of %d output tokens per %s; counting cut-off replies as lost or as won does not change the outcome" % (limit, unit)
     shown = ("difference", "interval", *_STATEMENTS)
     return {**answer, "budget_specific": None if answer["verdict"] == "withheld" else bool(depends), "budget_label": label,
             "cut_off_check": {"cut_off_in_either": cut, **{name: {key: way[key] for key in shown} for name, way in ways.items()}}}
@@ -215,14 +441,31 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
 
 def _answers(before: evidence.Items, after: evidence.Items, metric: str) -> Dict[str, Any]:
     """Every answer lands in one of four groups, so a steady total cannot hide changes."""
-    if metric in lane._CONTINUOUS:
+    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS:
         return {"answers": None, "changed_share": None}
     right = [[item["scores"][metric] == 1 for item in items] for items in (before, after)]
     groups = evidence.both(*right, ("both_right", "both_wrong", "gained", "lost"))
     return {"answers": groups, "changed_share": (groups["gained"] + groups["lost"]) / len(before)}
 
 
-def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Sequence[str]) -> Dict[str, Any]:
+def _reply_counts(before: evidence.Items, after: evidence.Items, many_replies: bool, *, repeat: bool = False) -> Dict[str, Any]:
+    """A whole item's hash tells us that at least one reply changed, never how many."""
+    changed = sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(before, after))
+    if not many_replies:
+        return {"replies_that_differ": changed, **({} if repeat else {"replies_per_side": len(before)})}
+
+    def count(items: evidence.Items) -> Optional[int]:
+        if any(not isinstance(item.get("reply_tokens"), list) for item in items):
+            return None  # older logs may have recorded only the total
+        return sum(len(item["reply_tokens"]) for item in items)
+
+    one, two = count(before), count(after)
+    labels = ("original", "repeat") if repeat else ("comparator", "candidate")
+    return {"items_per_side": len(before), "items_with_different_replies": changed,
+            "reply_counts": {labels[0]: one, labels[1]: two}, "replies_per_side": one if one == two else None}
+
+
+def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Sequence[str], multi_timing: Optional[str]) -> Dict[str, Any]:
     """One side against its own repeat, so the reader sees how much changes when nothing was changed."""
     problems = []
     for name, reports in sides.items():
@@ -238,16 +481,29 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
                  else "that the same seed gives the same replies, and nothing about another draw")
         return {"repeats": name, "seeds": [_seed(original), _seed(repeat)], "identity_sha256": repeat["identity_sha256"], "shows": shows,
                 "weak_spots": weak_spots(repeat) + ([_IDLE_SEED] if idle else []), "items": len(repeat["items"]),
-                "replies_that_differ": sum(a != b for a, b in zip(_replies(original), _replies(repeat))),
+                **_reply_counts(original["items"], repeat["items"], multi_timing is not None, repeat=True),
                 "metrics": {metric: {"answers": None, "changed_share": None} if idle else _answers(original["items"], repeat["items"], metric) for metric in metrics},
-                "side_by_side": evidence.side_by_side(original["items"], repeat["items"])}
+                "side_by_side": evidence.side_by_side(original["items"], repeat["items"], multi_timing=multi_timing)}
     raise lane.HarnessError("the repeat is not the same setup as either side (%s)" % "; ".join(problems))
 
 
-def _analysis() -> Dict[str, str]:
+def _analysis(*own: str) -> Dict[str, str]:
     """Which code worked this out. The runs record their own code separately."""
     return {"runner_version": __version__, "code_sha256": lane._digest([lane._sha256_file(Path(name)) for name in (
-        __file__, evidence.__file__, paired.__file__, lane.__file__)])}
+        __file__, evidence.__file__, provenance.__file__, paired.__file__, lane.__file__, *own)])}
+
+
+def _document_rules(sides: Mapping[str, Sequence[Report]], before: evidence.Items, after: evidence.Items, limit: int, margin: float, alpha: float,
+                    weak: Dict[str, List[str]]) -> Tuple[Any, List[str], Tuple[str, ...]]:
+    """Multiple choice with a fixed reader: unreadable replies and a guessing model must not pass for "no damage". Adds to `weak`."""
+    documents = lane.documents
+    for name, reports in sides.items():
+        weak[name] += [spot for report in reports for spot in documents.unread(report["items"])]
+    judged, (metric,) = documents.as_judged(before, after), lane.METRICS[documents.BENCHMARK]
+    if _three_ways(*judged, limit, metric, margin, alpha, any(weak.values()))["verdict"] == "no_damage_beyond_margin":
+        weak["comparator"] += [spot for report in sides["comparator"] for spot in documents.guessing(
+            report["summary"]["scores"][metric], len(report["items"]), lane.load_panel(report["identity"]["panel_id"])["same_letter_passes"], margin)]
+    return judged, [*NOTES, *documents.NOTES], (documents.__file__,)
 
 
 def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None) -> Dict[str, Any]:
@@ -256,7 +512,10 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     pairs = _by_seed(sides)
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
     identity = pairs[0][0]["identity"]
-    metrics, limit = lane.METRICS[lane.load_panel(identity["panel_id"])["benchmark"]], identity["limits"]["output_tokens_per_item"]
+    benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
+    multi_timing = lane.MULTI_TIMING.get(benchmark)
+    many_replies = multi_timing is not None
+    metrics, limit = lane.METRICS[benchmark], identity["limits"]["output_tokens_per_item"]
     weak = {name: ["seed %d: %s" % (_seed(report), spot) if len(pairs) > 1 else spot for report in reports for spot in weak_spots(report)]
             for name, reports in sides.items()}
     for name, reports in sides.items():
@@ -264,24 +523,30 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             weak[name].append(_IDLE_SEED)
     # The same question and seed stand at the same place in both lists.
     before, after = ([item for pair in pairs for item in pair[side]["items"]] for side in (0, 1))
-    noise = _noise(repeat, sides, metrics) if repeat else None
+    noise = _noise(repeat, sides, metrics, multi_timing) if repeat else None
+    judged, notes, own = (before, after), NOTES, ()
+    if benchmark == lane.documents.BENCHMARK:  # the rules are in its own module
+        judged, notes, own = _document_rules(sides, before, after, limit, margin, alpha, weak)
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
         results[metric] = {
-            **_three_ways(before, after, limit, metric, margin, alpha, any(weak.values())), **_answers(before, after, metric),
+            **_three_ways(*judged, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies), **_answers(before, after, metric),
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
-    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "notes": NOTES,
-            "panel_id": identity["panel_id"], "protocol": identity["protocol"], "output_tokens_per_item_limit": limit, "comparator": models[0], "candidate": models[1],
+    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), "notes": notes,
+            **lane.diagnostic_mark(benchmark),
+            "panel_id": identity["panel_id"], "protocol": identity["protocol"], **evidence.token_limit(limit, many_replies), "comparator": models[0], "candidate": models[1],
             "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},
+            **({"scicode": lane.scicode.comparison({"comparator": before, "candidate": after})} if lane.scicode.STEPS in results else {}),
             "margin": margin, "alpha": alpha, "weak_spots": weak, "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
-            "replies_per_side": len(before), "replies_that_differ": sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(before, after)), "metrics": results,
-            "observed": {name: evidence.observed(items, metrics, lane._CONTINUOUS, limit) for name, items in (("comparator", before), ("candidate", after))},
-            "whole_run_seconds": {name: math.fsum(attempt["wall_seconds"] for report in reports for attempt in report["attempts"]) for name, reports in sides.items()},
-            "side_by_side": evidence.side_by_side(before, after), "repeat": noise}
+            **_reply_counts(before, after, many_replies), "metrics": results,
+            "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, multi_timing=multi_timing)
+                         for name, items in (("comparator", before), ("candidate", after))},
+            "whole_run_seconds": {name: _whole_run_seconds(reports) for name, reports in sides.items()},
+            "side_by_side": evidence.side_by_side(before, after, multi_timing=multi_timing), "repeat": noise}
 
 
 def _reports(*sides: Folders) -> List[List[Report]]:
@@ -311,8 +576,11 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
         raise lane.HarnessError("only the limit may differ: " + problem)
     _no_shared_attempt([long, short])
     results: Dict[str, Any] = {}
-    for metric in lane.METRICS[lane.load_panel(long["identity"]["panel_id"])["benchmark"]]:
-        if metric in lane._CONTINUOUS:
+    benchmark = lane.load_panel(long["identity"]["panel_id"])["benchmark"]
+    if benchmark in lane.MANY_REPLIES:
+        raise lane.HarnessError("a per-reply token curve cannot be checked from totals over multiple replies")
+    for metric in lane.METRICS[benchmark]:
+        if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS:
             results[metric] = None
             continue
         derived, real = (evidence.curve(report["items"], metric, limits[1]) for report in (long, short))
@@ -320,7 +588,7 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
                   if evidence.within(a, metric, limits[1]) != evidence.within(b, metric, limits[1])]
         results[metric] = {"holds": not differ, "items_that_differ": differ,
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
-    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "panel_id": long["identity"]["panel_id"],
+    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
             "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
             "replies_that_differ": sum(a != b for a, b in zip(_replies(long), _replies(short))), "metrics": results}

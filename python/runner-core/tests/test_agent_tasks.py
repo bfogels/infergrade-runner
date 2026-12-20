@@ -83,6 +83,16 @@ class AccountingTests(unittest.TestCase):
         for rows in ([row("a", True)], [row("a", True), row("b", None, "ungraded")], []):
             self.assertIsNone(agents.summarize(rows, 2)["passed"])
 
+    def test_a_successful_retry_has_one_grade_and_both_tries_cost_resources(self):
+        final = {"task": "a", "trial": 0, "status": "graded", "passed": True, "ending": "finished", "turns": 2,
+                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 19, "unreadable_replies": 1}
+        first = dict(final, status="ungraded", passed=None, ending="tests_did_not_start", server_output_tokens=30)
+        found = agents.summarize([final], 1, [first])
+        self.assertEqual((found["graded"], found["passed"], found["run_again"]), (1, 1, 1))
+        self.assertEqual((found["turns"], found["input_tokens"], found["output_tokens"], found["server_output_tokens"], found["unreadable_replies"]),
+                         (4, 200, 38, 50, 2))
+        self.assertEqual(found["time_per_task"]["total_seconds"], 20.0)
+
     def test_time_per_task_counts_first_tries_and_never_fills_in_a_missing_time(self):
         def row(task, seconds, trial=0, passed=True, ending="finished"):
             return {"task": task, "trial": trial, "status": "graded", "passed": passed, "ending": ending, "agent_seconds": seconds}
@@ -172,7 +182,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -405,6 +415,127 @@ class AccountingTests(unittest.TestCase):
             agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": True, "tag_was": "sha256:old"})
         self.assertEqual(calls, [], "the user moved the name since")
 
+    def test_a_full_disk_where_docker_keeps_its_images_stops_the_run(self):
+        """The output folder can have room while the images' disk runs full."""
+        with mock.patch.object(agents.shutil, "disk_usage", side_effect=lambda path: mock.Mock(free=(900 if Path(path).name == "out" else 1) * 10**9)):
+            ran, reports = self.whole_runs(agent_request(self.work), [{}], 1)
+        self.assertEqual((ran, reports[0]["stopped_by"]), ([], "disk_almost_full"))
+        with mock.patch.object(agents, "docker", return_value=str(self.work / "not/here/docker")):
+            self.assertEqual(agents.image_disk(), self.work)
+
+    def test_traffic_is_counted_from_outside_over_all_tries(self):
+        record, bridge = {}, self.work / "br-0123456789ab/statistics"
+
+        def moved(sent, received):
+            bridge.mkdir(parents=True, exist_ok=True)
+            (bridge / "tx_bytes").write_text("%d\n" % sent)
+            (bridge / "rx_bytes").write_text("%d\n" % received)
+
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="") as listed:
+            traffic = agents.Traffic(record, "run", 1)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 0), "no network yet")
+            listed.return_value = "0123456789abcdef\n"
+            moved(300_000_000, 1_000_000)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 301_000_000), "also what was moved before the first look")
+            moved(600_000_000, 2_000_000)
+            traffic.look()
+            shutil.rmtree(bridge.parent)
+            listed.return_value = ""  # Docker confirms the network went away
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 602_000_000), "the bridge went away with its task")
+            again = agents.Traffic(record, "run", 1)  # another try, or Runner started again
+            listed.return_value = "0123456789abcdef"
+            moved(500_000_000, 0)
+            self.assertEqual((again.look(), record["traffic"]["bytes"]), ("traffic_limit", 1_102_000_000))
+            shutil.rmtree(bridge)
+            self.assertEqual(agents.Traffic({}, "run", 1).look(), "traffic_cannot_be_counted", "a network without a counter must not pass for no traffic")
+            free: dict = {}
+            self.assertEqual((agents.Traffic(free, "run", None).look(), free), (None, {"traffic": None}))
+
+    def test_a_missing_network_never_becomes_a_completed_run_or_a_free_retry(self):
+        for ending in ({}, {"error": "VerifierTimeoutError"}):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder, mock.patch.object(agents, "image_bytes", return_value=60_000_000):
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(self.attached(traffic_gb=5), [ending], 3)
+                self.assertEqual(len(ran), 1)
+                for report in reports:
+                    self.assertEqual((report["state"], report["stopped_by"], report["summary"]["passed"]),
+                                     ("incomplete", "traffic_cannot_be_counted", None))
+                    self.assertTrue(report["traffic"]["unknown"])
+                    self.assertEqual(report["summary"]["graded"], int(not ending))
+                    self.assertEqual(report["traffic"]["bytes"], 60_000_000)
+
+    def test_a_killed_try_cannot_claim_to_have_met_its_transfer_limit(self):
+        request = self.attached(traffic_gb=5)
+        with mock.patch.object(agents, "image_bytes", return_value=100), self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1, killed=True)
+        ran, reports = self.whole_runs(request, [], 2, resumed=True)
+        self.assertEqual(ran, [])
+        for report in reports:
+            self.assertEqual((report["state"], report["stopped_by"], report["summary"]["interrupted_tries"]),
+                             ("incomplete", "traffic_cannot_be_counted", 1))
+
+    def test_a_counter_cannot_disappear_reset_or_borrow_from_the_other_direction(self):
+        bridge = self.work / "br-0123456789ab/statistics"
+        bridge.mkdir(parents=True)
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="0123456789abcdef"):
+            for broken in (None, "bad", "-1", "5"):
+                record = {}
+                meter = agents.Traffic(record, "run", 1)
+                (bridge / "rx_bytes").write_text("800000000")
+                (bridge / "tx_bytes").write_text("0")
+                self.assertIsNone(meter.look())
+                (bridge / "tx_bytes").write_text("900000000")
+                if broken is None:
+                    (bridge / "rx_bytes").unlink()
+                else:
+                    (bridge / "rx_bytes").write_text(broken)
+                self.assertEqual(meter.look(), "traffic_cannot_be_counted")
+                self.assertEqual(record["traffic"]["bytes"], 800_000_000)
+                self.assertEqual(agents.Traffic(record, "run", 1).over(), "traffic_cannot_be_counted")
+
+    def test_discovery_is_bounded_and_ambiguous_networks_are_refused(self):
+        with mock.patch.object(agents, "docker", return_value="") as listed, mock.patch.object(agents.time, "monotonic", return_value=1) as now:
+            traffic = agents.Traffic({}, "run", 1)
+            self.assertIsNone(traffic.look())
+            self.assertLessEqual(listed.call_args.kwargs["timeout"], 2)
+            now.return_value = 31
+            self.assertEqual(traffic.look(), "traffic_cannot_be_counted")
+            listed.side_effect = [subprocess.TimeoutExpired("docker", 1), "0123456789abcdef 23456789abcdef01"]
+            for _ in range(2):
+                self.assertEqual(agents.Traffic({}, "run", 1).look(), "traffic_cannot_be_counted")
+
+    def test_an_interrupted_pull_keeps_its_reservation_and_stops_retries(self):
+        request = self.attached(traffic_gb=5)
+        with mock.patch.object(agents, "image_bytes", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.whole_runs(request, [], 1)
+        ran, reports = self.whole_runs(request, [], 2, resumed=True)
+        self.assertEqual(ran, [])
+        for report in reports:
+            self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]),
+                             ("incomplete", "traffic_cannot_be_counted", agents.PULL_AHEAD))
+
+    def test_a_pull_does_not_start_without_room_for_its_reservation(self):
+        with mock.patch.object(agents, "image_bytes", side_effect=AssertionError("unexpected image")):
+            ran, reports = self.whole_runs(self.attached(traffic_gb=1), [], 2)
+        self.assertEqual(ran, [])
+        for report in reports:
+            self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]), ("incomplete", "traffic_limit", 0))
+
+    def test_used_up_traffic_stops_the_run_and_costs_no_task_its_grade(self):
+        request = {**self.attached(), "tasks": "sample_12"}
+        request["limits"] = {**request["limits"], "traffic_gb": 10}
+
+        def seen(traffic):
+            traffic.bridge, traffic.counted, traffic.looked = self.work, (0, 0), 0.0
+        with mock.patch.object(agents, "image_bytes", return_value=6 * 10**9), mock.patch.object(agents.Traffic, "new_task", seen):
+            first_task = agents.chosen_tasks(PINS, "sample_12")[0]
+            ran, reports = self.whole_runs(request, [{"rewards": {"reward": 0.0}, "digest": first_task["digest"]}], 2)
+        for report in reports:  # the second one only resumes, and may not go on either
+            self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]), ("incomplete", "traffic_limit", 12 * 10**9))
+            self.assertEqual([(row["status"], row["passed"]) for row in report["trials"]], [("graded", False)])
+            self.assertEqual((report["summary"]["not_run"], report["summary"]["passed"]), (11, None))
+        self.assertEqual(len(ran), 1, "the second task's image used up the rest, so the task never started")
+
     def test_an_attached_server_must_say_how_big_its_context_is(self):
         for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):
             with mock.patch.object(lane, "_http_json", return_value=listing):
@@ -491,6 +622,17 @@ class RealHarborTests(unittest.TestCase):
             result = [lane._load(path) for path in (jobs / "job").glob("*/result.json")]
             self.assertEqual([row["verifier_result"] for row in result], [{"rewards": {"reward": 1.0}}], (done.stdout + done.stderr)[-3000:])
             self.assertEqual(lane._load(next((jobs / "job").glob("*/lock.json")))["task"]["digest"], task["digest"])
+
+    def test_a_task_over_its_traffic_is_cut_off_at_once_and_stays_ungraded(self):
+        """Real containers and the real counter. The task's own test tools are already more than a megabyte."""
+        request = agent_request(self.work, limits={"traffic_gb": 1})
+        with mock.patch.object(agents.Traffic, "over", lambda traffic: "traffic_limit" if traffic.kept["bytes"] > 10**6 else None), \
+                mock.patch.object(agents, "PULL_AHEAD", 0), mock.patch.object(agents, "image_bytes", return_value=0):
+            report = agents.run(request, self.work / "out", self.cache, say=lambda line: print(line, file=sys.stderr))
+        self.assertEqual((report["state"], report["stopped_by"], report["trials"]), ("incomplete", "traffic_limit", []), report)
+        self.assertGreater(report["traffic"]["bytes"], 10**6)
+        self.assertLess(report["traffic"]["longest_gap_seconds"], 10)
+        self.assertEqual(self.left(), ["", ""])
 
     def test_interrupt_resume_and_one_graded_outcome(self):
         request, out = agent_request(self.work, delay=3), self.work / "out"

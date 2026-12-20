@@ -25,7 +25,7 @@ There is no default margin. Fix it before the run.
 | Data | Function | Method |
 |---|---|---|
 | Pass/fail, independent items | `compare` | Tango's score interval for paired proportions |
-| Whole BFCL conversations, whole SciCode problems, continuous scores | `compare_groups` | Bootstrap-t over whole groups |
+| Whole BFCL conversations, whole SciCode problems, continuous scores | `compare_groups` | Bootstrap-t over whole groups with a sensitivity check for unseen outcomes |
 | The same difference on two machines | `transfer_interval` | Two score intervals added, half the error budget each |
 
 Split the error budget with `family_alpha` when one claim covers several
@@ -41,7 +41,7 @@ about 3%. For 300 items and flips in one direction only it is 1.99%. The labels 
 [paired analysis](paired_analysis.md) reach 5.24% in that case, which is why they
 stay out of recommendations.
 
-**Groups, simulated** with a 3-point margin.
+**Groups, simulated** with a 3-point margin before the additional sensitivity check below.
 
 | Groups | Data | Wrong | No interval | Runs |
 |---|---|---|---|---|
@@ -56,10 +56,35 @@ stay out of recommendations.
 - With fewer than 10 changed groups there is no interval and the answer is
   unresolved. If only 1% of groups change, that takes about 1,000 groups, so an
   80-problem SciCode panel will often stay unresolved.
-- **Continuous scores can collapse on a few items that a small panel never samples.**
-  With 3% of items dropping from 1 to 0, 80 groups would be wrongly cleared 8.8% of the
-  time. So a continuous panel below 125 groups, at a 3-point margin, is never cleared.
-  Its interval and any detected change are still reported.
+## Sensitivity to groups missing from the sample
+
+A rare reversal can change even the sign. Suppose each paired score difference
+is +0.0099 or +0.0101 with probability 0.495 each, and −0.99 with probability
+0.01. The true mean is zero. In 12 independent draws the probability of seeing
+six of each small gain and no reversal is about 20%. Resampling those 12 alone
+suggests an improvement. A minimum panel size for clearing a margin leaves
+that directional claim unguarded.
+
+For bounded differences from −1 to +1, `compare_groups` widens the interval
+before making any call. An outcome affecting a fraction p of independent
+groups has probability (1 − p)ⁿ of being absent from n groups. Set that
+probability to the grouped per-tail budget (the caller's alpha divided by
+four). Mix that fraction of missed groups into the observed distribution,
+first with every item lost and then with every item gained. Give each missed
+group as many items as the largest observed group. The reported interval
+must include both resulting means and the original bootstrap interval.
+
+At alpha 0.05 with equally sized groups and a sample mean of zero, the extra
+range alone reaches about ±30.6 points at 12 groups and ±3.31 at 130.
+Additional draws on the same questions cannot shrink that range. The
+existing 125-group minimum for clearing a three-point margin on fractional
+changes still applies even if the observed difference is positive.
+
+This is a sensitivity check for a single missed group type. It cannot
+guarantee coverage under arbitrary mixtures, dependence across questions
+or unseen groups larger than the observed maximum. The confidence field
+gives the nominal level. Direct calls to `clustered_interval` for descriptive
+scores still return the original bootstrap interval.
 
 ## Limits
 

@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from test_public_harness import make_request
-from test_server_packet_a import COMMIT, lane, packet, panel_result, perf
+from test_server_packet_a import COMMIT, lane, packet, panel_regrade, panel_result, perf, stage_clock
 
 # Sends the prompts like AIPerf and writes the three files Runner reads, with the same names and fields.
 CLIENT = '''
@@ -55,10 +55,14 @@ class RealReportTests(unittest.TestCase):
                 fixed = {"model": perf.model_name(request), **perf.request_body(request)}
                 return [sys.executable, "-I", "-c", CLIENT, root, str(prompts), str(output), str(concurrency), json.dumps(fixed), str(request["load"]["requests_per_level"])]
 
+            clock = stack.enter_context(mock.patch.object(packet, "time", stage_clock()))
+
             def panel(output, *_args):  # not a speed run; its own report has its own test
                 result = panel_result("cpu")
+                clock.extra += result["report"]["attempts"][-1]["wall_seconds"]
                 result["report"]["identity"]["server"]["binary_sha256"] = found["server_sha256"]
-                result["report"]["identity_sha256"] = result["regrade"]["identity_sha256"] = lane._digest(result["report"]["identity"])
+                result["report"]["identity_sha256"] = lane._digest(result["report"]["identity"])
+                result["regrade"] = panel_regrade(result["report"])
                 (output / "panel").mkdir()
                 for name, part in (("report.json", "report"), ("rescore.json", "regrade")):
                     (output / "panel" / name).write_text(json.dumps(result[part]))
