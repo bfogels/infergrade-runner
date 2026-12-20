@@ -164,7 +164,7 @@ class SummaryTests(unittest.TestCase):
             self.assertIsNotNone(cards.section_problem(section))
         for change in ({"uuid": "GPU-aaaa"}, {"used_peak_mib": 15399}, {"ours_peak_mib": 14999}, {"ours_peak_mib": None}, {"lowest_free_mib": 20000}, {"memory_attributable": False},
                        {"not_attributable_because": ["no reason"]}, {"not_attributable_because": ["another_program_computing"]}, {"busy_percent": {"mean": 99.0, "peak": 12.0}}, {"used_peak_mib": "15400"},
-                       {"largest_gap_seconds": 0}, {"busy_percent": {"mean": 101.0, "peak": 101.0}}):
+                       {"largest_gap_seconds": 0}, {"used_by_this_run": False}, {"used_by_this_run": None}, {"used_by_this_run": "yes"}, {"busy_percent": {"mean": 101.0, "peak": 101.0}}):
             with self.subTest(change=change):
                 self.assertIsNotNone(cards.section_problem({**good, "cards": [{**good["cards"][0], **change}, good["cards"][1]]}))
 

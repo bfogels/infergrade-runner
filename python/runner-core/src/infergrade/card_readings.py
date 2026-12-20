@@ -290,7 +290,8 @@ def section_problem(section: Any) -> Optional[str]:
             return "a card reading does not have the expected values"
         reasons, total = card["not_attributable_because"], card["memory_total_mib"]
         if any(reason not in NOT_OURS for reason in reasons) or card["memory_attributable"] != (not set(reasons) - {"another_program_computing"}) \
-                or card["activity_attributable"] != (not reasons) or card["memory_attributable"] != (card["ours_peak_mib"] is not None):
+                or card["activity_attributable"] != (not reasons) or card["memory_attributable"] != (card["ours_peak_mib"] is not None) \
+                or not (card["used_by_this_run"] is True or card["used_by_this_run"] is False and not card["ours_peak_mib"] or card["used_by_this_run"] is None and reasons):
             return "a card reading contradicts itself about whose memory it is"
         pairs = ((card["used_after_load_mib"], card["used_peak_mib"]), (card["ours_after_load_mib"], card["ours_peak_mib"]), (card["ours_peak_mib"], total),
                  (card["used_peak_mib"], total), (card["not_ours_peak_mib"], card["used_peak_mib"]))
