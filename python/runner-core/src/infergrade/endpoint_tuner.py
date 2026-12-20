@@ -21,7 +21,7 @@ import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from infergrade import card_readings
-from infergrade import endpoint_compare
+from infergrade import endpoint_evidence
 from infergrade import endpoint_performance as perf
 from infergrade import measurement_provenance
 from infergrade import public_harness as lane
@@ -445,56 +445,8 @@ def _check_request(expected: Mapping[str, Any], seen: Mapping[str, Any], session
         raise lane.HarnessError("the report is of another run: %s differ" % ", ".join(different))
 
 
-# These checks belong in a shared module that the integration engineer is writing for every reader of speed reports.
-# Until it exists they live here, and reuse the comparison's rules where it has them.
 OVERRUN_SECONDS = 300  # past the time limit, while the client and server are shut down
 _COUNTS = ("slots", "context_tokens_per_slot", "gpu_layers_offloaded", "gpu_layers_total")
-
-
-def _answered(row: Mapping[str, Any], most_tokens: int) -> bool:
-    """What `endpoint_performance.account` requires of an answered request: a normal ending, no more tokens than allowed,
-    no early cut-off, and a first answer inside its own time. Thinking counts towards the reply's tokens."""
-    tokens, first, began, ended = row.get("tokens"), row.get("first_answer_ms"), row.get("started_ns"), row.get("ended_ns")
-    if row.get("finish_reason") not in ("stop", "length") or row.get("cut_off_early"):
-        return False
-    if any(row.get(name) is not None and (type(row[name]) is not int or row[name] < 0) for name in ("tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")):
-        return False
-    if (row.get("thinking_tokens") or 0) > (tokens or 0) and row.get("thinking_tokens") or tokens == 0:  # an answer has at least one token
-        return False
-    if (tokens or 0) > most_tokens or row["finish_reason"] == "length" and (tokens or 0) < most_tokens:
-        return False
-    if type(first) not in (int, float) or first < 0 or type(began) is not int or type(ended) is not int:
-        return False
-    took = (ended - began) / 1e6 + perf.CLOCK_TOLERANCE_MS
-    # The client's own clock readings are optional, but where recorded they lie inside the request, in order.
-    times = [row.get(name) for name in ("first_token_ms", "first_answer_ms", "total_ms")]
-    if any(time is not None and (type(time) not in (int, float) or not 0 <= time <= took) for time in times):
-        return False
-    first_token, total = times[0], times[2]
-    return first_token is None or first_token <= first + perf.CLOCK_TOLERANCE_MS and (total is None or first_token <= total + perf.CLOCK_TOLERANCE_MS)
-
-
-_FLAGS = ("separate_thinking", "inline_thinking", "cut_off_early", "context_too_small")
-_COUNTS_PER_REQUEST = ("tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")
-
-
-def _well_typed(row: Mapping[str, Any]) -> bool:
-    """The fields this module reads have the types the lane writes, and a reuse count fits in its prompt."""
-    if row.get("outcome") not in perf.OUTCOMES or any(row.get(name) is not None and type(row[name]) is not bool for name in _FLAGS):
-        return False
-    if any(row.get(name) is not None and (type(row[name]) is not int or row[name] < 0) for name in _COUNTS_PER_REQUEST):
-        return False
-    if row.get("finish_reason") is not None and type(row["finish_reason"]) is not str:
-        return False
-    return row.get("reused_prompt_tokens") is None or row.get("prompt_tokens") is None or row["reused_prompt_tokens"] <= row["prompt_tokens"]
-
-
-def _in_turn(rows: Sequence[Mapping[str, Any]]) -> bool:
-    """In a conversation each question waits for the last answer: request n is conversation n // 3, question n % 3."""
-    for before, after in zip(rows, rows[1:]):
-        if after["request"] % 3 and type(before.get("ended_ns")) is int and type(after.get("started_ns")) is int and after["started_ns"] < before["ended_ns"]:
-            return False
-    return True
 
 
 def check_report(report: Mapping[str, Any]) -> None:
@@ -518,26 +470,13 @@ def check_report(report: Mapping[str, Any]) -> None:
         # The lane refuses to start the load when these differ (`setting_problem`), so a report that has both cannot be from it.
         if any(seen.get(name) is not None and seen[name] != wanted for name, wanted in (("context_tokens_per_slot", asked["server"]["context_tokens"]), ("slots", asked["slots"]))):
             raise lane.HarnessError("the server reported another context size or number of slots than the run asked for")
-        for level in levels:
-            rows, target, thinking = level["requests"], asked["first_answer_target_ms"], asked["reply"]["thinking"]
-            again = perf.summarize(rows, target, thinking, level["summary"]["seconds_to_drain"] or 0.0)
-            shortened = perf.shortened_prompts(rows, asked["workload"])
-            # Compared as JSON, so that false is not 0 and 4.0 is not 4.
-            if type(level["concurrency"]) is not int or level["concurrency"] not in asked["load"]["concurrency"] or len(rows) != asked["load"]["requests_per_level"] \
-                    or lane._digest([again, perf.by_kind(rows, target, thinking), perf.by_round(rows, target, thinking), level.get("shortened_prompts", shortened)]) \
-                    != lane._digest([level["summary"], level["by_kind"], level.get("by_round"), shortened]) \
-                    or not endpoint_compare._consistent(rows, level, asked["workload"] in perf.CHATS) \
-                    or any(row.get("cut_off_early") for row in rows if row["outcome"] != "failed") \
-                    or perf.peak_in_flight(rows) > level["concurrency"] \
-                    or any(type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"] for row in rows) \
-                    or not all(_answered(row, asked["reply"]["max_tokens"]) for row in rows if row["outcome"] == "answered") \
-                    or not all(map(_well_typed, rows)) \
-                    or asked["workload"] in perf.CHATS and not _in_turn(rows):
-                raise lane.HarnessError("a run's figures do not follow from its requests")
+        for number, level in enumerate(levels):
+            stopped_here = report["stopped_by"] is not None and number == len(levels) - 1
+            endpoint_evidence.check_level(asked, level, require_clocks=True, stopped_here=stopped_here)
         problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
         if problem:
             raise lane.HarnessError(problem)
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
         raise lane.HarnessError("a report has an unexpected shape") from None
 
 
