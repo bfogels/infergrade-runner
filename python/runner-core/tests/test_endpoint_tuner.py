@@ -760,6 +760,11 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((full.outcome, full.gpu_seconds), ("out_of_memory", 2 * 762))  # the whole limit, because the time is unknown
         self.assertEqual(tuner.trial_without_report(self.spec, self.proposal, "could not load model").outcome, "did_not_start")
         self.assertEqual(tuner.trial_without_report(self.spec, replace(self.proposal, sessions=1), "").gpu_seconds, 2 * 2562)
+        self.assertEqual(tuner.trial_without_report(self.spec, replace(self.proposal, purpose="long", rounds=12), "").gpu_seconds, 2 * 2400)
+
+    def test_a_complete_run_with_missing_records_counts_for_nothing(self):
+        trial = self.trial(report_for(self.spec, self.proposal, (20, 0, 20), missing=9))
+        self.assertEqual((trial.outcome, trial.reason), ("unusable", "the client's records are incomplete"))
 
     def test_the_time_limit_grows_for_fewer_sessions(self):
         limits = [tuner.performance_request(self.spec, replace(self.proposal, sessions=sessions))[0]["limits"]["wall_seconds"] for sessions in (1, 2, 4, 8)]
