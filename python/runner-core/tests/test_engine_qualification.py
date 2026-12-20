@@ -1,0 +1,539 @@
+"""The gate for new llama.cpp builds, tried on stand-in builds that each have one fault.
+
+No model runs. Speed and graded answers are invented here, except in the opt-in tests, which
+use the real AIPerf and Inspect (INFERGRADE_TEST_PUBLIC_HARNESS=1) against the stand-in server.
+"""
+import contextlib
+import copy
+import io
+import json
+import math
+import os
+from pathlib import Path
+import random
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from infergrade import cli
+from infergrade import endpoint_performance as perf
+from infergrade import engine_qualification as gate
+from infergrade import public_harness as lane
+import test_public_harness_compare as compare_tests
+from test_public_harness import FAKE_SERVER
+
+ON_GPU = ["CPU_Mapped model 20", "MTL0_Mapped model 1000", "MTL0 KV 100", "MTL0 compute 80", "CPU compute 10"]
+GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU}
+QUESTIONS = {"short-%d" % n: [{"role": "user", "content": "question %d about one two three four five" % n}] for n in range(6)}
+STEADY = (1.0, 1.004, 0.998, 1.002, 0.996, 1.001)
+REQUESTS = gate.load_data()["requests"]
+
+
+def timed_rows(pace, count=15):
+    return [{"request": n, "outcome": "answered", "first_token_ms": 100.0 * pace, "total_ms": (100.0 + 20 * 100 + n) * pace, "tokens": 101, "prompt_tokens": 40 + n} for n in range(count)]
+
+
+class GateCase(unittest.TestCase):
+    """Two stand-in builds and one stand-in model. Every fault lives in a build, never in the model."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.model = self.work / "model.gguf"
+        self.model.write_text(json.dumps(GOOD))
+        self.sentinel = {**gate.load_data()["sentinels"][0], "family": "stand-in", "sha256": lane._sha256_file(self.model), "size_bytes": self.model.stat().st_size}
+        self.timed = []
+        data = {**gate.load_data(), "sentinels": [self.sentinel, {**self.sentinel, "family": "other", "sha256": "0" * 64}]}
+        for where, name, value in ((gate, "load_data", mock.Mock(return_value=data)), (gate, "questions", mock.Mock(return_value=QUESTIONS)), (gate, "SETTLE_SECONDS", 0),
+                                   (lane, "competing_benchmark", mock.Mock(return_value=False)), (lane, "readiness_problem", mock.Mock(return_value=None)),
+                                   (perf, "run", self.fake_speed), (time, "sleep", lambda seconds, sleep=time.sleep: sleep(min(seconds, 0.05)))):  # the lane looks twice a second
+            patcher = mock.patch.object(where, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        quiet = mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache"))
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        (self.work / "cache").mkdir()
+
+    def fake_speed(self, request, output, cache):
+        """A finished AIPerf report. A build's "pace" makes every request that much longer."""
+        self.timed.append(output.name)
+        behavior = json.loads((Path(request["server"]["binary"]).parent / "build.json").read_text())
+        pace = behavior.get("pace", 1.0) * STEADY[len(self.timed) // 2 % len(STEADY)] ** (len(self.timed) % 2)
+        return {"state": "complete", "stopped_by": None, "levels": [{"peak_pressure_level": 1, "requests": timed_rows(pace)}]}
+
+    def build(self, name, **behavior):
+        folder = self.work / name
+        folder.mkdir()
+        binary = folder / "llama-server"
+        binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+        binary.chmod(0o755)
+        (folder / "libllama.so").write_text(name)
+        (folder / "build.json").write_text(json.dumps({"build": "b1-%s" % name, **behavior}))
+        return binary
+
+    def qualify(self, candidate, platform="metal", in_use=None, output="out", **options):
+        builds = {"in_use": in_use or self.work / "old" / "llama-server", "candidate": candidate}
+        if not builds["in_use"].exists():
+            self.build("old")
+        return gate.qualify(self.sentinel, self.model, builds, platform, self.work / output, self.work / "cache", **options)
+
+    def assertRejected(self, record, check, words):
+        self.assertEqual((record["outcome"], [name for name, found in record["checks"].items() if found["status"] == "fail"]), ("rejected", [check]), record["why"])
+        self.assertIn(words, record["checks"][check]["why"])
+
+
+class BuildTests(GateCase):
+    def test_an_identical_build_qualifies_for_its_exact_files_only(self):
+        new = self.build("new")
+        record = self.qualify(new)
+        self.assertEqual((record["outcome"], record["why"], {found["status"] for found in record["checks"].values()}), ("qualified", [], {"pass"}))
+        self.assertEqual(record["checks"]["answers"]["in_use_against_itself"]["same"], len(QUESTIONS))
+        self.assertEqual(self.timed, ["in_use", "candidate", "candidate", "in_use"] * 3, "the order must alternate")
+        text = (self.work / "out/metal-stand-in/record.json").read_text()
+        for private in (str(self.work), "question 1", "Istanbul"):
+            self.assertNotIn(private, text)
+        files = {name: gate.build_files(self.work / name / "llama-server", name) for name in ("old", "new")}
+        stands = gate.standing([json.loads(text)], files["new"], files["old"], "metal")
+        self.assertEqual({family: found["outcome"] for family, found in stands.items()}, {"stand-in": "qualified", "other": "not_proven"})
+        for candidate, in_use, platform in ((files["old"], files["new"], "metal"), (files["new"], files["new"], "metal"), (files["new"], files["old"], "cuda")):
+            self.assertEqual(gate.standing([json.loads(text)], candidate, in_use, platform)["stand-in"]["outcome"], "not_proven")
+        (self.work / "new/libllama.so").write_text("rebuilt")  # the same llama-server with another library is another build
+        self.assertEqual(gate.standing([json.loads(text)], gate.build_files(new, "new"), files["old"], "metal")["stand-in"]["outcome"], "not_proven")
+
+    def test_a_slower_build_is_rejected(self):
+        self.assertRejected(self.qualify(self.build("new", pace=1.12)), "speed", "more than 5% slower")
+
+    def test_wrong_answers_never_pass_and_a_graded_loss_rejects(self):
+        new = self.build("new", wrong=True)
+        record = self.qualify(new)
+        self.assertEqual((record["outcome"], len(record["checks"]["answers"]["candidate_against_in_use"]["parted_clearly"])), ("not_proven", len(QUESTIONS)))
+        self.assertIn("--graded", record["checks"]["answers"]["why"])
+        worse = {"problem": None, "items": 350, "passed": {"reference": 200.0, "candidate": 120.0}, "verdict": "damage_beyond_margin", "change_detected": "loss"}
+        with mock.patch.object(gate, "_grade", return_value=worse) as graded:
+            record = self.qualify(new, graded=True, resume=True)
+        self.assertEqual((graded.call_count, len(self.timed)), (1, 12), "a later --graded must not repeat what is done")
+        self.assertRejected(record, "answers", "fewer graded questions")
+
+    def test_a_flip_at_a_near_tie_is_noise_but_a_general_drift_is_not(self):
+        record = self.qualify(self.build("new", flips=True))
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["parted_at_a_near_tie"]), ("qualified", len(QUESTIONS)))
+        record = self.qualify(self.build("drifting", drift=0.05), output="drift")
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["same"]), ("not_proven", len(QUESTIONS)), "equal words do not hide moved probabilities")
+
+    def test_a_broken_template_is_rejected_and_a_changed_one_needs_grades(self):
+        self.assertRejected(self.qualify(self.build("new", renders="broken")), "template", "part of a conversation")
+        record = self.qualify(self.build("changed", ending="<|reply|>"), output="changed")
+        self.assertEqual((record["outcome"], record["checks"]["template"]["status"], len(record["checks"]["template"]["changed"])), ("not_proven", "unproven", 8))
+
+    def test_broken_tool_calls_are_rejected(self):
+        for how, seen in (("text", "call left in the text"), ("cut", "unusable call")):
+            with self.subTest(how):
+                record = self.qualify(self.build(how, calls=how), output=how)
+                self.assertRejected(record, "tools", "breaks tool calls")
+                self.assertEqual(record["checks"]["tools"]["candidate"]["weather"], seen)
+        self.assertEqual(self.timed, [], "a rejected build must not cost a speed test")
+
+    def test_a_quiet_fallback_to_the_cpu_is_rejected(self):
+        on_cpu = ["CPU_Mapped model 1020", "CPU KV 100", "CPU compute 90"]
+        for name, behavior in (("no-gpu", {"no_gpu": True, "buffers": on_cpu}), ("claims-gpu", {"buffers": on_cpu}), ("partly", {"offloaded": 6})):
+            with self.subTest(name):
+                self.assertRejected(self.qualify(self.build(name, **behavior), output=name), "device", "on the CPU")
+        record = self.qualify(self.build("silent", no_gpu=True, buffers=[]), output="silent")
+        self.assertEqual((record["outcome"], record["checks"]["device"]["status"]), ("not_proven", "unproven"), "no evidence is not proof either way")
+
+    def test_metal_never_passes_as_cuda_and_a_gpu_build_never_as_cpu(self):
+        for platform, words in (("cuda", "does not run fully on cuda"), ("cpu", "not a CPU result")):
+            record = self.qualify(self.build("new-" + platform), platform, output=platform)
+            self.assertEqual((record["outcome"], record["checks"]["device"]["status"]), ("not_proven", "unproven"))
+            self.assertIn(words, record["checks"]["device"]["why"])
+
+    def test_a_crash_on_load_is_tried_twice_then_rejected(self):
+        record = self.qualify(self.build("new", crash=True))
+        self.assertRejected(record, "load", "it exited while loading the model, 2 times")
+        self.assertEqual(len(list((self.work / "out/metal-stand-in/private/sessions/candidate").iterdir())), 2)
+        self.assertEqual([found["status"] for name, found in record["checks"].items() if name != "load"], ["not_run"] * 8)
+        self.assertRejected(self.qualify(self.build("dies", dies_on_answer=True), output="dies"), "load", "stopped while answering")
+
+    def test_nothing_is_proven_if_the_build_in_use_cannot_open_the_model(self):
+        record = self.qualify(self.build("new"), in_use=self.build("ancient", crash=True))
+        self.assertEqual(record["outcome"], "not_proven")
+        self.assertIn("the new build opens it", record["why"][0])
+
+    def test_more_memory_is_rejected(self):
+        record = self.qualify(self.build("new", buffers=ON_GPU[:3] + ["MTL0 compute 180", "CPU compute 10"]))
+        self.assertRejected(record, "memory", "8.5% more memory")
+
+    def test_thinking_must_stay_apart_and_switchable(self):
+        self.assertRejected(self.qualify(self.build("new", leaks=True)), "thinking", "apart from the answer")
+        self.assertRejected(self.qualify(self.build("stuck", switch=False), output="stuck"), "thinking", "no longer changes the prompt")
+        record = self.qualify(self.build("always", thinks=True), output="always")
+        self.assertRejected(record, "thinking", "although thinking is off")
+        self.assertEqual(record["checks"]["thinking"]["off_with_thinking"], [0, 6])
+
+    def test_a_server_without_probabilities_proves_nothing(self):
+        record = self.qualify(self.build("new", no_logprobs=True))
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["status"]), ("not_proven", "unproven"))
+
+    def test_one_crash_does_not_reject_and_does_not_pass(self):
+        real, calls = gate.session, []
+
+        def flaky(request, folder, *rest):
+            calls.append(folder.parent.name)
+            return {"state": "did not load", "why": "it exited"} if calls.count("candidate") == 1 and calls[-1] == "candidate" else real(request, folder, *rest)
+        with mock.patch.object(gate, "session", flaky):
+            record = self.qualify(self.build("new"))
+        self.assertEqual((record["outcome"], record["checks"]["load"]["why"]), ("not_proven", "it worked only on the second try: it exited"))
+
+
+class RunTests(GateCase):
+    def command(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["engine-qualification", *map(str, arguments)])
+        return code, out.getvalue(), err.getvalue()
+
+    def arguments(self, action="run", *more):
+        return (action, "--candidate", self.work / "new/llama-server", "--in-use", self.work / "old/llama-server", "--platform", "metal", *more)
+
+    def test_a_stopped_run_proves_nothing_and_goes_on_where_it_was(self):
+        self.build("old"), self.build("new")
+        run = self.arguments("run", "--model", "stand-in=%s" % self.model, "--output", self.work / "out")
+        real, held = gate.session, []
+
+        def counted(request, folder, *rest):
+            held.append(folder.parent.name)
+            if held == ["in_use", "candidate"]:
+                raise gate.Stopped("interrupted")
+            return real(request, folder, *rest)
+        with mock.patch.object(gate, "session", counted):
+            code, out, err = self.command(*run)
+            self.assertEqual((code, out, "--resume" in err), (3, "", True))
+            self.assertFalse((self.work / "out/metal-stand-in/record.json").exists())
+            self.assertEqual(self.command(*run)[0], 2, "an earlier run must not be overwritten")
+            code, out, err = self.command(*run, "--resume")
+        self.assertEqual((code, json.loads(out)["stand-in"]["outcome"]), (0, "qualified"), err)
+        self.assertEqual(held, ["in_use", "candidate", "candidate", "in_use_again"])
+        shown = json.loads(self.command(*self.arguments("show", "--records", self.work / "out"))[1])
+        self.assertEqual((shown["stand-in"]["outcome"], shown["other"]["why"]), ("qualified", ["no valid record"]))
+        (self.work / "new/libllama.so").write_text("other")
+        self.assertIn("other files", json.loads(self.command(*run, "--resume")[1])["stand-in"]["why"][0])
+
+    def test_ctrl_c_ends_a_waiting_request_and_its_server(self):
+        new, started = self.build("new", delay=30), time.monotonic()
+        timer = threading.Timer(2, os.kill, (os.getpid(), signal.SIGINT))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        with self.assertRaises((gate.Stopped, KeyboardInterrupt)):
+            self.qualify(new)
+        self.assertLess(time.monotonic() - started, 20, "it must not wait for the answer")
+        self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout)
+
+    def test_a_half_measured_pair_is_measured_again_as_a_whole(self):
+        new, real = self.build("new"), perf.run
+
+        def stopped(request, output, cache):
+            report = real(request, output, cache)
+            return dict(report, stopped_by="interrupted", state="incomplete") if len(self.timed) == 4 else report
+        with mock.patch.object(perf, "run", stopped), self.assertRaises(gate.Stopped):
+            self.qualify(new)
+        record = self.qualify(new, resume=True)
+        self.assertEqual((record["outcome"], record["checks"]["speed"]["tries_thrown_away"]), ("qualified", 1))
+        self.assertEqual(self.timed, ["in_use", "candidate", "candidate", "in_use"] + ["candidate", "in_use", "in_use", "candidate"] * 2 + ["candidate", "in_use"])
+
+    def test_a_busy_machine_stops_the_run_and_blames_no_build(self):
+        new = self.build("new")
+        with mock.patch.object(lane, "readiness_problem", return_value="memory pressure is elevated"), self.assertRaisesRegex(gate.Stopped, "not ready"):
+            self.qualify(new)
+        answers = iter([None, None, "memory pressure is elevated"])  # calm before both loads, then pressure when the new build fails
+        with mock.patch.object(lane, "readiness_problem", side_effect=lambda *_: next(answers)), self.assertRaisesRegex(gate.Stopped, "a server failed while"):
+            self.qualify(self.build("crashing", crash=True), output="pressure")
+        for trouble in (RuntimeError("Another public benchmark run is active."), lane.HarnessError("not started: memory pressure")):
+            with self.subTest(str(trouble)), mock.patch.object(perf, "run", side_effect=trouble), self.assertRaises(gate.Stopped):
+                self.qualify(new, resume=True)
+        pressed = {"state": "complete", "stopped_by": None, "levels": [{"peak_pressure_level": 2, "requests": timed_rows(1.0)}]}
+        with mock.patch.object(perf, "run", return_value=pressed), self.assertRaisesRegex(gate.Stopped, "pressure rose"):
+            self.qualify(new, resume=True)
+        self.assertFalse(list(self.work.rglob("record.json")))
+
+    def test_a_missing_file_is_not_proven_and_the_other_families_still_run(self):
+        self.build("old"), self.build("new")
+        code, out, _ = self.command(*self.arguments("run", "--model", "other=%s" % (self.work / "gone.gguf"), "--model", "stand-in=%s" % self.model, "--output", self.work / "out"))
+        found = json.loads(out)
+        self.assertEqual((code, found["other"]["outcome"], found["stand-in"]["outcome"]), (2, "not_proven", "qualified"))
+        self.assertIn("missing or is not the pinned", found["other"]["why"][0])
+
+    def test_wrong_paths_and_names_are_refused(self):
+        old, new = self.build("old"), self.build("new")
+        with self.assertRaisesRegex(lane.HarnessError, "the same build"):
+            self.qualify(old)
+        (self.work / "new/libllama.so").unlink()
+        with self.assertRaisesRegex(lane.HarnessError, "no libraries beside"):
+            self.qualify(new)
+        for models in (["nobody=x"], ["stand-in"], ["stand-in=a", "stand-in=b"]):
+            with self.subTest(models), self.assertRaises(lane.HarnessError):
+                gate._chosen(models)
+        with mock.patch("infergrade.runtimes.managed_llama_cpp_binary_path", return_value=None), self.assertRaisesRegex(lane.HarnessError, "--in-use"):
+            gate._in_use(None)
+
+    def test_files_that_change_during_the_run_leave_no_record(self):
+        new, real = self.build("new"), gate._measure_pair
+
+        def meddled(*arguments):
+            (self.work / "new/libllama.so").write_text("updated meanwhile")
+            return real(*arguments)
+        with mock.patch.object(gate, "_measure_pair", meddled), self.assertRaisesRegex(lane.HarnessError, "changed during the run"):
+            self.qualify(new)
+        self.assertFalse(list(self.work.rglob("record.json")))
+
+
+class RuleTests(unittest.TestCase):
+    def reply(self, ids, logprobs=None, others=None, **more):
+        return {"error": None, "content": "x", "reasoning": "", "calls": [], "finish": "stop", "tokens": len(ids), "ids": ids, "logprobs": logprobs or [-0.1] * len(ids),
+                "others": others or [{} for _ in ids], **more}
+
+    def test_only_a_full_set_of_passes_qualifies(self):
+        passes = {name: {"status": "pass"} for name in gate.CHECKS}
+        self.assertEqual(gate.outcome(passes), "qualified")
+        for status in ("not_run", "unproven", "graded", None):
+            self.assertEqual(gate.outcome({**passes, "speed": {"status": status}}), "not_proven")
+        self.assertEqual(gate.outcome({name: passes[name] for name in gate.CHECKS[1:]}), "not_proven")
+        self.assertEqual(gate.outcome({**passes, "speed": {"status": "not_run"}, "load": {"status": "fail"}}), "rejected")
+        self.assertEqual({found["status"] for found in gate.judge({}, "metal", REQUESTS).values()}, {"not_run"})
+
+    def test_where_answers_part_decides_what_is_noise(self):
+        half = math.log(0.5)
+        one = {"q": self.reply([1, 2, 3], [-0.1, -0.2, -0.6], [{}, {}, {"3": -0.6, "4": -0.7}])}
+        for label, other, noise in (("near tie in both", self.reply([1, 2, 4], [-0.1, -0.2, -0.6], [{}, {}, {"4": -0.6, "3": -0.7}]), True),
+                                    ("the new build is sure of its token", self.reply([1, 2, 4], [-0.1, -0.2, -0.1], [{}, {}, {"4": -0.1, "3": -0.1 + half - 0.01}]), False),
+                                    ("the old choice is not even listed", self.reply([1, 2, 4], [-0.1, -0.2, -0.6], [{}, {}, {"4": -0.6}]), False),
+                                    ("one just stops", self.reply([1, 2], [-0.1, -0.2]), False), ("nothing comes back", self.reply([]), False),
+                                    ("same tokens, other text", self.reply([1, 2, 3], [-0.1, -0.2, -0.6], content="y"), False),
+                                    ("same tokens, moved odds", self.reply([1, 2, 3], [-0.12, -0.22, -0.62]), False), ("a repeat", copy.deepcopy(one["q"]), True)):
+            with self.subTest(label):
+                self.assertEqual(gate.is_noise(gate.compare_answers(one, {"q": other})), noise)
+        self.assertFalse(gate.is_noise(gate.compare_answers(one, {})))
+
+    def test_a_build_in_use_that_does_not_repeat_itself_cannot_excuse_the_new_one(self):
+        one, other = {"q": self.reply([1, 2])}, {"q": self.reply([3, 4])}
+        step = lambda answers: {"state": "finished", "answers": answers}  # noqa: E731
+        self.assertEqual(gate.check_answers(step(one), step(one), step(other))["status"], "graded")
+        self.assertEqual(gate.check_answers(step(one), step(one), None)["status"], "not_run")
+        silent = {"q": self.reply([1, 2], content="")}
+        self.assertEqual(gate.check_answers(step(silent), step(silent), step(silent))["status"], "unproven")
+        failed = gate.check_answers(step(one), step({"q": {"error": "HTTP 500"}}), step(one))
+        self.assertEqual((failed["status"], failed["why"]), ("fail", "it fails on 1 of 1 questions that the build in use answers"))
+
+    def test_tool_calls(self):
+        weather, _, required = REQUESTS["tools"]
+        call = lambda name, given: {"error": None, "content": "", "calls": [{"function": {"name": name, "arguments": given}}]}  # noqa: E731
+        right = call("get_current_weather", '{"location": "Istanbul"}')
+        words, text = {"error": None, "content": "Sunny.", "calls": []}, {"error": None, "content": 'get_current_weather("Istanbul")', "calls": []}
+        for reply, expected in ((right, "call"), (call("get_current_weather", {"location": "x"}), "call"), (call("get_current_weather", "{}"), "unusable call"), (call("other", "{}"), "unusable call"),
+                                (call("get_current_weather", '{"loc'), "unusable call"), (call("get_current_weather", '"location"'), "unusable call"), (words, "no call"), (text, "call left in the text"), ({"error": "HTTP 500"}, "error")):
+            self.assertEqual(gate.tool_outcome(weather, reply), expected)
+        python = call("python", '{"code": "1"}')
+        step = lambda one, two: {"tools": {"weather": one, "hello_world": python, "required": two}}  # noqa: E731
+        good = step(right, python)
+        for after, status in ((good, "pass"), (step(words, python), "unproven"), (step(text, python), "fail"), (step(right, words), "fail")):
+            self.assertEqual(gate.check_tools(good, after, REQUESTS)["status"], status)
+        self.assertEqual(gate.check_tools(step(words, words), good, REQUESTS)["status"], "pass")
+        broken = {"tools": dict.fromkeys(("weather", "hello_world", "required"), words)}
+        self.assertEqual(gate.check_tools(broken, good, REQUESTS)["status"], "unproven", "a build in use that calls nothing proves nothing")
+        self.assertEqual(required["tool_choice"], "required")
+
+    def test_memory_lines_of_a_real_server(self):
+        log = ("0.00.121.904 I load_tensors:   CPU_Mapped model buffer size =    35.16 MiB\n0.00.121.904 I load_tensors:  MTL0_Mapped model buffer size =   636.18 MiB\n"
+               "0.00.123.1 I llama_kv_cache:       MTL0 KV buffer size =     8.00 MiB\n0.00.123.2 I llama_kv_cache:       MTL0 KV buffer size =     4.00 MiB\n"
+               "0.00.130.526 I sched_reserve:       MTL0 compute buffer size =    90.50 MiB\n0.00.130.6 I sched_reserve:       MTL0 compute buffer size =    70.50 MiB\n"
+               "0.00.130.7 I llama_context: n_ctx         = 768\n")
+        self.assertEqual(gate.memory_by_kind(log), {"model": {"CPU": 35.16, "MTL0": 636.18}, "KV": {"MTL0": 12.0}, "compute": {"MTL0": 70.5}})
+        self.assertEqual([platform for platform, named in gate.PLATFORMS.items() if named.match("CUDA_Host")], [], "pinned host memory is not a GPU")
+
+    def test_losing_the_thinking_switch_is_a_fault(self):
+        thought = {"error": None, "content": "109", "reasoning": "hm", "finish": "stop", "ids": [1]}
+        step = lambda switch: {"server": {"thinking_switch": switch}, "thinking": {"sum": thought}, "answers": {"q": dict(thought, reasoning="")}}  # noqa: E731
+        self.assertEqual([gate.check_thinking(step(True), step(now))["status"] for now in (True, False, None)], ["pass", "fail", "unproven"])
+        cut = step(True)
+        cut["thinking"] = {"sum": dict(thought, finish="length", content="")}
+        self.assertEqual(gate.check_thinking(step(True), cut)["status"], "unproven", "the end of thinking was never seen")
+
+
+class SpeedTests(unittest.TestCase):
+    def pairs(self, *slowdowns, first=None):
+        return [{"problem": None, "tries": 1, "per_token": value, "first_token": first or value} for value in slowdowns]
+
+    def test_the_whole_interval_decides(self):
+        for label, slowdowns, status in (("equal", (1.0, 1.01, 0.99, 1.0, 1.01, 0.99), "pass"), ("faster", (0.5, 0.51, 0.49, 0.5, 0.5, 0.5), "pass"), ("slower", (1.1, 1.11, 1.09, 1.1, 1.12, 1.1), "fail"),
+                                         ("at the limit", (1.05, 1.06, 1.04, 1.05, 1.05, 1.05), "unproven"), ("too noisy", (0.8, 1.3, 0.9, 1.2, 1.0, 0.9), "unproven"), ("too few", (1.0, 1.0, 1.0), "unproven"), ("none", (), "not_run")):
+            with self.subTest(label):
+                self.assertEqual(gate.check_speed(self.pairs(*slowdowns))["status"], status)
+        self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 6, first=1.2))["why"], "it is more than 5% slower at the first token")
+        self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 5) + [{"problem": "client_failed", "tries": 2}])["status"], "unproven")
+
+    def test_questions_that_were_not_timed_twice_do_not_count(self):
+        report = lambda rows: {"levels": [{"requests": rows}]}  # noqa: E731
+        good = report(timed_rows(1.0))
+        self.assertAlmostEqual(gate.pair_slowdown(good, report(timed_rows(1.1)))["per_token"], 1.1)
+        short = timed_rows(1.0)
+        for row in short[:4]:
+            row["tokens"] = 3
+        self.assertIn("11 of 15", gate.pair_slowdown(good, report(short))["problem"])
+        missing = timed_rows(1.0)
+        for row in missing[:4]:
+            row["outcome"] = "failed"
+        self.assertIn("11 of 15", gate.pair_slowdown(good, report(missing))["problem"])
+        other = timed_rows(1.0)
+        for row in other:
+            row["prompt_tokens"] += 1  # another prompt is another task
+        self.assertIsNotNone(gate.pair_slowdown(good, report(other))["problem"])
+
+    def test_the_stated_power_is_what_simulated_pairs_show(self):
+        rng, count, spread, limit = random.Random(1), gate.RULES["speed_pairs"], 0.02, 1 + gate.RULES["speed_tolerance"]
+
+        def share(slowdown, status, runs=1500):
+            found = [gate.check_speed(self.pairs(*(slowdown * math.exp(rng.gauss(0, spread)) for _ in range(count)))) for _ in range(runs)]
+            return sum(one["status"] == status for one in found) / runs
+        stated = gate.rejected_from(spread, count)
+        with mock.patch.object(gate, "rejected_from", return_value=None):  # slow, and not what is simulated
+            self.assertGreater(share(1.0, "pass"), 0.97)
+            self.assertLess(share(limit, "pass"), 0.07, "a build at the limit must rarely pass")
+            self.assertAlmostEqual(share(stated, "fail"), 0.8, delta=0.04)
+
+    def test_the_documented_table_is_computed_not_guessed(self):
+        table = (Path(gate.__file__).resolve().parents[4] / "docs/engine_qualification.md").read_text()
+        limit, pairs = math.log(1 + gate.RULES["speed_tolerance"]), gate.RULES["speed_pairs"]
+        for spread in (0.01, 0.02, 0.03, 0.05):
+            passes = gate.chance_above(gate._T95[pairs - 2], pairs, limit * math.sqrt(pairs) / spread)
+            self.assertIn("| %d%% | %.0f%% | %.1f%% |" % (100 * spread, 100 * passes, 100 * (gate.rejected_from(spread, pairs) - 1)), table)
+
+
+class GradedTests(unittest.TestCase):
+    made, seal = compare_tests.CompareTests.made, compare_tests.CompareTests.seal
+    BUILDS = {"in_use": {"binary_sha256": "1", "libraries_sha256": "2"}, "candidate": {"binary_sha256": "3", "libraries_sha256": "4"}}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def compare(self, wrong, in_use_wrong=range(100), name="candidate", **options):
+        server = lambda role: {"server": {"binary_sha256": self.BUILDS[role]["binary_sha256"], "beside_binary_sha256": self.BUILDS[role]["libraries_sha256"], "context_tokens": 8192}}  # noqa: E731
+        folders = {"in_use": self.made("in_use", in_use_wrong, identity=server("in_use"), server={"build": "b1"}),
+                   "candidate": self.made(name, wrong, **{"identity": server("candidate"), "server": {"build": "b2", "chat_template_sha256": "u"}, **options})}
+        return gate.compare_graded(folders, self.BUILDS)
+
+    def settled(self, graded):
+        return gate.settle({"status": "graded", "why": "its answers differ"}, graded)["status"]
+
+    def test_grades_decide_what_a_difference_means(self):
+        for label, wrong, in_use, status in (("as good", range(100), range(100), "pass"), ("better", range(50), range(100), "pass"), ("a collapse", range(200), range(100), "fail"),
+                                             ("unresolved", list(range(80)) + list(range(100, 135)), range(100), "unproven"), ("a small but certain loss", range(108), range(100), "unproven"),
+                                             ("guessing in both", range(320), range(320), "unproven")):
+            with self.subTest(label):
+                self.assertEqual(self.settled({"problem": None, **self.compare(wrong, in_use)}), status)
+        self.assertEqual([self.settled(graded) for graded in (None, {"problem": "client failed"})], ["unproven", "unproven"])
+
+    def test_only_the_build_may_differ(self):
+        with self.assertRaisesRegex(lane.HarnessError, "another build"):
+            self.compare(range(100), identity={"server": {"binary_sha256": "9", "beside_binary_sha256": "4", "context_tokens": 8192}})
+        with self.assertRaisesRegex(lane.HarnessError, "gpu_layers"):
+            self.compare(range(100), server={"build": "b2", "gpu_layers_offloaded": 4})
+        with self.assertRaisesRegex(lane.HarnessError, "different model files"):
+            self.compare(range(100), model="b")
+
+    def test_a_weak_run_settles_nothing(self):
+        cut = [{"hit_token_cap": True}] * 60
+        self.assertEqual(self.settled({"problem": None, **self.compare(range(100), items=cut)}), "unproven")
+
+
+class RecordTests(unittest.TestCase):
+    def record(self, status="pass", **identity):
+        sentinel = gate.load_data()["sentinels"][0]
+        known = {"platform": "metal", "family": sentinel["family"], "model": {"sha256": sentinel["sha256"]}, "in_use": {"a": 1}, "candidate": {"a": 2}, "rules": gate.RULES,
+                 "requests_sha256": lane._digest(REQUESTS), **identity}
+        checks = {name: {"status": status, "why": None} for name in gate.CHECKS}
+        return {"record_version": gate.RECORD_VERSION, "identity": known, "identity_sha256": lane._digest(known), "checks": checks, "outcome": gate.outcome(checks), "why": []}
+
+    def stands(self, *records):
+        return gate.standing([json.loads(json.dumps(record)) for record in records], {"a": 2}, {"a": 1}, "metal")[gate.load_data()["sentinels"][0]["family"]]["outcome"]
+
+    def test_a_record_counts_only_for_what_it_tested(self):
+        self.assertEqual((self.stands(self.record()), self.stands(self.record("fail")), self.stands()), ("qualified", "rejected", "not_proven"))
+        for label, change in (("model", {"model": {"sha256": "0" * 64}}), ("platform", {"platform": "cpu"}), ("build", {"candidate": {"a": 3}}), ("in use", {"in_use": {"a": 3}}),
+                              ("rules", {"rules": {**gate.RULES, "speed_tolerance": 0.5}}), ("requests", {"requests_sha256": "0"})):
+            with self.subTest(label):
+                self.assertEqual(self.stands(self.record(**change)), "not_proven")
+
+    def test_edited_and_contradicting_records_prove_nothing(self):
+        for edit in (lambda r: r.update(outcome="qualified"), lambda r: r["checks"].pop("speed"), lambda r: r["identity"].update(family="x"), lambda r: r.clear()):
+            record = self.record("unproven")
+            edit(record)
+            self.assertEqual(self.stands(record), "not_proven")
+        self.assertEqual(self.stands(self.record(), self.record("fail")), "not_proven")
+
+
+class SentinelTests(unittest.TestCase):
+    def test_every_sentinel_is_one_pinned_public_file(self):
+        sentinels = gate.load_data()["sentinels"]
+        for key in ("family", "architecture", "sha256"):
+            self.assertEqual(len({one[key] for one in sentinels}), len(sentinels), key)
+        for one in sentinels:
+            self.assertRegex(one["revision"] + one["sha256"], "^[0-9a-f]{104}$")
+            self.assertRegex(one["family"], lane._LABEL)
+            self.assertGreaterEqual(one["released"], "2026-05")
+            self.assertTrue(one["reason"] and one["license"] and one["file"].endswith(".gguf") and "-of-0" not in one["file"])
+            self.assertLess(one["size_bytes"], one["fits_memory_gb"] * 1e9)
+        self.assertGreaterEqual(sum(one["fits_memory_gb"] <= 16 for one in sentinels), 5)
+        policy = lane._load(gate.runner_root() / "runtime/llama_cpp_release_policy.json")
+        pinned = {row.get("artifact"): row.get("sha256") for row in policy["model_canaries"]}
+        self.assertTrue(all(pinned.get("hf://%s/%s" % (one["repository"], one["file"]), one["sha256"]) == one["sha256"] for one in sentinels), "one file, one digest")
+
+    def test_the_pinned_release_is_read_not_repeated(self):
+        release = lane._load(gate.runner_root() / "runtime/llama_cpp_native_releases.json")["binary_release"]
+        self.assertEqual([gate._pinned(build) for build in (release + "-abc123", "b1-abc", None)], [True, False, False])
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealHarnessTests(GateCase):
+    """The real clients against two stand-in builds. The figures say nothing about a model."""
+    BUSY = [[round(0.02 * n, 3), "content", "word "] for n in range(1, 21)]
+
+    def setUp(self):
+        self.cache = lane.default_cache()
+        self.real_run, self.real_questions = perf.run, gate.questions
+        super().setUp()
+
+    def requests(self, **behavior):
+        binaries = {"in_use": self.build("old", stream=self.BUSY), "candidate": self.build("new", **behavior)}
+        builds = {role: gate.build_files(path, role) for role, path in binaries.items()}
+        return {role: gate.server_request(self.sentinel, self.model, binaries[role], builds[role], "metal") for role in binaries}, builds
+
+    def test_a_slower_stream_shows_in_a_real_pair(self):
+        requests, _ = self.requests(stream=[[round(1.5 * when, 3), kind, text] for when, kind, text in self.BUSY])
+        with mock.patch.object(perf, "run", self.real_run), mock.patch.dict(gate.RULES, speed_requests=4):
+            pair = gate._measure_pair(1, requests, self.work, self.cache, lambda line: None)
+        self.assertEqual((pair["problem"], pair["questions"], pair["order"]), (None, 4, ["in_use", "candidate"]), pair)
+        self.assertAlmostEqual(pair["per_token"], 1.5, delta=0.12)
+
+    def test_the_public_questions_are_there(self):
+        asked = self.real_questions(self.cache)
+        self.assertEqual((len(asked), [message["role"] for message in asked["long-0"]]), (34, ["user", "assistant", "user", "assistant", "user"]))
+        self.assertGreater(min(len(asked["long-%d" % n][0]["content"]) for n in range(4)), 2000)
+
+    def test_both_builds_are_graded_and_compared(self):
+        requests, builds = self.requests(answers="mmlu", wrong=True)
+        with mock.patch.dict(gate.RULES, graded_panel="mmlu-pro-28-v1"):
+            graded = gate._grade(requests, builds, self.work, self.cache, lambda line: None)
+        self.assertEqual((graded["problem"], graded["items"]), (None, 28), graded)
+        self.assertEqual(gate.settle({"status": "graded", "why": "x"}, graded)["status"], "unproven", "a stand-in that guesses cannot show that nothing was lost")
+
+
+if __name__ == "__main__":
+    unittest.main()

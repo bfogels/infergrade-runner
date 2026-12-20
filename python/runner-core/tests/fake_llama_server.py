@@ -18,6 +18,9 @@ def option(name, default=None):
 
 MODEL = option("-m")
 BEHAVIOR = json.loads(open(MODEL, encoding="utf-8").read())
+BUILD = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "build.json")  # switches of this build, whatever the model
+if os.path.exists(BUILD):
+    BEHAVIOR.update(json.loads(open(BUILD, encoding="utf-8").read()))
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
@@ -44,6 +47,40 @@ def reply_to(prompt):
     words = prompt.split()
     start = int(hashlib.sha256(prompt.encode()).hexdigest(), 16) % max(len(words), 1)
     return " ".join((words[start:] + words[:start])[:60]) + "."
+
+
+def rendered(body):
+    """A whole prompt: every message, the offered tools and the thinking switch. "broken" drops the system message."""
+    kept = body["messages"][1:] if BEHAVIOR["renders"] == "broken" and len(body["messages"]) > 1 else body["messages"]
+    on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
+    return "".join("<|%s|>%s" % (m["role"], m.get("content") or json.dumps(m.get("tool_calls"))) for m in kept) \
+        + json.dumps(body.get("tools", [])) + BEHAVIOR.get("ending", "<|assistant|>") + ("<think>" if on else "")
+
+
+def tool_reply(body):
+    """A call of the first offered tool, or one of the ways builds get it wrong."""
+    function = body["tools"][0]["function"]
+    given = json.dumps({name: "Istanbul" for name in function["parameters"]["required"]})
+    how = BEHAVIOR.get("calls", "right")
+    if how in ("text", "words"):
+        return {"content": "<tool_call>%s(%s)" % (function["name"], given) if how == "text" else "It is sunny."}
+    return {"content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": function["name"], "arguments": given[:-2] if how == "cut" else given}}]}
+
+
+def token_probabilities(text):
+    """The reply's words as tokens. The third is nearly a tie with another word, and "flips" takes that one."""
+    def number(word):
+        return int(hashlib.sha256(word.encode()).hexdigest()[:6], 16)
+    rows, drift = [], BEHAVIOR.get("drift", 0)
+    for place, word in enumerate(text.split()):
+        odds = [(word, -0.1), ("other", -4.0)]
+        if place == 2:
+            odds = [("either", -0.70), (word, -0.71)] if BEHAVIOR.get("flips") else [(word, -0.69), ("either", -0.72)]
+        elif place > 2 and BEHAVIOR.get("flips"):
+            odds[0] = (word + "!", -0.1)
+        top = [{"id": number(name), "token": name, "bytes": [], "logprob": odd - drift} for name, odd in odds]
+        rows.append({**top[0], "top_logprobs": top})
+    return rows
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -113,6 +150,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/apply-template" and not BEHAVIOR.get("identifies", True):
             return self.answer({}, 404)
+        if self.path == "/apply-template" and BEHAVIOR.get("renders"):
+            return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
             on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
             return self.answer({"prompt": "<think>" if on else ""})
@@ -123,14 +162,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
             return self.stream(body)
+        if BEHAVIOR.get("dies_on_answer"):
+            os._exit(1)
         prompt = body["messages"][-1]["content"]
         message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
-        if BEHAVIOR.get("thinks"):
+        if BEHAVIOR.get("wrong"):
+            message["content"] = "Nonsense " + message["content"]
+        if body.get("tools"):
+            message.update(tool_reply(body))
+        asked = body.get("chat_template_kwargs", {}).get("enable_thinking")
+        if BEHAVIOR.get("leaks") and (asked or BEHAVIOR["leaks"] == "always"):
+            message["content"] = "<think>hidden</think>" + (message["content"] or "")
+        elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
             message["reasoning_content"] = "hidden"
         self.log_generation(body, tokens or 60)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
-            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
+            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message,
+             **({"logprobs": {"content": token_probabilities(message["content"] or "")}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
 
     def log_message(self, *_args):
@@ -140,6 +189,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line without a device
     if not BEHAVIOR.get("no_gpu"):
         print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
+for buffer in BEHAVIOR.get("buffers", []):  # such as "MTL0 model 1000"
+    print("0.00.121.904 I load_tensors: %12s %s buffer size = %8.2f MiB" % (*buffer.split()[:2], float(buffer.split()[2])), flush=True)
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")

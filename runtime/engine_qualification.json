@@ -1,0 +1,374 @@
+{
+ "data_version": "infergrade.engine_qualification_data.experimental_v1",
+ "checked": "2026-12-19",
+ "how_chosen": "One file per architecture: released or still among the most downloaded in December 2026, from the maker or a digest-pinned public copy, a single GGUF file, as small as the architecture allows. Downloads are Hugging Face's own 30-day counts over its 300 most downloaded GGUF repositories in each of three chat categories. Nothing here says how good a model is.",
+ "sentinels": [
+  {
+   "family": "spark-x2.6-4b",
+   "architecture": "spark2_5",
+   "repository": "Xylolabs/Spark-X2.6-4B-GGUF",
+   "revision": "51c4cb98f8a6177c32de8b520625a9e566fa5cdd",
+   "file": "Spark-X2.6-4B-Q4_K_M.gguf",
+   "sha256": "4a4bc916769115e091a3c3703b61d68be382845284a5d316657c2b9e9ca32c6a",
+   "size_bytes": 2600225280,
+   "released": "2026-10",
+   "license": "apache-2.0",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "Over a million downloads a month of its maker's files, on an architecture of its own."
+  },
+  {
+   "family": "minicpm5-2b",
+   "architecture": "llama",
+   "repository": "openbmb/MiniCPM5-2B-GGUF",
+   "revision": "8ad02b786ab81e33d465e1c80562640c55ab2877",
+   "file": "MiniCPM5-2B-Q4_K_M.gguf",
+   "sha256": "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+   "size_bytes": 1561318368,
+   "released": "2026-09",
+   "license": "apache-2.0",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "The newest widely used model on the plain llama architecture, which many fine-tunes share."
+  },
+  {
+   "family": "lfm3-1.7b",
+   "architecture": "lfm3",
+   "repository": "LiquidAI/LFM3-1.7B-GGUF",
+   "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+   "file": "LFM3-1.7B-Q4_K_M.gguf",
+   "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
+   "size_bytes": 1099627808,
+   "released": "2026-10",
+   "license": "LFM licence",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "A hybrid: part of its memory is not an attention cache, so it takes another path through the engine. Builds up to b11429 cannot open it."
+  },
+  {
+   "family": "ornith-1.5-9b",
+   "architecture": "qwen35",
+   "repository": "ornith-ai/Ornith-1.5-9B-GGUF",
+   "revision": "abdd624b12ebf020b767fff532ff44fe552b28c3",
+   "file": "Ornith-1.5-9B-Q4_K_M.gguf",
+   "sha256": "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6",
+   "size_bytes": 5780090816,
+   "released": "2026-08",
+   "license": "mit",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "The most downloaded repository of 10B or less on the second most downloaded architecture."
+  },
+  {
+   "family": "gemma-4-e4b",
+   "architecture": "gemma4",
+   "repository": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+   "revision": "7edc6763a77bbca236126a361613b834c5ea0f7a",
+   "file": "gemma-4-E4B_q4_0-it.gguf",
+   "sha256": "e8b6a059ba86947a44ace84d6e5679795bc41862c25c30513142588f0e9dba1d",
+   "size_bytes": 5154939136,
+   "released": "2026-05",
+   "license": "apache-2.0",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "Third most downloaded architecture, with per-layer embeddings and a sliding window. The maker's own Q4_0 file, the one the runtime policy already pins."
+  },
+  {
+   "family": "minicpm5-15b-a2.5b",
+   "architecture": "minicpm5_moe",
+   "repository": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+   "revision": "b88a7997e986940c7c55bb6f584ff73d2322ae66",
+   "file": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+   "sha256": "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523",
+   "size_bytes": 9115883936,
+   "released": "2026-11",
+   "license": "apache-2.0",
+   "fits_memory_gb": 16,
+   "tools": true,
+   "thinking": true,
+   "reason": "A mixture of experts that still fits 16 GB, so expert routing is covered on small machines. Builds up to b11429 cannot open it."
+  },
+  {
+   "family": "ornith-1.5-35b-a3b",
+   "architecture": "qwen35moe",
+   "repository": "ornith-ai/Ornith-1.5-35B-A3B-GGUF",
+   "revision": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",
+   "file": "Ornith-1.5-35B-Q4_K_M.gguf",
+   "sha256": "42739874cc2ccfdb8523b23fbe52e29b2a7555c8176737ca9ca0b5d59859d41f",
+   "size_bytes": 21713463040,
+   "released": "2026-08",
+   "license": "mit",
+   "fits_memory_gb": 48,
+   "tools": true,
+   "thinking": true,
+   "reason": "Fourth most downloaded architecture. Too large for a 16 GB machine."
+  },
+  {
+   "family": "qwen4-35b-a3b",
+   "architecture": "qwen4exp",
+   "repository": "Xylolabs/Qwen4-35B-A3B-GGUF",
+   "revision": "d5960d4707493496a50ec10a80598d74f82c91fa",
+   "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+   "sha256": "f407d44ed39ee70442c97ca9b37d7f6594427562114ac562631562214367a752",
+   "size_bytes": 35173707360,
+   "released": "2026-12",
+   "license": "apache-2.0",
+   "fits_memory_gb": 48,
+   "tools": true,
+   "thinking": true,
+   "reason": "The most downloaded architecture. The usual downloads are split into two files, which this lane cannot verify, so this is a single-file copy."
+  }
+ ],
+ "not_covered": "Current architectures without a sentinel yet include inkling2_loop, nemotron_h_moe, lfm2moe, muse-glimmer, k2-horizon, bailingmoe3, glm5-next, deepseek41 and hy_v4_flash. Pictures, sound, embeddings, speculative decoding, several users at once and contexts over 8,192 tokens are not covered for any family. A build qualified for one family says nothing about another.",
+ "requests": {
+  "source": "https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/tests/unit/test_tool_call.py",
+  "license": "MIT, The ggml authors",
+  "why": "llama.cpp's own server test requests, so that both builds answer questions their makers chose. Nothing is graded.",
+  "tools": [
+   {
+    "name": "weather",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_current_weather",
+       "description": "Get the current weather in a given location",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "location": {
+          "type": "string",
+          "description": "The city and country/state, e.g. 'San Francisco, CA', or 'Paris, France'"
+         }
+        },
+        "required": [
+         "location"
+        ]
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a chatbot that uses tools/functions. Dont overthink things."
+     },
+     {
+      "role": "user",
+      "content": "What is the weather in Istanbul?"
+     }
+    ]
+   },
+   {
+    "name": "hello_world",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "python",
+       "description": "Runs code in an ipython interpreter and returns the result of the execution after 60 seconds.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "code": {
+          "type": "string",
+          "description": "The code to run in the ipython interpreter."
+         }
+        },
+        "required": [
+         "code"
+        ]
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a tool-calling agent."
+     },
+     {
+      "role": "user",
+      "content": "say hello world with python"
+     }
+    ]
+   },
+   {
+    "name": "required",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "python",
+       "description": "Runs code in an ipython interpreter and returns the result of the execution after 60 seconds.",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "code": {
+          "type": "string",
+          "description": "The code to run in the ipython interpreter."
+         }
+        },
+        "required": [
+         "code"
+        ]
+       }
+      }
+     }
+    ],
+    "tool_choice": "required",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding assistant."
+     },
+     {
+      "role": "user",
+      "content": "Write an example"
+     }
+    ]
+   }
+  ],
+  "thinking": [
+   {
+    "name": "sum",
+    "messages": [
+     {
+      "role": "user",
+      "content": "What's the sum of 102 and 7?"
+     }
+    ]
+   },
+   {
+    "name": "sphere",
+    "messages": [
+     {
+      "role": "user",
+      "content": "What's the y coordinate of a point on the unit sphere at angle 30 degrees?"
+     }
+    ]
+   }
+  ],
+  "conversations": [
+   {
+    "name": "one_question",
+    "messages": [
+     {
+      "role": "user",
+      "content": "What's the sum of 102 and 7?"
+     }
+    ]
+   },
+   {
+    "name": "system_and_history",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a coding assistant."
+     },
+     {
+      "role": "user",
+      "content": "Write an example"
+     },
+     {
+      "role": "assistant",
+      "content": "say hello world with python"
+     },
+     {
+      "role": "user",
+      "content": "What is the weather in Istanbul?"
+     }
+    ]
+   },
+   {
+    "name": "tools_offered",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "get_current_weather",
+       "description": "Get the current weather in a given location",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "location": {
+          "type": "string",
+          "description": "The city and country/state, e.g. 'San Francisco, CA', or 'Paris, France'"
+         }
+        },
+        "required": [
+         "location"
+        ]
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is the weather in Istanbul?"
+     }
+    ]
+   },
+   {
+    "name": "tool_answered",
+    "tools": [
+     {
+      "type": "function",
+      "function": {
+       "name": "calculate",
+       "description": "A calculator function that computes values of arithmetic expressions in the Python syntax",
+       "parameters": {
+        "type": "object",
+        "properties": {
+         "expression": {
+          "type": "string",
+          "description": "An arithmetic expression to compute the value of (Python syntad, assuming all floats)"
+         }
+        },
+        "required": [
+         "expression"
+        ]
+       }
+      }
+     }
+    ],
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a tools-calling assistant. You express numerical values with at most two decimals."
+     },
+     {
+      "role": "user",
+      "content": "What's the y coordinate of a point on the unit sphere at angle 30 degrees?"
+     },
+     {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+       {
+        "id": "call_6789",
+        "type": "function",
+        "function": {
+         "name": "calculate",
+         "arguments": "{\"expression\":\"sin(30 * pi / 180)\"}"
+        }
+       }
+      ]
+     },
+     {
+      "role": "tool",
+      "name": "calculate",
+      "content": "0.55644242476",
+      "tool_call_id": "call_6789"
+     }
+    ]
+   }
+  ]
+ }
+}
