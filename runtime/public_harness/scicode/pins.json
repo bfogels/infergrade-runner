@@ -1,0 +1,32 @@
+{
+  "schema_version": "infergrade.scicode_pins.experimental_v1",
+  "data": {
+    "problems_all.jsonl": {
+      "url": "https://raw.githubusercontent.com/scicode-bench/SciCode/69a8cfc829fe8788a426ce8b5de6292366dce7ef/eval/data/problems_all.jsonl",
+      "sha256": "38797fef78f434720be6d053b4f3a86839d6f8ea5fb9115450677cd3a6edf81d",
+      "size_bytes": 933500
+    },
+    "test_data.h5": {
+      "url": "https://huggingface.co/datasets/xantheocracy/scicode-mirror/resolve/2f903a64a1c4eb62c7c649b0caf7ecb2c0217590/test_data.h5",
+      "sha256": "48b0272a88b17dbd29777c217e1b4fb2b019b92e11cc2add847409db9541b890",
+      "size_bytes": 1049345865
+    }
+  },
+  "harness_modules": {
+    "test_util.py": "30071bc66b276906c1df3c06421b90a0a84975b24d1e881062d6ffc07ddd6197",
+    "process_data.py": "35fcfb8d3368ff8d53009ed16b379b4d4759ceef057ae1a556553a8f25eeec71"
+  },
+  "authors_modules": {
+    "base_url": "https://raw.githubusercontent.com/scicode-bench/SciCode/69a8cfc829fe8788a426ce8b5de6292366dce7ef/src/",
+    "license": "Apache-2.0",
+    "files": {
+      "scicode/__init__.py": "63fd5804866fc8cac57c9cdca88a14daddd4c8ce9653a37b8a5692a3629261b8",
+      "scicode/compare/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "scicode/compare/cmp.py": "8b3e790cc29dc87ef1f0f1b9bfd68c877728c78c40b541a69d10015221e9e235"
+    }
+  },
+  "contents_sha256": {
+    "amd64": "",
+    "arm64": ""
+  }
+}

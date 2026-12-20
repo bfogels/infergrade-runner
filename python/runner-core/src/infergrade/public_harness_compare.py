@@ -47,6 +47,8 @@ def load(folder: Path) -> Dict[str, Any]:
 
 
 def _valid(score: Any, metric: str) -> bool:
+    if metric == lane.scicode.STEPS:  # a count. Its steps are checked through the summary.
+        return type(score) is int and score >= 0
     return type(score) in (int, float) and (0 <= score <= 1 if metric in lane._CONTINUOUS else score in (0, 1))
 
 
@@ -107,7 +109,9 @@ def compare(reference: Mapping[str, Any], candidate: Mapping[str, Any], margin: 
     results = {}
     for metric in lane.METRICS[lane.load_panel(reference["identity"]["panel_id"])["benchmark"]]:
         before, after = _paired(reference, candidate, metric)
-        if metric in lane._CONTINUOUS:
+        if metric == lane.scicode.STEPS:  # steps of one problem build on each other, so whole problems are resampled
+            answer = paired.compare_groups(lane.scicode.step_changes(reference["items"], candidate["items"]), margin, alpha)
+        elif metric in lane._CONTINUOUS:
             answer = paired.compare_groups({item: [after[item] - before[item]] for item in before}, margin, alpha)
         else:
             gains, losses, changed = paired.flips({item: value == 1 for item, value in before.items()}, {item: value == 1 for item, value in after.items()})
