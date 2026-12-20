@@ -21,7 +21,7 @@ python3 infergrade-runner/scripts/server_packet_a.py run --output packet-a
 ```
 
 It prints each stage and ends with the one file to send back:
-`packet-a/packet-a.tar.gz`. That file is written even if a stage fails.
+`packet-a/packet-a.tar.gz`. A failed stage normally produces this file too.
 
 **If it stops,** for a failure, Ctrl-C or a lost connection, run the same command again.
 Finished stages are kept, the panel continues where it stopped, and a half-done timed
@@ -35,8 +35,22 @@ it, or an interrupted speed report shows more time than its checkpoint covers.
 If the archive is present, the checkpoint must also cover its completed stages and
 active time. If `panel/run.json` disappears after the panel left a report, server log
 or GPU reading, or after the archive included it, the command stops before it can ask the
-same questions again. Preserve the folder and check the original files before
-trying again.
+same questions again. If the checkpoint goes missing beside panel evidence during
+a retry, the command keeps the previous archive. Its copy of `panel/run.json`,
+if present, can predate the interruption. Do not send that archive as the result
+of the retry.
+
+If the panel finished answering but stopped before saving its GPU reading, a retry
+moves the whole panel to `panel.unfinished-1` or the next free number. If the
+new start fails because the machine is busy, retry normally once it is free.
+
+If another interruption leaves a missing checkpoint warning, preserve the whole
+folder. Only if the completed panel was moved aside and no new panel work started,
+copy `panel.unfinished-1/run.json` (use the matching numbered folder) back to
+`panel/run.json`, creating `panel/` if needed. Keep the original in place and
+rerun the same command. Never combine a checkpoint with another attempt's report,
+server log or GPU reading. If the matching files cannot be recovered, start in a
+new folder.
 
 When resuming an incomplete panel, the command saves its old GPU reading as
 `panel-gpu.json.unfinished-1` (or the next free number). Only the new measurement
