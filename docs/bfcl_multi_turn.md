@@ -82,6 +82,8 @@ first turn. Length, time and ending cover all its turns and calls:
 | `empty_answer` | Some reply had neither words nor a call |
 | `grading_note` | Why the checker failed it: `state` or `response` |
 
+- **Nothing is said per reply.** Time and tokens are totals of a conversation, so a curve such as
+  "correct and finished within N tokens" makes no sense here. `public_harness.MANY_REPLIES` names such benchmarks.
 - **50 replies are the limit.** The reference answers need at most 14 in this panel. A stopped
   conversation is graded by the harness, always as failed. The authors also stop a model,
   after 20 steps in one user turn, and count it as failed.

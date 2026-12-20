@@ -330,7 +330,6 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["evidence_tier"], report["publishable"]), ("complete", "managed_local_run", False))
         self.assertEqual([i["item_id"] for i in report["items"]], self.panel["item_ids"])
         self.assertEqual(report["summary"]["scores"]["prompt_level_loose"]["passed"], 2)
-        self.assertNotIn("diagnostic", report, "the server packet accepts only the exact fields of a report")
         logged = report["attempts"][0]["server_logged"]
         self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
         self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")
@@ -341,6 +340,30 @@ class RunTests(unittest.TestCase):
         self.assert_nothing_left_running()
         with self.assertRaisesRegex(lane.HarnessError, "already complete"):
             self.run_lane(make_request(self.work), resume=True)
+
+    def test_the_server_packets_strict_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
+        """Reports made by the lane's own code, read by the packet's own rules."""
+        from test_server_packet_a import packet
+        request = make_request(self.work, build="b13368-x", tokens=40)
+        request["server"].update(context_tokens=8192, gpu_layers=0)
+        request["limits"] = packet.panel_limits("cpu")
+        self.ready["lock_sha256"] = lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]
+
+        def verdict(report):
+            again = {"identity_sha256": report["identity_sha256"], "items": 4, "harness_regrade_identical": True, "authors_scorer_identical": True, "metrics": {
+                name: {"run": score["passed"], "authors_scorer": score["passed"]} for name, score in report["summary"]["scores"].items()}}
+            with mock.patch.dict(packet.MODEL, label=request["model"]["label"], sha256=request["model"]["sha256"]):
+                return packet.stage_problem("panel", {"report": report, "regrade": again}, "cpu", request["server"]["binary_sha256"])
+
+        ordinary = self.run_lane(request)
+        self.assertIsNone(verdict(ordinary))
+        self.assertEqual(set(ordinary), packet.PANEL_FIELDS)
+        self.out = self.work / "marked"
+        with mock.patch.dict(lane.DIAGNOSTIC, ifbench="its checker is in doubt"):
+            marked = self.run_lane(request)
+        self.assertEqual(marked["diagnostic"], {"headline_weight": 0, "why": "its checker is in doubt"})
+        self.assertEqual((set(marked) - {"diagnostic"}, lane._load(self.out / "report.json")), (packet.PANEL_FIELDS, marked))
+        self.assertEqual(verdict(marked), "its report does not have the expected fields")
 
     def test_interrupt_then_resume_keeps_answers(self):
         request = make_request(self.work, delay=0.4)

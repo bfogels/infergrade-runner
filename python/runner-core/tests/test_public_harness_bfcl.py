@@ -192,6 +192,26 @@ class DiagnosticTests(unittest.TestCase):
                 lane.headline_reports([plain, report])
         self.assertEqual(len(lane.headline_reports([plain, tools], allow_diagnostic=True)), 2)
 
+    def test_a_changed_adapter_changes_this_panels_runs_and_no_others(self):
+        request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"mode": "attach"}, "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}}
+
+        def code(panel):
+            return lane._identity(request, lane.load_panel(panel), {}, None)["runner"]["lane_sha256"]
+
+        before = code(PANEL), code("mmlu-pro-28-v1")
+        self.assertEqual(before[1], lane._digest([lane._sha256_file(Path(module.__file__)) for module in (lane, lane.inspect_log)]), "the server packet computes it like this")
+        with tempfile.TemporaryDirectory() as folder:
+            changed = Path(folder) / "adapter.py"
+            changed.write_text(Path(bfcl.__file__).read_text() + "# changed\n")
+            with mock.patch.object(bfcl, "__file__", str(changed)):
+                after = code(PANEL), code("mmlu-pro-28-v1")
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(before[1], after[1])
+
+    def test_the_panel_is_marked_as_many_replies_in_one_item(self):
+        self.assertEqual(lane.MANY_REPLIES, {panel["benchmark"] for panel in lane.list_panels().values() if panel["benchmark"] in lane._OWN})
+        self.assertIn(bfcl.BENCHMARK, lane.MANY_REPLIES)
+
     def test_the_panel_follows_its_written_rule(self):
         panel = lane.load_panel(PANEL)
         left_out, used, chosen = {item for items in panel["left_out"].values() for item in items}, set(), []
