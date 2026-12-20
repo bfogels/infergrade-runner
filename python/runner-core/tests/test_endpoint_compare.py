@@ -175,6 +175,36 @@ class CompareTests(unittest.TestCase):
         attached["request"]["server"]["mode"] = "attach"
         self.refused("server mode", second=attached)
         self.assertEqual(pair.compare(self.llama, report(rows(150), simulated=False))["label"], "controlled")
+        for change in ({"estimated": True}, {"Externally_Reported": True}, {"source": "Estimated"}, {"origin": "Replayed"}):
+            with self.subTest(change=change):
+                self.refused("not a completed measurement", second=report(rows(150), **change))
+
+    def test_a_long_level_that_slows_down_is_shown_and_named(self):
+        def long(late_ms):
+            requests = rows(30.0, 400.0, count=270)
+            for row in requests[180:]:
+                row["first_answer_ms"] = late_ms if row["request"] % 6 == 0 else 30.0
+                row["total_ms"] = late_ms + 400.0 if row["request"] % 6 == 0 else 400.0
+            made = report(requests)
+            made["request"]["load"]["requests_per_level"] = 270
+            made["levels"][0]["by_round"] = perf.by_round(requests, 2000, False)
+            return json.loads(json.dumps(made))
+
+        found = pair.compare(self.llama | {"levels": long(30.0)["levels"], "request": long(30.0)["request"]}, long(1990.0))
+        level = found["levels"][0]
+        self.assertEqual([part["first_answer_ms"]["p95"] for part in level["second"]["by_round"]], [30.0, 30.0, 1990.0])
+        said = " ".join(found["sides"]["second"]["weak_spots"])
+        self.assertIn("the last of 3 rounds was clearly slower: 95th percentile of the first answer 1990 ms, against 30 ms in the first", said)
+        self.assertNotIn("clearly slower", " ".join(found["sides"]["first"]["weak_spots"]))
+        self.assertGreater(level["second"]["on_time_share"], 0.9)  # the whole level hides it
+
+    def test_shortened_prompts_and_broken_card_readings(self):
+        short = rows(150)
+        for row in short:
+            row["prompt_tokens"] = 100
+        self.assertIn("shortened them", " ".join(pair.weak_spots(report(short))))
+        broken = report(rows(150), card_readings={"source": "nvidia-smi"})
+        self.refused("card readings", second=broken)
 
     def test_consistent_summaries_cannot_hide_contradictory_request_records(self):
         for change in ({"request": 1}, {"kind": "fresh"}, {"total_ms": 120}, {"reused_prompt_tokens": 2600}):

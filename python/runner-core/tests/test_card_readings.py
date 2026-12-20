@@ -13,6 +13,7 @@ Where the recorded text comes from (card ids replaced, columns that are not aske
 What nvidia-smi prints in this table for a lost card is not recorded anywhere we found, so every form is tried.
 """
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -98,6 +99,17 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((first["busy_percent"], first["power_watts"]), ({"mean": 90.0, "peak": 90.0}, {"mean": 402.0, "peak": 402.0}))  # only while questions were open
         self.assertEqual((first["card"], second["card"], second["name"], second["lowest_free_mib"]), (0, 1, NAME, 24054))
 
+    def test_memory_outside_the_compute_list_that_grows_is_not_called_ours_or_quiet(self):
+        # A game starts beside the server: 9,300 MiB more in use, and no listed process holds it.
+        section = run_of(sample(1, (10300, 10), (10000, 0)), sample(2, (19600, 10), (10000, 0)), sample(3, (19600, 10), (10000, 0)))
+        first, second = section["cards"]
+        self.assertEqual((first["memory_attributable"], first["activity_attributable"], first["not_attributable_because"], first["ours_peak_mib"]),
+                         (True, False, ["unlisted_memory_grew"], 10000))
+        self.assertTrue(second["activity_attributable"])
+        self.assertIsNone(cards.section_problem(section))
+        quiet = run_of(sample(1, (10300, 10), (10000, 0)), sample(2, (11200, 10), (10000, 0)))["cards"][0]  # the server's own contexts may add a little
+        self.assertTrue(quiet["activity_attributable"])
+
     def test_a_card_that_slows_down_as_it_warms_shows_by_the_minute(self):
         def at(second):
             return sample(second, (15400, 10), (15000, 0), busy=95.0 if second < 61 else 70.0)
@@ -168,7 +180,10 @@ class SummaryTests(unittest.TestCase):
         for change in ({"uuid": "GPU-aaaa"}, {"used_peak_mib": 15399}, {"ours_peak_mib": 14999}, {"ours_peak_mib": None}, {"lowest_free_mib": 20000}, {"memory_attributable": False},
                        {"not_attributable_because": ["no reason"]}, {"not_attributable_because": ["another_program_computing"]}, {"busy_percent": {"mean": 99.0, "peak": 12.0}}, {"used_peak_mib": "15400"},
                        {"largest_gap_seconds": 0}, {"used_by_this_run": False}, {"used_by_this_run": None}, {"used_by_this_run": "yes"}, {"by_minute": [{"started_ns": 1}]},
-                       {"by_minute": [{**good["cards"][0]["by_minute"][0], "power_watts": 4000.0}]}, {"by_minute": 2 * good["cards"][0]["by_minute"]}, {"busy_percent": {"mean": 101.0, "peak": 101.0}}):
+                       {"by_minute": [{**good["cards"][0]["by_minute"][0], "power_watts": 4000.0}]}, {"by_minute": 2 * good["cards"][0]["by_minute"]}, {"busy_percent": {"mean": 101.0, "peak": 101.0}},
+                       {"ours_peak_mib": 15401}, {"largest_gap_seconds": float("inf")}, {"used_after_stop_mib": 30000}, {"memory_total_mib": "24564"}, {"by_minute": None},
+                       {"busy_percent": {"mean": "90", "peak": 90.0}}, {"busy_percent": {"mean": float("nan"), "peak": 90.0}}, {"by_minute": [{**good["cards"][0]["by_minute"][0], "samples": 0}]},
+                       {"not_attributable_because": ["card_not_readable"]}):
             with self.subTest(change=change):
                 self.assertIsNotNone(cards.section_problem({**good, "cards": [{**good["cards"][0], **change}, good["cards"][1]]}))
 
@@ -290,6 +305,57 @@ class WatchTests(unittest.TestCase):
                 time.sleep(0.1)
             self.assertEqual(started.call_count, 1)
         self.assertEqual(watch.report(True)["because"], "nvidia_smi_did_not_answer")
+
+    def test_a_card_lost_from_the_start_stays_in_the_section(self):
+        lost = IDLE.splitlines()[0] + "\n1, GPU-bbbb, NVIDIA GeForce RTX 4090, [GPU is lost], [GPU is lost], [GPU is lost], [GPU is lost], [GPU is lost], [GPU is lost]\n"
+        for shown, name in ((lost, NAME), (IDLE.splitlines()[0] + "\n" + CARD_LOST, None)):
+            with self.subTest(name=name):
+                self.show(cards=shown)
+                with cards.Watch(every=0.05) as watch:
+                    time.sleep(0.2)
+                section = watch.report(on_cards=False)
+                self.assertEqual((section["state"], [card["card"] for card in section["cards"]]), ("measured", [0, 1]))
+                second = section["cards"][1]
+                self.assertEqual((second["name"], second["samples"], second["used_peak_mib"], second["not_attributable_because"]), (name, 0, None, ["card_not_readable"]))
+                self.assertIsNone(cards.section_problem(section))
+        self.show(cards=CARD_LOST)
+        with cards.Watch(every=0.05) as watch:
+            pass
+        section = watch.report(on_cards=False)
+        self.assertEqual((section["state"], section["because"], section["cards"][0]["card"]), ("not_measured", "no_card_listed", 1))
+        self.assertIsNone(cards.section_problem(section))
+
+    def test_a_passing_error_is_one_missed_sample_and_only_a_missing_program_is_missing(self):
+        self.show()
+        real = subprocess.Popen
+        calls = []
+
+        def start(*args, **kwargs):
+            calls.append(args[0][0])
+            if len(calls) == 1:
+                raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(cards.subprocess, "Popen", side_effect=start), cards.Watch(every=0.05) as watch:
+            time.sleep(0.3)
+        section = watch.report(on_cards=False)
+        self.assertEqual((section["state"], section["samples_without_answer"]), ("measured", 1))
+        self.assertGreater(section["samples"], 1)
+        for error in (PermissionError(errno.EACCES, "denied"), OSError(errno.ENOEXEC, "Exec format error")):
+            with self.subTest(error=error), mock.patch.object(cards.subprocess, "Popen", side_effect=error), cards.Watch(every=0.05) as watch:
+                pass
+            self.assertEqual(watch.report(False)["because"], "nvidia_smi_missing")
+
+    def test_a_process_number_given_to_a_stranger_is_not_ours(self):
+        watch, table = cards.Watch(), {"11": "10", "12": "1"}
+        watch.follow(lambda: ["10"])
+        with mock.patch.object(watch, "_parents", side_effect=lambda: dict(table)):
+            self.assertEqual(watch._owners({"11", "12"}, {}), {"11": True, "12": False})
+            table["11"] = "1"  # the server's process ended and its number now belongs to someone else
+            self.assertEqual(watch._owners({"11", "12"}, {}), {"11": None, "12": False})
+            self.assertEqual(cards.share_of("GPU-aaaa", [("GPU-aaaa", "11", 20000)], watch._owners({"11"}, {})).why, "process_owner_unknown")
+            del table["12"]
+            self.assertIsNone(watch._owners({"12"}, {})["12"])  # not found at all
 
     def test_an_error_in_the_run_is_passed_on_at_once(self):
         self.show()
