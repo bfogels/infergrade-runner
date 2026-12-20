@@ -221,6 +221,27 @@ class PacketProvenanceTests(unittest.TestCase):
                     else:
                         self.assertIn("evidence", reason or "")
 
+    def test_packet_panels_and_endpoint_comparisons_agree_on_nested_provenance(self):
+        from infergrade import endpoint_compare, public_harness
+        from test_endpoint_compare import report, rows
+
+        for marker, valid in (({"estimated": True}, False), ({"externally_reported": True}, False),
+                              ({"Simulated": True}, False), ({" estimated ": 0}, False),
+                              ({" Evidence_Source ": " REPLAYED "}, False), ({"source": " cached "}, False),
+                              ({"response_cached": True}, False), ({"cache_hit": "false"}, False),
+                              ({"cached_tokens": 12, "cache_prompt": True}, True),
+                              ({"estimated": False, "externally_reported": False, "replayed": False}, True),
+                              ({"source": "https://example.org/simulated"}, True)):
+            with self.subTest(marker=marker):
+                self._check_panels(lambda panel: panel["items"][0].update(marker), valid)
+                speed = report(rows())
+                speed["levels"][0]["requests"][0].update(marker)
+                if valid:
+                    endpoint_compare.check(speed)
+                else:
+                    with self.assertRaisesRegex(public_harness.HarnessError, "completed measurement"):
+                        endpoint_compare.check(speed)
+
     def test_a_partial_replay_cannot_contribute_agent_cost_or_forecasts(self):
         def stop(report):
             report.update(state="incomplete", stopped_by="traffic_limit", wall_seconds=3000.0)
