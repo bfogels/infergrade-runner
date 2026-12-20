@@ -196,7 +196,9 @@ class MachineTests(Host):
                          {"quantization_config": {"quant_method": "compressed-tensors", "format": "mixed-precision", "config_groups": {"group_0": {"format": "nvfp4-pack-quantized", "weights": {"num_bits": 8}}}}},
                          {"quantization_config": {"quant_method": "compressed-tensors", "format": "unnamed", "config_groups": {"group_0": {"weights": {"num_bits": 8, "type": "int"}}, "group_1": {"weights": self.NVFP4}}}},
                          {"compression_config": {"quant_method": "compressed-tensors", "config_groups": {"group_0": {"weights": self.NVFP4}}}},
-                         {"text_config": {"quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}}}):
+                         {"text_config": {"quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}}},
+                         {"quantization_config": {"quant_method": "awq", "bits": 4}, "text_config": {"quantization_config": {"quant_method": "compressed-tensors", "config_groups": {"group_0": {"weights": self.NVFP4}}}}},
+                         {"thinker_config": {"text_config": {"compression_config": {"format": "nvfp4-pack-quantized"}}}}):
             self.request["server"]["format"] = "compressed-tensors"
             with self.subTest(settings=settings), self.assertRaises(vllm.ServerFailure) as caught:
                 vllm.check_machine(with_config(copy.deepcopy(self.request), **{"quantization_config": None, "compression_config": None, "text_config": None, **settings}), "owner")
@@ -207,10 +209,10 @@ class MachineTests(Host):
             return vllm.weight_format(with_config(self.request, **settings)["model"])
         self.assertIsNone(read())
         self.assertEqual(read(quantization_config={"quant_method": "compressed-tensors", "format": "pack-quantized", "config_groups": {"group_0": {"weights": {"num_bits": 4, "type": "int"}}}}),
-                         {"method": "compressed-tensors", "formats": ["pack-quantized"], "weight_types": ["int4"], "four_bit_floats": False})
+                         {"methods": ["compressed-tensors"], "formats": ["pack-quantized"], "weight_types": ["int4"], "four_bit_floats": False})
         self.assertEqual(read(quantization_config={"quant_method": "compressed-tensors", "format": "float-quantized", "config_groups": {"group_0": {"weights": {"num_bits": 8, "type": "float"}}}})["weight_types"], ["float8"])
         self.assertEqual(read(quantization_config={"quant_method": "awq", "bits": 4})["weight_types"], ["int4"])
-        self.assertEqual(read(quantization_config={"quant_method": "/srv/alice/x", "format": ["y"]}), {"method": "other", "formats": ["other"], "weight_types": [], "four_bit_floats": False})
+        self.assertEqual(read(quantization_config={"quant_method": "/srv/alice/x", "format": ["y"]}), {"methods": ["other"], "formats": ["other"], "weight_types": [], "four_bit_floats": False})
 
     def test_two_runners_with_the_same_path_do_not_share_a_label(self):
         one, two = self.work / "one", self.work / "two"
@@ -218,6 +220,8 @@ class MachineTests(Host):
         two.mkdir()
         self.assertEqual(vllm.owner_of(one), vllm.owner_of(one))
         self.assertNotEqual(vllm.owner_of(one), vllm.owner_of(two))
+        (two / "vllm-owner").write_text("")
+        self.assertNotEqual(vllm.owner_of(two), lane._digest(["", vllm.platform.node()])[:16], "a write that was cut short is not a name")
         before = vllm.owner_of(one)
         with mock.patch.object(vllm.platform, "node", return_value="another-container"):
             self.assertNotEqual(vllm.owner_of(one), before, "a copied folder is another Runner too")

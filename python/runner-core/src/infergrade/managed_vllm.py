@@ -49,7 +49,7 @@ FAILURES = {
     "image_missing": "the pinned image is not on this machine",
     "docker_unavailable": "Docker is missing or does not answer",
     "unsupported_architecture": "this vLLM release does not support the model's architecture",
-    "format_not_offered": "the weights are 4-bit floating-point numbers, such as NVFP4, for which NVIDIA reports wrong results in this image's CUDA version",
+    "format_not_offered": "the weights are 4-bit floating-point numbers; NVIDIA reports wrong results for one such format, NVFP4, in this image's CUDA version, so none is offered",
     "unsupported_option": "vLLM does not accept one of the options for this model",
     "context_longer_than_the_model_allows": "the model was not made for a context this long",
     "context_does_not_fit": "the memory left beside the weights cannot hold one full context",
@@ -194,7 +194,7 @@ def owner_of(cache: Path) -> str:
     Call it with the benchmark lock held.
     """
     path = cache / "vllm-owner"
-    if not path.is_file():
+    if not path.is_file() or len(path.read_bytes()) != 32:  # also after a write that was cut short
         path.write_text(uuid.uuid4().hex, encoding="utf-8")
     return lane._digest([path.read_text(encoding="utf-8"), platform.node()])[:16]
 
@@ -242,25 +242,32 @@ def check_files(model: Mapping[str, Any]) -> None:
         raise lane.HarnessError("these model files are not the requested ones: %s" % ", ".join(wrong))
 
 
+def _quantizations(settings: Any) -> Iterator[Dict[str, Any]]:
+    """Every description of quantization in config.json. Models with several parts have more than one place for it."""
+    for key, value in settings.items() if isinstance(settings, dict) else ():
+        if key in ("quantization_config", "compression_config") and isinstance(value, dict) and value:
+            yield value
+        else:
+            yield from _quantizations(value)
+
+
 def weight_format(model: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """How config.json says the weights are stored. None if it describes no quantization."""
     try:
-        config = lane._load(Path(model["folder"]) / "config.json")
-        parts = [part for part in (config, config.get("text_config")) if isinstance(part, dict)]
-    except (OSError, ValueError, AttributeError):
+        sections = list(_quantizations(lane._load(Path(model["folder"]) / "config.json")))
+    except (OSError, ValueError, RecursionError):
         raise lane.HarnessError("the model's config.json cannot be read") from None
-    found = next((part[key] for part in parts for key in ("quantization_config", "compression_config") if part.get(key)), None)
-    if not isinstance(found, dict):
+    if not sections:
         return None
-    groups = [group for group in (found.get("config_groups") or {}).values() if isinstance(group, dict)] if isinstance(found.get("config_groups"), dict) else []
+    groups = [group for found in sections if isinstance(found.get("config_groups"), dict) for group in found["config_groups"].values() if isinstance(group, dict)]
     schemes = [scheme for group in groups for scheme in (group.get("weights"), group.get("input_activations")) if isinstance(scheme, dict)]
 
     def name(value: Any) -> str:  # these words come from a stranger's file
         return value if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,40}", value) else "other"
-    return {"method": name(found.get("quant_method")), "formats": sorted({name(part["format"]) for part in (found, *groups) if part.get("format")}),
-            "weight_types": sorted({"%s%s" % (name(group["weights"].get("type", "int")), _number(group["weights"].get("num_bits"))) for group in groups if isinstance(group.get("weights"), dict)}
-                                   or ({"int%s" % _number(found["bits"])} if "bits" in found else set())),
-            "four_bit_floats": "nvfp4" in json.dumps(found).lower() or any(scheme.get("type") == "float" and scheme.get("num_bits") == 4 for scheme in schemes)}
+    stored = [group["weights"] for group in groups if isinstance(group.get("weights"), dict)] or [{"num_bits": found["bits"]} for found in sections if "bits" in found]
+    return {"methods": sorted({name(found.get("quant_method")) for found in sections}), "formats": sorted({name(part["format"]) for part in (*sections, *groups) if part.get("format")}),
+            "weight_types": sorted({"%s%s" % (name(one.get("type", "int")), _number(one.get("num_bits")) or "?") for one in stored}),
+            "four_bit_floats": "nvfp4" in json.dumps(sections).lower() or any(scheme.get("type") == "float" and scheme.get("num_bits") == 4 for scheme in schemes)}
 
 
 def check_machine(request: Mapping[str, Any], owner: str) -> List[Dict[str, Any]]:
