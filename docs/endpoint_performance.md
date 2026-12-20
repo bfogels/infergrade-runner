@@ -136,19 +136,26 @@ This shows time to the first answer, time to finished replies, share on time and
 
 | Label | When |
 |---|---|
-| `controlled` | Same weight files and same settings. Only the engine build differs |
+| `controlled` | Same model files, including settings and tokenizer, same options and same cards. Only the engine build differs |
 | `practical_deployment` | Everything else: two whole setups, each in a format its engine supports |
 
 Nobody can choose the label. A GGUF file and safetensors are never the same weights, so llama.cpp
 against vLLM is always `practical_deployment`, and `not_controlled_because` says why.
 
 The runs must match in workload, load levels, reply limit, thinking mode, answer target, timeout,
-request settings, client, hardware, context per session and number of cards. Otherwise they are refused.
+request settings, client, hardware, context per session, and number and model of the cards. Otherwise
+they are refused.
 A report whose figures do not follow from its own requests is refused too.
 
 `winner` is always empty, because one run of each setup cannot name one. Repeat both in alternating
-order, each time on a fresh server. `weak_spots` and `notes` say what to know before believing a figure,
-for example that the servers counted different prompt lengths for the same questions.
+order, each time on a fresh server.
+
+`weak_spots` and `notes` say what to know before believing a figure. Two examples: only part of a
+model ran on the card, or the two weight files differ, so nothing shows they are the same model.
+
+For llama.cpp, choose a card with `CUDA_VISIBLE_DEVICES` and also set `CUDA_DEVICE_ORDER=PCI_BUS_ID`.
+Without it, CUDA counts the cards in its own order, the report calls the card `named`, and the
+comparison cannot be `controlled`.
 
 ## What the numbers mean
 

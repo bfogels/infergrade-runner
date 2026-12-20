@@ -1,7 +1,7 @@
 """Experimental: put two finished endpoint performance runs side by side. Asks no model.
 
-The caller cannot choose the label. `controlled` means the same weight files and the same
-settings, so only the engine build differs. Anything else is a `practical_deployment`: two
+The caller cannot choose the label. `controlled` means the same model files, settings and
+cards, so only the engine build differs. Anything else is a `practical_deployment`: two
 whole setups, each in a format its engine supports. A GGUF file and safetensors are never the
 same weights, so llama.cpp against vLLM is always the second. One run each names no winner.
 """
@@ -69,6 +69,16 @@ def cards(report: Mapping[str, Any]) -> Optional[List[str]]:
     return [card.strip() for card in visible.split(",") if card.strip()] if visible is not None else [str(card) for card in range(len(hardware.get("gpus") or []))]
 
 
+def card_models(report: Mapping[str, Any]) -> Optional[List[Optional[str]]]:
+    """The model of each card a run used, without the driver. None in the list for a card the report does not identify."""
+    used, here = cards(report), [card.rsplit(",", 1)[0].strip() for card in report["hardware"].get("gpus") or []]
+    if used is None:
+        return None
+    if len(set(here)) == 1:  # then it does not matter which one
+        return here[:1] * len(used)
+    return [here[int(card)] if card.isdigit() and int(card) < len(here) else None for card in used]
+
+
 def unmatched(first: Mapping[str, Any], second: Mapping[str, Any]) -> List[str]:
     """What differs in the question itself, so that the figures would answer two different ones."""
     one, two = first["request"], second["request"]
@@ -88,6 +98,9 @@ def unmatched(first: Mapping[str, Any], second: Mapping[str, Any]) -> List[str]:
         found.append("the context per session")
     if None not in used and len(used[0]) != len(used[1]):  # type: ignore[arg-type]
         found.append("the number of cards")
+    models = [card_models(report) for report in (first, second)]
+    if all(made is not None and None not in made for made in models) and sorted(models[0]) != sorted(models[1]):  # type: ignore[arg-type,type-var]
+        found.append("the card model")
     return found
 
 
@@ -96,9 +109,17 @@ def label(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]
     why = []
     if any(report["evidence_tier"] != "managed_local_run" for report in (first, second)):
         why.append("Runner did not start both servers, so their files and settings are unproven")
-    weights = [_weights(report) for report in (first, second)]
-    if None in weights or weights[0] != weights[1]:
+    if not same_weights(first, second):
         why.append("the weight files are not the same")
+    files = [report["request"]["model"].get("files") or {} for report in (first, second)]
+    changed = sorted(name for name in {*files[0], *files[1]} if files[0].get(name) != files[1].get(name) and not name.endswith(".safetensors"))
+    if all(files) and changed:  # settings, tokenizer and chat template decide what the same weights do
+        why.append("these model files differ or exist on one side only: " + ", ".join(changed))
+    used = [cards(report) for report in (first, second)]
+    if any(one is None or not all(card.isdigit() for card in one) for one in used):
+        why.append("it is not known which cards a run used")
+    elif used[0] != used[1]:
+        why.append("the runs used different cards")
     settings = [{key: value for key, value in report["request"]["server"].items() if key not in _BUILD} for report in (first, second)]
     other = sorted(key for key in {*settings[0], *settings[1]} if settings[0].get(key) != settings[1].get(key))
     if other:
@@ -110,9 +131,10 @@ def label(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]
     return {"label": PRACTICAL if why else CONTROLLED, "not_controlled_because": why}
 
 
-def _weights(report: Mapping[str, Any]) -> Optional[str]:
-    model = report["request"]["model"]
-    return vllm.weights_sha256(model) if "files" in model else model.get("sha256")
+def same_weights(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Byte for byte. Two unknown files are not the same file."""
+    found = [vllm.weights_sha256(model) if "files" in model else model.get("sha256") for model in (report["request"]["model"] for report in (first, second))]
+    return None not in found and found[0] == found[1]
 
 
 def weak_spots(report: Mapping[str, Any]) -> List[str]:
@@ -124,6 +146,12 @@ def weak_spots(report: Mapping[str, Any]) -> List[str]:
         found.append("the server's log does not confirm the sampler")
     if context_tokens(report) is None:
         found.append("the context per session is unknown")
+    seen = report.get("reported_server") or {}
+    on_card, layers = seen.get("gpu_layers_offloaded"), seen.get("gpu_layers_total")
+    if report["request"]["server"].get("gpu_layers") == 0:
+        found.append("the model ran on the processor, not on a card")
+    elif layers and (on_card or 0) < layers:
+        found.append("only %d of %d layers ran on the card, which makes this side slower" % (on_card or 0, layers))
     for level in report["levels"]:
         summary, where = level["summary"], "at %d at a time, " % level["concurrency"]
         if summary["withheld"]:
@@ -132,6 +160,8 @@ def weak_spots(report: Mapping[str, Any]) -> List[str]:
             found.append(where + "only %d requests were ever open at once" % summary["peak_in_flight"])
         if summary["hit_token_cap"] > MAX_CUT_OFF * summary["scheduled"]:
             found.append(where + "%d of %d replies ran into the reply limit" % (summary["hit_token_cap"], summary["scheduled"]))
+        if level.get("preemptions"):
+            found.append(where + "vLLM started requests over %d times because memory for contexts ran out" % level["preemptions"])
         if report["request"]["workload"] == perf.DOCUMENTS and level["unexpected_reuse"] != 0:
             found.append(where + ("nobody knows how much of new documents was reused" if level["unexpected_reuse"] is None else
                                   "%d new questions were partly read before" % level["unexpected_reuse"]))
@@ -166,6 +196,8 @@ def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, An
         raise lane.HarnessError("these runs cannot be compared, because they differ in: " + ", ".join(differ))
     alike = [_read_alike(a, b) for a, b in zip(first["levels"], second["levels"])]
     notes = []
+    if not same_weights(first, second):
+        notes.append("the weight files differ or are unknown, and nothing here shows that they come from the same model")
     if False in alike:
         notes.append("the servers counted different prompt lengths for the same questions, so the tokenizer or the chat template differs, or even the model")
     elif None in alike:
@@ -173,6 +205,10 @@ def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, An
     used = [cards(report) for report in (first, second)]
     if None in used:
         notes.append("it is unknown which cards an attached server used")
+    elif not all(card.isdigit() for one in used for card in one):  # type: ignore[union-attr]
+        notes.append("a run chose its cards by serial number or in CUDA's own order, so it is not known which ones it used")
+        if any(None in (card_models(report) or []) for report in (first, second)):
+            notes.append("this machine has different card models, and it is not shown that both runs used the same")
     elif used[0] != used[1]:
         notes.append("the runs used different cards of the same machine")
     sides = {name: {"engine": report.get("engine"), "build": (report.get("reported_server") or {}).get("build"), "engine_image": report.get("engine_image"), "model": report["request"]["model"],

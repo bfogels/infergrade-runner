@@ -56,7 +56,9 @@ class CompareTests(unittest.TestCase):
         self.assertEqual([(level[side]["on_time_share"], level[side]["tokens"]) for side in ("first", "second")], [(1.0, 300), (1.0, 300)])
         self.assertEqual(level["second"]["by_kind"]["follow_up"]["reused_prompt_tokens"], 5200)
         self.assertTrue(level["read_alike"])
-        self.assertEqual((found["notes"], found["sides"]["first"]["weak_spots"]), ([], []))
+        self.assertEqual(found["sides"]["first"]["weak_spots"], [])
+        self.assertEqual(len(found["notes"]), 1)
+        self.assertIn("weight files differ", found["notes"][0], "nothing proves that both sides ran the same model")
 
     def test_controlled_has_to_be_earned(self):
         newer = report(rows(150.0))
@@ -81,6 +83,50 @@ class CompareTests(unittest.TestCase):
         unnamed = copy.deepcopy(self.llama)
         del unnamed["request"]["model"]["sha256"]
         self.assertEqual(pair.label(unnamed, copy.deepcopy(unnamed))["label"], "practical_deployment", "two unknown files are not the same file")
+
+    def test_the_same_weights_with_another_tokenizer_are_not_controlled(self):
+        """The guide promises that only the engine build differs."""
+        for files, named in (({"config.json": "7" * 64}, "config.json"), ({"tokenizer.json": "7" * 64}, "tokenizer.json"), ({"config.json": "7" * 64, "tokenizer.json": "8" * 64}, "config.json, tokenizer.json")):
+            other = report(rows(150.0), "vllm")
+            other["request"]["model"]["files"].update(files)
+            found = pair.compare(self.vllm, other)
+            with self.subTest(files=files):
+                self.assertEqual((found["label"], found["notes"]), ("practical_deployment", []))
+                self.assertEqual(found["not_controlled_because"], ["these model files differ or exist on one side only: " + named])
+        self.assertEqual(pair.compare(self.vllm, report(rows(150.0), "vllm"))["label"], "controlled")
+
+    def on_cards(self, visible, gpus, first_ms=200.0):
+        made = report(rows(first_ms))
+        made["hardware"].update(visible_gpus=visible, gpus=["NVIDIA GeForce %s, 595.71.05" % name for name in gpus])
+        return made
+
+    def test_other_or_unnamed_cards_are_never_controlled(self):
+        mixed, alike = ("RTX 4090", "RTX 3060"), ("RTX 4090", "RTX 4090")
+        self.refused("differ in: the card model", self.on_cards("0", mixed), self.on_cards("1", mixed, 150.0))
+        for visible, gpus, notes in ((("0", "1"), alike, 1), (("named", "named"), alike, 1), (("0", "named"), alike, 1), (("named", "named"), mixed, 2), (("0", "named"), mixed, 2), (("0", "7"), mixed, 1)):
+            found = pair.compare(self.on_cards(visible[0], gpus), self.on_cards(visible[1], gpus, 150.0))
+            with self.subTest(visible=visible, gpus=gpus):
+                self.assertEqual((found["label"], len(found["notes"])), ("practical_deployment", notes))
+        for visible, gpus in (("0", mixed), ("0", alike), (None, mixed), ("0,1", mixed)):
+            with self.subTest(visible=visible, gpus=gpus):
+                self.assertEqual(pair.compare(self.on_cards(visible, gpus), self.on_cards(visible, gpus, 150.0))["label"], "controlled")
+
+    def test_different_weights_are_always_said(self):
+        other = report(rows(150.0))
+        other["request"]["model"]["sha256"] = "8" * 64
+        self.assertIn("nothing here shows that they come from the same model", pair.compare(self.llama, other)["notes"][0])
+        self.assertEqual(pair.compare(self.llama, report(rows(150.0)))["notes"], [])
+
+    def test_a_model_that_is_only_partly_on_the_card_is_no_fair_opponent(self):
+        slow = report(rows(900.0))
+        for on_card, total, layers, said in ((1, 37, 1, "only 1 of 37 layers"), (36, 37, 36, "only 36 of 37 layers"), (None, 37, 99, "only 0 of 37 layers"), (None, None, 0, "on the processor")):
+            slow["reported_server"].update(gpu_layers_offloaded=on_card, gpu_layers_total=total)
+            slow["request"]["server"]["gpu_layers"] = layers
+            with self.subTest(said=said):
+                self.assertIn(said, " ".join(pair.weak_spots(slow)))
+        slow["reported_server"].update(gpu_layers_offloaded=37, gpu_layers_total=37)
+        slow["request"]["server"]["gpu_layers"] = 99
+        self.assertEqual(pair.weak_spots(slow), [])
 
     def test_runs_that_answer_different_questions_are_refused(self):
         for path, value, name in ((("workload_sha256",), "0" * 64, "workload"), (("request", "workload"), "short-chat-30-v1", "workload"), (("request", "reply", "max_tokens"), 128, "reply limit"),
@@ -124,7 +170,7 @@ class CompareTests(unittest.TestCase):
         second = found["levels"][0]["second"]
         self.assertEqual((second["first_answer_ms"]["p95"], second["finished_ms"]["p95"], second["on_time_share"], second["failed"]), (None, None, 0.5, 3))
         self.assertIsNone(found["levels"][0]["read_alike"])
-        self.assertIn("not shown that both servers read the questions alike", found["notes"][0])
+        self.assertIn("not shown that both servers read the questions alike", found["notes"][1])
 
     def test_weak_spots_are_shown_beside_the_figures(self):
         requests = rows(120.0)
@@ -133,14 +179,14 @@ class CompareTests(unittest.TestCase):
         for row in requests[:2]:
             row["finish_reason"] = "length"
         weak = report(requests, "vllm", sampler_confirmed_by_server_log=False)
-        weak["levels"][0]["unexpected_reuse"] = None
+        weak["levels"][0].update(unexpected_reuse=None, preemptions=3)
         weak["request"]["server"]["cards"] = [1]
         found = pair.compare(self.llama, weak)
         said = " ".join(found["sides"]["second"]["weak_spots"])
-        for part in ("does not confirm the sampler", "2 of 6 replies ran into the reply limit", "nobody knows how much"):
+        for part in ("does not confirm the sampler", "started requests over 3 times", "2 of 6 replies ran into the reply limit", "nobody knows how much"):
             self.assertIn(part, said)
-        self.assertIn("different prompt lengths", found["notes"][0])
-        self.assertIn("different cards", found["notes"][1])
+        self.assertIn("different prompt lengths", found["notes"][1])
+        self.assertIn("different cards", found["notes"][2])
 
     def test_an_attached_server_proves_nothing_about_its_setup(self):
         attached = report(rows(120.0), None, evidence_tier="community_observation", sampler_confirmed_by_server_log=False, reported_server={})
@@ -148,7 +194,7 @@ class CompareTests(unittest.TestCase):
         found = pair.compare(self.llama, attached)
         self.assertEqual((found["label"], found["sides"]["second"]["cards"], found["context_tokens"]), ("practical_deployment", None, 16384))
         self.assertEqual(len(found["sides"]["second"]["weak_spots"]), 2)
-        self.assertIn("unknown which cards", found["notes"][0])
+        self.assertIn("unknown which cards", found["notes"][1])
 
     def test_cards_of_a_llama_cpp_run(self):
         for visible, layers, wanted in (("0,1", 99, ["0", "1"]), (None, 99, ["0", "1"]), ("", 99, []), ("0", 0, [])):
@@ -195,8 +241,10 @@ class CommandTests(unittest.TestCase):
             self.assertEqual((code, "out_of_memory_at_load" in err, refusal.code), (2, True, "out_of_memory_at_load"))
 
     def test_a_card_chosen_by_serial_number_is_not_named(self):
-        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="GPU-1234abcd, 1"):
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="GPU-1234abcd, 1", CUDA_DEVICE_ORDER="PCI_BUS_ID"):
             self.assertEqual(perf.hardware()["visible_gpus"], "named,1")
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="1", CUDA_DEVICE_ORDER="FASTEST_FIRST"):
+            self.assertEqual(perf.hardware()["visible_gpus"], "named", "CUDA's own numbers are not those of nvidia-smi")
 
 
 if __name__ == "__main__":

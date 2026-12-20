@@ -13,6 +13,7 @@ import contextlib
 from datetime import datetime
 import json
 import math
+import os
 import uuid
 from pathlib import Path
 import re
@@ -371,10 +372,10 @@ def level_problem(summary: Mapping[str, Any], exit_code: int) -> Optional[str]:
 
 
 def hardware() -> Dict[str, Any]:
-    """What decides speed. A card chosen by its serial number is only called "named"."""
-    found = agent_tasks.this_machine()
+    """What decides speed. A card is only called "named" if its number is not nvidia-smi's: chosen by serial number, or in CUDA's own order."""
+    found, as_listed = agent_tasks.this_machine(), os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID"
     visible = found["visible_gpus"]
-    return {**found, "visible_gpus": visible and ",".join(card.strip() if card.strip().isdigit() else "named" for card in visible.split(","))}
+    return {**found, "visible_gpus": visible and ",".join(card.strip() if card.strip().isdigit() and as_listed else "named" for card in visible.split(","))}
 
 
 def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
