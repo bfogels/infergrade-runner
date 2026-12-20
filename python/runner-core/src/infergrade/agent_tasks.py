@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -198,6 +199,9 @@ class Traffic:
     def __init__(self, record: Dict[str, Any], run_id: str, limit_gb: Optional[int]) -> None:
         self.limit, self.run_id = limit_gb, run_id
         self.kept = record.get("traffic") or {"bytes": 0, "longest_gap_seconds": 0.0}
+        if limit_gb and "stop_at_bytes" not in self.kept:  # fixed once, so that a resume on another link changes nothing
+            rated = rated_mbit()
+            self.kept.update(rated_mbit=rated, stop_at_bytes=limit_gb * 10**9 - overshoot_bytes(rated))
         if limit_gb and (record.get("trying") or self.kept.get("pulling") or (record.get("attempts", 1) > 1 and not record.get("traffic"))):
             self.unknown()
         record["traffic"] = self.kept if limit_gb else None  # not counted is not zero
@@ -219,12 +223,11 @@ class Traffic:
         return docker("network", "ls", "-q", "--no-trunc", "--filter", "label=%s=%s" % (_LABEL, self.run_id), timeout=1).split()
 
     def look(self) -> Optional[str]:
-        """Count both directions independently. Never refund bytes after a reset."""
+        """Count both directions independently. Never refund bytes after a reset, and book before judging."""
         if not self.limit:
             return None
-        reason = self.over()
-        if reason:
-            return reason
+        if self.kept.get("unknown"):
+            return "traffic_cannot_be_counted"
         try:
             if self.bridge is None:
                 found = self._networks()
@@ -237,34 +240,47 @@ class Traffic:
                 # Docker removed the network during normal teardown. Never suppress a missing
                 # counter on a live bridge, or wait indefinitely for Harbor to exit.
                 return None if time.monotonic() - self.looked < 15 else self.unknown()
-            if time.monotonic() - self.looked > MAX_GAP and self.counted != (0, 0):
-                return self.unknown()  # traffic between two readings too far apart could have passed the limit
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
             return self.unknown()
         if sent < self.counted[0] or received < self.counted[1]:
             return self.unknown()
+        first = self.counted == (0, 0)
         self.book(sent + received - sum(self.counted))
         self.counted = sent, received
         now = time.monotonic()
-        self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(now - self.looked, 1))
-        self.looked = now
+        gap, self.looked = now - self.looked, now
+        if not first:  # the first reading counts everything since the network appeared
+            self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(gap, 2))
+            if gap > MAX_GAP:
+                return self.unknown()  # between readings this far apart, the limit could have been passed unseen
         return self.over()
 
     def over(self) -> Optional[str]:
         if self.limit and self.kept.get("unknown"):
             return "traffic_cannot_be_counted"
-        return "traffic_limit" if self.limit and self.kept["bytes"] >= self.limit * 10**9 else None
+        return "traffic_limit" if self.limit and self.kept["bytes"] >= self.kept["stop_at_bytes"] else None
 
 
-MAX_GAP = 3.0  # seconds between two readings of the counters; a longer gap stops the run
-CUT_SECONDS = 10.0  # Docker's time to remove the task's containers once traffic is used up
+MAX_GAP = 1.0  # seconds between two readings of the counters; a longer gap makes the traffic unknown
+CUT_SECONDS = 5.0  # the most Docker may take to remove the task's containers; a longer removal makes it unknown
+ASSUMED_MBIT = 10000  # when no network card states its speed
+
+
+def rated_mbit() -> int:
+    """The fastest rated speed of this machine's network cards, as they state it. Unknown is taken as 10 Gbit/s."""
+    rated = []
+    for card in Traffic.COUNTERS.glob("*"):
+        with contextlib.suppress(OSError, ValueError):
+            if (card / "device").exists():  # a real card, not a bridge or a virtual link
+                rated.append(int((card / "speed").read_text()))
+    return max([speed for speed in rated if speed > 0], default=ASSUMED_MBIT)
 
 
 def overshoot_bytes(line_mbit: float) -> int:
-    """The most that can pass after the allowance: one gap between readings and the removal, at full line speed."""
-    return int((MAX_GAP + CUT_SECONDS) * line_mbit * 1e6 / 8)
+    """The most that can pass beyond the stop: a gap between readings and the removal, both directions at full rated speed."""
+    return int(math.ceil((MAX_GAP + CUT_SECONDS) * line_mbit * 1e6 / 8 * 2))
 
 
 class TrafficWatch:
@@ -280,11 +296,16 @@ class TrafficWatch:
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
     def _watch(self) -> None:
-        while not self._done.wait(0.5):
+        while not self._done.wait(0.2):
             self.reason = self.traffic.look()
             if self.reason:
+                started = time.monotonic()
                 with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
                     clean_up(self.run_id)
+                taken = time.monotonic() - started
+                self.traffic.kept["longest_cut_seconds"] = round(max(self.traffic.kept.get("longest_cut_seconds", 0.0), taken), 2)
+                if taken > CUT_SECONDS:
+                    self.reason = self.traffic.unknown()  # what passed during a longer removal is beyond the stated bound
                 return
 
     def __enter__(self) -> "TrafficWatch":
@@ -581,10 +602,23 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         record["wall_seconds"] = spent + time.monotonic() - started
         write_json_atomic(str(output / "run.json"), record)
 
+    read = {"offset": 0, "tokens": 0}
+
+    def logged_tokens() -> int:
+        with contextlib.suppress(OSError):
+            with log.open("rb") as handle:
+                handle.seek(read["offset"])
+                new = handle.read()
+            whole = new[:new.rfind(b"\n") + 1]  # a line still being written waits for the next look
+            read["offset"] += len(whole)
+            read["tokens"] += sum(int(n) for n in re.findall(rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens", whole))
+        return read["tokens"]
+
     def over(process: Any, stop: Any) -> Optional[str]:
         if managed:
-            # The whole log, so that what was written just before a kill is charged too. It only ever grows.
-            logged = sum(lane._server_evidence(log)["lengths"])
+            # The whole log, so that what was written just before a kill is charged too. It only ever grows, so
+            # only what is new is read: reading all of it every second would hold up the traffic thread.
+            logged = logged_tokens()
             record["tokens_unknown"] = record["tokens_unknown"] or logged < record["output_tokens"]
             record["output_tokens"] = logged
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
@@ -633,7 +667,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 try:
                     try:
                         if traffic.limit:  # stays booked if this fails or is killed
-                            if traffic.kept["bytes"] + PULL_AHEAD > traffic.limit * 10**9:
+                            if traffic.kept["bytes"] + PULL_AHEAD > traffic.kept["stop_at_bytes"]:
                                 return "traffic_limit"
                             traffic.book(PULL_AHEAD)
                             traffic.kept["pulling"] = True

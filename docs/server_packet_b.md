@@ -15,7 +15,7 @@ night unattended: text panels and agent tasks, with limits on time, tokens, disk
 |---|---|
 | 63 GB of free disk, on a fast disk if you have the choice | `df -h .` |
 | 30 GB free where Docker keeps its images, often the same disk | `df -h /var/lib/docker` |
-| A connection of 40 Mbit/s or more (25 GB in 84 minutes) | any speed test |
+| A connection of 45 Mbit/s or more (25 GB in 74 minutes) | any speed test |
 | Both GPUs nearly empty: 18 GB free on each | `nvidia-smi` |
 | 16 GB of free memory | `free -g` |
 | Docker with Compose, without `sudo`, and not rootless (the traffic is read from the host's network counters) | `docker run --rm hello-world && docker compose version` |
@@ -98,20 +98,22 @@ even if the machine restarts in the night.
 
 | Order | What | At most |
 |---|---|---|
-| 1 | Check the machine and tools, fetch the small model (2.6 GB) | about 35 minutes at 40 Mbit/s |
+| 1 | Check the machine and tools, fetch the small model (2.6 GB) | 25 minutes, plus about 8 minutes at 45 Mbit/s |
 | 2 | Small model, thinking off: IFBench 30, MMLU-Pro 28, BBEH mini 46 | 15, 15 and 30 minutes |
-| 3 | Fetch the strong model (21.7 GB) | about 75 minutes at 40 Mbit/s |
-| 4 | Strong model, the same three | 15, 15 and 60 minutes |
-| 5 | A short check of the strong model (below) | 15 minutes |
+| 3 | Fetch the strong model (21.7 GB) | about 65 minutes at 45 Mbit/s |
+| 4 | A short check of the strong model (below), before any of its steps | 15 minutes |
+| 5 | Strong model, the same three panels | 15, 15 and 60 minutes |
 | 6 | **Strong model, 12 Terminal-Bench 2.1 tasks** with Harbor and Terminus 2 | 5 hours |
 
 Each step has 5 more minutes for checking files and grading again. **These limits fit within
-10 hours,** so at 40 Mbit/s the first night fits even if every step needs all its time. It stops
+10 hours,** so at 45 Mbit/s (44.7 by the sum, before protocol overhead) the first night fits even if every step needs all its time. It stops
 after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a measurement.
 
 - **A failed step does not stop the others.** If the strong model cannot be fetched, the small
   one is still measured.
-- **What breaks off is continued at most twice** by itself, over all runs. What has a grade is
+- **What breaks off is continued at most twice** by itself, over all runs. A panel has room in its token
+  budget for three replies lost in broken attempts. When that is used up, its checkpoint is kept and it can
+  only be measured again in a new folder. What has a grade is
   never asked again. A task container that fails to start before any network exists is an ordinary try
   without a grade, and gets its one more try.
 - **An agent step that was cut off still counts for cost,** also the usual stop by the 5-hour limit in the
@@ -147,16 +149,25 @@ New archives include the pinned file counters. Offline verification checks their
 and whether they fit within the file total. Older archives retain their aggregate checks.
 Neither format independently records the history of each download.
 
-**Agent traffic.** Each agent step stops at 20 GB of task traffic: images (counted at their unpacked size,
+**Agent traffic.** Each agent step may use 20 GB of task traffic: images (counted at their unpacked size,
 more than what is downloaded) and everything the task containers send and receive. It is read from this
-machine's own counters for the task's network, in its own thread, at least every 3 seconds; a longer gap
-stops the step. When the allowance is used up, the running task is removed at once, which takes up to 10
-seconds. So the real total can be higher by what your line carries in 13 seconds: 1.6 GB at 1 Gbit/s,
-16 GB at 10 Gbit/s. `limits` and the start of the run print this for your link speed. A task stopped this
-way gets no grade and never counts as failed. If the network cannot be counted (no counter, a counter that
-goes backwards, a gap that is too long), traffic is unknown for the rest of the step, which then stops: it
-can no longer show that it kept its limit. A task that ended before any network existed and without an
-agent turn moved no task traffic and does not make it unknown.
+machine's own counters for the task's network, in its own thread, at least every second; a longer gap
+makes the traffic unknown. When the step is stopped, the running task is removed, which may take 5 seconds;
+a longer removal also makes the traffic unknown. Up to 6 seconds of traffic can therefore pass after the
+stop, in both directions at the full rated speed of your fastest network card. So the step stops earlier,
+by exactly that much, and the 20 GB hold even in that worst case: on a 1 Gbit/s card it stops at 18.5 GB,
+on 2.5 Gbit/s at 16.25 GB. On a 10 Gbit/s card, or one that states no speed (then 10 Gbit/s is assumed), less
+would be left than could pass, so the agent steps do not start and the reason says so. `limits` and the
+start of the run print the figures for your machine.
+
+**What this limit cannot bound:** it is sampled, not a quota in the network. It does not see retries inside
+Docker's own image download (counted at the unpacked size, once), traffic over another network than the task's
+own (Docker's own work, other programs on the machine), or traffic between containers on this machine.
+
+A task stopped this way gets no grade and never counts as failed. If the network cannot be counted (no
+counter, a counter that goes backwards, a gap or a removal that is too long), traffic is unknown for the rest
+of the step, which then stops: it can no longer show that it kept its limit. A task that ended before any
+network existed and without an agent turn moved no task traffic and does not make it unknown.
 
 ## The second night
 

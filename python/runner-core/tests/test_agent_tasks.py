@@ -35,6 +35,10 @@ class AccountingTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
+        # A link that lets nothing pass beyond the stop, so the allowance is also the stop. One test changes it.
+        patcher = mock.patch.object(agents, "rated_mbit", return_value=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
         self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
@@ -523,19 +527,64 @@ class AccountingTests(unittest.TestCase):
         for report in reports:
             self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]), ("incomplete", "traffic_limit", 0))
 
-    def test_readings_too_far_apart_stop_the_count(self):
+    def test_readings_too_far_apart_stop_the_count_after_booking_what_they_saw(self):
         record, bridge = {}, self.work / "br-0123456789ab/statistics"
         bridge.mkdir(parents=True)
-        for name in ("tx_bytes", "rx_bytes"):
-            (bridge / name).write_text("1000\n")
+
+        def counted(each):
+            for name in ("tx_bytes", "rx_bytes"):
+                (bridge / name).write_text("%d\n" % each)
         clock = [100.0]
+        counted(1000)
         with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="0123456789abcdef\n"), \
                 mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
             traffic = agents.Traffic(record, "run", 1)
-            self.assertIsNone(traffic.look())
+            clock[0] += 14  # the network appeared late: no gap yet, everything since it appeared is counted
+            self.assertEqual((traffic.look(), record["traffic"]["longest_gap_seconds"]), (None, 0.0))
+            clock[0] += agents.MAX_GAP
+            counted(2000)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 4000))
             clock[0] += agents.MAX_GAP + 0.5  # say, the machine was too busy
-            self.assertEqual((traffic.look(), record["traffic"]["unknown"]), ("traffic_cannot_be_counted", True))
-        self.assertEqual(agents.overshoot_bytes(1000), int(13 * 125e6), "3 s between readings and 10 s to remove, at 1 Gbit/s")
+            counted(600_000_000)
+            self.assertEqual((traffic.look(), record["traffic"]["unknown"], record["traffic"]["bytes"]), ("traffic_cannot_be_counted", True, 1_200_000_000),
+                             "what the late reading saw is booked before the count is given up")
+
+    def test_the_stop_keeps_room_for_the_worst_overshoot_of_both_directions(self):
+        self.assertEqual(agents.overshoot_bytes(1000), 1_500_000_000, "1 s between readings and 5 s to remove, both directions at 1 Gbit/s")
+        cards = self.work / "net"
+        for name, speed, real in (("eno1", "1000", True), ("enp2", "2500", True), ("br-abc", "10000", False), ("eno3", "-1", True)):
+            (cards / name).mkdir(parents=True)
+            (cards / name / "speed").write_text(speed + "\n")
+            if real:
+                (cards / name / "device").mkdir()
+        with mock.patch.object(agents.Traffic, "COUNTERS", cards):
+            self.assertEqual(self._real_rated(), 2500, "the fastest real card; bridges and unknown speeds do not count")
+            for card in cards.iterdir():
+                (card / "speed").write_text("-1\n")
+            self.assertEqual(self._real_rated(), agents.ASSUMED_MBIT)
+        with mock.patch.object(agents, "rated_mbit", return_value=2500):
+            record = {}
+            agents.Traffic(record, "run", 20)
+            self.assertEqual(record["traffic"]["stop_at_bytes"], 20 * 10**9 - 3_750_000_000)
+
+    def _real_rated(self):
+        mock.patch.stopall()
+        try:
+            return agents.rated_mbit()
+        finally:
+            patcher = mock.patch.object(agents, "rated_mbit", return_value=0)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
+        record = {}
+        traffic = agents.Traffic(record, "run", 1)
+        traffic.look = mock.Mock(return_value="traffic_limit")
+        clock = iter([0.0, agents.CUT_SECONDS + 1])
+        with mock.patch.object(agents, "clean_up"), mock.patch.object(agents.time, "monotonic", side_effect=lambda: next(clock)):
+            watch = agents.TrafficWatch(traffic, "run")
+            watch._watch()
+        self.assertEqual((watch.reason, record["traffic"]["unknown"]), ("traffic_cannot_be_counted", True))
 
     def test_the_watch_cuts_the_task_off_at_once(self):
         removed, traffic = [], mock.Mock(limit=1)

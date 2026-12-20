@@ -85,6 +85,16 @@ def regrade_of(report, **change):
             "authors_scorer_identical": True if ifbench else None, **change}
 
 
+GOOD_CHECK = {"passed": True, "problem": None, "prompt_tokens": 60012,
+              "replies": [{"tokens": 40, "finish": "stop", "one_character": False, "empty": False}] * 3}
+
+
+def traffic_record(name, accelerator, moved=3 * 10**9, rated=1000):
+    """As the lane writes it, on a card rated 1 Gbit/s."""
+    allowance = packet.settings(name, accelerator)["limits"]["traffic_gb"] * 10**9
+    return {"bytes": moved, "longest_gap_seconds": 0.8, "rated_mbit": rated, "stop_at_bytes": allowance - agent.overshoot_bytes(rated)}
+
+
 def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda report: None, seconds=lambda n: 300.0 + 10 * n, set_aside=()):
     asked, pins = packet.settings(name, accelerator), agent.load_tasks()
     tasks = agent.chosen_tasks(pins, asked["tasks"])
@@ -93,7 +103,7 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0,
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
-            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "traffic": {"bytes": 3 * 10**9, "longest_gap_seconds": 1.2}, "trials": trials, "experimental": True, "publishable": False,
+            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "traffic": traffic_record(name, accelerator), "trials": trials, "experimental": True, "publishable": False,
             "benchmark": pins["benchmark"], "machine": {"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
             "set_aside": list(set_aside), "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
@@ -191,13 +201,14 @@ class PacketCase(unittest.TestCase):
 
         def check(_work, setup, _found, _accelerator):
             self.ran.append(setup + "-check")
-            return checked or {"passed": True, "problem": None, "prompt_tokens": 60000, "replies": []}
+            return copy.deepcopy(checked or GOOD_CHECK)
 
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as shown:
             for patch in (mock.patch.object(packet, "time", timer), mock.patch.object(first, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
                           mock.patch.object(first, "inventory", side_effect=look), mock.patch.object(packet, "inventory_problem", return_value=None),
                           mock.patch.object(packet, "fetch_tools", side_effect=tools), mock.patch.object(packet, "fetch_model", side_effect=model),
-                          mock.patch.object(packet, "measure", side_effect=measure), mock.patch.object(packet, "check_model", side_effect=check)):
+                          mock.patch.object(packet, "measure", side_effect=measure), mock.patch.object(packet, "check_model", side_effect=check),
+                          mock.patch.object(agent, "rated_mbit", return_value=1000)):
                 stack.enter_context(patch)
             try:
                 yield
@@ -310,7 +321,7 @@ class PacketTests(PacketCase):
     def test_the_first_night_fits_even_if_every_step_takes_its_whole_limit(self):
         limits = packet.LIMITS
         download = packet.needed_bytes("cuda", FIRST)[0] * 8 / (packet.NEEDED_MBIT * 1e6)
-        whole = limits["inventory_seconds"] + limits["tools_seconds"] + download + sum(packet.step_seconds(name, "cuda") for name in FIRST)
+        whole = limits["inventory_seconds"] + limits["tools_seconds"] + packet.CHECK["seconds"] + download + sum(packet.step_seconds(name, "cuda") for name in FIRST)
         self.assertLessEqual(whole, packet.HOURS * 3600)
         for name in MEASURED:
             self.assertLess(packet.seconds_needed(name, "cuda"), packet.HOURS * 3600 / 2)
@@ -340,8 +351,8 @@ class PacketTests(PacketCase):
     def test_the_limits_are_shown_before_anything_starts(self):
         self.run_packet(skip=["bbeh"])
         before = self.shown.split("inventory ...")[0]
-        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "(25 GB if", "Free disk needed: 63 GB", "40 Mbit/s (25 GB in 84 minutes)",
-                     "each agent step stops at 20 GB of task traffic", "1.6 GB at 1 Gbit/s", "installed before the night", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
+        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "(25 GB if", "Free disk needed: 63 GB", "45 Mbit/s (25 GB in 74 minutes)",
+                     "at most 20 GB of task traffic per agent step", "stops at 18.5 GB", "installed before the night", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
             self.assertIn(text, before)
 
     def test_a_cpu_rehearsal_never_counts_as_cuda_evidence(self):
@@ -856,11 +867,11 @@ class PacketTests(PacketCase):
 
         def stopped(report):
             report["trials"][4:] = []
-            report.update(state="incomplete", stopped_by="traffic_limit", wall_seconds=3000.0, traffic={"bytes": 20_300_000_000, "longest_gap_seconds": 1.4})
+            report.update(state="incomplete", stopped_by="traffic_limit", wall_seconds=3000.0, traffic=traffic_record(name, "cuda", moved=18_600_000_000))
         outcome = self.run_packet(reports={name: agent_report(name, change=stopped)})
         self.assertTrue(outcome["steps"][name]["problem"].startswith("the run is incomplete (traffic_limit); 4 of 12 tasks have a grade"))
         row = self.verdict()["cost"][name]
-        self.assertEqual((row["tasks"], row["cut_off_after"], row["traffic_gb"], row["passed"]), (4, "4 of 12 tasks", 20.3, None))
+        self.assertEqual((row["tasks"], row["cut_off_after"], row["traffic_gb"], row["passed"]), (4, "4 of 12 tasks", 18.6, None))
         self.assertFalse(packet.may_continue(agent_report(name, change=stopped)), "a limit is never continued by itself")
 
     def test_unknown_traffic_never_supports_a_partial_forecast(self):
@@ -2282,24 +2293,33 @@ class InterruptionTests(PacketCase):
         self.assertEqual(self.problem(name, place=(starts[:1], {"0": 12000, "1": 12000})), "accepted")
         self.assertIn("no model load", self.problem(name, place=([], {"0": 12000, "1": 12000})))
 
-    def test_a_panel_has_room_for_replies_lost_in_killed_attempts_and_starts_again_before_it_runs_out(self):
+    def test_a_panel_has_room_for_replies_lost_in_killed_attempts_and_keeps_its_checkpoint_when_it_has_none(self):
         asked = packet.settings("strong-mmlu-standard", "cpu")["limits"]
         self.assertEqual(asked["total_output_tokens"], (28 + packet.LOST_REPLIES) * 24, "696 logged against 672 once made a good rehearsal unusable")
         name = "small-mmlu-standard"
         folder = self.out / name
-        folder.mkdir(parents=True)
-        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "attempts": [{"wall_seconds": 10.0}] * (packet.LOST_REPLIES + 1)}))
         seen = []
 
         def lane_run(request, where, _cache, resume=False, say=None):
             seen.append(resume)
-            where.mkdir(parents=True, exist_ok=True)
             (where / "run.json").write_text(json.dumps({"state": "complete", "attempts": [{"wall_seconds": 1.0}]}))
             (where / "report.json").write_text("{}")
             return {"state": "complete", "attempts": [{"outcome": "finished"}]}
-        with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore"), contextlib.redirect_stdout(io.StringIO()):
-            packet.measure(self.out, name, {"server": "/s", "server_sha256": SERVER}, "cuda", {"timed_out": False})
-        self.assertEqual((seen, (self.out / (name + ".unfinished-1") / "run.json").is_file()), ([False], True), "a fresh start, the old one kept aside")
+        for broken, resumed in ((packet.LOST_REPLIES, [True]), (packet.LOST_REPLIES + 1, [])):
+            with self.subTest(broken=broken):
+                folder.mkdir(parents=True, exist_ok=True)
+                saved = json.dumps({"state": "incomplete", "attempts": [{"wall_seconds": 10.0}] * broken})
+                (folder / "run.json").write_text(saved)
+                seen.clear()
+                with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore"), contextlib.redirect_stdout(io.StringIO()):
+                    if resumed:
+                        packet.measure(self.out, name, {"server": "/s", "server_sha256": SERVER}, "cuda", {"timed_out": False})
+                    else:
+                        with self.assertRaisesRegex(packet.PacketError, "reserve for replies lost"):
+                            packet.measure(self.out, name, {"server": "/s", "server_sha256": SERVER}, "cuda", {"timed_out": False})
+                        self.assertEqual((folder / "run.json").read_text(), saved, "the checkpoint stays as it is, never a fresh full allowance")
+                self.assertEqual(seen, resumed)
+                self.assertFalse((self.out / (name + ".unfinished-1")).exists())
 
 
 class ModelCheckTests(PacketCase):
@@ -2324,6 +2344,29 @@ class ModelCheckTests(PacketCase):
         self.assertEqual((seen["passed"], seen["prompt_tokens"], [reply["finish"] for reply in seen["replies"]]), (True, 60100, ["stop", "stop", "length"]))
         self.assertNotIn("29999", json.dumps(seen), "no reply text is kept")
 
+    def test_a_broken_answer_cannot_pass_the_check_or_build_a_huge_prompt(self):
+        for replies, expected in (([("", "stop")] * 3, "empty"), ([("ok", "error")] * 3, "did not end normally")):
+            with self.subTest(expected=expected):
+                seen = self.check(replies)
+                self.assertEqual((seen["passed"], expected in seen["problem"]), (False, True))
+        built = []
+
+        def answer(url, payload=None, timeout=10):
+            built.append(len(payload["content"]) if payload else 0)
+            if url.endswith("/tokenize"):
+                return {"tokens": []}  # a malformed answer: no tokens at all
+            raise AssertionError("no question may be asked")
+        with mock.patch.object(lane, "leashed", return_value=contextlib.nullcontext(mock.Mock(poll=lambda: None))), mock.patch.object(lane, "_wait_ready"), \
+                mock.patch.object(lane, "_free_port", return_value=5000), mock.patch.object(lane, "_http_json", side_effect=answer):
+            self.out.mkdir(exist_ok=True)
+            seen = packet.check_model(self.out, "strong", {"server": "/s"}, "cuda")
+        self.assertEqual((seen["passed"], len(built)), (False, 1), "refused after the first count, before any larger text")
+        self.assertLess(built[0], 200_000)
+        for record in ({**GOOD_CHECK, "prompt_tokens": 1}, {k: v for k, v in GOOD_CHECK.items() if k != "replies"},
+                       {**GOOD_CHECK, "replies": [{**GOOD_CHECK["replies"][0], "tokens": None}] * 3}):
+            self.assertIsNotNone(packet.check_problem(record, "cuda"))
+        self.assertIsNone(packet.check_problem(GOOD_CHECK, "cuda"))
+
     def test_what_issue_34998_describes_is_noticed(self):
         """Looping replies are cut off at the limit, and broken kernels write one character again and again."""
         for replies, problem in (([("////////////////////", "stop"), ("ok", "stop"), ("ok", "stop")], "one repeated character"),
@@ -2333,6 +2376,79 @@ class ModelCheckTests(PacketCase):
                 seen = self.check(replies, alive=problem != "the server stopped")
                 self.assertEqual((seen["passed"], problem in seen["problem"]), (False, True))
         self.assertEqual((packet.one_character("/ / /\n/ / / / /"), packet.one_character("aaab aaaa"), packet.one_character("....")), (True, False, False))
+
+
+class HonestLimitTests(PacketCase):
+    def test_agent_traffic_records_must_show_a_kept_and_honest_stop(self):
+        name = "strong-agent-native"
+        good = traffic_record(name, "cuda")
+        self.assertEqual(self.problem(name, agent_report(name)), "accepted")
+        for change in ({"longest_gap_seconds": 1.5}, {"longest_cut_seconds": 6.0}, {"stop_at_bytes": 20 * 10**9}, {"rated_mbit": 100},
+                       {"bytes": good["stop_at_bytes"]}, {"rated_mbit": 0}, {"extra": 1}):
+            with self.subTest(change=change):
+                report = agent_report(name, change=lambda made: made.update(traffic={**good, **change}))  # noqa: B023
+                self.assertIn("traffic was not counted", self.problem(name, report))
+        report = agent_report(name, change=lambda made: made.update(traffic={k: v for k, v in good.items() if k != "stop_at_bytes"}))
+        self.assertNotEqual(self.problem(name, report), "accepted")
+
+    def test_too_fast_a_network_card_leaves_the_agent_steps_out_with_the_reason(self):
+        with mock.patch.object(agent, "rated_mbit", return_value=10000):
+            stop, beyond = packet.agent_stop("strong-agent-native", "cuda")
+            self.assertEqual((stop, beyond), (5 * 10**9, 15 * 10**9))
+        with self.stand_ins():
+            with mock.patch.object(agent, "rated_mbit", return_value=10000):
+                saved = packet.run(self.out, "cuda")
+        self.assertIn("rated 10000 Mbit/s", saved["steps"]["strong-agent-native"]["problem"])
+        self.assertNotIn("strong-agent-native", self.steps_run())
+
+    def test_the_shown_overshoot_is_rounded_up_and_counts_both_directions(self):
+        text = packet.overshoot_text(1000)
+        self.assertIn("at most 1.5 GB", text)
+        self.assertEqual(agent.overshoot_bytes(1000), 2 * 6 * 125_000_000)
+        self.assertIn("at most 1.6 GB", packet.overshoot_text(1001), "1.5015 GB is shown as 1.6, never as 1.5")
+
+    def test_two_generating_attempts_need_two_model_loads_in_the_log(self):
+        name = "strong-mmlu-standard"
+
+        def twice(report):
+            report["attempts"].insert(0, {"outcome": "killed", "wall_seconds": 0.0, "server_logged": {"generations": 1, "output_tokens": 20}})
+        report = text_report(name, change=twice)
+        one = [placed(name)[0]]
+        found = packet.step_problem(name, {"devices": one, "gpu_memory_added_mb": placed(name)[1]}, report, regrade_of(report), "cuda", SERVER)
+        self.assertEqual(found, "the server log shows fewer model loads than attempts that generated replies")
+
+    def test_a_measured_strong_step_needs_its_passed_check_offline_and_on_resume(self):
+        self.run_packet()
+        files = self.archived()
+        for what in ("missing", "failed", "one_token", "no_replies", "string", "empty_reply"):
+            with self.subTest(what=what):
+                saved = json.loads(files["packet.json"])
+                if what == "missing":
+                    del saved["checks"]
+                elif what == "failed":
+                    saved["checks"]["strong"].update(passed=False, problem="the server stopped")
+                elif what == "one_token":
+                    saved["checks"]["strong"]["prompt_tokens"] = 1
+                elif what == "no_replies":
+                    saved["checks"]["strong"]["replies"] = []
+                elif what == "string":
+                    saved["checks"] = "invalid"
+                else:
+                    saved["checks"]["strong"]["replies"][0] = {**saved["checks"]["strong"]["replies"][0], "empty": True}
+                with self.assertRaisesRegex(packet.PacketError, "does not follow"):
+                    packet.verify(self.sealed({**files, "packet.json": json.dumps(saved).encode()}))
+                (self.out / "packet.json").write_text(json.dumps({**saved, "passed": True}))
+                with self.assertRaisesRegex(packet.PacketError, "no valid check"):
+                    with self.stand_ins():
+                        packet.run(self.out, "cuda")
+        (self.out / "packet.json").write_bytes(files["packet.json"])
+        self.ran.clear()
+        self.assertTrue(self.run_packet()["passed"], "the recorded check carries over to later runs")
+
+    def test_small_steps_alone_need_no_check(self):
+        saved = self.run_packet(skip=["strong"])
+        self.assertEqual((saved["passed"], saved["checks"]), (True, {}))
+        self.assertTrue(self.verdict()["passed"])
 
 
 class ForecastTests(unittest.TestCase):
@@ -2390,8 +2506,7 @@ class RealHarnessTests(PacketCase):
                 judge_every_edit(self, self.out, name, found["server_sha256"])
                 load = lambda file: json.loads((self.out / name / file).read_text())  # noqa: E731, B023
                 self.assertEqual(packet.cost(name, load("report.json"))["seconds_per_question"]["missing"], 0)
-                self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, {"accelerator": "cuda", "server_sha256": found["server_sha256"]}), "the server log shows model weights on no GPU, expected %s" % (
-                    ["CUDA0"] if name.startswith("small") else ["CUDA0", "CUDA1"]))
+                self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, {"accelerator": "cuda", "server_sha256": found["server_sha256"]}), "the server log shows no model load", "the stand-in server loads no weights, so it cannot pass as a GPU")
 
 
 if __name__ == "__main__":

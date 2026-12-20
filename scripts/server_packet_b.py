@@ -101,7 +101,9 @@ LIMITS = {
     "hours": HOURS, "inventory_seconds": 300, "tools_seconds": 1200, "model_download_seconds": 10800,
     "received_per_file": 1.5, "tools_traffic_gb": 8, "agent_step_traffic_gb": 20, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
     "continued_at_most": 2, "seconds_beyond_the_run": 300, "agent_needs_seconds": 3600}
-NEEDED_MBIT = 40  # at this speed or faster, the first night fits even if every step takes its whole limit
+# At this speed or faster, the first night fits even if every step, the model check included, takes its whole limit:
+# 300 s inventory + 1,200 s tools and runtime + 900 s check + 29,100 s steps leave 4,500 s for 25.1 GB.
+NEEDED_MBIT = 45
 REPLY, CONTEXT = {"standard": 8192, "native": 32768}, {"standard": 24576, "native": 49152}
 # With thinking on, even 46 replies of full length end in time at 95 tokens per second.
 SECONDS = {
@@ -117,7 +119,7 @@ AGENT = {
 REHEARSAL = {
     "model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
     "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000,
-              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5}}
+              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 100}}
 TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pip does not say how far it is
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
@@ -230,12 +232,13 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
         % (math.ceil(files * 100) / 100, download / 1e9)]
     if agents:
         allowance = settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]
-        line = link_mbit()
+        stop, beyond = agent_stop("strong-agent-native", accelerator)
         lines += [
-            "Agent tasks: each agent step stops at %d GB of task traffic, images included. The counters are read at"
+            "Agent tasks: at most %d GB of task traffic per agent step, images included. The counters are read"
             % allowance,
-            "least every %.0f s, and removing a task takes up to %.0f s, so more can pass before it ends:"
-            % (agent.MAX_GAP, agent.CUT_SECONDS), "  %s." % overshoot_text(line)]
+            "at least every %.0f s and removing a task takes up to %.0f s, so up to %.1f GB can pass after the stop;"
+            % (agent.MAX_GAP, agent.CUT_SECONDS, math.ceil(beyond / 1e8) / 10),
+            "  each step therefore stops at %.1f GB: %s." % (max(0, stop) / 1e9, overshoot_text(agent.rated_mbit()))]
     lines.append("The benchmark tools must be installed before the night (see the guide); their installers retry on their own.")
     lines += [
         "Free disk needed: %d GB." % math.ceil(disk),
@@ -249,22 +252,17 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
 
 # Machine and files ----------------------------------------------------------------------------
 
-def link_mbit() -> Optional[int]:
-    """The speed of this machine's link to its default route, as the network card reports it."""
-    with contextlib.suppress(OSError, ValueError, IndexError):
-        for line in Path("/proc/net/route").read_text().splitlines()[1:]:
-            fields = line.split()
-            if fields[1] == "00000000":
-                speed = int(Path("/sys/class/net/%s/speed" % fields[0]).read_text())
-                return speed if speed > 0 else None
-    return None
+def overshoot_text(mbit: int) -> str:
+    """The most that can pass beyond the stop, rounded up: both directions at the card's rated speed."""
+    return "at most %.1f GB, both directions at the %.0f Mbit/s your fastest network card is rated for%s" % (
+        math.ceil(agent.overshoot_bytes(mbit) / 1e8) / 10, mbit, "" if mbit != agent.ASSUMED_MBIT else " (or assumed, if none says)")
 
 
-def overshoot_text(mbit: Optional[float]) -> str:
-    if not mbit:
-        return "%.1f GB at 1 Gbit/s, %.0f GB at 10 Gbit/s (your link speed could not be read)" % (
-            agent.overshoot_bytes(1000) / 1e9, agent.overshoot_bytes(10000) / 1e9)
-    return "at most %.1f GB at %.0f Mbit/s" % (agent.overshoot_bytes(mbit) / 1e9, mbit)
+def agent_stop(name: str, accelerator: str) -> Tuple[int, int]:
+    """(bytes at which the agent step stops, bytes that can pass beyond that). The two add up to the allowance."""
+    allowance = settings(name, accelerator)["limits"]["traffic_gb"] * 10**9
+    beyond = agent.overshoot_bytes(agent.rated_mbit())
+    return allowance - beyond, beyond
 
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
@@ -627,30 +625,60 @@ def check_model(work: Path, setup: str, found: Mapping[str, str], accelerator: s
             count = shape["prompt_tokens"] // 4
             for _ in range(3):  # sized with the model's own tokenizer, near the context the steps use
                 numbers = ", ".join(str(n) for n in range(1, count))
-                size = len(lane._http_json(base + "/tokenize", {"content": numbers}, timeout=120)["tokens"])
-                count = max(2, int(count * shape["prompt_tokens"] / max(size, 1)))
+                tokens = lane._http_json(base + "/tokenize", {"content": numbers}, timeout=120)["tokens"]
+                # Every number needs a token at least, and no number needs ten. Anything else is a broken answer,
+                # which must not decide how much text is built next.
+                if not isinstance(tokens, list) or not count <= len(tokens) <= 10 * count:
+                    raise ValueError("the tokenizer gave an impossible count")
+                count = min(shape["prompt_tokens"], max(2, int(count * shape["prompt_tokens"] / len(tokens))))
             for n, ask in enumerate(CHECK_ASKS):
                 text = ("Here is a list of numbers: %s.\n\n%s" % (numbers, ask)) if n == 0 else ask
                 answer = lane._http_json(base + "/v1/chat/completions", {
                     "messages": [{"role": "user", "content": text}], "max_tokens": shape["reply_tokens"], "temperature": 0,
                     "chat_template_kwargs": {"enable_thinking": False}}, timeout=600)
-                choice, used = answer["choices"][0], answer.get("usage") or {}
+                choice, used = answer["choices"][0], answer["usage"]
                 written = (choice["message"].get("content") or "") + (choice["message"].get("reasoning_content") or "")
                 if n == 0:
-                    seen["prompt_tokens"] = used.get("prompt_tokens")
-                seen["replies"].append({"tokens": used.get("completion_tokens"), "finish": choice.get("finish_reason"),
-                                        "one_character": one_character(written)})
+                    seen["prompt_tokens"] = used["prompt_tokens"]
+                seen["replies"].append({"tokens": used["completion_tokens"], "finish": choice.get("finish_reason"),
+                                        "one_character": one_character(written), "empty": not written.strip()})
         except (lane.HarnessError, OSError, ValueError, KeyError, IndexError, TypeError):
             seen["problem"] = "the server stopped or did not answer"
         if not seen["problem"] and process.poll() is not None:
             seen["problem"] = "the server stopped"
-    replies = seen["replies"]
-    if not seen["problem"] and any(reply["one_character"] for reply in replies):
-        seen["problem"] = "a reply was a run of one repeated character"
-    elif not seen["problem"] and all(reply["finish"] == "length" for reply in replies):
-        seen["problem"] = "every reply was cut off"
+    seen["problem"] = seen["problem"] or check_problem(seen, accelerator)
     seen["passed"] = not seen["problem"]
     return seen
+
+
+def strong_check_problem(packet: Mapping[str, Any], measured_steps: Sequence[str]) -> Optional[str]:
+    """Measured strong steps need the strong model's passed check on record."""
+    if not any(name.startswith("strong-") for name in measured_steps):
+        return None
+    checks = packet.get("checks")
+    seen = checks.get("strong") if isinstance(checks, dict) else None
+    problem = check_problem(seen, packet["accelerator"])
+    if problem or not isinstance(seen, dict) or seen.get("passed") is not True or seen.get("problem") is not None:
+        return "the strong model's check before its steps is missing or failed: %s" % (problem or "not passed")
+    return None
+
+
+def check_problem(seen: Any, accelerator: str) -> Optional[str]:
+    """Why a recorded model check does not show a working server. The same rule while running and offline."""
+    try:
+        replies, prompt = seen["replies"], seen["prompt_tokens"]
+        if len(replies) != len(CHECK_ASKS) or not _whole(prompt) or prompt < CHECK[accelerator]["prompt_tokens"] // 2:
+            return "the long prompt or a reply is missing"
+        if any(not _whole(reply["tokens"], 1) or reply["finish"] not in ("stop", "length") or reply["empty"] is not False
+               or type(reply["one_character"]) is not bool for reply in replies):
+            return "a reply is empty, has no token count, or did not end normally"
+        if any(reply["one_character"] for reply in replies):
+            return "a reply was a run of one repeated character"
+        if all(reply["finish"] == "length" for reply in replies):
+            return "every reply was cut off"
+    except (KeyError, TypeError):
+        return "the check's record is incomplete"
+    return None
 
 
 def request_for(name: str, found: Mapping[str, str], accelerator: str, work: Path) -> Dict[str, Any]:
@@ -730,8 +758,10 @@ def measure(work: Path, name: str, found: Mapping[str, str], accelerator: str, c
     while saved_state(folder) != "complete":
         state = saved_state(folder)
         if state == "incomplete" and suite != "agent" and _attempts(folder) > LOST_REPLIES:
-            print("   too many broken attempts for the token budget, starting this panel again", flush=True)
-            state = None
+            # Every broken attempt may have lost a reply that the budget has to cover. Starting over would not
+            # undo them, so the checkpoint stays as it is.
+            raise PacketError("the panel's reserve for replies lost in broken attempts is used up; "
+                              "its checkpoint is kept, and it can only be measured again in a new folder")
         if state is None:
             first.set_aside(folder)
         with Watch(work / (name + ".gpu.json"), fresh=state is None):
@@ -910,10 +940,15 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     if accelerator == "cuda" and report["machine"]["visible_gpus"] != SETUPS[name.split("-")[0]]["gpus"]:
         return "the tasks ran with other GPUs than this step uses"
     traffic = report["traffic"]
-    moved, gap = traffic["bytes"], traffic["longest_gap_seconds"]
-    if set(traffic) != {"bytes", "longest_gap_seconds"} or report["stopped_by"] == "traffic_cannot_be_counted" \
-            or type(gap) not in (int, float) or not math.isfinite(gap) or gap < 0 \
-            or not _whole(moved, 1) or (moved >= limits["traffic_gb"] * 10**9 and not cut_off):
+    moved, gap, cut = traffic["bytes"], traffic["longest_gap_seconds"], traffic.get("longest_cut_seconds", 0.0)
+    rated, stop = traffic["rated_mbit"], traffic["stop_at_bytes"]
+    if not {"bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes"} <= set(traffic) <= {
+            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds"} \
+            or report["stopped_by"] == "traffic_cannot_be_counted" \
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut)) \
+            or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
+            or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) \
+            or not _whole(moved, 1) or (moved >= stop and not cut_off):
         return "its traffic was not counted, or was more than allowed"
     trials, summary = report["trials"], report["summary"]
     graded = [row for row in trials if row["status"] == "graded"]
@@ -975,6 +1010,11 @@ def step_problem(
     problem = placement_problem(name, record, accelerator)
     if problem:
         return problem
+    starts = record["devices"] if isinstance(record["devices"], list) else [record["devices"]]
+    generating = [attempt for attempt in report["attempts"] if (attempt.get("server_logged") or {}).get("generations")] \
+        if not is_agent else []
+    if accelerator == "cuda" and len(starts) < len(generating):
+        return "the server log shows fewer model loads than attempts that generated replies"
     if is_agent:
         return agent_problem(name, report, accelerator, server_sha256)
     return text_problem(name, report, regrade or {}, accelerator, server_sha256)
@@ -1366,6 +1406,9 @@ def start_packet(
     _check_pinned_transfers(earlier, fresh["pinned_file_bytes"])
     kept = ("inventory", "server_sha256", "steps", "spent_seconds", "problem")
     fresh["checks"] = earlier.get("checks") or {}
+    problem = strong_check_problem({**earlier, "checks": fresh["checks"]}, [name for name in STEPS if measured(earlier["steps"].get(name))])
+    if problem:
+        raise PacketError("retained strong steps have no valid check on record: %s" % problem)
     return {**fresh, "hours": hours or earlier["hours"], "second_night": second_night or earlier["second_night"],
             **{key: earlier[key] for key in kept}}
 
@@ -1549,8 +1592,7 @@ class Night:
         self.packet["server_sha256"] = self.found["server_sha256"]
         print("   tools are ready after %.0f minutes" % ((time.monotonic() - started) / 60), flush=True)
         if any("-agent-" in name for name in self.open_steps()):
-            line = max(filter(None, (link_mbit(), self.speed)), default=None)
-            print("   agent traffic can pass its allowance by %s" % overshoot_text(line), flush=True)
+            print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(agent.rated_mbit()), flush=True)
 
     def model(self, setup: str) -> Optional[str]:
         """Fetch a model before the first step that needs it. Without it, only that model's steps are lost."""
@@ -1562,8 +1604,11 @@ class Night:
 
         def check() -> None:
             devices = SETUPS[setup]["gpus"] if self.accelerator == "cuda" else None
-            seen = self.packet.setdefault("checks", {})[setup] = first.on_gpus(
-                devices, lambda: check_model(self.output, setup, self.found, self.accelerator))
+            seen = first.on_gpus(devices, lambda: check_model(self.output, setup, self.found, self.accelerator))
+            checks = self.packet.setdefault("checks", {})
+            earlier = any(measured(record) for name, record in self.packet["steps"].items() if name.startswith(setup + "-"))
+            # A later failed check stops what is left; it does not take back what an earlier passed check allowed.
+            checks[setup + "_failed_later" if earlier and not seen["passed"] else setup] = seen
             print("   %s, %s tokens read" % ("ok" if seen["passed"] else "FAILED: " + seen["problem"], seen["prompt_tokens"]), flush=True)
             if not seen["passed"]:
                 raise PacketError("the model failed its check before its steps: %s" % seen["problem"])
@@ -1602,6 +1647,10 @@ class Night:
             print("%s ... %s" % (name, LATE_RESULT), flush=True)
         elif name not in self.steps:
             self.leave_out(name, record)
+        elif "-agent-" in name and agent_stop(name, self.accelerator)[0] < agent_stop(name, self.accelerator)[1]:
+            self.not_started(name, record, "this machine's network card is rated %d Mbit/s, so %.1f GB could pass after "
+                             "a stop, which leaves too little of the traffic allowance" % (
+                                 agent.rated_mbit(), agent_stop(name, self.accelerator)[1] / 1e9))
         elif name in self.invalid_checkpoints:
             self.not_started(name, record, "invalid time or continuation checkpoint")
         elif not self.fits(name):
@@ -1815,6 +1864,9 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
     if set(again["steps"]) != set(packet["steps"]):
         raise PacketError("the packet summary is missing required parts or has unknown steps")
     done = [name for name in STEPS if measured(again["steps"].get(name))]
+    problem = strong_check_problem(packet, done)
+    if problem:
+        problems["check"] = again["problem"] = problem
     if _has_measurements(again["steps"]):
         _inventory_gpus(packet["inventory"], accelerator)
     if packet["problem"]:
