@@ -253,6 +253,39 @@ class LoadCheckTests(unittest.TestCase):
         self.assertEqual((found["confirmation"]["answers"]["gained"], found["confirmation"]["answers"]["lost"]), (5, 5))
         self.assertEqual((found["result"], found["confirmation"]["cut_off_or_unread_check"]["not_read"]), ("holds_only_as_graded", {"alone": 5, "loaded": 0}))
 
+    def test_the_same_unreadable_reply_in_both_runs_is_no_change(self):
+        both = [{}] * 24 + [{"answer_read": False, "reply_sha256": "same"}] * 2
+        alone, loaded = (self.run_at(name, load, range(24, 26), items=both) for name, load in (("alone", 1), ("loaded", 4)))
+        found = self.check(alone, loaded)
+        self.assertEqual((found["result"], found["confirmation"]["cut_off_or_unread_check"]["in_either_run"]), ("no_loss_beyond_margin", 0))
+        other = self.run_at("other", 4, range(24, 26), items=[{}] * 24 + [{"answer_read": False, "reply_sha256": "another"}] * 2)
+        self.assertEqual(self.check(alone, other)["result"], "holds_only_as_graded")
+        cut = [{}] * 24 + [{"answer_read": False, "reply_sha256": "same", "hit_token_cap": True, "output_tokens": 4096}] * 2
+        self.assertEqual(self.check(self.run_at("one", 1, range(24, 26), items=cut), self.run_at("two", 4, range(24, 26), items=cut))["result"], "holds_only_as_graded")
+
+    def test_only_a_verdict_that_changes_makes_a_result_depend_on_the_count(self):
+        loaded = self.run_at("loaded", 4, items=[{}] * 24 + [{"answer_read": False, "reply_sha256": "x"}] * 5)
+        found = self.check(self.run_at("alone", 1), loaded, margin=0.2)
+        ways = found["confirmation"]["cut_off_or_unread_check"]
+        self.assertEqual({ways[name]["verdict"] for name in ("as_graded", "all_counted_as_lost", "all_counted_as_won")}, {"no_damage_beyond_margin"})
+        self.assertEqual((ways["all_counted_as_lost"]["change_detected"], found["result"]), ("loss", "no_loss_beyond_margin"))
+
+    def two_files(self, wrong=(), other=(), **options):
+        return pair.run(self.run_at("q8", 4, wrong, **options), self.run_at("q4", 4, other, model="b", **options), options.pop("margin", 0.1), 0.05)
+
+    def test_the_ordinary_comparison_follows_the_same_rules_on_these_panels(self):
+        good = self.two_files()
+        self.assertEqual((good["metrics"]["accuracy"]["verdict"], good["notes"][-2:]), ("no_damage_beyond_margin", documents.NOTES))
+        guessed = self.two_files(range(26), range(26))  # both pass 32 of 88, as naming one letter does
+        self.assertEqual((guessed["metrics"]["accuracy"]["verdict"], guessed["metrics"]["accuracy"]["outcome"]), ("withheld", "withheld"))
+        self.assertIn("passed 32 of 88. Always naming the same letter passes 32", guessed["weak_spots"]["comparator"][0])
+        self.assertEqual(self.two_files((), range(40))["metrics"]["accuracy"]["verdict"], "damage_beyond_margin")
+        unread = self.two_files(items=[{"answer_read": False}] * 20)
+        self.assertEqual(unread["metrics"]["accuracy"]["verdict"], "withheld")
+        self.assertIn("in 20 of 88 replies", unread["weak_spots"]["candidate"][0])
+        few = self.two_files(items=[{"answer_read": False}] * 8)["metrics"]["accuracy"]
+        self.assertEqual((few["budget_specific"], few["cut_off_check"]["cut_off_in_either"]), (True, 8))
+
     def test_a_wide_margin_needs_a_model_that_could_lose_that_much(self):
         alone, loaded = self.run_at("alone", 1), self.run_at("loaded", 4, range(24, 28))  # 34 of 64: 20 points above naming one letter
         self.assertEqual([self.check(alone, loaded, margin)["result"] for margin in (0.18, 0.25)], ["no_loss_beyond_margin", "withheld"])
@@ -263,6 +296,11 @@ class LoadCheckTests(unittest.TestCase):
         self.assertIn("caching was hardly tested", notes)
         self.assertIn("reused 1760 of 8800 prompt tokens", notes)
         self.assertNotIn("caching", " ".join(self.check(alone, self.run_at("plain", 4))["notes"]))
+
+    def test_another_share_per_card_is_noted_and_not_refused(self):
+        found = self.check(self.run_at("alone", 1, load={"model_mb_by_device": {"CUDA0": 9.0, "CUDA1": 11.0}}), self.run_at("loaded", 4, load={"model_mb_by_device": {"CUDA0": 10.0, "CUDA1": 10.0}}))
+        self.assertEqual(found["result"], "no_loss_beyond_margin")
+        self.assertIn("shared out differently", " ".join(found["notes"]))
 
     def test_the_small_panel_confirms_nothing(self):
         found = self.check(self.run_at("alone", 1, panel=SMALL), self.run_at("loaded", 4, panel=SMALL))
@@ -293,7 +331,7 @@ class LoadCheckTests(unittest.TestCase):
                 ("no load", self.run_at("same", 1), "same load"), ("another file", self.run_at("file", 4, model="b"), "differ in: model"), ("limits", self.run_at("limits", 4, identity={"limits": {"output_tokens_per_item": 4096, "x": 2}}), "differ in: limits"),
                 ("sampler", self.run_at("sampler", 4, identity={"generation": {"seed": 1, "temperature": 0.5, "extra_body": {}}}), "differ in: generation"), ("less context", self.run_at("context", 4, server={"context_tokens_per_slot": 4096}), "context_tokens_per_slot"),
                 ("another build", self.run_at("build", 4, server={"build": "b2"}), "build"), ("another panel", self.made("other"), "only document panels"), ("itself", alone, "with itself"),
-                ("other hardware", self.run_at("metal", 4, load={"model_mb_by_device": {"MTL0": 1.0}}), "hardware"), ("copied replies", self.run_at("copy", 4, attempts=lane._load(alone / "report.json")["attempts"]), "copies of one run")):
+                ("other devices", self.run_at("metal", 4, load={"model_mb_by_device": {"MTL0": 1.0}}), "different devices"), ("copied replies", self.run_at("copy", 4, attempts=lane._load(alone / "report.json")["attempts"]), "copies of one run")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
                 self.check(alone, loaded)
 

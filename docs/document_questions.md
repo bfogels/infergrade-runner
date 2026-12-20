@@ -85,7 +85,11 @@ Beside the lane's own checks, a run gets no score if:
 - the server reused prompts although `prompt_cache` was off, or a managed one does not say.
 
 An attached server is refused unless it states how much context each question gets, as llama-server
-and vLLM do. Otherwise it could cut long documents by a fifth and nothing would show it.
+and vLLM do. Otherwise it could cut long documents by a fifth and nothing would show it. vLLM may report that it
+reused the first lines, which all prompts share, even for questions asked once. With `prompt_cache` off such a run gets no
+score, so start vLLM with `--no-enable-prefix-caching`, or set `prompt_cache` to true.
+
+Token counts and reuse are checked after the first two replies, so a server that cannot pass is stopped early.
 
 The report's `load` section holds `most_at_once` and `share_of_time_at_full_load` (null on an attached server),
 where the model's weights were, `reused_input_tokens`, and two figures to read beside the score. Towards the end of every run fewer
@@ -129,7 +133,11 @@ infergrade public-benchmark check-load --alone runs/alone --loaded runs/loaded -
 The first comparison shows how much changes when nothing was changed. `check-load` is the only
 command that compares two loads. `--alone` must be a run with concurrency 1 and `prompt_cache` false, because any other baseline could
 hide what the load does. Two runs that differ in anything else are refused, also if the model's weights
-were spread differently over the hardware. Use one machine for both: nothing proves that.
+were on different devices. Use one machine for both: nothing proves that.
+
+With two cards, llama.cpp shares out a model by the memory that is free, so two honest runs can differ. A fixed split
+avoids that, but a managed server has no setting for it yet. Free both cards before each run, or show
+the server one card with `CUDA_VISIBLE_DEVICES`. A different share on the same devices is allowed and noted in the output.
 
 **Choose on 24, confirm on 64.** Choose settings with the small panel, then run the large one once for
 each load. `check-load` takes its result from the 64 questions that are only in the large panel. It
@@ -159,6 +167,12 @@ any more. The command cannot tell.
 So a margin of 10 points can be met if few answers change, at best just with 4 gained and 4 lost, and a
 margin of 5 can never be met. Two answers lost and none gained already leave 10 points open. The output gives this
 number for your runs as `loss_still_possible`, at its worst over the three ways of counting cut-off and unread replies.
+
+The same unreadable reply in both runs counts as no change.
+
+**Two model files** are compared with [`compare`](public_harness_lane.md#compare-two-runs), at the same load. On these panels it
+also counts unread replies like cut-off ones, and withholds "no damage" from a model that does not beat naming
+one letter by the margin. It uses all 88 questions, so it confirms nothing that was chosen on the first 24.
 
 **"No loss" with the cache on says almost nothing about caching,** because each document is asked about
 once. The output repeats this beside the number of reused tokens.

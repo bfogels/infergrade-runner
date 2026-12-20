@@ -244,10 +244,23 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
     raise lane.HarnessError("the repeat is not the same setup as either side (%s)" % "; ".join(problems))
 
 
-def _analysis() -> Dict[str, str]:
+def _analysis(*own: str) -> Dict[str, str]:
     """Which code worked this out. The runs record their own code separately."""
     return {"runner_version": __version__, "code_sha256": lane._digest([lane._sha256_file(Path(name)) for name in (
-        __file__, evidence.__file__, paired.__file__, lane.__file__)])}
+        __file__, evidence.__file__, paired.__file__, lane.__file__, *own)])}
+
+
+def _document_rules(sides: Mapping[str, Sequence[Report]], before: evidence.Items, after: evidence.Items, limit: int, margin: float, alpha: float,
+                    weak: Dict[str, List[str]]) -> Tuple[Any, List[str], Tuple[str, ...]]:
+    """Multiple choice with a fixed reader: unreadable replies and a guessing model must not pass for "no damage". Adds to `weak`."""
+    documents = lane.documents
+    for name, reports in sides.items():
+        weak[name] += [spot for report in reports for spot in documents.unread(report["items"])]
+    judged, (metric,) = documents.as_judged(before, after), lane.METRICS[documents.BENCHMARK]
+    if _three_ways(*judged, limit, metric, margin, alpha, any(weak.values()))["verdict"] == "no_damage_beyond_margin":
+        weak["comparator"] += [spot for report in sides["comparator"] for spot in documents.guessing(
+            report["summary"]["scores"][metric], len(report["items"]), lane.load_panel(report["identity"]["panel_id"])["same_letter_passes"], margin)]
+    return judged, [*NOTES, *documents.NOTES], (documents.__file__,)
 
 
 def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None) -> Dict[str, Any]:
@@ -265,15 +278,18 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     # The same question and seed stand at the same place in both lists.
     before, after = ([item for pair in pairs for item in pair[side]["items"]] for side in (0, 1))
     noise = _noise(repeat, sides, metrics) if repeat else None
+    judged, notes, own = (before, after), NOTES, ()
+    if lane.load_panel(identity["panel_id"])["benchmark"] == lane.documents.BENCHMARK:  # the rules are in its own module
+        judged, notes, own = _document_rules(sides, before, after, limit, margin, alpha, weak)
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
         results[metric] = {
-            **_three_ways(before, after, limit, metric, margin, alpha, any(weak.values())), **_answers(before, after, metric),
+            **_three_ways(*judged, limit, metric, margin, alpha, any(weak.values())), **_answers(before, after, metric),
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
-    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "notes": NOTES,
+    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), "notes": notes,
             "panel_id": identity["panel_id"], "protocol": identity["protocol"], "output_tokens_per_item_limit": limit, "comparator": models[0], "candidate": models[1],
             "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},

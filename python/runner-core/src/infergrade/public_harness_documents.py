@@ -11,13 +11,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-from typing import Any, Collection, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 BENCHMARK = "longbench_v2"
 MAX_CONCURRENCY = 8
 # Token counts differ between models, but none reads English in much fewer tokens than o200k_base.
 READ_AT_LEAST = 0.75
 _LOAD = ("concurrency", "prompt_cache")
+MAX_UNREAD = 0.10  # share of replies without an answer that EvalScope could read
+# What a comparison of two model files on these panels has to say about itself.
+NOTES = ["Replies in which EvalScope could not read an answer are counted like cut-off ones here.",
+         "The first 24 questions serve to choose settings and are among these, so nothing chosen on them is confirmed here."]
 
 
 def records(path: Path, wanted: Collection[str]) -> Tuple[bytes, int]:
@@ -106,6 +110,32 @@ def work_at_once(log: bytes, starts: Sequence[int], full: int) -> Dict[str, Any]
             (busy.add if event == b"launch_slot_" else busy.discard)(slot)
             most = max(most, len(busy))
     return {"most_at_once": most, "share_of_time_at_full_load": round(loaded / working, 3) if working > 0 else None}
+
+
+def unread(items: Sequence[Mapping[str, Any]]) -> List[str]:
+    """Why a run with many unreadable replies cannot carry a verdict."""
+    count = sum(not item["answer_read"] for item in items)
+    return ["in %d of %d replies EvalScope could not read an answer" % (count, len(items))] if count > MAX_UNREAD * len(items) else []
+
+
+def as_judged(before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Both runs' items, with an unreadable reply marked like one that was cut off: its grade says nothing about the answer.
+
+    The same reply in both runs changed nothing, so it stays as graded even if it was unreadable.
+    """
+    sides: Tuple[List[Dict[str, Any]], List[Dict[str, Any]]] = ([], [])
+    for pair in zip(before, after):
+        same = pair[0]["reply_sha256"] == pair[1]["reply_sha256"]
+        for side, item in zip(sides, pair):
+            side.append({**item, "hit_token_cap": item["hit_token_cap"] or (not same and not item["answer_read"])})
+    return sides
+
+
+def guessing(score: Mapping[str, Any], size: int, same_letter: int, margin: float) -> List[str]:
+    """Why this run could hide a loss: a model that guesses has none to show."""
+    if score["wilson_95"][0] > same_letter / size and score["rate"] - same_letter / size >= margin:
+        return []
+    return ["it passed %d of %d. Always naming the same letter passes %d, and it must beat that clearly and by the margin, or a loss might not show" % (score["passed"], size, same_letter)]
 
 
 def load_seen(request: Mapping[str, Any], panel: Mapping[str, Any], items: Sequence[Mapping[str, Any]], log: Optional[Path], attempts: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:

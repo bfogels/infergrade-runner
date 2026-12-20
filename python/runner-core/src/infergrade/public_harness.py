@@ -1186,7 +1186,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home", inspect_log.environment(base, home) if panel["harness"] == "inspect" else {}),
                 private / "harness.log", private))
-            shown, carried, checked = -1, progress(work, label, panel)[0], not managed
+            own_check = panel["benchmark"] == documents.BENCHMARK
+            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
                 answered, tokens = progress(work, label, panel)
@@ -1195,7 +1196,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if not checked and answered - carried >= 2:  # do not spend an hour to find out
-                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start))
+                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed else None
+                    if own_check and reason is None:
+                        reason = documents.run_problem(request, panel, ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]), None)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))

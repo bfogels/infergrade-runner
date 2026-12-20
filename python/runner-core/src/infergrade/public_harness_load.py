@@ -20,6 +20,7 @@ from . import public_harness_documents as documents
 LOAD_CHECK_VERSION = "infergrade.public_harness_load_check.experimental_v2"
 _LOAD = ("concurrency", "prompt_cache", "generation.extra_body.cache_prompt")
 (METRIC,) = lane.METRICS[documents.BENCHMARK]
+_WAYS = ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")
 _RESULTS = {"no_damage_beyond_margin": "no_loss_beyond_margin", "damage_beyond_margin": "loss_beyond_margin"}
 
 
@@ -34,8 +35,8 @@ def unfair(alone: pair.Report, loaded: pair.Report) -> Optional[str]:
     if first == second:
         return "both runs had the same load; `compare --repeat` shows how much a repeat changes"
     devices = [report["load"]["model_mb_by_device"] for report in (alone, loaded)]
-    if devices[0] != devices[1]:
-        return "the model was spread differently over the hardware"
+    if set(devices[0] or ()) != set(devices[1] or ()):  # the shares may differ: without a fixed split they follow the free memory
+        return "the model's weights were on different devices"
     # Slots follow the load, so they differ on purpose.
     plain = [{**report, "reported_server": {**(report.get("reported_server") or {}), "slots": None}} for report in (alone, loaded)]
     return pair.unfair(*plain, _LOAD)
@@ -53,38 +54,29 @@ def _counts(alone: pair.Report, loaded: pair.Report) -> Dict[str, Any]:
             "replies_that_differ": sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(*both))}
 
 
-def _doubtful(items: Any) -> List[Dict[str, Any]]:
-    """The items, with a reply that EvalScope could not read marked like one that was cut off: its grade says nothing about the answer."""
-    return [{**item, "hit_token_cap": item["hit_token_cap"] or not item["answer_read"]} for item in items]
-
-
 def _confirm(alone: pair.Report, loaded: pair.Report, same_letter: int, margin: float, alpha: float) -> Dict[str, Any]:
     """The verdict, from the questions that played no part in choosing the settings."""
     size, limit = len(alone["items"]), alone["identity"]["limits"]["output_tokens_per_item"]
     sides = {"alone": alone, "loaded": loaded}
-    weak: Dict[str, List[str]] = {name: pair.weak_spots(report) for name, report in sides.items()}
-    unread = {name: sum(not item["answer_read"] for item in report["items"]) for name, report in sides.items()}
-    for name, count in unread.items():
-        if count > pair.MAX_CUT_OFF * size:
-            weak[name].append("in %d of %d replies EvalScope could not read an answer" % (count, size))
+    weak: Dict[str, List[str]] = {name: pair.weak_spots(report) + documents.unread(report["items"]) for name, report in sides.items()}
+    items = documents.as_judged(alone["items"], loaded["items"])
 
     def judged() -> Dict[str, Any]:
-        return pair._three_ways(_doubtful(alone["items"]), _doubtful(loaded["items"]), limit, METRIC, margin, alpha, any(weak.values()))
+        return pair._three_ways(*items, limit, METRIC, margin, alpha, any(weak.values()))
 
     answer = judged()
-    score = alone["summary"]["scores"][METRIC]
-    if answer["verdict"] == "no_damage_beyond_margin" and not (score["wilson_95"][0] > same_letter / size and score["rate"] - same_letter / size >= margin):
-        weak["alone"].append("it passed %d of %d. Always naming the same letter passes %d, and it must beat that clearly and by the margin, or a loss might not show"
-                             % (score["passed"], size, same_letter))
+    if answer["verdict"] == "no_damage_beyond_margin":
+        weak["alone"] += documents.guessing(alone["summary"]["scores"][METRIC], size, same_letter, margin)
         answer = judged()
-    depends = answer.pop("budget_specific")
-    answer.pop("budget_label")  # speaks of cut-off replies only
+    for name in ("budget_specific", "budget_label"):  # they also react to whether some change was detected, and speak of cut-off replies only
+        answer.pop(name)
     ways = answer.pop("cut_off_check")
+    depends = len({ways[name]["verdict"] for name in _WAYS}) > 1
     result = "holds_only_as_graded" if answer["verdict"] in _RESULTS and depends else _RESULTS.get(answer["verdict"], answer["verdict"])
-    lows = [ways[name]["interval"][0] for name in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")]
+    lows = [ways[name]["interval"][0] for name in _WAYS]
     return {"result": result, **_counts(alone, loaded), **answer, "weak_spots": weak,
             "cut_off_or_unread_check": {"in_either_run": ways["cut_off_in_either"], "cut_off": {name: sum(item["hit_token_cap"] for item in report["items"]) for name, report in sides.items()},
-                                        "not_read": unread, "as_graded": ways["as_graded"], "all_counted_as_lost": ways["cut_off_counted_as_lost"], "all_counted_as_won": ways["cut_off_counted_as_won"]},
+                                        "not_read": {name: sum(not item["answer_read"] for item in report["items"]) for name, report in sides.items()}, "as_graded": ways["as_graded"], "all_counted_as_lost": ways["cut_off_counted_as_lost"], "all_counted_as_won": ways["cut_off_counted_as_won"]},
             # The interval's lower end, at its worst over the three ways of counting cut-off and unread replies.
             "loss_still_possible": max(0.0, -min(lows)), "smallest_margin_without_any_change": -paired.score_interval(0, 0, size, alpha)[0]}
 
@@ -103,13 +95,15 @@ def check(alone: pair.Report, loaded: pair.Report, margin: float, alpha: float =
                 % (confirmation["items"], 100 * confirmation["loss_still_possible"], 100 * confirmation["smallest_margin_without_any_change"]))
     else:
         confirmation, says = None, "every question of this panel serves to choose settings, so it can confirm nothing"
-    return {"load_check_version": LOAD_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": {**pair._analysis(), "load_check_sha256": lane._sha256_file(Path(__file__))},
+    return {"load_check_version": LOAD_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": pair._analysis(documents.__file__, __file__),
             "panel_id": panel["panel_id"], "protocol": alone["identity"]["protocol"], "model": alone["identity"]["model"], "server": alone["identity"]["server"],
             "load": {"alone": alone["load"], "loaded": loaded["load"]}, "identity_sha256": {"alone": alone["identity_sha256"], "loaded": loaded["identity_sha256"]},
             "margin": margin, "alpha": alpha, "result": confirmation["result"] if confirmation else "withheld", "says": says, "confirmation": confirmation,
             "selection": {**_counts(_part(alone, 0, chosen), _part(loaded, 0, chosen)), "note": "settings may have been chosen on these questions, so they take no part in the result"},
             "notes": ["The result holds only if no setting was chosen after seeing answers to the confirmation questions. Nothing here can check that.",
                       "Nothing proves that both runs used the same machine.",
+                      *(["The model's weights were shared out differently between the devices: see model_mb_by_device."]
+                        if alone["load"]["model_mb_by_device"] != loaded["load"]["model_mb_by_device"] else []),
                       *(["Prompt caching was hardly tested: each document is asked about once, and the server reused %s of %d prompt tokens. Follow-up questions on a cached document are not covered."
                          % (loaded["load"]["reused_input_tokens"] if loaded["load"]["reused_input_tokens"] is not None else "an unknown number", loaded["summary"]["input_tokens"])]
                         if loaded["load"]["prompt_cache"] else [])]}

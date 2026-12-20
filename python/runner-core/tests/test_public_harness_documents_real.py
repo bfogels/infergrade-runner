@@ -128,10 +128,14 @@ class RealDocumentTests(unittest.TestCase):
         self.assertLess(report["summary"]["graded"] + report["summary"]["ungraded"], 24)
         self.assertIn("exceeds the available context size (32768 tokens)", (self.work / "out/private/harness.log").read_text())
 
-    def test_a_server_that_reads_only_part_of_a_document_gets_no_score(self):
-        report = lane.run(self.request(behavior={"characters_per_token": 12}), self.work / "out", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["graded"], report["summary"]["scores"], report["attempts"][0]["outcome"]),
-                         ("incomplete", 24, None, "server_did_not_show_that_it_read_a_whole_document"))
+    def test_a_server_that_reads_too_little_or_hides_reuse_is_stopped_after_the_first_replies(self):
+        for name, behavior, outcome in (("part", {"characters_per_token": 12}, "server_did_not_show_that_it_read_a_whole_document"),
+                                        ("silent", {"hides_reuse": True}, "server_did_not_say_whether_it_reused_prompts")):
+            with self.subTest(name):
+                request = self.request(name, behavior={"delay": 0.3, **behavior})
+                report = lane.run(request, self.work / ("out-" + name), self.cache, poll_seconds=0.1)
+                self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, outcome))
+                self.assertLess(len(self.sent(request)), 8, "an hour of reading must not be spent to find this out")
 
     def test_an_attached_server_that_hides_its_context_is_not_asked(self):
         request = self.request(behavior={"identifies": False})

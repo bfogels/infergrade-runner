@@ -156,7 +156,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
             **({"usage": {"prompt_tokens": read, "completion_tokens": tokens, "total_tokens": read + tokens,
-                          "prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}}} if tokens else {})})
+                          **({} if BEHAVIOR.get("hides_reuse") else {"prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}})}} if tokens else {})})
 
     def log_message(self, *_args):
         pass
