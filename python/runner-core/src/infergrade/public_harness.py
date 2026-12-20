@@ -922,8 +922,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "input_tokens": sum(item["input_tokens"] or 0 for item in answered),
         "output_tokens": sum(item["output_tokens"] or 0 for item in answered),
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
-    if any("reply_tokens" in item for item in items):
-        result["conversations"] = bfcl.totals(items)
+    if bfcl.owns(items):
+        result.update(bfcl.summary(items))
     if counts["graded"] == len(items):
         result["scores"] = {}
         for name in metrics:
@@ -1230,7 +1230,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     items = ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
-    reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"]) or reason
+    # Tokens are unknown only for a conversation that was not graded, so such a run gets no score anyway.
+    reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason

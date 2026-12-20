@@ -79,13 +79,63 @@ class ConversationTests(unittest.TestCase):
         first, second = self.ingest(*self.good)
         self.assertEqual((first["status"], first["scores"], first["stratum"]), ("graded", {"correct": 1.0}, "multi_turn_base"))
         self.assertEqual((first["user_turns"], first["replies"], first["tool_calls"], first["reply_tokens"]), (2, 3, 1, [7, 7, 7]))
-        self.assertEqual((first["output_tokens"], first["seconds"], first["conversation_seconds"], first["finish_reason"]), (21, 1.5, 9.0, "stop"))
+        self.assertEqual((first["output_tokens"], first["response_seconds"], first["seconds"], first["finish_reason"]), (21, 1.5, 9.0, "stop"))
         self.assertEqual((second["user_turns"], second["replies"], second["tool_calls"], second["input_tokens"], second["largest_request_tokens"]), (1, 3, 2, 90, 50))
         self.assertEqual(lane.progress(self.logs, "m", self.panel), (2, 42))
         summary = lane.summarize([first, second], ("correct",))
         self.assertEqual((summary["scheduled"], summary["scores"]["correct"]["passed"], summary["output_tokens"]), (2, 2, 42))
         self.assertEqual(summary["conversations"]["by_category"]["multi_turn_miss_func"], {"scheduled": 1, "graded": 1, "passed": 1})
+        self.assertEqual((summary["generation_seconds"], summary["conversations"]["model_response_seconds"], summary["conversations"]["elapsed_seconds_with_tool_calls"]), (3.0, 3.0, 18.0))
         self.assertNotIn("List the files", json.dumps([first, summary]))
+
+    def timed(self, first_reply, elapsed):
+        sample = talk("c1", total_time=elapsed)
+        sample["events"][0]["output"]["time"] = first_reply
+        return self.ingest(sample, self.good[1])
+
+    def in_time(self, item, deadline=10):
+        """How a deadline is judged: an unknown time is late."""
+        return item["seconds"] is not None and item["seconds"] <= deadline
+
+    def test_a_missing_time_never_turns_a_missed_deadline_into_a_met_one(self):
+        slow = self.timed(12.0, 13.4)[0]
+        self.assertEqual((slow["seconds"], slow["response_seconds"], self.in_time(slow)), (13.4, 13.0, False))
+        for value in (None, 0, -1.0, float("nan"), float("inf"), True, "12"):
+            for elapsed in (13.4, 9.0):
+                with self.subTest(value=value, elapsed=elapsed):
+                    items = self.timed(value, elapsed)
+                    self.assertEqual((items[0]["seconds"], items[0]["response_seconds"], self.in_time(items[0])), (None, None, False))
+                    self.assertEqual((items[0]["status"], items[0]["scores"]), ("graded", {"correct": 1.0}), "the grade does not depend on a clock")
+                    summary = lane.summarize(items, ("correct",))
+                    self.assertEqual((summary["generation_seconds"], summary["conversations"]["elapsed_seconds_with_tool_calls"], summary["conversations"]["without_known_time"]), (None, None, 1))
+                    self.assertEqual(summary["scores"]["correct"]["passed"], 2)
+
+    def test_time_per_task_includes_the_tools_and_needs_a_clock_that_adds_up(self):
+        item = self.timed(0.5, 40.0)[0]
+        self.assertEqual((item["response_seconds"], item["seconds"], self.in_time(item)), (1.5, 40.0, False), "quick replies do not make up for slow tools")
+        for elapsed in (None, 0, float("nan"), 1.0):  # 1 second for replies that took 1.5
+            item = self.timed(0.5, elapsed)[0]
+            self.assertEqual((item["response_seconds"], item["seconds"], self.in_time(item), item["status"]), (1.5, None, False, "graded"))
+
+    def test_an_unknown_token_count_makes_the_whole_count_unknown(self):
+        for value in (None, 0, -5, True):
+            sample = talk("c1")
+            sample["events"][0]["output"]["usage"]["input_tokens"] = value
+            items = self.ingest(sample, self.good[1])
+            self.assertEqual((items[0]["input_tokens"], items[0]["largest_request_tokens"], items[0]["output_tokens"], items[0]["status"]), (None, None, 21, "graded"))
+            self.assertEqual((lane.summarize(items, ("correct",))["input_tokens"], lane.summarize(items, ("correct",))["output_tokens"]), (None, 42))
+            sample = talk("c1")
+            sample["events"][0]["output"]["usage"]["output_tokens"] = value
+            items = self.ingest(sample, self.good[1])
+            # As everywhere in the lane, a reply without a length cannot be checked against its cap or the server's log.
+            self.assertEqual((items[0]["output_tokens"], items[0]["status"]), (None, "ungraded"))
+            self.assertIsNone(lane.summarize(items, ("correct",))["output_tokens"])
+
+    def test_only_this_panels_items_get_this_panels_summary(self):
+        items = self.ingest(*self.good)
+        other = [dict(item, stratum="Physics") for item in items]
+        self.assertNotIn("conversations", lane.summarize(other, ("correct",)))
+        self.assertEqual(set(lane.load_panel(PANEL)["strata"]), set(bfcl.CATEGORIES))
 
     def test_a_long_middle_reply_is_seen_although_the_last_one_is_short(self):
         sample = talk("c1")
@@ -309,6 +359,8 @@ class RealHarnessTests(unittest.TestCase):
             turns = len(plays[item["item_id"]][1])
             self.assertEqual((item["tool_calls"], item["user_turns"], item["replies"]), (calls[item["item_id"]], turns, calls[item["item_id"]] + turns))
             self.assertEqual(item["output_tokens"], 60 * item["replies"])
+            self.assertTrue(0 < item["response_seconds"] <= item["seconds"], item)
+        self.assertEqual(report["summary"]["conversations"]["without_known_time"], 0)
 
         ours = self.sent(request)
         self.assertEqual(len(ours), report["summary"]["conversations"]["replies"])
@@ -371,6 +423,7 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual((items[loop]["finish_reason"], items[loop]["replies"], items[loop]["scores"]), ("turn_limit", bfcl.TURN_LIMIT, {"correct": 0.0}))
         self.assertEqual((items[refused]["refused_tool_calls"], items[refused]["scores"]), (3, {"correct": 0.0}))
         self.assertTrue(items[mute]["empty_answer"])
+        self.assertEqual(second["summary"]["conversations"]["without_known_time"], 0, "retries and a resume must not break the clock")
         self.assertEqual({item["item_id"] for item in second["items"] if item["scores"] == {"correct": 0.0}}, set(ids))
         self.assertFalse(target.exists() or [path for path in out.rglob("pwned*")], "a tool argument was executed")
         regraded = lane.rescore(out, self.cache)

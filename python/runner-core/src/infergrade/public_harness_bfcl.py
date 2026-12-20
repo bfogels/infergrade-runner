@@ -13,14 +13,16 @@ import contextlib
 import hashlib
 import http.server
 import json
+import math
 from pathlib import Path
 import re
 import threading
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from infergrade import public_harness_inspect as inspect_log
 
 BENCHMARK = "bfcl_multi_turn"
+CATEGORIES = ("multi_turn_base", "multi_turn_long_context", "multi_turn_miss_func", "multi_turn_miss_param")
 # A conversation that asks the model more often than this ends there, and the harness marks it
 # wrong. The benchmark's authors stop a model too, after 20 steps in one user turn.
 TURN_LIMIT = 50
@@ -143,6 +145,24 @@ def _reasoning(message: Mapping[str, Any]) -> int:
     return 0 if isinstance(content, str) else sum(len(part.get("reasoning") or "") for part in content if part.get("type") == "reasoning")
 
 
+def _total(values: Sequence[Any]) -> Optional[float]:
+    """The sum, or nothing at all if any part was not measured. A partial sum would look faster and shorter than it was."""
+    if not values or any(type(value) not in (int, float) or not 0 < value < math.inf for value in values):
+        return None
+    return sum(values)
+
+
+def _elapsed(sample: Mapping[str, Any], response_seconds: Optional[float]) -> Optional[float]:
+    """Time per task: from the first question to the end, tool calls included, by Inspect's own clock.
+
+    Unknown if a reply has no valid time, or if the replies together took longer than the whole.
+    """
+    whole = _total([sample.get("total_time")])
+    if whole is None or response_seconds is None or whole < response_seconds - 0.05:  # both are rounded
+        return None
+    return whole
+
+
 def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: int, token_cap: int) -> Dict[str, Any]:
     """One outcome for one whole conversation. Holds no question, reply or tool text."""
     item, talk = sample["id"], exchanges(sample)
@@ -170,16 +190,19 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
     graded = real and len(sample["scores"]) == 1 and type(score.get("value")) in (int, float) and score["value"] in (0, 1)
     cut = sum(exchange["stop"] == "max_tokens" or (count or 0) >= token_cap for exchange, count in zip(talk, tokens))
     texts = [text for text, _calls in said]
+    read, response_seconds = [exchange["usage"].get("input_tokens") for exchange in talk], _total([exchange["seconds"] for exchange in talk])
     return {
         "item_id": item, "stratum": panel["strata"][index], "status": "graded" if graded else "ungraded", "model_reply": real,
         "scores": {"correct": float(score["value"])} if graded else None,
         # How the conversation ended. "error" and "unfinished" never count.
         "finish_reason": "error" if sample.get("error") else "turn_limit" if stopped == "turn" else stopped or ("stop" if real else "unfinished"),
         "hit_token_cap": cut > 0 or stopped is not None,
-        "input_tokens": sum(exchange["usage"].get("input_tokens") or 0 for exchange in talk), "output_tokens": sum(count or 0 for count in tokens),
-        "seconds": round(sum(exchange["seconds"] or 0 for exchange in talk), 3), "conversation_seconds": sample.get("total_time"),
+        # Null when any part is unknown, and then the conversation met no deadline. The grade stays.
+        "input_tokens": _total(read), "output_tokens": _total(tokens),
+        "seconds": _elapsed(sample, response_seconds),  # elapsed time of the task, tool calls included
+        "response_seconds": response_seconds and round(response_seconds, 3),  # only the model's replies, summed
         "user_turns": len(sent), "user_turns_scheduled": len(pinned), "replies": len(talk), "reply_tokens": tokens,
-        "largest_request_tokens": max([exchange["usage"].get("input_tokens") or 0 for exchange in talk], default=0),
+        "largest_request_tokens": max(read) if _total(read) is not None else None,
         "tool_calls": sum(len(calls) for _text, calls in said),
         "refused_tool_calls": sum(bool(message.get("error")) for message in messages if message.get("role") == "tool"), "replies_cut_off": cut,
         # A user turn that got neither words nor a call back.
@@ -234,18 +257,29 @@ def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> O
     return None if config.get("turn_limit") == TURN_LIMIT and not any(others) else "harness_used_other_settings"
 
 
-def totals(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Counts over whole conversations, beside the lane's own summary."""
+def owns(items: Sequence[Mapping[str, Any]]) -> bool:
+    """Only this panel's items. Other benchmarks may use some of the same field names."""
+    return bool(items) and all(item.get("stratum") in CATEGORIES for item in items)
+
+
+def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """What the lane's own summary says differently here: totals are unknown if any conversation's are."""
     done = [item for item in items if "replies" in item]
-    return {"ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
+
+    def total(name: str) -> Optional[float]:
+        found = _total([item[name] for item in done])
+        return found if found is None or type(found) is int else round(found, 3)
+
+    return {"input_tokens": total("input_tokens"), "output_tokens": total("output_tokens"), "generation_seconds": total("response_seconds"), "conversations": {
+            "elapsed_seconds_with_tool_calls": total("seconds"), "model_response_seconds": total("response_seconds"),
+            "without_known_time": sum(item["seconds"] is None for item in done), "ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
             "replies": sum(item["replies"] for item in done), "tool_calls": sum(item["tool_calls"] for item in done),
             "refused_tool_calls": sum(item["refused_tool_calls"] for item in done), "replies_cut_off": sum(item["replies_cut_off"] for item in done),
-            "conversation_seconds": round(sum(item["conversation_seconds"] or 0 for item in done), 3),
             "failed_because_of": dict(sorted(Counter(item["grading_note"] for item in done if item["grading_note"]).items())),
             "by_category": {name: {"scheduled": sum(item["stratum"] == name for item in items),
                                    "graded": sum(item["stratum"] == name and item["status"] == "graded" for item in items),
                                    "passed": int(sum(item["scores"]["correct"] for item in items if item["stratum"] == name and item["scores"]))}
-                            for name in sorted({item["stratum"] for item in items})}}
+                            for name in sorted({item["stratum"] for item in items})}}}
 
 
 # Offline regrading --------------------------------------------------------------------

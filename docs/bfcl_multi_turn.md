@@ -75,13 +75,17 @@ first turn. Length, time and ending cover all its turns and calls:
 | Field | Meaning |
 |---|---|
 | `finish_reason` | `stop`: every user turn was answered. `turn_limit`: stopped after 50 replies. Anything else gives no score |
-| `output_tokens`, `seconds`, `reply_tokens` | Sums over all replies, and the length of each |
-| `conversation_seconds` | The whole conversation, tools included |
+| `seconds` | **Time per task:** elapsed time of the whole conversation, tool calls included |
+| `response_seconds` | Time the model spent on its replies, summed. The summary calls the total `generation_seconds` |
+| `input_tokens`, `output_tokens`, `reply_tokens` | Sums over all replies, and the length of each |
 | `user_turns`, `replies`, `tool_calls`, `refused_tool_calls` | Counts |
 | `hit_token_cap` | Some reply was cut off, or the conversation was stopped |
 | `empty_answer` | Some reply had neither words nor a call |
 | `grading_note` | Why the checker failed it: `state` or `response` |
 
+- **No partial sums.** If one reply has no valid time, both times of that conversation are null, and
+  so are the run's totals. The same holds for token counts. A conversation without a known time
+  has met no deadline. Its grade stays, except that a reply without a length is never graded.
 - **Nothing is said per reply.** Time and tokens are totals of a conversation, so a curve such as
   "correct and finished within N tokens" makes no sense here. `public_harness.MANY_REPLIES` names such benchmarks.
 - **50 replies are the limit.** The reference answers need at most 14 in this panel. A stopped
