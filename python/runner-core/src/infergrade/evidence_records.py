@@ -5,7 +5,8 @@ maker or a third party reports. Runner owns their vocabulary and the rules below
 such a record may claim. The Hub uses an identical copy of this file and adds checks of its own, such as which
 address a publisher may speak from. Both sides test against ``tests/evidence_records_v1.examples.json``.
 
-Neither record is evidence from a run. A reader that needs observed evidence must refuse both.
+Neither record is evidence from inference. A reader that needs a measured result must refuse both. The one thing
+either may call observed is a test in which a named engine build read a named file's metadata.
 
 This file uses the standard library only and imports nothing from Runner, so that the copy runs unchanged.
 """
@@ -36,10 +37,28 @@ STATEMENTS = {
     "inspected": "The published metadata was read. No engine build has been tested on these files.",
     "parsed": "An engine build read the metadata of a file. Whether the whole model loads has not been tested.",
 }
-# A key made of these words would turn a metadata fact into a promise or a result.
-FORBIDDEN_KEY_WORDS = frozenset((
-    "loadable", "loads", "load", "loaded", "runs", "run", "runnable", "compatible", "supported", "works", "verified",
-    "verdict", "rank", "ranking", "score", "measured", "executed", "benchmarked", "qualified", "fits"))
+# Every key a report may use. The Hub is the only writer, so a key that is not here is refused. That leaves no place
+# for a result, a fit or a promise. Names of sources and of machines are free, and are checked as names.
+REPORT_KEYS = frozenset((
+    "all_parts_listed", "applies_to", "architecture", "build", "cache_bytes", "cache_heads", "cache_type", "chat_template",
+    "configuration", "context_per_session_tokens", "context_tokens", "contribute", "created_at", "custom_name",
+    "downloads_30_days", "engine", "engine_sha256", "engine_support", "estimates", "evidence_class", "experimental",
+    "failure", "file", "file_metadata", "file_sha256", "files", "finding", "generated_at", "geometry", "head_size", "heads",
+    "high_bytes", "highest_level", "id", "in_gguf", "kind", "layers", "layout_reasons", "level", "licence", "lineage", "link",
+    "low_bytes", "machines", "made_from", "made_from_this_model", "maker", "memory", "missing", "model", "model_bytes",
+    "more_of_this_model", "name", "needs_own_code", "not_tested", "of", "off", "on", "other_options",
+    "overhead_high_bytes", "overhead_low_bytes", "parallel_sessions", "parameters", "parts", "platform", "policy_id",
+    "prompt_ends_with", "prompt_test", "published", "publisher", "quantization_search", "quantizations", "read_from",
+    "read_to_the_end", "reason", "reasons", "recommended_settings", "relation", "renamed_to", "repositories_not_shown",
+    "repository", "retrieved_at", "revision", "same_text", "schema_version", "scheme", "setting", "sha256", "size_bytes",
+    "source", "sources", "state", "stated_by", "statement", "status", "switch", "switch_changes_prompt",
+    "template_is_not_the_makers", "tested", "tokenizer", "tokenizer_rules", "total", "trained_context", "unread_files",
+    "unset", "unset_is_like", "url", "value", "width"))
+_FREE_NAMES_UNDER = ("sources", "machines")
+# A test in which an engine build read a file's metadata. It may hold these keys and nothing else.
+TESTED_FACT_KEYS = frozenset(("level", "evidence_class", "source", "tested", "build", "engine", "platform", "finding",
+                              "engine_sha256", "file_sha256"))
+TESTED_FINDINGS = {"metadata_and_word_list_read": "parsed", "refused_the_metadata": "inspected", "did_not_finish": "inspected"}
 # The only words a report may put under "state", "status" or "finding".
 STATE_WORDS = frozenset(MODEL_STATES + (
     "published", "too_large", "malformed", "rendered", "no_template", "template_too_long", "took_too_long",
@@ -72,12 +91,14 @@ NOT_RECORDED = (
     ("reply_limit", "settings", "reply_limit"), ("engine", "settings", "engine"),
     ("number_of_items", "sample", "items"), ("trials", "sample", "trials"),
 )
+_COUNTS = ("items", "trials", "top_k", "turns")
+_NUMBERS_ONLY = _COUNTS + ("temperature", "top_p", "standard_error", "interval_95_half_width")
 # Benchmarks where a model grades the answers, or the score depends on live tools.
 _JUDGED = ("hle", "humanity", "gdpval", "browsecomp", "aa-lcr", "mcp-atlas", "briefcase", "omniscience")
 _MODEL = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -194,10 +215,10 @@ def validate_readiness_report(report: Any) -> Dict[str, Any]:
         if not isinstance(source, dict) or not is_web_address(source.get("url")) or not is_time(source.get("retrieved_at")):
             raise RecordRefused("source %s has no address or date" % name)
     for path, item in _dicts(report):
+        free = path.rsplit(".", 1)[-1] in _FREE_NAMES_UNDER
         for key in item:
-            words = set(re.split(r"[^a-z0-9]+", key.lower()))
-            if words & FORBIDDEN_KEY_WORDS or key == "evidence_level":
-                raise RecordRefused("a report may not say: " + key)
+            if not (is_name(key, 80, 1) if free else key in REPORT_KEYS):
+                raise RecordRefused("a report may not say: " + str(key)[:40])
         for key in ("state", "status", "finding"):
             if key in item and (not isinstance(item[key], str) or item[key] not in STATE_WORDS):
                 raise RecordRefused("%s.%s is not one of the allowed words" % (path, key))
@@ -209,18 +230,21 @@ def validate_readiness_report(report: Any) -> Dict[str, Any]:
             raise RecordRefused("%s has an unknown level" % path)
         if item["level"] not in METADATA_LEVELS:
             raise RecordRefused("%s claims the level %s, which needs a real run" % (path, item["level"]))
-        tested = item.get("tested") is True and is_name(item.get("build"), 40, 1)
         if item.get("evidence_class") == "observed":
             # The one thing that can be observed here: a named engine build reading a named file's metadata, in a test.
-            if not (tested and all(isinstance(item.get(name), str) and _DIGEST.fullmatch(item[name])
-                                   for name in ("engine_sha256", "file_sha256"))):
-                raise RecordRefused("%s is observed without a tested build and both digests" % path)
+            if not (set(item) == TESTED_FACT_KEYS and item["tested"] is True and is_name(item["build"], 40, 1)
+                    and is_name(item["engine"], 40, 1) and is_name(item["platform"], 40, 1)
+                    and all(isinstance(item[name], str) and _DIGEST.fullmatch(item[name])
+                            for name in ("engine_sha256", "file_sha256"))):
+                raise RecordRefused("%s is observed without a tested build and both digests, or holds more" % path)
+            if TESTED_FINDINGS.get(item["finding"]) != item["level"]:
+                raise RecordRefused("%s has a level that its test does not give" % path)
         elif item.get("evidence_class") not in METADATA_CLASSES:
             raise RecordRefused("%s has the evidence class %s" % (path, item.get("evidence_class")))
+        elif item["level"] == "parsed" or item.get("finding") in TESTED_FINDINGS:
+            raise RecordRefused("%s says parsed without a tested build" % path)
         if not isinstance(item.get("source"), str) or item["source"] not in sources:
             raise RecordRefused("%s has no source" % path)
-        if item["level"] == "parsed" and not (tested and item["evidence_class"] == "observed"):
-            raise RecordRefused("%s says parsed without a tested build" % path)
     level = highest_level({key: value for key, value in report.items() if key != "highest_level"})
     if report.get("highest_level") != level or report.get("statement") != STATEMENTS[level]:
         raise RecordRefused("the summary does not follow from the facts")
@@ -275,9 +299,11 @@ def check_observation_shape(record: Any) -> None:
             if value is None or (name, field) == ("source", "url"):
                 continue
             if _number(value):
-                if value < 0:
-                    raise RecordRefused("%s.%s is negative" % (name, field))
+                if value < 0 or (field in _COUNTS and not _whole(value)):
+                    raise RecordRefused("%s.%s is not a count or is negative" % (name, field))
                 continue
+            if field in _NUMBERS_ONLY:
+                raise RecordRefused("%s.%s is not a number" % (name, field))
             limits = (130, 5) if field.endswith("locator") else (100, 8) if field in ("id", "name_at_source") else (60, 8)
             if not is_name(value, *limits):
                 raise RecordRefused("%s.%s is text, not a name or a number" % (name, field))

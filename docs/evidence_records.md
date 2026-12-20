@@ -14,7 +14,7 @@ JSON schema could not state rules such as "a summary must follow from its facts"
 
 | Class | Meaning |
 |---|---|
-| `observed` | Fresh inference on an identified setup |
+| `observed` | Fresh inference on an identified setup. In these two records: only a test in which an engine build read a file's metadata |
 | `replayed` | A recording of observed evidence, served again |
 | `estimated` | Computed from a model, such as a memory formula |
 | `simulated` | Made-up fixtures, for tests |
@@ -33,12 +33,14 @@ the first three.
 `infergrade.experimental.model_readiness.v1`: what is published about running a model.
 
 - Every fact names its level, its class and a source with an address and a retrieval time.
-- A fact's class is `externally_reported` or `estimated`. There is one exception: a named engine build that read a
-  named file's metadata in a test is `observed`, and must carry the digests of the engine tool and of the file. Only
-  such a fact may have the level `parsed`. It does not mean that the model loads.
-- An evidence class outside a fact is refused, and so is a level under another name.
-- Key names built from words such as "loadable", "runs", "supported", "verdict" or "score" are refused. Values under
-  `state`, `status` and `finding` must come from a fixed list. Other text, such as file names, is not checked.
+- A fact's class is `externally_reported` or `estimated`. There is one exception: a test in which a named engine build
+  read a named file's metadata is `observed`. Such a fact has a fixed set of keys, with the digests of the engine tool
+  and of the file, and no room for anything else. It is `parsed` if the build read the file, and `inspected` if it
+  refused. `parsed` does not mean that the model loads.
+- An evidence class outside a fact is refused.
+- **Only listed keys are allowed.** A report has no key for a score, a speed, a fit or a recommendation, and a new key
+  must be added here first. Values under `state`, `status` and `finding` must come from a fixed list. Other text, such
+  as file names, is not checked.
 - The summary must equal the highest level among the facts, with the fixed sentence for that level.
 
 ## External observation
