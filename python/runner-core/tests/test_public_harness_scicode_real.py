@@ -179,7 +179,12 @@ class RealScicodeTests(unittest.TestCase):
         done = self.inside("import shutil, sys\nshutil.copyfileobj(sys.stdin.buffer, open('test_data.h5', 'wb'))\n%s\nfrom process_data import process_hdf5_to_tuple\nr = np.linspace(0, 8e-3, 20001)\n"
                            "print(simps(2 * np.pi * r * np.exp(-r**2 / 1e-3**2), x=r), process_hdf5_to_tuple('28.1', 3)[0][0])" % problem["required_dependencies"], scicode.folder(self.cache) / "test_data.h5")
         self.assertEqual(done.returncode, 0, done.stderr)
-        for value in map(float, done.stdout.split()):
+        lines = done.stdout.splitlines()
+        self.assertEqual(len(lines), 2, done.stdout)
+        self.assertEqual(lines[0], scicode._LOADED)
+        values = lines[1].split()
+        self.assertEqual(len(values), 2, done.stdout)
+        for value in map(float, values):
             self.assertTrue(math.isclose(value, math.pi * 1e-6, rel_tol=1e-9), done.stdout)
 
     def test_the_authors_own_solutions_pass(self):
