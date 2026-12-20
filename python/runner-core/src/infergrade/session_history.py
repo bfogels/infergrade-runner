@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence, Set, Tuple
 
+from infergrade import endpoint_evidence
 from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as compare
@@ -131,11 +132,15 @@ def _check_payloads(folder: Path, request: Mapping[str, Any], planned: Sequence[
         conversation = "chat-%d" % (index // len(perf.KINDS))
         for source in (records, raw):
             _same(source[index]["metadata"].get("conversation_id"), conversation, "conversation ID")
-        request_id = raw[index]["metadata"].get("x_request_id")
+        measured, exported = records[index]["metadata"], raw[index]["metadata"]
+        request_id = exported.get("x_request_id")
         if not isinstance(request_id, str) or not request_id.strip() or request_id in seen \
-                or records[index]["metadata"].get("x_request_id") != request_id:
+                or measured.get("x_request_id") != request_id:
             raise lane.HarnessError("missing, repeated or inconsistent request ID")
         seen.add(request_id)
+        for key in ("request_start_ns", "request_end_ns"):
+            if measured.get(key) is not None and exported.get(key) is not None:
+                _same(measured[key], exported[key], key)
         if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list) or not payload["messages"]:
             raise lane.HarnessError("missing messages in planned payload")
         _same(payload, {**fixed, "messages": payload["messages"]}, "planned payload")
@@ -191,6 +196,9 @@ def _documents(private: Path, report: Mapping[str, Any]) -> Reproduction:
             _same(perf.shortened_prompts(rows, request["workload"]), level["shortened_prompts"], "prompt length check")
         if "by_round" in level:
             _same(perf.by_round(rows, target, thinking), level["by_round"], "round breakdown")
+        # Identical totals can still describe overlapping turns or a context
+        # failure that would have stopped the run. Apply the comparison rules.
+        endpoint_evidence.check_level(request, level, require_clocks=False, stopped_here=False)
         total += len(rows)
     if not total:
         raise lane.HarnessError("no requests to reconstruct")
