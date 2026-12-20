@@ -454,7 +454,8 @@ def _valid_speed_measurements(row: Mapping[str, Any], limit: int) -> bool:
     # As in endpoint_performance.account, a natural stop may finish early
     # but a length ending must have reached the requested token limit.
     tokens = row.get("tokens")
-    return (type(tokens) is int and 0 < tokens <= limit and row.get("cut_off_early", False) is False
+    return (type(tokens) is int and 0 < tokens <= limit and (row.get("thinking_tokens") or 0) <= tokens
+            and row.get("cut_off_early", False) is False and row.get("context_too_small", False) is False
             and (row["finish_reason"] == "stop" or (row["finish_reason"] == "length" and tokens == limit)))
 
 

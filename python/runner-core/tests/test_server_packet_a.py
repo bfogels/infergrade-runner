@@ -552,6 +552,28 @@ class PacketTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertIn("no valid measurements", packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER) or "")
 
+    def test_answered_requests_cannot_also_have_failed_for_context(self):
+        for flag in (False, True, 0, "false", None):
+            with self.subTest(flag=flag):
+                result = self._changed_speed(context_too_small=flag)
+                problem = packet.stage_problem("speed", result, "cuda", SERVER)
+                self.assertEqual(problem is None, flag is False, problem)
+
+        # The same inconsistency must invalidate a previously accepted archive.
+        results = good_results()
+        results["gpu0"]["report"]["levels"][-1]["requests"][-1]["context_too_small"] = True
+        with mock.patch.object(packet, "_speed_problem", return_value=None):
+            self.assertTrue(self.run_packet(results)["passed"])
+        with self.assertRaisesRegex(packet.PacketError, "verdict"):
+            packet.verify(self.out / "packet-a.tar.gz", COMMIT)
+
+    def test_thinking_usage_is_part_of_completion_usage(self):
+        for count in (None, 0, 1, 2, 3):
+            with self.subTest(count=count):
+                result = self._changed_speed(tokens=2, finish_reason="stop", thinking_tokens=count)
+                problem = packet.stage_problem("speed", result, "cuda", SERVER)
+                self.assertEqual(problem is None, count != 3, problem)
+
     def test_complete_speed_accepts_only_null_or_empty_error_lists(self):
         for errors in (None, [], False, 0, "", {}, ["TimeoutError"]):
             with self.subTest(errors=errors):
