@@ -63,6 +63,38 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("report digest in legacy regrade", result.unavailable)
         self.assertEqual((result.evidence_class, result.publishable), ("replayed", False))
 
+    def test_matching_attempts_must_still_confirm_the_requested_server(self):
+        report = self.panel()
+        identity = report["identity"]
+        identity.update(model={"label": "m"}, port=5000, concurrency=2)
+        identity["server"].update(context_tokens=4096, gpu_layers=99)
+        report["identity_sha256"] = lane._digest(identity)
+        (self.root / "rescore.json").write_text(json.dumps({"identity_sha256": report["identity_sha256"]}))
+        seen = dict(slots=2, context_tokens_per_slot=4096, gpu_layers_total=30, gpu_layers_offloaded=30)
+
+        def replay(**changes):
+            observed = dict(seen, **changes)
+            attempts = [dict(a, server=observed) for a in report["attempts"]]
+            return self.saved(dict(report, reported_server=observed, attempts=attempts))
+
+        self.assertEqual(replay().rows_checked, 2)
+        with self.subTest(field="model_label"), self.assertRaisesRegex(lane.HarnessError, "model label"):
+            self.saved(dict(report, model_label="different", reported_server=seen))
+        for changes in (dict(slots=1), dict(context_tokens_per_slot=2048), dict(gpu_layers_offloaded=29),
+                        dict(gpu_layers_offloaded=31), dict(gpu_layers_total=True)):
+            with self.subTest(changes=changes), self.assertRaises(lane.HarnessError):
+                replay(**changes)
+
+        request = {"model": {"label": "m", "path": "<model>"},
+                   "server": dict(identity["server"], binary="<llama-server>")}
+        command = lane.server_command(request, 5000, 2)
+        report["requested_server"] = {"arguments": command}
+        self.assertEqual(replay().rows_checked, 2)
+        # The launch takes total context, while identity and observations are per slot.
+        command[command.index("-c") + 1] = "4096"
+        with self.assertRaisesRegex(lane.HarnessError, "launch"):
+            replay()
+
     def test_complete_history_must_not_contradict_its_recorded_attempts(self):
         report = self.panel()
         first, last = report["attempts"]

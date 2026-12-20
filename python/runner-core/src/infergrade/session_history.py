@@ -43,6 +43,11 @@ def _benchmark(folder: Path, report: Mapping[str, Any]) -> Reproduction:
         raise lane.HarnessError("invalid history label")
     _same(identity["server"]["mode"], "managed", "server mode")
     _same(lane._digest(identity), report["identity_sha256"], "identity")
+    # The attempts and final observation can all agree on the wrong settings.
+    compare._check_server_counts(identity, report.get("reported_server"))
+    # Older logs can retain only the label used to locate the native files.
+    if "model" in identity or report.get("requested_server") is not None:
+        compare._check_managed_launch(report)
     panel = lane.load_panel(identity["panel_id"])
     _same(lane._digest(panel), identity["panel_sha256"], "panel pin")
     benchmark = panel["benchmark"]
