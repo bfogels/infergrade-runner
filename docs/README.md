@@ -30,6 +30,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Public benchmark lane (experimental)](public_harness_lane.md)
 - [Endpoint performance (experimental)](endpoint_performance.md)
 - [Server packet A (experimental)](server_packet_a.md)
+- [Capability index components (draft rules, experimental)](index_components.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)
 - [Local Capability Score](local_capability_score.md)
 - [Benchmark Legitimacy Program](benchmark_legitimacy_program.md)

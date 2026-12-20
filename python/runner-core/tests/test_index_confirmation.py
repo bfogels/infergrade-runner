@@ -1,0 +1,214 @@
+"""Evidence that was kept back may be used only after the reviewed rules and claims are written down."""
+import contextlib
+import copy
+import io
+import json
+import unittest
+
+import test_index_components as shared
+from infergrade import cli
+from infergrade import index_components as index
+from infergrade import index_confirmation as confirm
+from infergrade import public_harness as lane
+
+
+class ConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        self.files = shared.FileTests()  # only its builders
+        self.addCleanup(self.files.doCleanups)
+        self.files.setUp()
+        self.work, self.registry = self.files.work, self.files.registry
+        self.spec = shared.simulation.reviewed_spec(index_mode="paired_v1")
+        for part in self.spec["components"]:
+            if part["id"] == "mmlu_pro":
+                part["planned_panel"], part["reply_limit_tokens"] = {"panel_id": "mmlu-pro-compare-1000-v1", "items": 1000}, 4096
+        self.spec = shared.sealed(self.spec)
+        families = ("Cedar", "Doum", "Elm", "Fir")
+        setups = [self.files.setup_of("%s%s" % (family.lower(), size), family, letter, size=size) for size, letters in (("-4B", "abcd"), ("-30B", "ef")) for family, letter in zip(families, letters)]
+        setups += [{**setups[0], "setup": "cedar-4B-q8", "quant": "Q8", "model_sha256": "1" * 64}, {**setups[0], "setup": "elm-30B", "family": "Elm", "checkpoint": "Elm-30B", "strong": True, "model_sha256": "2" * 64},
+                   {**setups[0], "setup": "cedar-4B-q2", "quant": "Q2", "model_sha256": "4" * 64}, {**setups[0], "setup": "fir-30B", "family": "Fir", "checkpoint": "Fir-30B", "strong": True, "model_sha256": "3" * 64}]
+        self.plan = {"plan_version": confirm.PLAN_VERSION, "setups": setups, "decisions": [["cedar-4B", "doum-4B"], ["elm-4B", "fir-4B"], ["cedar-4B-q8", "cedar-4B"], ["cedar-4B-q8", "cedar-4B-q2"]],
+                     "claims": [{"component": "mmlu_pro", "reference": "cedar-4B", "candidate": "doum-4B", "says": "detects_difference"},
+                                {"component": "mmlu_pro", "reference": "elm-4B", "candidate": "fir-4B", "says": "detects_difference"},
+                                {"component": "mmlu_pro", "reference": "cedar-4B-q8", "candidate": "cedar-4B", "says": "no_loss_beyond_margin", "control": "cedar-4B-q2"}]}
+        self.ledger = self.work / "ledger"
+
+    def record(self, spec=None, registry=None, plan=None, now=10):
+        return confirm.record(self.ledger, spec or self.spec, registry or self.registry, plan or self.plan, now)
+
+    def open(self, kind="family", name="Cedar", now=20, why="the plan is recorded", **other):
+        return confirm.open_evidence(self.ledger, other.get("spec", self.spec), other.get("registry", self.registry), other.get("plan", self.plan), kind, name, why, now)
+
+    def evaluate(self, runs, **other):
+        evidence = {"evidence_version": index.EVIDENCE_VERSION, "purpose": "confirmation", "runs": runs}
+        return confirm.evaluate(other.get("spec", self.spec), other.get("registry", self.registry), evidence, self.work, other.get("plan", self.plan), self.ledger)
+
+    def test_a_draft_cannot_be_recorded_and_nothing_opens_before_a_record(self):
+        with self.assertRaisesRegex(index.RuleError, "is a draft. Nothing can be frozen"):
+            self.record(index.load_spec())
+        self.assertFalse(self.ledger.exists())
+        with self.assertRaisesRegex(index.RuleError, "no digest of the specification is recorded"):
+            self.open()
+        with self.assertRaisesRegex(index.RuleError, "no digest of the specification is recorded"):
+            self.evaluate([self.files.folder("a")])
+
+    def test_the_shipped_draft_is_refused_on_the_command_line(self):
+        for name, value in (("registry", self.registry), ("plan", self.plan)):
+            (self.work / (name + ".json")).write_text(json.dumps(value))
+        common = ["--registry", str(self.work / "registry.json"), "--plan", str(self.work / "plan.json"), "--ledger", str(self.ledger)]
+        for action, expected in ((["record"], "is a draft"), (["open", "--kind", "family", "--name", "Cedar", "--why", "x"], "no digest")):
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(cli.main(["index-components", *action, *common]), 2)
+            self.assertIn(expected, error.getvalue())
+
+    def test_the_record_is_written_once_and_holds_for_exactly_these_files(self):
+        written = self.record()
+        self.assertEqual((written["spec_sha256"], written["claims"]), (self.spec["spec_sha256"], 3))
+        self.assertAlmostEqual(written["alpha_per_claim"], 0.05 / 3)  # one budget for every claim together
+        with self.assertRaisesRegex(index.RuleError, "never replaced"):
+            self.record()
+        looser = shared.sealed(self.spec)
+        looser["rules"]["margins"]["cross_model"]["value"] = 0.2
+        fewer = {**self.plan, "claims": self.plan["claims"][:1]}
+        other = copy.deepcopy(self.registry)
+        other["families"][0]["use"] = "confirmation"
+        for change, word in (({"spec": shared.sealed(looser)}, "specification"), ({"plan": fewer}, "plan"), ({"registry": other}, "registry")):
+            with self.assertRaisesRegex(index.RuleError, "the %s changed after it was recorded" % word):
+                self.open(**change)
+
+    def test_openings_are_logged_once_and_a_changed_log_is_noticed(self):
+        self.record()
+        self.open()
+        self.open("questions", "mmlu_pro", 21)
+        self.assertEqual([(line["name"], line["opened_unix"]) for line in confirm.openings(self.ledger)], [("Cedar", 20), ("mmlu_pro", 21)])
+        for kind, name, problem in (("family", "Cedar", "already open"), ("family", "Ash", "not kept for confirmation"), ("family", "Oak", "not kept"), ("questions", "ifbench", "no questions that are kept back")):
+            with self.assertRaisesRegex(index.RuleError, problem):
+                self.open(kind, name, 22)
+        path = self.ledger / "openings.jsonl"
+        lines = path.read_text().splitlines()
+        for changed in (lines[1:], [lines[0].replace("20", "5", 1), lines[1]]):
+            path.write_text("\n".join(changed) + "\n")
+            with self.assertRaisesRegex(index.RuleError, "log of openings was changed"):
+                confirm.openings(self.ledger)
+
+    def test_a_run_counts_only_after_its_family_and_questions_were_opened(self):
+        panel = "mmlu-pro-compare-1000-v1"
+        self.record(now=10)
+        runs = [self.files.folder("a", panel=panel), self.files.folder("b", range(300), panel=panel)]  # they start at 100 and 101
+        with self.assertRaisesRegex(index.RuleError, "before Cedar was opened, so it is pilot evidence"):
+            self.evaluate(runs)
+        self.open(now=20)
+        self.open(name="Doum", now=101.5)
+        with self.assertRaisesRegex(index.RuleError, "before Doum was opened"):
+            self.evaluate(runs)
+        later = self.files.folder("b", range(300), panel=panel)  # starts at 102
+        found = self.evaluate([runs[0], later])
+        self.assertEqual([claim["result"] for claim in found["claims"]], ["holds_as_loss", "not_run", "not_run"])
+        self.assertAlmostEqual(found["claims"][0]["alpha"], 0.05 / 3)
+        self.assertTrue(found["specification"]["frozen"])
+        self.assertIsNone(found["composite"]["score"])
+
+    def files_claim(self, cut=0, control=range(330), candidate=range(250), control_items=(), says=None, extra=()):
+        """Q8 against Q4 of one kept-back model on the 1,000 questions, with a low-bit control. Returns that claim."""
+        shared.SHA.update({digit: digit * 64 for digit in "14"})
+        plan = self.plan if says is None else {**self.plan, "claims": [{"component": "mmlu_pro", "reference": "cedar-4B-q8", "candidate": "cedar-4B", "says": says}]}
+        self.record(plan=plan)
+        self.open(plan=plan)
+        same = dict(panel="mmlu-pro-compare-1000-v1", server={"chat_template_sha256": "same", "gpu_layers_offloaded": 32, "gpu_layers_total": 32})
+        ran_out = {"hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}
+        runs = [self.files.folder("1", range(250), **same), self.files.folder("a", candidate, items=[ran_out] * cut, **same)]
+        runs += [] if control is None else [self.files.folder("4", control, items=[ran_out] * len(control_items), **same)]
+        runs += [self.files.folder("1", wrong, **same) for wrong in extra]
+        found = self.evaluate(runs, plan=plan)
+        self.assertEqual(found["claims"][-1]["component_standing"], index.OPEN)  # a claim about two files admits no component
+        return found["claims"][-1], "\n".join(index.overview(found))
+
+    def test_no_loss_holds_only_with_a_control_that_shows_one(self):
+        for control, result, word in ((range(330), "holds", None), (None, "unresolved", "has not run"), (range(252), "unresolved", "may be too blunt")):
+            with self.subTest(word):
+                self.setUp()
+                claim, text = self.files_claim(control=control)
+                self.assertEqual((claim["as_graded"], claim["result"]), ("holds", result))
+                self.assertIn(word or "holds", "; ".join(claim["because"]) if word else text)
+
+    def test_a_claim_that_hangs_on_cut_off_replies_does_not_hold(self):
+        """50 of 1,000 cut-off replies look harmless at 0.57 points, but counted as lost they are a loss."""
+        claim, text = self.files_claim(cut=50)
+        self.assertEqual((claim["as_graded"], claim["result"]), ("holds", "depends_on_the_reply_limit"))
+        self.assertEqual(claim["cut_off_check"]["cut_off_in_either"], 50)
+        self.assertEqual(claim["cut_off_check"]["cut_off_counted_as_lost"]["verdict"], "damage_beyond_margin")
+        self.assertIn("budget-specific", claim["budget_label"])
+        self.assertIn("depends on the reply limit", text)
+
+    def test_a_control_that_hangs_on_cut_off_replies_is_none(self):
+        claim, _ = self.files_claim(control_items=range(90), control=range(300))
+        self.assertEqual((claim["result"], claim["because"]), ("unresolved", ["the control cedar-4B-q2 shows a loss only at this reply limit"]))
+
+    def test_new_models_and_new_questions_are_counted_apart(self):
+        claim, text = self.files_claim()
+        self.assertEqual((claim["new_model_family"], claim["questions"], claim["changed_in_repeat"]), (True, {"asked": 1000, "kept_back": 0}, None))
+        self.assertIn("new model family | kept-back questions: 0 of 1000", text)
+        self.setUp()
+        claim, _ = self.files_claim(extra=[range(240)])
+        self.assertEqual(claim["changed_in_repeat"], {"setup": "cedar-4B-q8", "share": 0.01})
+
+    def test_an_improvement_is_not_claimed_on_questions_the_pilot_saw(self):
+        claim, _ = self.files_claim(candidate=range(150), says="detects_difference")
+        self.assertEqual((claim["as_graded"], claim["result"]), ("holds_as_gain", "unresolved"))
+        self.assertIn("only 0 of 1000 were", claim["because"][0])
+
+    def test_a_claim_of_no_loss_names_its_control_beforehand(self):
+        claim = self.plan["claims"][-1]
+        bare = {name: value for name, value in claim.items() if name != "control"}
+        for changed, problem in ((bare, "missing: control"), ({**claim, "control": "doum-4B"}, "third file of the reference's model"), ({**claim, "control": "cedar-4B"}, "third file")):
+            with self.assertRaisesRegex(lane.HarnessError, problem):
+                self.record(plan={**self.plan, "claims": [changed]})
+
+    def test_questions_that_are_kept_back_need_their_own_opening(self):
+        self.record(now=10)
+        self.open(now=20)
+        self.assertEqual(confirm.questions_kept_back(self.spec, "mmlu_pro", lane.load_panel("mmlu-pro-28-v1")["item_ids"]), 0)
+        self.assertEqual(confirm.questions_kept_back(self.spec, "mmlu_pro", ["new"]), 1)
+        self.assertEqual(confirm.questions_kept_back(self.spec, "not-in-the-rules", ["new"]), 1)
+        fresh = shared.made_run(0, "mmlu_pro", "new-questions", family="Cedar", checkpoint="Cedar-4B", started=(50,))
+        with self.assertRaisesRegex(index.RuleError, "before mmlu_pro was opened"):
+            confirm.check_confirmation(self.ledger, self.spec, self.registry, self.plan, [fresh])
+        self.open("questions", "mmlu_pro", 40)
+        confirm.check_confirmation(self.ledger, self.spec, self.registry, self.plan, [fresh])
+
+    def test_pilot_and_confirmation_never_mix(self):
+        pilot = [self.files.setup_of("ash", "Ash", "a")]
+        kept = [self.files.setup_of("cedar", "Cedar", "a")]
+        self.files.evaluate(pilot, [self.files.folder("a")], [])
+        with self.assertRaisesRegex(index.RuleError, "Cedar-4B is kept for confirmation and cannot be used in the pilot"):
+            self.files.evaluate(kept, [self.files.folder("a")], [])
+        with self.assertRaisesRegex(index.RuleError, "Ash-4B is a pilot model and cannot serve as confirmation"):
+            self.record(plan={**self.plan, "setups": [{**pilot[0], "model_sha256": "9" * 64}, *self.plan["setups"]]})
+        with self.assertRaisesRegex(index.RuleError, "cannot also serve as confirmation"):
+            confirm.check_registry({**self.registry, "families": self.registry["families"] + [{**self.registry["families"][0], "use": "confirmation"}]})
+        with self.assertRaisesRegex(index.RuleError, "not in the registry as listed"):
+            self.files.evaluate([self.files.setup_of("oak", "Oak", "a")], [], [])
+        with self.assertRaisesRegex(index.RuleError, "holds questions that are kept back"):
+            confirm.check_pilot(self.spec, confirm.check_registry(self.registry), {}, [shared.made_run(0, "mmlu_pro", "new-questions")])
+
+    def test_a_plan_is_big_enough_and_every_claim_can_succeed(self):
+        with self.assertRaisesRegex(index.RuleError, "too small for the gates: 6 of 8 checkpoints, 0 of 2 strong"):
+            self.record(plan={**self.plan, "setups": [setup for setup in self.plan["setups"] if not setup["strong"]] + [
+                {**self.plan["setups"][1], "setup": "x%d" % n, "checkpoint": "Doum-%d" % n, "model_sha256": str(n) * 64} for n in (5, 6)]},
+                registry={**self.registry, "families": [entry if entry["family"] != "Doum" else {**entry, "checkpoints": entry["checkpoints"] + [{"checkpoint": "Doum-%d" % n, "strong": False} for n in (5, 6)]}
+                                                        for entry in self.registry["families"]]})
+        claims = [{"component": name, "reference": "cedar-4B-q8", "candidate": "cedar-4B", "says": "no_loss_beyond_margin", "control": "cedar-4B-q2"} for name in ("ifbench", "mmlu_pro")]
+        names = [setup["setup"] for setup in self.plan["setups"]]
+        pairs = [[one, two] for place, one in enumerate(names) for two in names[place + 1:] if one[:8] != two[:8]][:22]
+        many = {**self.plan, "decisions": [["cedar-4B-q8", "cedar-4B"], ["cedar-4B-q8", "cedar-4B-q2"], *pairs], "claims": claims + [{"component": "mmlu_pro", "reference": one, "candidate": two, "says": "detects_difference"} for one, two in pairs]}
+        self.assertEqual(len(many["claims"]), 24)
+        with self.assertRaisesRegex(index.RuleError, "with 24 claims, ifbench cannot rule out a loss of 3 points even if nothing changes: it has 300 questions and needs 307"):
+            self.record(plan=many)
+        with self.assertRaisesRegex(index.RuleError, "may appear once"):
+            self.record(plan={**self.plan, "claims": self.plan["claims"][:1] * 2})
+        with self.assertRaisesRegex(index.RuleError, "at least one claim"):
+            self.record(plan={**self.plan, "claims": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

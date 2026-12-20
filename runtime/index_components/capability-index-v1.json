@@ -1,0 +1,520 @@
+{
+  "spec_version": "infergrade.index_components.experimental_v1",
+  "index": "capability-index-v1",
+  "revision": 1,
+  "state": "draft",
+  "review": null,
+  "publishable": false,
+  "notice": "A draft of rules, written before any confirmation result exists. It is not frozen, and no score follows from it.",
+  "index_mode": "reference_v1",
+  "modes": {
+    "reference_v1": {
+      "label": "thinking on, the makers' sampler",
+      "answers": "How useful is this model as its makers intend?"
+    },
+    "paired_v1": {
+      "label": "thinking off, greedy",
+      "answers": "How do setups compare under the same constraints?"
+    }
+  },
+  "categories": [
+    {
+      "id": "coding",
+      "weight_percent": 25
+    },
+    {
+      "id": "tool_use",
+      "weight_percent": 25
+    },
+    {
+      "id": "reasoning_and_knowledge",
+      "weight_percent": 25
+    },
+    {
+      "id": "context_and_instructions",
+      "weight_percent": 25
+    }
+  ],
+  "components": [
+    {
+      "id": "terminal_bench",
+      "category": "coding",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "terminal_bench_2_1",
+      "benchmark_version": "harbor-framework/terminal-bench-2-1@12b7565679ce5006230b820666353673a133db93",
+      "harness": "Harbor 0.30.0 with Terminus 2",
+      "score": "share of tasks whose own tests pass",
+      "resampled_unit": "task",
+      "planned_panel": {
+        "panel_id": null,
+        "items": 30
+      },
+      "chance": 0.0,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [
+        "terminal_bench_2_1"
+      ],
+      "panels_seen_in_pilot": [],
+      "all_questions_seen_in_pilot": false,
+      "reason": "The only real multi-step work in the plan. Its reports are not read by this tool yet."
+    },
+    {
+      "id": "scicode",
+      "category": "coding",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "scicode",
+      "benchmark_version": "not pinned yet",
+      "harness": "Inspect 0.3.298, inspect-evals 0.30.0",
+      "score": "to be decided",
+      "resampled_unit": "problem",
+      "planned_panel": {
+        "panel_id": null,
+        "items": 65
+      },
+      "chance": 0.0,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [],
+      "panels_seen_in_pilot": [],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Scientific code with numeric tests. Waits for a pinned test image and a decision on its protocol."
+    },
+    {
+      "id": "bbeh_mini",
+      "category": "reasoning_and_knowledge",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "bbeh_mini",
+      "benchmark_version": "BBEH/bbeh@08e07a803851822c04399782ece3c4a07ce419f9",
+      "harness": "Inspect 0.3.298, inspect-evals 0.30.0",
+      "score": "share correct",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": null,
+        "items": 460
+      },
+      "chance": 0.0,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [
+        "bbeh"
+      ],
+      "panels_seen_in_pilot": [
+        "bbeh-mini-46-v1"
+      ],
+      "all_questions_seen_in_pilot": true,
+      "reason": "Reasoning with exact-match answers. Only the 46-question screen is pinned so far."
+    },
+    {
+      "id": "mmlu_pro",
+      "category": "reasoning_and_knowledge",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "mmlu_pro",
+      "benchmark_version": "TIGER-Lab/MMLU-Pro@527feea0afed1de15a8c115abf7be4c912123315",
+      "harness": "Inspect 0.3.298, inspect-evals 0.30.0",
+      "score": "share correct",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": "mmlu-pro-compare-1000-v1",
+        "items": 1000
+      },
+      "chance": 0.1125,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [
+        "mmlu_pro"
+      ],
+      "panels_seen_in_pilot": [
+        "mmlu-pro-28-v1",
+        "mmlu-pro-compare-1000-v1"
+      ],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Broad knowledge with many questions. Chance is the mean of one over the number of choices on the planned panel, which is above 10% because some questions have fewer than ten."
+    },
+    {
+      "id": "mrcr",
+      "category": "context_and_instructions",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "openai_mrcr",
+      "benchmark_version": "openai/mrcr@f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d",
+      "harness": "EvalScope 1.16.0",
+      "score": "mean similarity, 0 to 1",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": null,
+        "items": null
+      },
+      "chance": 0.0,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [
+        "openai_mrcr"
+      ],
+      "panels_seen_in_pilot": [
+        "mrcr-2needle-12-v1"
+      ],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Recall from long conversations. The panel is not agreed."
+    },
+    {
+      "id": "ifbench",
+      "category": "context_and_instructions",
+      "status": "headline",
+      "weight_percent": 12.5,
+      "benchmark": "ifbench",
+      "benchmark_version": "allenai/IFBench_test@ed7c12452594b7028b15807b86d3938150b663ae",
+      "harness": "EvalScope 1.16.0",
+      "score": "share of prompts that pass the loose check, as in its paper",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": null,
+        "items": 300
+      },
+      "chance": 0.0,
+      "regrade": "harness_and_authors",
+      "reply_limit_tokens": null,
+      "checked_by": [],
+      "panels_seen_in_pilot": [
+        "ifbench-30-v1"
+      ],
+      "all_questions_seen_in_pilot": true,
+      "reason": "Precise instructions, checked by program. All 300 questions are seen in the pilot, so none can be held back."
+    },
+    {
+      "id": "bfcl_multi_turn",
+      "category": "tool_use",
+      "status": "diagnostic",
+      "weight_percent": 0,
+      "benchmark": "bfcl_multi_turn",
+      "benchmark_version": "ShishirPatil/gorilla@dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a",
+      "harness": "Inspect 0.3.298, inspect-evals 0.30.0",
+      "score": "share of conversations that pass",
+      "resampled_unit": "conversation",
+      "planned_panel": {
+        "panel_id": null,
+        "items": null
+      },
+      "chance": 0.0,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [],
+      "panels_seen_in_pilot": [],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Its checker may mark right answers wrong. No weight until an audit of failed conversations clears it."
+    },
+    {
+      "id": "super_gpqa",
+      "category": "reasoning_and_knowledge",
+      "status": "diagnostic",
+      "weight_percent": 0,
+      "benchmark": "super_gpqa",
+      "benchmark_version": "m-a-p/SuperGPQA@4430d4458112c7d4497fdcf94d7cc223313d6acf",
+      "harness": "EvalScope 1.16.0",
+      "score": "share correct",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": "super-gpqa-26-v1",
+        "items": 26
+      },
+      "chance": 0.1,
+      "regrade": "harness",
+      "reply_limit_tokens": null,
+      "checked_by": [],
+      "panels_seen_in_pilot": [
+        "super-gpqa-26-v1"
+      ],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Its answer reader can score a correct reply as wrong because of a closing sentence. No weight."
+    },
+    {
+      "id": "ifstruct",
+      "category": "context_and_instructions",
+      "status": "diagnostic",
+      "weight_percent": 0,
+      "benchmark": "ifstruct",
+      "benchmark_version": "Liquid4All/ifstruct@73e03a6d3a8508357ba430675a106d4887abedf3",
+      "harness": "authors' validator",
+      "score": "share of valid structures",
+      "resampled_unit": "question",
+      "planned_panel": {
+        "panel_id": null,
+        "items": 200
+      },
+      "chance": 0.0,
+      "regrade": "harness_and_authors",
+      "reply_limit_tokens": null,
+      "checked_by": [],
+      "panels_seen_in_pilot": [],
+      "all_questions_seen_in_pilot": false,
+      "reason": "Checks form and ignores content, and its authors train models on such tasks. No weight."
+    }
+  ],
+  "outcomes": {
+    "coding": null,
+    "tool_use": null,
+    "reasoning_and_knowledge": null,
+    "context_and_instructions": null
+  },
+  "rules": {
+    "integrity": {
+      "refused_runs": {
+        "value": 0,
+        "reason": "Every scheduled question must be accounted for, and one run that cannot be counted could hide a failure. Fix it or run it again.",
+        "source": "index plan, integrity gate"
+      }
+    },
+    "response_budget": {
+      "cut_off_share": {
+        "value": 0.05,
+        "reason": "Above this share, the reply limit may decide the score. Then every compared setup is asked again with more room.",
+        "source": "index plan, response budget gate"
+      },
+      "limit_factor": {
+        "value": 2,
+        "reason": "The second run gets this many times the room.",
+        "source": "index plan, response budget gate"
+      },
+      "score_shift": {
+        "value": 0.02,
+        "reason": "If more room moves a score by more than this, or changes an order, the score describes the limit.",
+        "source": "index plan, response budget gate"
+      },
+      "cut_off_share_at_most": {
+        "value": 0.1,
+        "reason": "The comparison command withholds a verdict above this share, so a component cannot rest on it.",
+        "source": "public_harness_compare.MAX_CUT_OFF"
+      }
+    },
+    "headroom_and_separation": {
+      "checkpoints": {
+        "value": 8,
+        "reason": "Fewer models cannot show whether a benchmark has room at both ends.",
+        "source": "index plan, headroom gate"
+      },
+      "families": {
+        "value": 4,
+        "reason": "Models of one family share strengths and habits.",
+        "source": "index plan, headroom gate"
+      },
+      "strong_checkpoints": {
+        "value": 2,
+        "reason": "Only strong models show a ceiling. Strong means 27B parameters or more.",
+        "source": "index plan, headroom gate"
+      },
+      "ceiling": {
+        "value": 0.9,
+        "reason": "If the two best are above this, the benchmark cannot tell good from better.",
+        "source": "index plan, headroom gate"
+      },
+      "points_from_chance": {
+        "value": 0.05,
+        "reason": "Scores this close to guessing say nothing about the model.",
+        "source": "index plan, headroom gate"
+      },
+      "share_at_floor": {
+        "value": 0.5,
+        "reason": "If half of the models are at the floor, the benchmark is too hard for this field.",
+        "source": "index plan, headroom gate"
+      },
+      "separated_pairs": {
+        "value": 1,
+        "reason": "The plan asks two of three components to tell a listed pair of families apart. Here each component has to do it itself.",
+        "source": "index plan, headroom gate, adapted; see separation_per_component"
+      }
+    },
+    "added_value": {
+      "weight_change": {
+        "value": 0.2,
+        "reason": "The plan varies one weight from 40% to 60%, which is a fifth either way. Choices that change are listed.",
+        "source": "index plan, added value gate"
+      }
+    },
+    "ranking_safety": {
+      "resolved_share": {
+        "value": 0.5,
+        "reason": "A component that settles fewer than half of the listed choices rarely helps.",
+        "source": "index plan, ranking safety gate"
+      },
+      "wrong_share": {
+        "value": 0.1,
+        "reason": "The upper bound on wrong calls has to be below one in ten.",
+        "source": "index plan, ranking safety gate"
+      },
+      "confidence": {
+        "value": 0.95,
+        "reason": "One-sided. Without any error it takes 29 independent decisions.",
+        "source": "index plan, ranking safety gate"
+      }
+    },
+    "margins": {
+      "same_checkpoint": {
+        "value": 0.03,
+        "reason": "The loss that is accepted between two files of one model.",
+        "source": "evidence reservation, tolerance for quantization"
+      },
+      "cross_model": {
+        "value": 0.03,
+        "reason": "Only decides when two models count as equivalent. Same value as above until decided.",
+        "source": "proposed here; see cross_model_margin"
+      }
+    },
+    "error_control": {
+      "alpha": {
+        "value": 0.05,
+        "reason": "Total error budget for every planned claim together.",
+        "source": "evidence reservation, error control"
+      },
+      "split": {
+        "value": "all_claims",
+        "reason": "Each claim gets the budget divided by the number of planned claims. That holds however the claims are related.",
+        "source": "evidence reservation, error control; see error_budget_split"
+      }
+    }
+  },
+  "comparable": {
+    "cut_off_replies": "Every comparison is worked out three times: as graded, and with every cut-off reply counted as lost and as won. An answer that is not the same each time depends on the reply limit and counts as none.",
+    "no_loss": "Holds in a confirmation only if a control named beforehand, a very low-bit file of the same model, shows a loss on the same questions by the same rules.",
+    "improvement": "A better result of another file of the same model is claimed only on questions that were kept back.",
+    "two_files_of_one_model": "Everything is identical except the model file: questions, mode, limits, harness, server, chat template, context and layers on the GPU.",
+    "two_models": "The same, except that each model keeps its own chat template, its number of layers and, with thinking on, the sampler its makers recommend.",
+    "never": "Thinking on with thinking off, two reply limits, two panels, two Runner versions, or a server that Runner did not start.",
+    "missing_component": "The index is withheld for that setup. A missing component is never zero, never estimated and never skipped.",
+    "ties": "A winner needs the 95% interval of the paired difference to exclude zero. Overlapping intervals of two scores decide nothing. Equivalent means that the whole interval lies within the margin. Everything else is unresolved.",
+    "uncertainty": "Pass or fail questions use Tango's paired score interval. Scores between 0 and 1 and grouped questions use resampling of whole groups. The index adds the intervals of its components. They cover the choice of questions, not run-to-run noise.",
+    "score": "The mean of component scores from 0 to 100, weighted as planned. Always shown with its components, reply limits and thinking mode."
+  },
+  "open_questions": [
+    {
+      "id": "one_number",
+      "question": "InferGrade's principles say that there is no global score. The index plan proposes one number beside its parts.",
+      "recommendation": "Treat component results as the product. Add the one number only if the index passes its own gates and the principle is changed on purpose.",
+      "decision": null
+    },
+    {
+      "id": "tool_use_gap",
+      "question": "Tool use was planned with a quarter of the weight, and its only benchmark now has none. One text calls this an unweighted gap. Another allows no combined number until every category has evidence.",
+      "recommendation": "Weigh the other three categories equally, say in the index's name that tool use is not covered, and never fill the gap silently.",
+      "decision": null
+    },
+    {
+      "id": "weights",
+      "question": "The equal category weights were planned and later deferred until a pilot shows what each benchmark adds.",
+      "recommendation": "Keep the equal weights as the only candidate. Do not tune them on pilot results. Adopt them only if the index passes its own gates.",
+      "decision": null
+    },
+    {
+      "id": "index_mode",
+      "question": "Should the index run models with thinking on, as their makers intend, or off? Earlier drafts differ.",
+      "recommendation": "Thinking on for the index. Thinking off only for matched comparisons. Never on one axis.",
+      "decision": null
+    },
+    {
+      "id": "default_reasoning",
+      "question": "Some chat templates have a third state in which the model chooses whether to think. The lane can only switch thinking on or off.",
+      "recommendation": "Switch it on explicitly and call the mode 'thinking on', not 'default reasoning'.",
+      "decision": null
+    },
+    {
+      "id": "noise_with_thinking_on",
+      "question": "With thinking on, answers are drawn at random. A repeat with the same seed shows only how repeatable the machine is.",
+      "recommendation": "Run at least three seeds per setup before a gate may pass in this mode. Until that is decided, calls rest on the first run of a setup, and its other seeds count as noise.",
+      "decision": null
+    },
+    {
+      "id": "reply_limits",
+      "question": "No reply limit is agreed for any component.",
+      "recommendation": "One limit per component and mode, the same for every model: the smallest at which the response budget gate holds. Start at 16,384 tokens with thinking on.",
+      "decision": null
+    },
+    {
+      "id": "mmlu_pro_panel",
+      "question": "The plan says 1,000 questions stratified by subject. The pinned 1,000 are the first of one random order, without strata.",
+      "recommendation": "Use the pinned panel. It is already run, and its subjects follow the benchmark's own mix.",
+      "decision": null
+    },
+    {
+      "id": "mrcr_panel",
+      "question": "One text plans 8 needles at 20 questions per length up to 128K tokens, another one length band with 2, 4 and 8 needles. A paired verdict needs at least 125 questions.",
+      "recommendation": "One band, 16K to 32K tokens, all three needle counts, at least 125 questions. Show longer bands beside the index.",
+      "decision": null
+    },
+    {
+      "id": "terminal_bench_size",
+      "question": "30 pinned tasks or all 89? 30 tasks tell only very different models apart, and the Runner has no reader here for agent tasks.",
+      "recommendation": "All 89 tasks once for models that enter the index. Use the 30 to measure cost.",
+      "decision": null
+    },
+    {
+      "id": "scicode_protocol",
+      "question": "Scientific background on or off, steps or whole problems as the score, and which test image.",
+      "recommendation": "Background on, share of steps as the score, resampled by whole problem, image pinned by digest. Show it as a diagnostic until it adds something beyond Terminal-Bench.",
+      "decision": null
+    },
+    {
+      "id": "separation_per_component",
+      "question": "The plan asks two of three components to separate a listed pair. The index now has six, and a failed gate removes a component.",
+      "recommendation": "Ask it of each component.",
+      "decision": null
+    },
+    {
+      "id": "floor_without_choices",
+      "question": "The floor rule was written for multiple choice. The other benchmarks have no chance level.",
+      "recommendation": "Treat their chance level as zero, so scores of 5% or less are at the floor.",
+      "decision": null
+    },
+    {
+      "id": "ceiling_in_a_large_field",
+      "question": "The ceiling rule looks at the two best models. The more models run, the higher the two best score, so a good benchmark fails more often in a larger field.",
+      "recommendation": "Say instead that at most half of the strong models may score above 90%, which mirrors the floor rule.",
+      "decision": null
+    },
+    {
+      "id": "cross_model_margin",
+      "question": "No margin is agreed for calling two models equivalent.",
+      "recommendation": "3 points, as for two files of one model.",
+      "decision": null
+    },
+    {
+      "id": "outside_outcomes",
+      "question": "Added value has to be tested on outcomes outside the index, and none is named. More questions from the same benchmark only show that a call was not luck: a benchmark that measures something irrelevant passes that check.",
+      "recommendation": "Name one per category before any confirmation run. Candidates: strict IFEval for instructions, RULER for context, and GPQA Diamond for knowledge if its terms are accepted. One for coding still has to be found.",
+      "decision": null
+    },
+    {
+      "id": "decisions_needed",
+      "question": "Ranking safety needs 29 independent decisions. Decisions that share a model are not independent, so that takes at least 58 models, while the headroom gate asks for eight.",
+      "recommendation": "Keep the rule. Until enough models have run, publish no automatic winner and show component results only.",
+      "decision": null
+    },
+    {
+      "id": "added_value_power",
+      "question": "In simulation, a useful sixth component changes about one decision in 20 and helps in only two of three of those. Showing that takes about 1,300 independent decisions, so the added value gate cannot pass any component with a realistic number of models.",
+      "recommendation": "Keep the gate and accept its answer: without proof of added value, show the component results and no index.",
+      "decision": null
+    },
+    {
+      "id": "error_budget_split",
+      "question": "One text splits the error budget within each question, another over all planned claims.",
+      "recommendation": "Over all planned claims. It is stricter and simpler to check.",
+      "decision": null
+    },
+    {
+      "id": "ifbench_claims",
+      "question": "IFBench has 300 questions. It can show a loss, but with many claims it cannot rule out a 3-point loss even if nothing changes.",
+      "recommendation": "Plan it for detecting differences only.",
+      "decision": null
+    },
+    {
+      "id": "runner_versions",
+      "question": "Two runs are compared only if one Runner version made both. Evidence for an index will be collected over months.",
+      "recommendation": "Fix one Runner version per index version, and run the index again after a change to the lane.",
+      "decision": null
+    }
+  ],
+  "spec_sha256": "dd1503c141857a412f9cb01d07bb6fe241076603b6aa6bf3255fc9f00c63cd49"
+}
