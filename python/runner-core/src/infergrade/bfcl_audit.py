@@ -38,6 +38,7 @@ MAX_CHECKER_SHARE = 0.10
 MIN_AGREEMENT = 0.80
 MIN_SECOND_REVIEWS = 20
 _SHOWN = 4000  # characters of one text on a sheet
+CLOSED = "do-not-open"  # subfolder with what a reviewer must not see: the key and everybody's verdicts
 
 
 def _rank(*parts: Any) -> str:
@@ -107,6 +108,7 @@ def draw(runs: List[Path], output: Path, size: int) -> Dict[str, Any]:
     cases = choose(failures, size)
     output.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(str(output), 0o700)
+    (output / CLOSED).mkdir(mode=0o700)
     _write(output / ".gitignore", "*\n")  # never to be committed
     public = []
     for case in cases:
@@ -120,10 +122,10 @@ def draw(runs: List[Path], output: Path, size: int) -> Dict[str, Any]:
              "failed_by_category": dict(sorted(Counter(failure["category"] for failure in failures).items())), "cases": public}
     _write(output / "audit.json", json.dumps(audit, indent=2) + "\n")
     # Which run and model each case comes from. Reviewers must not open it before they are done.
-    _write(output / "key-do-not-open.json", json.dumps({"runs": [{"model": report["identity"]["model"], "protocol": report["identity"]["protocol"], "report_sha256": digest}
+    _write(output / CLOSED / "key.json", json.dumps({"runs": [{"model": report["identity"]["model"], "protocol": report["identity"]["protocol"], "report_sha256": digest}
                                                                 for digest, (report, _samples) in zip(digests, loaded)],
                                                         "cases": {case["case"]: {"run": case["run"], "item_id": case["item_id"]} for case in cases}}, indent=2) + "\n")
-    _write(output / "reviews.jsonl", "")
+    _write(output / CLOSED / "reviews.jsonl", "")
     return audit
 
 
@@ -177,7 +179,7 @@ def _open(folder: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """The audit and its reviews. Refuses edited sheets and reviews that do not fit the rules."""
     try:
         audit = lane._load(folder / "audit.json")
-        reviews = [json.loads(line) for line in (folder / "reviews.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
+        reviews = [json.loads(line) for line in (folder / CLOSED / "reviews.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
     except (OSError, ValueError):
         raise lane.HarnessError("this folder holds no audit, or its files are damaged") from None
     if audit.get("audit_version") != AUDIT_VERSION or audit.get("seed") != SEED:
@@ -220,7 +222,7 @@ def record(folder: Path, reviewer: str, case: str, verdict: str, reason: str) ->
             raise lane.HarnessError("%s has judged case %s already, and a review is final" % (reviewer, case))
         if sum(review["case"] == case for review in reviews) >= wanted["reviews_needed"]:
             raise lane.HarnessError("case %s has all the reviews it needs" % case)
-        with (folder / "reviews.jsonl").open("a", encoding="utf-8") as handle:
+        with (folder / CLOSED / "reviews.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"case": case, "reviewer": reviewer, "verdict": verdict, "reason": reason.strip()}, ensure_ascii=False) + "\n")
 
 

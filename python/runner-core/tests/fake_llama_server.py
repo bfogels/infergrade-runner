@@ -137,6 +137,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
+        broken = BEHAVIOR.get("breaks")  # a reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart
+        if broken and body["messages"][0]["content"] == broken["question"] and len(body["messages"]) >= broken["messages"]:
+            with open(MODEL + ".broken", "a+", encoding="utf-8") as count:
+                count.seek(0)
+                if len(count.read()) < broken["times"]:
+                    count.write("x")
+                    return self.answer({"error": {"code": 500, "message": "Failed to parse input at pos 12", "type": "server_error"}}, 500)
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
         time.sleep(BEHAVIOR.get("delay", 0))

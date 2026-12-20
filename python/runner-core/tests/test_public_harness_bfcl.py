@@ -3,9 +3,12 @@
 The second half needs the prepared harness, as in test_public_harness_real.py. No model
 runs: a stand-in server plays scripted tool calls, so no score here says anything about a model.
 """
+import argparse
 import ast
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -163,6 +166,37 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual([item["status"] for item in items], [status, "graded"])
                 self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
 
+    def failing(self, position, recovers):
+        """The request at `position` fails, as Inspect logs it: the same request again for every try."""
+        sample = talk("c1")
+        good = sample["events"][position]
+        bad = {"event": "model", "call": dict(good["call"], response=None), "error": "Error code: 500 - Failed to parse input at pos 12",
+               "output": {"choices": [{"message": {"role": "assistant", "content": ""}, "stop_reason": "stop"}]}}
+        if recovers:
+            sample["events"][position:position] = [bad, bad]
+            return sample
+        sample["events"][position:] = [bad] * 3
+        replies = [n for n, message in enumerate(sample["messages"]) if message["role"] == "assistant"]
+        return dict(sample, messages=sample["messages"][:replies[position]], error={"message": "InternalServerError"}, scores={})
+
+    def test_a_failed_try_that_is_repeated_changes_nothing_but_a_count(self):
+        for position in range(3):
+            item = self.ingest(self.failing(position, True), self.good[1])[0]
+            self.assertEqual((item["status"], item["scores"], item["failed_attempts"], item["gave_up"]), ("graded", {"correct": 1.0}, 2, False))
+            self.assertEqual((item["replies"], item["reply_tokens"], item["response_seconds"], item["seconds"]), (3, [7, 7, 7], 1.5, 9.0))
+            with bfcl.replay(self.logs / "2026-01-01_a.json"):
+                pass
+
+    def test_a_reply_that_keeps_failing_leaves_the_other_conversations_usable_and_names_the_reason(self):
+        for position in range(3):
+            items = self.ingest(self.failing(position, False), self.good[1])
+            self.assertEqual([item["status"] for item in items], ["ungraded", "graded"])
+            self.assertEqual((items[0]["finish_reason"], items[0]["failed_attempts"], items[0]["gave_up"], items[0]["did_not_fit"]), ("error", 3, True, False))
+            self.assertEqual(bfcl.log_problem(self.logs, items, False), "the_server_kept_failing_on_one_reply")
+            self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+        unmarked = dict(self.failing(2, False), error=None, scores=talk("c1")["scores"])
+        self.assertEqual(self.ingest(unmarked)[0]["status"], "ungraded", "a conversation whose last request failed has no outcome, whatever the log claims")
+
     def test_the_turn_limit_is_an_outcome_and_counts_as_cut_short(self):
         stopped = talk("c1", turns=(("List the files.", [["ls", '{"a": true}']]),), metadata=self.good[0]["metadata"], limit={"type": "turn"}, score=0, why="State mismatch\n x")
         item = self.ingest(stopped, self.good[1])[0]
@@ -241,6 +275,16 @@ class DiagnosticTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "weight 0"):
                 lane.headline_reports([plain, report])
         self.assertEqual(len(lane.headline_reports([plain, tools], allow_diagnostic=True)), 2)
+
+    def test_the_mark_is_printed_with_every_result(self):
+        for panel, marked in ((PANEL, True), ("super-gpqa-26-v1", True), ("mmlu-pro-28-v1", False)):
+            benchmark = lane.load_panel(panel)["benchmark"]
+            report = {"state": "complete", "evidence_tier": "x", "thinking": {}, "summary": {}, "observed": None, **lane.diagnostic_mark(benchmark)}
+            with tempfile.NamedTemporaryFile("w", suffix=".json") as file, mock.patch.object(lane, "run", return_value=report), contextlib.redirect_stdout(io.StringIO()) as out:
+                file.write("{}")
+                file.flush()
+                self.assertEqual(lane.command(argparse.Namespace(harness_action="run", request_file=file.name, output="o", resume=False)), 0)
+            self.assertEqual(json.loads(out.getvalue()).get("diagnostic", {}).get("headline_weight"), 0 if marked else None, panel)
 
     def test_a_changed_adapter_changes_this_panels_runs_and_no_others(self):
         request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"mode": "attach"}, "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}}
@@ -375,6 +419,10 @@ class RealHarnessTests(unittest.TestCase):
 
         regraded = lane.rescore(self.work / "out", self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 40, regraded)
+        self.assertEqual(regraded["diagnostic"], report["diagnostic"])
+        seen = report["observed"]
+        self.assertEqual((seen["metrics"]["correct"]["correct_and_finished"], seen["metrics"]["correct"]["correct_and_finished_within_tokens"], seen["curves"]), (40, None, None))
+        self.assertEqual((seen["output_tokens_per_item_limit"], seen["output_tokens_per_reply_limit"]), (None, 256))
         self.assertEqual(public_harness_compare.load(self.work / "out"), report, "the comparison must accept a regraded run")
 
         _log, direct = self.direct(self.panel["item_ids"], plays, thinks=True)
@@ -428,6 +476,24 @@ class RealHarnessTests(unittest.TestCase):
         self.assertFalse(target.exists() or [path for path in out.rglob("pwned*")], "a tool argument was executed")
         regraded = lane.rescore(out, self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 35, regraded)
+
+    def test_a_reply_that_keeps_failing_ends_the_run_with_a_reason_and_a_resume_finishes_it(self):
+        plays = reference_plays(self.home, self.panel["item_ids"])
+        stuck = self.panel["item_ids"][4]
+        # The client sends a request three times, and Inspect makes three tries of that. The third message is a tool result.
+        request, out = self.request(plays, breaks={"question": plays[stuck][0], "messages": 3, "times": 9}), self.work / "out"
+        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "the_server_kept_failing_on_one_reply", None))
+        kept = {item["item_id"]: item for item in first["items"] if item["status"] == "graded"}
+        # The harness may have begun the next conversation before it stopped. That one has no outcome either.
+        self.assertEqual((len(kept) > 1, stuck in kept, [item["item_id"] for item in first["items"] if item.get("gave_up")]), (True, False, [stuck]))
+        self.assertEqual(len(Path(request["model"]["path"] + ".broken").read_text()), 9)
+        self.assertEqual((first["items"][4]["failed_attempts"], first["items"][4]["replies"]), (3, 1))
+        self.assertEqual(lane._load(out / "report.json"), first)
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["summary"]["scores"]["correct"]["passed"]), ("complete", 40))
+        self.assertEqual({item["item_id"]: item for item in second["items"] if item["item_id"] in kept}, kept)
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
 
     def test_a_conversation_that_outgrows_the_context_gives_no_score_and_says_why(self):
         report = lane.run(self.request(reference_plays(self.home, self.panel["item_ids"]), fits=2500), self.work / "out", self.cache, poll_seconds=0.1)

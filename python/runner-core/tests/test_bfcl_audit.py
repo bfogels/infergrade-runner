@@ -52,12 +52,12 @@ class AuditTests(unittest.TestCase):
         self.assertEqual((len(drawn["cases"]), drawn["failed_conversations"], drawn["conversations_graded"], drawn["model_files"]), (50, 60, 80, 2))
         self.assertEqual(sorted(sum(case["category"] == name for case in drawn["cases"]) for name in CATEGORIES), [12, 12, 13, 13])
         self.assertEqual(sum(case["reviews_needed"] == 2 for case in drawn["cases"]), 20)
-        first = {path.name: path.read_bytes() for path in self.folder.iterdir()}
+        first = {path.name: path.read_bytes() for path in self.folder.rglob("*") if path.is_file()}
         with self.assertRaisesRegex(lane.HarnessError, "drawn once"):
             self.draw()
         self.folder = self.folder.with_name("again")
         self.draw()
-        self.assertEqual({path.name: path.read_bytes() for path in self.folder.iterdir()}, first)
+        self.assertEqual({path.name: path.read_bytes() for path in self.folder.rglob("*") if path.is_file()}, first)
 
     def test_uneven_categories_keep_their_share(self):
         self.assertEqual(audit.allocate({"a": 70, "b": 20, "c": 10}, 50), {"a": 35, "b": 10, "c": 5})
@@ -86,12 +86,12 @@ class AuditTests(unittest.TestCase):
         for part in ("List the files.", "Now sort them.", "ls(a=True)", "The tool returned:\n\n    a.txt", "Expected calls:\n\n    sort(file_name='a.txt')", "Response mismatch at turn 0", "missing results: ['b.txt']",
                      "User turn 2 of 2", "Tools: ls", "New tools: none"):
             self.assertIn(part, sheet)
-        for path in self.folder.iterdir():
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path.name)
-            if path.name != "key-do-not-open.json":
+        for path in self.folder.rglob("*"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700 if path.is_dir() else 0o600, path.name)
+            if path.is_file() and path.name != "key.json":
                 self.assertNotIn("secret", path.read_text(), path.name)
         self.assertEqual((stat.S_IMODE(self.folder.stat().st_mode), (self.folder / ".gitignore").read_text()), (0o700, "*\n"))
-        key = lane._load(self.folder / "key-do-not-open.json")
+        key = lane._load(self.folder / "do-not-open/key.json")
         self.assertEqual({run["model"]["label"] for run in key["runs"]}, {"secret-q4", "secret-q8"})
 
     def test_a_stopped_conversation_is_explained_on_its_sheet(self):
@@ -117,6 +117,10 @@ class AuditTests(unittest.TestCase):
                 audit.record(self.folder, reviewer, case, verdict, reason)
         audit.record(self.folder, "r2", double, *good)
         self.assertNotIn(audit.next_case(self.folder, "r3"), (single, double))
+        # Beside the sheets nothing tells the second reviewer what the first decided.
+        for path in self.folder.iterdir():
+            if path.is_file():
+                self.assertNotRegex(path.read_text(), "model_error|It never opened the folder", path.name)
 
     def test_nothing_is_shown_before_every_review_is_in(self):
         case = self.draw()["cases"][0]["case"]
@@ -128,7 +132,7 @@ class AuditTests(unittest.TestCase):
     def test_edited_sheets_and_reviews_are_refused(self):
         self.draw()
         self.review()
-        reviews = self.folder / "reviews.jsonl"
+        reviews = self.folder / "do-not-open/reviews.jsonl"
         lines = reviews.read_text()
         for changed in (lines + lines.split("\n")[0] + "\n", lines.replace("model_error", "great", 1), lines + json.dumps({"case": "001", "reviewer": "r9", "verdict": "unclear", "reason": "x"}) + "\n"):
             reviews.write_text(changed)

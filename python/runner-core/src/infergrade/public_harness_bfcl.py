@@ -77,8 +77,11 @@ def _whole(value: Any, texts: Mapping[str, str]) -> Any:
     return value
 
 
-def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """Every request of a conversation as it was sent, with the reply as it came back."""
+def attempts(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Every request of a conversation as it was sent, with the reply or the error that came back.
+
+    Inspect sends a failed request again, and logs each try.
+    """
     texts, pool = sample.get("attachments") or {}, (sample.get("events_data") or {}).get("calls") or []
     found = []
     for event in sample.get("events") or []:
@@ -94,6 +97,11 @@ def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
             "reply": choice.get("message") or {}, "stop": choice.get("stop_reason"), "usage": output.get("usage") or {},
             "seconds": output.get("time"), "error": event.get("error") or output.get("error") or call.get("error")}, texts))
     return found
+
+
+def exchanges(sample: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The requests that got a reply. Only these belong to the conversation."""
+    return [attempt for attempt in attempts(sample) if not attempt["error"]]
 
 
 def _asked(messages: List[Mapping[str, Any]]) -> Tuple[int, List[Any]]:
@@ -166,6 +174,8 @@ def _elapsed(sample: Mapping[str, Any], response_seconds: Optional[float]) -> Op
 def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: int, token_cap: int) -> Dict[str, Any]:
     """One outcome for one whole conversation. Holds no question, reply or tool text."""
     item, talk = sample["id"], exchanges(sample)
+    failed = [attempt["error"] for attempt in attempts(sample)]
+    gave_up, failed = bool(failed and failed[-1]), [error for error in failed if error]
     if item_digest(sample) != panel["item_sha256"][index]:
         raise ValueError("saved conversation %s is not the pinned one" % item)
     try:
@@ -175,14 +185,14 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
     pinned = panel["sent_sha256"][index]
     if sent != pinned[:len(sent)]:
         raise ValueError("conversation %s was not asked as the benchmark asks it" % item)
-    said = [_said(exchange["reply"]) for exchange in talk if exchange["reply"] and not exchange["error"]]
+    said = [_said(exchange["reply"]) for exchange in talk if exchange["reply"]]
     messages = sample.get("messages") or []
     if [_said(message) for message in messages if message.get("role") == "assistant"] != said:
         raise ValueError("the saved grade for conversation %s is for other replies" % item)
     tokens = [exchange["usage"].get("output_tokens") for exchange in talk]
     stopped = (sample.get("limit") or {}).get("type")
-    real = not sample.get("error") and bool(talk) and stopped in (None, "turn") and all(
-        not exchange["error"] and exchange["stop"] in _ANSWERED and type(count) is int and 0 < count <= token_cap
+    real = not sample.get("error") and not gave_up and bool(talk) and stopped in (None, "turn") and all(
+        exchange["stop"] in _ANSWERED and type(count) is int and 0 < count <= token_cap
         for exchange, count in zip(talk, tokens))
     # Only a conversation that reached its last turn, or was stopped by the turn limit, has an outcome.
     real = real and (len(sent) == len(pinned) or stopped == "turn")
@@ -210,7 +220,7 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
         "reasoning_characters": sum(_reasoning(exchange["reply"]) for exchange in talk),
         "inline_think_tag": any("<think>" in text or "</think>" in text for text in texts),
         "grading_note": next((note for start, note in _REASONS.items() if str(score.get("explanation")).startswith(start)), None),
-        "did_not_fit": any(re.search(r"context (size|length)", str(exchange["error"])) for exchange in talk),
+        "failed_attempts": len(failed), "gave_up": gave_up, "did_not_fit": gave_up and bool(re.search(r"context (size|length)", str(failed[-1]))),
         "reply_sha256": _canonical(said)}
 
 
@@ -250,7 +260,8 @@ def reply_lengths(item: Mapping[str, Any]) -> List[int]:
 def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> Optional[str]:
     """After a failed run: why, if known. After a finished one: was the declared limit used, and no other?"""
     if not finished:
-        return "a_conversation_did_not_fit_the_context" if any(item.get("did_not_fit") for item in items) else None
+        return "a_conversation_did_not_fit_the_context" if any(item.get("did_not_fit") for item in items) \
+            else "the_server_kept_failing_on_one_reply" if any(item.get("gave_up") for item in items) else None
     path = inspect_log.latest_log(logs)
     config = ((inspect_log._read(path).get("eval") or {}).get("config") or {}) if path else {}
     others = [config.get(name) for name in ("message_limit", "token_limit", "time_limit", "working_limit", "cost_limit")]
@@ -275,6 +286,7 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "without_known_time": sum(item["seconds"] is None for item in done), "ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
             "replies": sum(item["replies"] for item in done), "tool_calls": sum(item["tool_calls"] for item in done),
             "refused_tool_calls": sum(item["refused_tool_calls"] for item in done), "replies_cut_off": sum(item["replies_cut_off"] for item in done),
+            "failed_attempts": sum(item["failed_attempts"] for item in done),
             "failed_because_of": dict(sorted(Counter(item["grading_note"] for item in done if item["grading_note"]).items())),
             "by_category": {name: {"scheduled": sum(item["stratum"] == name for item in items),
                                    "graded": sum(item["stratum"] == name and item["status"] == "graded" for item in items),

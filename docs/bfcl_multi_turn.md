@@ -6,9 +6,10 @@ inspect-evals 0.30.0, unchanged. The harness asks, runs the benchmark's simulate
 and grades.
 
 **It has weight 0.** The harness authors say their checker may fail good conversations,
-and we found cases ourselves (below). Every report carries
-`"diagnostic": {"headline_weight": 0}`. Code that combines benchmarks has to pass its
-reports through `public_harness.headline_reports`, which refuses this one by default.
+and we found cases ourselves (below). Every report, regrade and comparison carries
+`"diagnostic": {"headline_weight": 0}`, in the file and on screen. Nothing in Runner combines results of
+several benchmarks yet. Code that does so later has to pass its reports through
+`public_harness.headline_reports`, which refuses this one by default.
 Comparing two setups of one model stays possible, because both meet the same checker.
 
 ## Use it
@@ -40,6 +41,10 @@ detours needs more. The token limit of a run is checked after each conversation.
   conversations share a scenario.
 - **Left out by that rule:** 13 of the 800 conversations in which the harness marks the benchmark's own
   answer wrong, and 43 that it cannot grade when they are cut short. One is in both lists.
+- **So the panel has no look-up-only conversations.** The 43 are all those whose reference answer leaves the simulated
+  world as it was: 24 only look things up, and in 19 nothing remains of the change, for example
+  when a flight is booked and then cancelled. They are also shorter: 3.4 reference calls on average, against 5.9 in the panel.
+  A model that is good at looking things up gets no credit for it here.
 - **Off:** web search and memory. Their tools cannot be loaded, because what they import is
   not installed. The retired `composite` category is not used.
 
@@ -67,6 +72,10 @@ handed to the simulated tools, which keep their files, orders and messages in me
 source for anything that could run text, and another sends hostile arguments. The authors' own
 evaluation package does call Python's `eval` on model output. Runner does not use it.
 
+**One tool can be kept busy.** `logarithm` accepts any precision, and a huge one keeps the harness
+calculating. The turn limit does not help then, as no reply is asked for. Such a run ends only
+at its `wall_seconds` limit or when you stop it, and can meet the same call again after a resume.
+
 ## What is recorded
 
 A conversation is one item. It is never split, and an interrupted one starts again from its
@@ -87,10 +96,17 @@ first turn. Length, time and ending cover all its turns and calls:
   so are the run's totals. The same holds for token counts. A conversation without a known time
   has met no deadline. Its grade stays, except that a reply without a length is never graded.
 - **Nothing is said per reply.** Time and tokens are totals of a conversation, so a curve such as
-  "correct and finished within N tokens" makes no sense here. `public_harness.MANY_REPLIES` names such benchmarks.
+  "correct and finished within N tokens" makes no sense here. Reports and comparisons leave it out, and `check-curve`
+  refuses this panel. `output_tokens_per_item` in a request limits each reply, not a conversation.
 - **50 replies are the limit.** The reference answers need at most 14 in this panel. A stopped
   conversation is graded by the harness, always as failed. The authors also stop a model,
   after 20 steps in one user turn, and count it as failed.
+- **A reply that keeps failing stops the run without a score.** llama-server answers with an error when it cannot
+  parse a finished reply, such as a broken tool call. The harness asks for that reply again, up to 9 times in all. If
+  none works, the reason is `the_server_kept_failing_on_one_reply`. Conversations graded before that are kept, and
+  `--resume` goes on from there. With greedy replies the same error can return each time.
+  If a later try works, the conversation counts. `failed_attempts` shows how often that happened. With
+  sampled replies it means that a model got more than one chance to write a readable call.
 - **A conversation that outgrows the context stops the run without a score.** The reason is
   `a_conversation_did_not_fit_the_context`. Start again with more context.
 - `rescore` runs the whole task again with the saved replies. The endpoint repeats
@@ -130,8 +146,9 @@ python3 -m infergrade.bfcl_audit report --audit audit
    category's failures. The order comes from a fixed seed and the runs' digests, so it cannot be drawn
    again until it looks better. Choose the size before drawing.
 3. **Judge alone.** Each case has one sheet: what was asked, what the model called and got back, what the
-   checker expected, and its reason. Sheets do not name the model, its quantization or the run. Do not open
-   `key-do-not-open.json` or the run folders until all reviews are in. Sheets hold private
+   checker expected, and its reason. Sheets do not name the model, its quantization or the run. Texts longer than
+   4,000 characters are cut there, and the sheet says so. Do not open the subfolder `do-not-open`, which holds the key and
+   everybody's verdicts, or the run folders until all reviews are in. Sheets hold private
    text and stay on this machine.
 4. **Decide by the user's request and the tools on offer,** not by the expected calls alone:
    - `model_error`: the model did not do what was asked, changed something nobody asked for, gave up or was stopped.
@@ -146,6 +163,10 @@ python3 -m infergrade.bfcl_audit report --audit audit
    case counts as unclear, and nobody breaks the tie.
 
 `report` shows nothing but progress until every review is in. The tool never judges and never changes a score.
+
+**What the tool cannot check.** Two labels can be the same person. A reviewer can open the closed folder. Someone who edits
+a saved verdict by hand into another valid one is not noticed. Sheets, though, are checked against their digests. So write
+down who reviewed, and treat the result as no better than the care taken.
 
 ### The decision rule
 
