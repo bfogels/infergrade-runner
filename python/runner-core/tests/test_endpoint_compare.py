@@ -199,7 +199,7 @@ class CompareTests(unittest.TestCase):
             made["levels"][0]["by_round"] = perf.by_round(requests, 2000, False)
             return json.loads(json.dumps(made))
 
-        found = pair.compare(self.llama | {"levels": long(30.0)["levels"], "request": long(30.0)["request"]}, long(1990.0))
+        found = pair.compare(long(30.0), long(1990.0))
         level = found["levels"][0]
         self.assertEqual([part["first_answer_ms"]["p95"] for part in level["second"]["by_round"]], [30.0, 30.0, 1990.0])
         said = " ".join(found["sides"]["second"]["weak_spots"])
@@ -329,6 +329,32 @@ class CompareTests(unittest.TestCase):
         pair.check(made)
         with self.assertRaises(lane.HarnessError):
             pair.check(dict(made, wall_seconds=5))
+
+    def test_turns_without_clocks_must_fit_between_known_times(self):
+        for missing in ((0, 1), (4, 5), (1, 4)):
+            requests = rows(start=10**18)
+            for row in requests[3:]:
+                row["started_ns"] += 10**10
+                row["ended_ns"] += 10**10
+            for i in missing:
+                requests[i].pop("started_ns")
+                requests[i].pop("ended_ns")
+            made = report(requests)
+            level = made["levels"][0]
+            level["summary"] = perf.summarize(requests, 2000, False, 16)
+            pair.check(made)
+            if missing == (1, 4):
+                # The middle turn may use the full 5 ms clock tolerance, but no more.
+                third = level["requests"][2]
+                third["started_ns"] -= 5_000_000
+                third["ended_ns"] -= 5_000_000
+                pair.check(made)
+                third["started_ns"] -= 1
+                third["ended_ns"] -= 1
+            else:
+                level["summary"] = perf.summarize(requests, 2000, False, 14)
+            with self.subTest(missing=missing), self.assertRaises(lane.HarnessError):
+                pair.check(made)
 
     def test_without_client_clocks_a_single_reply_still_has_to_fit(self):
         requests = rows()

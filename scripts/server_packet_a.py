@@ -367,13 +367,32 @@ def short_check(work: Path, found: Mapping[str, str], accelerator: str, name: st
     return {"report": report, "devices": devices_used(folder / "private/server.log"), "gpu_memory_added_mb": watch.added_mb}
 
 
+def _panel_record(work: Path, filename: str) -> Optional[Dict[str, Any]]:
+    """A missing checkpoint can mean a fresh start only before the lane left evidence."""
+    folder = work / "panel"
+    path = folder / filename
+    if not path.is_file():
+        # The lane checkpoints before starting its server, even on the first try.
+        receipts = (folder / "report.json", folder / "rescore.json", folder / "private/server.log", work / "panel-gpu.json")
+        if filename == "run.json" and any(p.exists() for p in receipts):
+            raise PacketError("panel/run.json is missing beside panel evidence. Preserve this folder and check the original checkpoint")
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise PacketError("cannot read panel/%s" % filename) from error
+    if not isinstance(record, dict) or (filename == "run.json" and record.get("state") not in ("incomplete", "complete")):
+        raise PacketError("invalid panel/%s" % filename)
+    return record
+
+
 def panel(work: Path, found: Mapping[str, str], accelerator: str) -> Dict[str, Any]:
     folder = work / "panel"
     request = {"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1",
                "model": {"label": MODEL["label"], "path": found["model"], "sha256": MODEL["sha256"]},
                "server": server_request(found, accelerator, 8192),
                "limits": panel_limits(accelerator)}
-    state = json.loads((folder / "run.json").read_text())["state"] if (folder / "run.json").is_file() else None
+    state = (_panel_record(work, "run.json") or {}).get("state")
     measured = work / "panel-gpu.json"
     regrade_only = state == "complete" and measured.is_file()
     if regrade_only:
@@ -381,6 +400,9 @@ def panel(work: Path, found: Mapping[str, str], accelerator: str) -> Dict[str, A
     else:
         if state != "incomplete":
             set_aside(folder)
+        elif measured.is_file():
+            # A crash after lane.run completes must not pair the new report with an old sample.
+            _preserve_unfinished(measured)
         with GpuWatch() as watch:
             report = on_gpus("0" if accelerator == "cuda" else None, lambda: lane.run(
                 request, folder, lane.default_cache(), resume=state == "incomplete", say=lambda line: print("   " + line)))
@@ -913,7 +935,10 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
     archive = output / "packet-a.tar.gz"
     if archive.is_file():
         try:
-            saved = json.loads(read_archive(archive)["packet.json"])
+            archived = read_archive(archive)
+            if "panel/run.json" in archived and not (output / "panel/run.json").is_file():
+                raise PacketError("panel/run.json is missing since the last archive. Preserve this folder and check the original checkpoint")
+            saved = json.loads(archived["packet.json"])
             _check_asset_counter(saved, current)
             active = saved["active_seconds"]
             finished = {name for name in ACTIVE if name in saved["stages"] and not saved["stages"][name]["problem"]}
@@ -963,14 +988,10 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
     # The panel can checkpoint before the packet does. Both files include
     # earlier attempts, so each must fit the same remaining, already paid time.
     if "panel" not in kept:
-        for filename in ("run.json", "report.json"):
-            path = output / "panel" / filename
-            if not path.is_file():
+        for filename in ("report.json", "run.json"):
+            record = _panel_record(output, filename)
+            if record is None:
                 continue
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-            except ValueError as error:
-                raise PacketError("cannot read the saved panel time in %s" % filename) from error
             times = _panel_times(record, paid + CLOCK_ROUNDING)
             if times is None or sum(times) > paid + CLOCK_ROUNDING:
                 raise PacketError("the packet clock does not cover the saved panel time")
@@ -978,13 +999,17 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
     return {**fresh, "stages": kept, "active_seconds": earlier["active_seconds"], "files_ready": ready}
 
 
+def _preserve_unfinished(path: Path) -> None:
+    number = 1
+    while path.with_name("%s.unfinished-%d" % (path.name, number)).exists():
+        number += 1
+    path.rename(path.with_name("%s.unfinished-%d" % (path.name, number)))
+
+
 def set_aside(folder: Path) -> None:
     """A timed stage cannot be resumed, so an unfinished one moves out of the way."""
     if folder.is_dir() and any(folder.iterdir()):
-        number = 1
-        while folder.with_name("%s.unfinished-%d" % (folder.name, number)).exists():
-            number += 1
-        folder.rename(folder.with_name("%s.unfinished-%d" % (folder.name, number)))
+        _preserve_unfinished(folder)
 
 
 def portable(error: BaseException) -> str:
