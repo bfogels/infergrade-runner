@@ -283,6 +283,8 @@ really answers like the comparator:
   that the estimate is too low: at 100 questions the simulated chance was 67%.
 - How it was checked: at least 100 simulated comparisons for every cell. The chance was 73 to 82%, and
   85 and 98% in the two cells raised most, 5 points and 10% with 3 and 5 seeds.
+- **Seeds do not rescue a small panel.** At a 3-point margin, fewer than 125 questions can miss a rare
+  collapse, however often the same ones are asked again. What counts is questions, not draws.
 - With several seeds and fewer than 10 changed questions there is no interval, so the answer is
   `unresolved`, even where one seed could have settled it.
 - **Seeds save questions, not time.** Two or more seeds take about 18% more replies in all
