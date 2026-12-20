@@ -22,6 +22,7 @@ from unittest import mock
 
 from infergrade import cli
 from infergrade import public_harness as lane
+from infergrade import public_harness_evidence
 
 REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
@@ -66,7 +67,7 @@ files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messag
 def make_request(work, **behavior):
     model = work / "model.gguf"
     model.write_text(json.dumps(behavior))
-    binary = work / "llama-server"
+    binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
     binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
     binary.chmod(0o755)
 
@@ -141,6 +142,18 @@ class RequestTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "not allowed otherwise"):
             lane.validate_request(dict(self.request, sampler=good["sampler"]))
 
+    def test_a_seed_is_only_for_answers_drawn_at_random(self):
+        sampler = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        drawn = dict(self.request, protocol="reference_v1", sampler=sampler)
+        self.assertEqual([lane.generation_config(lane.validate_request(request))["seed"] for request in (self.request, drawn, dict(drawn, seed=7), dict(drawn, seed=lane.MAX_SEED))],
+                         [1, 1, 7, lane.MAX_SEED])
+        for seed in (0, -1, lane.MAX_SEED + 1, 2**32 - 1, True, 1.0, "1", None):
+            with self.subTest(seed), self.assertRaisesRegex(lane.HarnessError, "seed must be"):
+                lane.validate_request(dict(drawn, seed=seed))
+        for request in (dict(self.request, seed=1), dict(drawn, sampler=dict(sampler, settings={"temperature": 0.0}), seed=2)):
+            with self.assertRaisesRegex(lane.HarnessError, "seed is only for reference_v1"):
+                lane.validate_request(request)
+
     def test_attach_is_loopback_http_only(self):
         for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
                     "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
@@ -210,7 +223,7 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_inspect"})
+                          for a in node.names}, {"__version__", "public_harness_evidence", "public_harness_inspect"})
         adapter = ast.parse(Path(lane.inspect_log.__file__).read_text(encoding="utf-8"))
         self.assertFalse([node for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")])
         self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
@@ -267,6 +280,16 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("another", lane.readiness_problem(calm, True))
         for level in (2, 4, None):
             self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
+
+    def test_the_stand_in_does_not_block_a_run_but_a_second_server_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            command = lane.server_command(make_request(Path(folder)), 8000)
+            # A shebang script can appear as the interpreter or as the script itself.
+            for program, args in (("python3", "python3 " + " ".join(command)), (command[0], " ".join(command))):
+                with self.subTest(program=program), mock.patch.object(lane, "_output", side_effect=[
+                        program, args, program + "\n/bin/llama-server", args + "\n/bin/llama-server -m real.gguf"]):
+                    self.assertFalse(lane.competing_benchmark())
+                    self.assertTrue(lane.competing_benchmark())
 
     def test_a_hostile_command_line_cannot_stall_the_check(self):
         started = time.monotonic()
@@ -461,6 +484,47 @@ class RunTests(unittest.TestCase):
         (self.out / "report.json").write_text(json.dumps(dict(report, state="incomplete")))
         with self.assertRaisesRegex(lane.HarnessError, "complete run"):
             lane.rescore(self.out, self.work / "cache")
+
+    def test_regrading_refuses_lengths_times_and_endings_the_logs_do_not_show(self):
+        """Once approved: every time divided by three, the cut-off marks removed and the summary worked out again."""
+        self.run_lane(make_request(self.work, finish="length", tokens=256))
+        path, metrics = self.out / "report.json", lane.METRICS["ifbench"]
+        honest = json.loads(path.read_text())
+        self.assertEqual((honest["state"], honest["summary"]["hit_token_cap"]), ("complete", 4))
+
+        def edited(resum=True, **facts):
+            report = copy.deepcopy(honest)
+            for item in report["items"]:
+                item.update(facts)
+            if resum:
+                report["summary"] = lane.summarize(report["items"], metrics)
+                report["observed"] = public_harness_evidence.observed(report["items"], metrics, (), 256)
+            return report
+
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in honest["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [item["scores"][name] for item in honest["items"]] for name in metrics}):
+            for report in (edited(seconds=0.1 / 3, hit_token_cap=False), edited(seconds=0.1 / 3), edited(seconds=None), edited(hit_token_cap=False), edited(finish_reason="stop"),
+                           edited(output_tokens=100), edited(input_tokens=1), edited(reasoning_characters=9), edited(inline_think_tag=True), edited(empty_answer=True),
+                           edited(reply_sha256="0" * 64), edited(resum=False, seconds=0.2), {**honest, "summary": {**honest["summary"], "hit_token_cap": 0}},
+                           {**honest, "observed": {**honest["observed"], "cut_off": 0}}, {**honest, "observed": None}, {**honest, "items": honest["items"][:3]}):
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                    lane.rescore(self.out, self.work / "cache")
+            self.assertFalse((self.out / "rescore.json").exists())
+            older = {key: value for key, value in honest.items() if key != "observed"}
+            # Made on another machine: the last digit of an interval can differ. Anything larger is an edit.
+            def nudged(by):
+                report = copy.deepcopy(honest)
+                for score in report["summary"]["scores"].values():
+                    score["wilson_95"] = [end + by for end in score["wilson_95"]]
+                return report
+            path.write_text(json.dumps(nudged(1e-6)))
+            with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                lane.rescore(self.out, self.work / "cache")
+            self.assertNotEqual(nudged(2e-16)["summary"], honest["summary"])
+            for report in (honest, older, nudged(2e-16)):  # a report from before that section was added is still regraded
+                path.write_text(json.dumps(report))
+                self.assertTrue(lane.rescore(self.out, self.work / "cache")["harness_regrade_identical"])
 
     def attached(self, **behavior):
         """A separately started server plus the request that attaches to it."""
@@ -683,6 +747,24 @@ class RunTests(unittest.TestCase):
         used = report["attempts"][0]["server_logged"]["samplers"]
         self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
         self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
+
+    def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        request = dict(make_request(self.work, thinks=True), protocol="reference_v1", seed=7, sampler={"source": source, "settings": {"temperature": 0.6}})
+        report = self.run_lane(request)
+        sent = Path(request["model"]["path"] + ".requests").read_text().splitlines()
+        self.assertEqual((len(sent), {json.loads(body)["seed"] for body in sent}), (4, {7}))
+        self.assertEqual((report["state"], report["identity"]["generation"]["seed"]), ("complete", 7))
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+
+    def test_lengths_and_times_are_reported_for_complete_runs_only(self):
+        (self.home / "venv/bin/fail").write_text("")
+        request = make_request(self.work)
+        self.assertIsNone(self.run_lane(request)["observed"])
+        (self.home / "venv/bin/fail").unlink()
+        found = self.run_lane(request, resume=True)["observed"]
+        self.assertEqual((found["scheduled"], found["output_tokens"]["total"], found["seconds"]["median"], found["output_tokens_per_item_limit"]), (4, 240, 0.1, 256))
+        self.assertEqual((found["metrics"]["prompt_level_loose"]["correct_and_finished"], found["metrics"]["prompt_level_strict"]["correct_and_finished"]), (2, 1))
 
     def test_sampling_runs_need_every_requested_sampler_in_the_chain(self):
         request = {"protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.6, "top_k": 20, "top_p": 0.9}}}
