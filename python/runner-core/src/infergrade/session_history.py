@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence, Set, Tuple
 
-from infergrade import endpoint_evidence
+from infergrade import endpoint_compare, endpoint_evidence
 from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as compare
@@ -121,7 +121,7 @@ def _check_profile(folder: Path, concurrency: int, sessions: int) -> None:
 
 
 def _check_payloads(folder: Path, request: Mapping[str, Any], planned: Sequence[Mapping[str, Any]],
-                    seen: Set[str]) -> None:
+                    seen: Set[str]) -> Sequence[Mapping[str, Any]]:
     """Match by conversation and turn, since the two AIPerf exports can arrive in different orders."""
     fixed = {"model": perf.model_name(request), "stream": True, "stream_options": {"include_usage": True}, **request["body"]}
     records = perf._by_request(folder / "profile_export.jsonl", len(planned), len(perf.KINDS))
@@ -145,6 +145,22 @@ def _check_payloads(folder: Path, request: Mapping[str, Any], planned: Sequence[
             raise lane.HarnessError("missing messages in planned payload")
         _same(payload, {**fixed, "messages": payload["messages"]}, "planned payload")
         _same(raw[index].get("payload"), payload, "exported payload")
+    return [raw[i]["metadata"] for i in range(len(planned))]
+
+
+def _check_raw_clocks(level: Mapping[str, Any], metadata: Sequence[Mapping[str, Any]], limit: int) -> Mapping[str, Any]:
+    """Use raw-only timestamps as constraints, never as input to the reproduced figures."""
+    rows = [dict(row) for row in level["requests"]]
+    for row, raw in zip(rows, metadata):
+        for clock, key in (("started_ns", "request_start_ns"), ("ended_ns", "request_end_ns")):
+            if row.get(clock) is None and raw.get(key) is not None:
+                row[clock] = raw[key]
+    if rows == level["requests"]:
+        return level
+    if any(not endpoint_evidence._valid_row(row, limit, require_clocks=False) for row in rows) \
+            or not endpoint_evidence._in_turn(rows) or perf.peak_in_flight(rows) > level["concurrency"]:
+        raise lane.HarnessError("inconsistent request clocks in the raw export")
+    return {**level, "requests": rows}
 
 
 def _documents(private: Path, report: Mapping[str, Any]) -> Reproduction:
@@ -167,6 +183,8 @@ def _documents(private: Path, report: Mapping[str, Any]) -> Reproduction:
         raise lane.HarnessError("invalid historical load records")
     _same([level.get("concurrency") for level in levels], asked, "load levels")
     seen: Set[str] = set()
+    timed_levels = []
+    client_elapsed = 0.0
     total = 0
     for level in levels:
         n = level["concurrency"]
@@ -184,7 +202,7 @@ def _documents(private: Path, report: Mapping[str, Any]) -> Reproduction:
         if seconds <= 0:
             raise lane.HarnessError("missing client duration")
         _check_profile(folder, n, len(sessions))
-        _check_payloads(folder, request, planned, seen)
+        metadata = _check_payloads(folder, request, planned, seen)
         rows = perf.account(folder, request, [payload["messages"] for payload in planned])
         target, thinking = request["first_answer_target_ms"], request["reply"]["thinking"]
         _same(rows, level["requests"], "requests")
@@ -199,9 +217,18 @@ def _documents(private: Path, report: Mapping[str, Any]) -> Reproduction:
         # Identical totals can still describe overlapping turns or a context
         # failure that would have stopped the run. Apply the comparison rules.
         endpoint_evidence.check_level(request, level, require_clocks=False, stopped_here=False)
+        # summarize() leaves the drain unknown when every start or end is
+        # missing. The independent client clock still bounds the run from below.
+        client_elapsed += level["summary"]["seconds_to_drain"] or seconds
+        timed_levels.append(_check_raw_clocks(level, metadata, request["reply"]["max_tokens"]))
         total += len(rows)
     if not total:
         raise lane.HarnessError("no requests to reconstruct")
+    endpoint_compare._check_duration(report)
+    if timed_levels != levels:
+        endpoint_compare._check_duration({**report, "levels": timed_levels})
+    if "wall_seconds" in report and client_elapsed > report["wall_seconds"] + perf.CLOCK_TOLERANCE_MS / 1000:
+        raise lane.HarnessError("the recorded client time exceeds the run duration")
     return Reproduction("aiperf", total, len(levels), _COMMON + ("network reads before client packet parsing",))
 
 
