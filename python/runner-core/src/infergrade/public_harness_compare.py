@@ -56,7 +56,7 @@ def load(folder: Path) -> Dict[str, Any]:
     if not evidence.same(lane.summarize(items, metrics), report["summary"]):
         raise lane.HarnessError("a run's summary does not match its items")
     if "observed" in report:  # older reports have none, and it can be worked out from the same items
-        problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, many_replies=panel["benchmark"] in lane.MANY_REPLIES)
+        problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, multi_timing=lane.MULTI_TIMING.get(panel["benchmark"]))
         if problem:
             raise lane.HarnessError("a run cannot be compared: " + problem)
     totals = {name: sum(item["scores"][name] for item in items) / (len(items) if name in lane._CONTINUOUS else 1) for name in metrics}
@@ -103,14 +103,17 @@ def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -
 def weak_spots(report: Report) -> List[str]:
     """Why this run cannot carry a verdict, whatever its scores are."""
     summary, found = report["summary"], []
+    benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
+    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations"}.get(benchmark, "replies")
     if report["evidence_tier"] != "managed_local_run":
         found.append("the server was not started by Runner, so its model file and settings are unproven")
     if summary["empty_answers"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d replies were empty" % (summary["empty_answers"], summary["scheduled"]))
+        found.append("%d of %d %s %s" % (summary["empty_answers"], summary["scheduled"], unit,
+                                      "were empty" if unit == "replies" else "had an empty reply"))
     if summary["hit_token_cap"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d replies were cut off" % (summary["hit_token_cap"], summary["scheduled"]))
+        found.append("%d of %d %s were cut off" % (summary["hit_token_cap"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "off" and summary["items_with_reasoning"] > MAX_STRAY_THINKING * summary["scheduled"]:
-        found.append("thinking was off, yet %d of %d replies hold some" % (summary["items_with_reasoning"], summary["scheduled"]))
+        found.append("thinking was off, yet %d of %d %s hold some" % (summary["items_with_reasoning"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "on" and not summary["items_with_reasoning"]:
         found.append("thinking was on, yet no reply holds any")
     return found
@@ -230,7 +233,24 @@ def _answers(before: evidence.Items, after: evidence.Items, metric: str) -> Dict
     return {"answers": groups, "changed_share": (groups["gained"] + groups["lost"]) / len(before)}
 
 
-def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Sequence[str]) -> Dict[str, Any]:
+def _reply_counts(before: evidence.Items, after: evidence.Items, many_replies: bool, *, repeat: bool = False) -> Dict[str, Any]:
+    """A whole item's hash tells us that at least one reply changed, never how many."""
+    changed = sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(before, after))
+    if not many_replies:
+        return {"replies_that_differ": changed, **({} if repeat else {"replies_per_side": len(before)})}
+
+    def count(items: evidence.Items) -> Optional[int]:
+        if any(not isinstance(item.get("reply_tokens"), list) for item in items):
+            return None  # older logs may have recorded only the total
+        return sum(len(item["reply_tokens"]) for item in items)
+
+    one, two = count(before), count(after)
+    labels = ("original", "repeat") if repeat else ("comparator", "candidate")
+    return {"items_per_side": len(before), "items_with_different_replies": changed,
+            "reply_counts": {labels[0]: one, labels[1]: two}, "replies_per_side": one if one == two else None}
+
+
+def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Sequence[str], multi_timing: Optional[str]) -> Dict[str, Any]:
     """One side against its own repeat, so the reader sees how much changes when nothing was changed."""
     problems = []
     for name, reports in sides.items():
@@ -246,9 +266,9 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
                  else "that the same seed gives the same replies, and nothing about another draw")
         return {"repeats": name, "seeds": [_seed(original), _seed(repeat)], "identity_sha256": repeat["identity_sha256"], "shows": shows,
                 "weak_spots": weak_spots(repeat) + ([_IDLE_SEED] if idle else []), "items": len(repeat["items"]),
-                "replies_that_differ": sum(a != b for a, b in zip(_replies(original), _replies(repeat))),
+                **_reply_counts(original["items"], repeat["items"], multi_timing is not None, repeat=True),
                 "metrics": {metric: {"answers": None, "changed_share": None} if idle else _answers(original["items"], repeat["items"], metric) for metric in metrics},
-                "side_by_side": evidence.side_by_side(original["items"], repeat["items"])}
+                "side_by_side": evidence.side_by_side(original["items"], repeat["items"], multi_timing=multi_timing)}
     raise lane.HarnessError("the repeat is not the same setup as either side (%s)" % "; ".join(problems))
 
 
@@ -265,7 +285,8 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
     identity = pairs[0][0]["identity"]
     benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
-    many_replies = benchmark in lane.MANY_REPLIES
+    multi_timing = lane.MULTI_TIMING.get(benchmark)
+    many_replies = multi_timing is not None
     metrics, limit = lane.METRICS[benchmark], identity["limits"]["output_tokens_per_item"]
     weak = {name: ["seed %d: %s" % (_seed(report), spot) if len(pairs) > 1 else spot for report in reports for spot in weak_spots(report)]
             for name, reports in sides.items()}
@@ -274,7 +295,7 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             weak[name].append(_IDLE_SEED)
     # The same question and seed stand at the same place in both lists.
     before, after = ([item for pair in pairs for item in pair[side]["items"]] for side in (0, 1))
-    noise = _noise(repeat, sides, metrics) if repeat else None
+    noise = _noise(repeat, sides, metrics, multi_timing) if repeat else None
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
@@ -284,16 +305,17 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
     return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "notes": NOTES,
+            **lane.diagnostic_mark(benchmark),
             "panel_id": identity["panel_id"], "protocol": identity["protocol"], **evidence.token_limit(limit, many_replies), "comparator": models[0], "candidate": models[1],
             "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},
             **({"scicode": lane.scicode.comparison({"comparator": before, "candidate": after})} if lane.scicode.STEPS in results else {}),
             "margin": margin, "alpha": alpha, "weak_spots": weak, "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
-            "replies_per_side": len(before), "replies_that_differ": sum(a["reply_sha256"] != b["reply_sha256"] for a, b in zip(before, after)), "metrics": results,
-            "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, many_replies=many_replies)
+            **_reply_counts(before, after, many_replies), "metrics": results,
+            "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, multi_timing=multi_timing)
                          for name, items in (("comparator", before), ("candidate", after))},
             "whole_run_seconds": {name: math.fsum(attempt["wall_seconds"] for report in reports for attempt in report["attempts"]) for name, reports in sides.items()},
-            "side_by_side": evidence.side_by_side(before, after), "repeat": noise}
+            "side_by_side": evidence.side_by_side(before, after, multi_timing=multi_timing), "repeat": noise}
 
 
 def _reports(*sides: Folders) -> List[List[Report]]:
@@ -335,7 +357,7 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
                   if evidence.within(a, metric, limits[1]) != evidence.within(b, metric, limits[1])]
         results[metric] = {"holds": not differ, "items_that_differ": differ,
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
-    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), "panel_id": long["identity"]["panel_id"],
+    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
             "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
             "replies_that_differ": sum(a != b for a, b in zip(_replies(long), _replies(short))), "metrics": results}

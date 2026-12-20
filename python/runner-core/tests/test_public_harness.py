@@ -191,12 +191,12 @@ class PinTests(unittest.TestCase):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
-                          "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
+                          "bfcl-multi-turn-40-v1": 40, "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
                           "scicode-6-v1": 6, "scicode-59-v1": 59})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
-            if panel["harness"] != "inspect" or panel["benchmark"] == "scicode":  # test_public_harness_scicode checks those
+            if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
                 continue
             if "compare" not in name:
                 self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
@@ -224,10 +224,15 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_evidence", "public_harness_inspect", "public_harness_scicode"})
-        for module, allowed in ((lane.inspect_log, set()), (lane.scicode, {"infergrade", "infergrade.paired_difference", "infergrade.process_locks"})):
+                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence"})
+        for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
+                                (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
+                                (lane.public_harness_evidence, set())):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-            self.assertEqual({node.module for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")}, allowed)
+            self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
+        adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
+        self.assertEqual({node.module for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")},
+                         {"infergrade", "infergrade.paired_difference", "infergrade.process_locks"})
         self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
         command = lane.harness_command(Path("/h"), {"server": {}, "model": {"label": "m"}, "protocol": "paired_v1", "limits": {
             "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench", "harness": "evalscope"}, "u", Path("/d"), Path("/w"))
@@ -364,6 +369,30 @@ class RunTests(unittest.TestCase):
         self.assert_nothing_left_running()
         with self.assertRaisesRegex(lane.HarnessError, "already complete"):
             self.run_lane(make_request(self.work), resume=True)
+
+    def test_the_server_packets_strict_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
+        """Reports made by the lane's own code, read by the packet's own rules."""
+        from test_server_packet_a import packet
+        request = make_request(self.work, build="b13368-x", tokens=40)
+        request["server"].update(context_tokens=8192, gpu_layers=0)
+        request["limits"] = packet.panel_limits("cpu")
+        self.ready["lock_sha256"] = lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]
+
+        def verdict(report):
+            again = {"identity_sha256": report["identity_sha256"], "items": 4, "harness_regrade_identical": True, "authors_scorer_identical": True, "metrics": {
+                name: {"run": score["passed"], "authors_scorer": score["passed"]} for name, score in report["summary"]["scores"].items()}}
+            with mock.patch.dict(packet.MODEL, label=request["model"]["label"], sha256=request["model"]["sha256"]):
+                return packet.stage_problem("panel", {"report": report, "regrade": again}, "cpu", request["server"]["binary_sha256"])
+
+        ordinary = self.run_lane(request)
+        self.assertIsNone(verdict(ordinary))
+        self.assertEqual(set(ordinary), packet.PANEL_FIELDS)
+        self.out = self.work / "marked"
+        with mock.patch.dict(lane.DIAGNOSTIC, ifbench="its checker is in doubt"):
+            marked = self.run_lane(request)
+        self.assertEqual(marked["diagnostic"], {"headline_weight": 0, "why": "its checker is in doubt"})
+        self.assertEqual((set(marked) - {"diagnostic"}, lane._load(self.out / "report.json")), (packet.PANEL_FIELDS, marked))
+        self.assertEqual(verdict(marked), "its report does not have the expected fields")
 
     def test_interrupt_then_resume_keeps_answers(self):
         request = make_request(self.work, delay=0.4)

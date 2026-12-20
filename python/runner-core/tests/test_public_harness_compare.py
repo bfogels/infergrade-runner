@@ -344,6 +344,39 @@ class CompareTests(unittest.TestCase):
                     self.found(old, new)
                 new = self.made("q4", model="b")
 
+    def test_conversation_totals_cannot_be_used_as_per_reply_limits(self):
+        one = self.made("full", panel="bfcl-multi-turn-40-v1", limit=4096, items=[{"reply_tokens": [20, 30]}] * 40)
+        two = self.made("other", panel="bfcl-multi-turn-40-v1", model="b", limit=4096, items=[{"reply_tokens": [10, 10, 30]}] * 40)
+        short = self.made("short", panel="bfcl-multi-turn-40-v1", limit=2048)
+        repeat = self.made("older", panel="bfcl-multi-turn-40-v1", limit=4096)
+        result = pair.run(one, two, 0.03, 0.05, repeat=repeat)
+        for summary in (result["observed"]["comparator"], result["side_by_side"], result["repeat"]["side_by_side"]):
+            self.assertIn("elapsed conversation time including tool calls", summary["timing"])
+        report = pair.load(one)
+        report["summary"].update(hit_token_cap=5, empty_answers=6, items_with_reasoning=7)
+        for why in pair.weak_spots(report):
+            self.assertIn("of 40 conversations", why)
+        self.assertEqual(result["repeat"]["reply_counts"], {"original": 80, "repeat": None})
+        self.assertEqual(result["repeat"]["items_with_different_replies"], 0)
+        self.assertEqual(result["diagnostic"]["headline_weight"], 0)
+        self.assertEqual(result["reply_counts"], {"comparator": 80, "candidate": 120})
+        self.assertIsNone(result["replies_per_side"])
+        self.assertEqual(result["items_with_different_replies"], 40)
+        self.assertIn("per reply", result["metrics"]["correct"]["budget_label"])
+        seen = result["observed"]["comparator"]
+        self.assertEqual(seen["output_tokens"]["total"], 40 * 50)
+        self.assertIsNone(seen["metrics"]["correct"]["correct_and_finished_within_tokens"])
+        self.assertIsNone(seen["output_tokens_per_item_limit"])
+        with self.assertRaisesRegex(lane.HarnessError, "multiple replies"):
+            pair.check_curve(one, short)
+
+    def test_diagnostics_are_marked_from_the_panel_even_in_older_reports(self):
+        for panel, count in (("super-gpqa-26-v1", 26), ("mmlu-pro-28-v1", 28)):
+            one, two, short = self.made(panel, panel=panel, limit=4096), self.made(panel + "-b", panel=panel, model="b", limit=4096), self.made(panel + "-s", panel=panel, limit=2048)
+            self.assertNotIn("diagnostic", pair.load(one), "this stands for a report made before the mark")
+            for result in (pair.run(one, two, 0.03, 0.05), pair.check_curve(one, short)):
+                self.assertEqual((result["items"], result.get("diagnostic", {}).get("headline_weight")), (count, 0 if panel == "super-gpqa-26-v1" else None))
+
     def test_a_derived_curve_is_checked_against_a_real_run(self):
         long = self.made("8k", range(10), limit=8192, items=[{}] * 20 + [{"output_tokens": 5000}, {"output_tokens": 4096}, {"output_tokens": 300}])
         real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "hit_token_cap": True}] * 2 + [{"output_tokens": 300}])

@@ -20,6 +20,12 @@ incremental changes only — see the git history.
   Its comparison shows gained and lost answers, time and length per question, whether
   cut-off replies could change the result, and the noise of a repeat. `reference_v1`
   requests can name a seed, and runs with several seeds are compared together.
+- Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
+  tool conversations, graded by the unmodified harness, with a tool for auditing how often its
+  checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.
+  Finish, regrade and compare earlier `public-benchmark` runs with the Runner version that made
+  them: this one refuses to resume any of them, to compare them with new runs, and to
+  regrade earlier Inspect runs.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
   token, and counts every request that failed or never answered. Besides short prompts it

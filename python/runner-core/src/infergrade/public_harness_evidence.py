@@ -61,8 +61,9 @@ def token_limit(limit: int, many_replies: bool) -> Dict[str, Optional[int]]:
     return {"output_tokens_per_item_limit": limit}
 
 
-def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], limit: int, *, many_replies: bool = False) -> Dict[str, Any]:
+def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], limit: int, *, multi_timing: Optional[str] = None) -> Dict[str, Any]:
     """One run, or all runs of one setup. Shares are always of every scheduled item."""
+    many_replies = multi_timing is not None
     seconds, tokens = (spread([measured(item, name) for item in items]) for name in ("seconds", "output_tokens"))
     result: Dict[str, Any] = {
         "observed_version": OBSERVED_VERSION, **token_limit(limit, many_replies), "scheduled": len(items),
@@ -71,7 +72,7 @@ def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], 
         "only_thinking": sum(item["empty_answer"] and item["reasoning_characters"] > 0 for item in items),
         # Cut off, or with thinking in the visible text: the reply may not hold a final answer.
         "uncertain": sum(item["inline_think_tag"] or (item["hit_token_cap"] and not item["empty_answer"]) for item in items),
-        "seconds": seconds, "output_tokens": tokens, "timing": TIMING, "curves": None if many_replies else CURVES, "metrics": {}}
+        "seconds": seconds, "output_tokens": tokens, "timing": TIMING + ". Uses " + multi_timing if multi_timing else TIMING, "curves": None if many_replies else CURVES, "metrics": {}}
     for metric in metrics:
         if metric in continuous:
             result["metrics"][metric] = None  # neither right nor wrong, so there is no correct answer to count
@@ -101,13 +102,13 @@ def same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
-def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str], *, many_replies: bool = False) -> Optional[str]:
+def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str], *, multi_timing: Optional[str] = None) -> Optional[str]:
     """Why the `observed` section of a complete report cannot stand: it is worked out again from the report's items."""
     shown = report["observed"]
     if not isinstance(shown, dict) or shown.get("observed_version") != OBSERVED_VERSION:
         return "another Runner version worked out its lengths and times"
     limit = report["identity"]["limits"]["output_tokens_per_item"]
-    return None if same(observed(report["items"], metrics, continuous, limit, many_replies=many_replies), shown) else "its lengths and times do not match its items"
+    return None if same(observed(report["items"], metrics, continuous, limit, multi_timing=multi_timing), shown) else "its lengths and times do not match its items"
 
 
 def both(before: Sequence[bool], after: Sequence[bool], names: Sequence[str]) -> Dict[str, int]:
@@ -116,9 +117,9 @@ def both(before: Sequence[bool], after: Sequence[bool], names: Sequence[str]) ->
     return {name: counted[pair] for name, pair in zip(names, ((True, True), (False, False), (False, True), (True, False)))}
 
 
-def side_by_side(before: Items, after: Items) -> Dict[str, Any]:
+def side_by_side(before: Items, after: Items, *, multi_timing: Optional[str] = None) -> Dict[str, Any]:
     """Length, time and finished replies on the same questions. Ratios are candidate over comparator."""
-    result: Dict[str, Any] = {"timing": TIMING, "finished": both(list(map(finished, before)), list(map(finished, after)),
+    result: Dict[str, Any] = {"timing": TIMING + ". Uses " + multi_timing if multi_timing else TIMING, "finished": both(list(map(finished, before)), list(map(finished, after)),
                                                                  ("both", "neither", "only_candidate", "only_comparator"))}
     for name in ("seconds", "output_tokens"):
         pairs = [(measured(a, name), measured(b, name)) for a, b in zip(before, after)]

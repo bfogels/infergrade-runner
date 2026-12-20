@@ -41,6 +41,7 @@ import urllib.request
 import zipfile
 
 from infergrade import __version__
+from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_scicode as scicode
@@ -69,16 +70,23 @@ SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1
 SEED = 1  # for paired_v1, and for reference_v1 when the request names none
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
-           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), "scicode": ("subproblems", "main_problem")}
+           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), "scicode": ("subproblems", "main_problem")}
+_OWN = {bfcl.BENCHMARK: bfcl, "scicode": scicode}  # Inspect tasks that are more than one question and one reply
+# An item here is many replies. Time and tokens are totals over all of them, so nothing may be
+# said per reply, such as "correct and finished within N tokens".
+MULTI_TIMING = {
+    bfcl.BENCHMARK: "elapsed conversation time including tool calls",
+    "scicode": "cumulative model response time per problem excluding tests and harness overhead",
+}
+MANY_REPLIES = set(MULTI_TIMING)
+# Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
+DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
+              "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
 _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend"}
 _ROW_SUBSET = {"super_gpqa": "field"}
 _CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
-_NON_BINARY = _CONTINUOUS | {"subproblems"}  # SciCode reports a count for each problem.
-_OWN = {"scicode": scicode}  # Inspect tasks that are more than one question and one reply
-# An item here is many replies. Time and tokens are totals over all of them, so nothing may be
-# said per reply, such as "correct and finished within N tokens".
-MANY_REPLIES = {"scicode"}
+_NON_BINARY = _CONTINUOUS | {scicode.STEPS}
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
     "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
@@ -249,6 +257,20 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
+
+
+def diagnostic_mark(benchmark: str) -> Dict[str, Any]:
+    """Goes into everything that shows a diagnostic's result. Taken from the panel, so that reports from before the mark get it too."""
+    return {"diagnostic": {"headline_weight": 0, "why": DIAGNOSTIC[benchmark]}} if benchmark in DIAGNOSTIC else {}
+
+
+def headline_reports(reports: List[Mapping[str, Any]], allow_diagnostic: bool = False) -> List[Mapping[str, Any]]:
+    """Whatever combines results of several benchmarks has to pass them through here. Diagnostics are refused unless asked for."""
+    for report in reports:
+        benchmark = load_panel(report["identity"]["panel_id"])["benchmark"]  # not the report's own word
+        if benchmark in DIAGNOSTIC and not allow_diagnostic:
+            raise HarnessError("%s is a diagnostic with weight 0 and cannot be combined with other results: %s" % (benchmark, DIAGNOSTIC[benchmark]))
+    return list(reports)
 
 
 def list_panels() -> Dict[str, Dict[str, Any]]:
@@ -753,6 +775,11 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
 
 
+def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path) -> Dict[str, str]:
+    own = _OWN.get(panel["benchmark"])
+    return {**inspect_log.environment(base, home), **(own.environment(home, folder) if own is bfcl else {})}
+
+
 def _jsonl(path: Path) -> List[Dict[str, Any]]:
     rows = []
     if path.is_file():
@@ -832,9 +859,9 @@ def ingest(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[
     metrics = METRICS[panel["benchmark"]]
     if panel["harness"] == "evalscope":
         return _ingest_evalscope(work, label, panel, rows, token_cap, metrics)
-    if panel["benchmark"] in _OWN:
-        return _OWN[panel["benchmark"]].ingest(work, panel, token_cap)
     try:
+        if panel["benchmark"] in _OWN:
+            return _OWN[panel["benchmark"]].ingest(work, panel, token_cap)
         found = inspect_log.entries(inspect_log.latest_log(work), panel)
     except ValueError as error:
         raise HarnessError(str(error)) from None
@@ -932,6 +959,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "input_tokens": sum(item["input_tokens"] or 0 for item in answered),
         "output_tokens": sum(item["output_tokens"] or 0 for item in answered),
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
+    if bfcl.owns(items):
+        result.update(bfcl.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
     if counts["graded"] == len(items):
@@ -1142,6 +1171,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     problem = readiness_problem(before, competing_benchmark(servers=managed))
     if problem:
         raise HarnessError("not started: %s" % problem)
+    own = _OWN.get(panel["benchmark"])
     # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
     rows: List[Dict[str, Any]] = read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
@@ -1190,7 +1220,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             seen = observe_server(base, request, server_log if managed else None, log_start)
-            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before)
+            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
@@ -1198,7 +1228,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True)
             write_json_atomic(str(record_path), record)
-            extra = inspect_log.environment(base, home) if panel["harness"] == "inspect" else {}
+            extra = _inspect_env(home, panel, base, private) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
             child = stack.enter_context(leashed(
@@ -1254,8 +1284,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
-    if panel["benchmark"] in _OWN:
-        reason = _OWN[panel["benchmark"]].log_problem(work, items, reason == "finished") or reason
+    if own and reason in ("finished", "harness_failed"):
+        reason = own.log_problem(work, items, reason == "finished") or reason
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
@@ -1271,8 +1301,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "summary": summary, "items": items, "attempts": record["attempts"],
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
-                                                      many_replies=panel["benchmark"] in MANY_REPLIES) if summary["scores"] else None,
+                                                      multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
+    report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
@@ -1306,7 +1337,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
     logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
     if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
-            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, many_replies=benchmark in MANY_REPLIES)):
+            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
@@ -1325,7 +1356,7 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         if official:
             comparison[metric].update(authors_scorer=int(sum(official[metric])),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
-    result = {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
+    result = {"rescore_version": RESCORE_VERSION, **diagnostic_mark(benchmark), "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
               "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), "metrics": comparison,
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
@@ -1405,9 +1436,9 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
     logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
-    with _replay(inspect_log.saved_replies(saved)) as base:
-        _offline(inspect_log.command(home / "venv/bin/python", panel, label, generation_config(request), logs),
-                 harness_env(home, scratch, inspect_log.environment(base, home)), scratch, "the harness could not regrade the saved replies")
+    with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
+        _offline(harness_command(home, request, panel, base, scratch, logs),
+                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies")
     items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
         raise HarnessError("regrading did not see the saved replies")
@@ -1514,5 +1545,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "thinking", "summary", "observed")}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", "summary", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]

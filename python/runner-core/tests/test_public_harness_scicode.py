@@ -246,7 +246,7 @@ class LogTests(unittest.TestCase):
 
     def test_a_missing_reply_time_never_makes_a_problem_look_fast(self):
         def in_time(item, deadline=10):
-            seen = lane.public_harness_evidence.observed([item], ("main_problem",), set(), 100, many_replies=True)["metrics"]["main_problem"]
+            seen = lane.public_harness_evidence.observed([item], ("main_problem",), set(), 100, multi_timing=lane.MULTI_TIMING["scicode"])["metrics"]["main_problem"]
             return {row["seconds"]: row["items"] for row in seen["correct_and_finished_within_seconds"]}[deadline] == 1
 
         slow = copy.deepcopy(self.samples[1])
@@ -463,6 +463,28 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(shown["scientific_background"])
         self.assertEqual(shown["infergrade_check"]["passed_without_steps_in_doubt"]["candidate"], {"subproblems": sum(lane.load_panel("scicode-59-v1")["steps"][:40]), "main_problem": 40})
 
+    def test_a_second_draw_adds_steps_but_no_new_problems(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            first = self.report(work / "a1", [1] * 59, 1)
+            other = self.report(work / "b1", [0] + [1] * 58, 2)
+            second = self.report(work / "a2", [0] * 59, 3, seed=2)
+            again = self.report(work / "b2", [0] * 59, 4, seed=2)
+            result = compare.run([first, second], [again, other], 0.03, 0.05)
+            self.assertEqual((result["items"], result["items_per_side"], result["replies_per_side"]), (59, 118, 536))
+            self.assertEqual(result["reply_counts"], {"comparator": 536, "candidate": 536})
+            kept = result["scicode"]["infergrade_check"]["passed_without_steps_in_doubt"]
+            self.assertEqual(kept["comparator"], {"subproblems": 268, "main_problem": 59})
+            self.assertEqual(kept["candidate"], {"subproblems": 268 - lane.load_panel("scicode-59-v1")["steps"][0], "main_problem": 58})
+            self.assertEqual(result["items_with_different_replies"], 118)
+            self.assertNotIn("replies_that_differ", result)
+            self.assertIn("model response", result["side_by_side"]["timing"])
+            self.assertEqual(result["observed"]["comparator"]["timing"], result["side_by_side"]["timing"])
+            steps = result["metrics"]["subproblems"]
+            self.assertEqual((steps["groups"], steps["items"]), (59, 536))
+            self.assertAlmostEqual(steps["difference"], -lane.load_panel("scicode-59-v1")["steps"][0] / 536)
+            self.assertEqual(result["metrics"]["main_problem"]["groups"], 59)
+
     def test_a_second_seed_adds_steps_but_no_new_problems(self):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
@@ -482,6 +504,9 @@ class ReportTests(unittest.TestCase):
             self.assertEqual((seen["curves"], seen["output_tokens_per_item_limit"], seen["output_tokens_per_reply_limit"]), (None, None, 256), "no curve from totals over many replies")
             self.assertEqual((seen["metrics"]["subproblems"], seen["metrics"]["main_problem"]["correct_and_finished_within_tokens"]), (None, None))
             self.assertIn("output tokens per reply", found["subproblems"]["budget_label"])
+            self.assertIsNone(found["subproblems"]["answers"])
+            self.assertEqual(seen["metrics"]["main_problem"]["seconds_per_correct_finished_answer"], 59 / 40)
+            self.assertEqual(found["main_problem"]["answers"]["lost"], 25)
             lost = sum(lane.load_panel("scicode-59-v1")["steps"][:25])
             self.assertEqual((found["subproblems"]["groups"], found["subproblems"]["items"]), (59, 268))
             self.assertAlmostEqual(found["subproblems"]["difference"], -lost / 268)

@@ -92,6 +92,24 @@ def token_probabilities(text, drift):
     return rows
 
 
+def played(messages):
+    """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
+
+    A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
+    """
+    calls = BEHAVIOR["plays"].get(messages[0]["content"])
+    roles = [message["role"] for message in messages]
+    turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
+    step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
+    due = calls[turn] if calls and turn < len(calls) else []
+    due = due[step:step + 1] if not BEHAVIOR.get("at_once") else [] if step else due
+    if not due or due[0][0] is None:
+        return {"role": "assistant", "content": due[0][1] if due else "Turn %d is done." % (turn + 1)}
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call-%d-%d-%d" % (turn, step, n), "type": "function", "function": {"name": name, "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments)}}
+        for n, (name, arguments) in enumerate(due)]}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_generation(self, body, tokens):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
@@ -164,9 +182,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/apply-template":
             on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
             return self.answer({"prompt": "<think>" if on else ""})
+        BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
+        if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
+            return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
+        broken = BEHAVIOR.get("breaks")  # a reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart
+        if broken and body["messages"][0]["content"] == broken["question"] and len(body["messages"]) >= broken["messages"]:
+            with open(MODEL + ".broken", "a+", encoding="utf-8") as count:
+                count.seek(0)
+                if len(count.read()) < broken["times"]:
+                    count.write("x")
+                    return self.answer({"error": {"code": 500, "message": "Failed to parse input at pos 12", "type": "server_error"}}, 500)
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
         time.sleep(BEHAVIOR.get("delay", 0))
+        size = len(json.dumps(body["messages"]))
+        if size > BEHAVIOR.get("fits", size):  # llama-server's own words
+            return self.answer({"error": {"code": 400, "message": "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (size, BEHAVIOR["fits"]),
+                                          "type": "exceed_context_size_error", "n_prompt_tokens": size, "n_ctx": BEHAVIOR["fits"]}}, 400)
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
@@ -178,7 +210,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if BEHAVIOR.get("dies_on_answer"):
             os._exit(1)
         prompt = body["messages"][-1]["content"]
-        message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
+        message = played(body["messages"]) if "plays" in BEHAVIOR else \
+            {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking"), len(body["messages"]) > 2
         wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
@@ -192,7 +225,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message["reasoning_content"] = "hidden"
         self.log_generation(body, tokens or 60)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
-            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message,
+            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message,
              **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
 
