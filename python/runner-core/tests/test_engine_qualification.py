@@ -71,6 +71,7 @@ class GateCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         quiet = mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache"))
         quiet.start()
+        os.environ.pop("LD_LIBRARY_PATH", None)  # CI sets it for its Python, and the gate refuses it. The patch puts it back
         self.addCleanup(quiet.stop)
         (self.work / "cache").mkdir()
 
