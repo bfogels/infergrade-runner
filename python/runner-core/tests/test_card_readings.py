@@ -96,8 +96,7 @@ class SummaryTests(unittest.TestCase):
             "ours_after_load_mib": 15000, "ours_peak_mib": 15500, "not_ours_peak_mib": 400})
         self.assertEqual((first["used_by_this_run"], second["used_by_this_run"], second["ours_peak_mib"]), (True, False, 0))
         self.assertEqual((first["busy_percent"], first["power_watts"]), ({"mean": 90.0, "peak": 90.0}, {"mean": 402.0, "peak": 402.0}))  # only while questions were open
-        self.assertEqual(cards.tuner_record(section)["cards"], [{"index": 0, "name": NAME, "memory_total_mb": 24564, "lowest_free_mb": 8164, "added_mb": 15500},
-                                                                {"index": 1, "name": NAME, "memory_total_mb": 24564, "lowest_free_mb": 24054, "added_mb": 0}])
+        self.assertEqual((first["card"], second["card"], second["name"], second["lowest_free_mib"]), (0, 1, NAME, 24054))
 
     def test_another_program_on_one_card_is_told_apart_and_its_activity_is_not_ours(self):
         section = run_of(sample(1, (19400, 10), (15000, 0), (4000, 0)), sample(2, (21400, 10), (15000, 0), (6000, 0)), sample(3, (19400, 10), (15000, 0), (4000, 0)))
@@ -106,7 +105,6 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((first["memory_attributable"], first["activity_attributable"], first["not_attributable_because"]), (True, False, ["another_program_computing"]))
         self.assertTrue(second["activity_attributable"])
         self.assertIsNone(cards.section_problem(section))
-        self.assertEqual(cards.tuner_record(section)["cards"][0]["added_mb"], 15000)
 
     def test_our_own_growth_is_not_called_someone_elses(self):
         # The total is read just before the process list: here the server grows, then shrinks, between the two.
@@ -117,7 +115,7 @@ class SummaryTests(unittest.TestCase):
         first = run_of(sample(1, (15400, 10), (15000, 0)), sample(2, (15400, 10), (15000, 0)), before=(20000, 10), after=(21000, 10))["cards"][0]
         self.assertEqual([first[key] for key in ("used_before_load_mib", "used_peak_mib", "lowest_free_mib", "not_ours_peak_mib", "used_after_stop_mib")], [20000, 15400, 8664, 400, 21000])
 
-    def test_memory_that_cannot_be_told_apart_is_marked_and_gives_the_tuner_nothing(self):
+    def test_memory_that_cannot_be_told_apart_is_marked(self):
         steady = sample(1, (15400, 10), (15000, 0))
         for why, section in (("process_memory_not_reported", run_of(steady, sample(2, (15400, 10), (15000, 0), why="process_memory_not_reported"))),
                              ("process_owner_unknown", run_of(steady, sample(2, (15400, 10), (15000, 0), why="process_owner_unknown"))),
@@ -128,7 +126,6 @@ class SummaryTests(unittest.TestCase):
                 self.assertEqual((card["memory_attributable"], card["activity_attributable"], card["not_attributable_because"]), (False, False, [why]))
                 self.assertEqual((card["ours_after_load_mib"], card["ours_peak_mib"], card["not_ours_peak_mib"], card["used_peak_mib"]), (None, None, None, 15400))
                 self.assertIsNone(cards.section_problem(section))
-                self.assertIsNone(cards.tuner_record(section))
         self.assertEqual(run_of(sample(1, (15400, 10), (0, 0)), on_cards=False)["cards"][0]["ours_peak_mib"], 0)  # a server on the CPU is rightly absent
 
     def test_a_card_that_disappears_keeps_its_gap(self):
@@ -137,7 +134,6 @@ class SummaryTests(unittest.TestCase):
         first, second = section["cards"]
         self.assertEqual((first["samples"], second["samples"], first["largest_gap_seconds"]), (41, 3, 1.1))
         self.assertEqual(second["largest_gap_seconds"], 39.1)
-        self.assertIsNone(cards.tuner_record(section))
         never_back = [sample(0, (300, 10), (0, 0)), sample(1, *on_both), sample(2, *on_both, gone=(1,))]
         second = cards.summarize(never_back, {"before": never_back[0], "loaded": never_back[1], "finished": never_back[1], "stopped": None}, 0, 30, True, True)[1]
         self.assertEqual((second["largest_gap_seconds"], second["used_after_stop_mib"], second["busy_percent"]), (29.0, None, None))
@@ -148,7 +144,6 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(cards.largest_gap([sample(20, (1, 1), (0, 0))], 0, 21), 20.1)
         late = run_of(sample(1, (15400, 10), (15000, 0)), sample(14, (15400, 10), (15000, 0)))
         self.assertEqual(late["cards"][0]["largest_gap_seconds"], 13.1)
-        self.assertIsNone(cards.tuner_record(late))
 
     def test_a_reading_that_was_missed_at_a_mark_stays_null(self):
         first = run_of(sample(1, (15400, 10), (15000, 0)), sample(2, (15400, 10), (15000, 0)), marks={"loaded": None, "before": None})["cards"][0]
@@ -228,7 +223,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((first["used_before_load_mib"], first["used_after_load_mib"], first["ours_peak_mib"], first["used_after_stop_mib"], first["activity_attributable"]), (310, 15310, 15000, 310, True))
         self.assertEqual((second["used_by_this_run"], second["ours_peak_mib"], second["not_ours_peak_mib"], second["not_attributable_because"]), (False, 0, 9010, ["another_program_computing"]))
         self.assertEqual(first["power_watts"], {"mean": 410.5, "peak": 410.5})
-        text = json.dumps([section, cards.tuner_record(section)])
+        text = json.dumps(section)
         for private in ("GPU-", str(child), str(neighbor.pid), str(self.work)):
             self.assertNotIn(private, text)
         self.assertEqual(set((self.work / "calls").read_text().split("\n")) - {""}, {cards.CARDS[1], cards.PROGRAMS[1]})
@@ -262,7 +257,6 @@ class WatchTests(unittest.TestCase):
                 section = watch.report(on_cards=True)
                 self.assertEqual((section["state"], section["because"], section["samples"], section["cards"]), ("not_measured", because, 0, []))
                 self.assertIsNone(cards.section_problem(section))
-                self.assertIsNone(cards.tuner_record(section))
 
     def test_a_hang_in_the_middle_is_a_gap(self):
         self.show()
@@ -328,8 +322,6 @@ class RunTests(Host):
         text = (self.work / "out/report.json").read_text()
         for private in (str(self.work), "GPU-aaaa"):
             self.assertNotIn(private, text)
-        saved = self.work / "out/cards.json"
-        self.assertEqual(json.loads(saved.read_text()) if saved.is_file() else None, cards.tuner_record(report["card_readings"]))
         return report["card_readings"]
 
     def llama_request(self, **server):
@@ -345,7 +337,6 @@ class RunTests(Host):
         first, second = self.run_perf(request)["cards"]
         self.assertEqual([first[key] for key in ("used_before_load_mib", "used_after_load_mib", "used_after_stop_mib", "ours_peak_mib", "not_ours_peak_mib", "memory_attributable")], [310, 15310, 310, 15000, 310, True])
         self.assertEqual((second["used_by_this_run"], second["ours_peak_mib"]), (False, 0))
-        self.assertEqual([card["added_mb"] for card in json.loads((self.work / "out/cards.json").read_text())["cards"]], [15000, 0])
 
     def test_vllm(self):
         request = vllm_request(self.work / "model")
@@ -353,11 +344,10 @@ class RunTests(Host):
         self.assertEqual([first[key] for key in ("used_before_load_mib", "used_after_load_mib", "used_after_stop_mib", "ours_peak_mib", "not_ours_peak_mib", "memory_attributable")], [300, 22100, 300, 21800, 300, True])
         self.assertEqual((second["used_by_this_run"], second["ours_peak_mib"]), (False, 0))
 
-    def test_without_nvidia_smi_there_is_no_record_for_the_tuner(self):
+    def test_without_nvidia_smi(self):
         (self.work / "bin" / "nvidia-smi").unlink()
         section = self.run_perf(self.llama_request())
         self.assertEqual((section["state"], section["because"], section["cards"]), ("not_measured", "nvidia_smi_missing", []))
-        self.assertFalse((self.work / "out/cards.json").exists())
 
 
 if __name__ == "__main__":

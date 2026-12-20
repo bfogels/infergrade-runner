@@ -213,10 +213,6 @@ them from others, `memory_attributable` is false, the `ours` and `not_ours` fiel
 That is always so on a Mac, where only memory pressure is read. A single value the card does not report
 is null. A card that disappears keeps its earlier figures and a long `largest_gap_seconds`.
 
-**For the endpoint tuner** a run also writes `cards.json`, with the lowest free memory and the most memory
-the server held on each card. It is left out if memory could not be told apart on any card, if a card
-was missing at the end, or if one went unread for more than 10 seconds.
-
 Memory is sampled, so a short peak between two readings can be missed. The report has no serial numbers,
 card ids, bus ids or process numbers.
 

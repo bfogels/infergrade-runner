@@ -20,7 +20,6 @@ PROGRAMS = ("nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory", "--fo
 PROCESSES = ("ps", "-axo", "pid=,ppid=")
 EVERY_SECONDS = 1.0
 ANSWER_SECONDS = 10.0
-MOST_GAP_SECONDS = 10.0  # the tuner gets no memory record if a card went unread for longer, because a peak may be missing
 
 NOT_MEASURED = ("nvidia_smi_missing", "nvidia_smi_did_not_answer", "no_card_listed")
 # Why a figure cannot be called ours. The last one concerns only use, power and temperature.
@@ -303,14 +302,3 @@ def section_problem(section: Any) -> Optional[str]:
     if len({card["card"] for card in section["cards"]}) != len(section["cards"]):
         return "a card is listed twice"
     return None
-
-
-def tuner_record(section: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The endpoint tuner's cards.json, or None if anything in it would be a guess. Without it the tuner does not use a run."""
-    cards = section["cards"]
-    if not cards or not all(card["memory_attributable"] and None not in (card["used_after_load_mib"], card["used_after_stop_mib"])
-                            and card["largest_gap_seconds"] <= MOST_GAP_SECONDS for card in cards):
-        return None
-    return {"cards_version": "infergrade.endpoint_tuner_cards.experimental_v1", "source": "nvidia-smi",
-            "cards": [{"index": card["card"], "name": card["name"], "memory_total_mb": card["memory_total_mib"], "lowest_free_mb": card["lowest_free_mib"],
-                       "added_mb": card["ours_peak_mib"]} for card in cards]}

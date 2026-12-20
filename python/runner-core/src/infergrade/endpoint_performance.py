@@ -520,9 +520,6 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                           server_failure=vllm.diagnose(vllm._text(log, log_start), loading=False) if reason == "server_exited" else None,
                           settings_not_used_by_the_engine=vllm.NOT_USED_BY_VLLM)
         write_json_atomic(str(output / "report.json"), report)
-        record = card_readings.tuner_record(report["card_readings"])
-        if record:
-            write_json_atomic(str(output / "cards.json"), record)
         return report
 
 
