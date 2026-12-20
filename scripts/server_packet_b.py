@@ -635,8 +635,18 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
             and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")))
 
 
+def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
+    """A failed try can be missing Harbor metrics. The managed server still counted its tokens."""
+    return (row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
+            and isinstance(row.get("ending"), str) and bool(row["ending"])
+            and all(row.get(key) is None or _whole(row[key]) for key in ("input_tokens", "output_tokens", "turns", "unreadable_replies"))
+            and row["server_output_tokens"] >= (row.get("output_tokens") or 0) and (row.get("turns") or 0) <= turns
+            and all(row.get(key) is None or (type(row[key]) in (int, float) and 0 <= row[key] < math.inf)
+                    for key in ("agent_seconds", "setup_seconds", "test_seconds")))
+
+
 def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str], cut_off: bool = False) -> Optional[str]:
-    """`cut_off` asks whether the graded tasks of a run that did not finish can be trusted. The other tasks are ignored."""
+    """A cut-off run may have fewer grades. All its tries still count against the budget."""
     asked, pins, identity, limits = settings(name, accelerator), agent.load_tasks(), report["identity"], settings(name, accelerator)["limits"]
     request = request_for(name, {"server": "", "server_sha256": server_sha256 or ""}, accelerator, Path())
     request["model"], request["server"] = ({key: value for key, value in request[part].items() if key not in ("path", "binary")} for part in ("model", "server"))
@@ -664,14 +674,22 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     again = [(row["task"], row["trial"]) for row in report["set_aside"]]  # first tries that ended without a grade
     if any(row["status"] == "graded" for row in report["set_aside"]) or not set(again) <= scheduled or len(set(again)) != len(again):
         return "a try was set aside that should have counted"
+    ungraded = [row for row in trials if row["status"] != "graded"]
+    if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded]):
+        return "an ungraded try has no valid measurements, or they contradict each other"
     if not all(task_is_sound(row, limits["turns_per_task"]) for row in graded):
         return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
-    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**agent.summarize(trials, asked["items"], report["set_aside"]), **extra}, summary):
+    expected = agent.summarize(trials, asked["items"], report["set_aside"], interrupted_tries=extra["interrupted_tries"])
+    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra}, summary):
         return "the summary does not match its tasks"
+    attempts = [*trials, *report["set_aside"]]
+    if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
+        return "the allowance does not cover unfinished replies"
     if summary["server_output_tokens"] + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
         return "more output tokens were used than allowed"
-    if not 0 < report["wall_seconds"] <= limits["wall_seconds"] + 60 or sum(task_seconds(row) or 0 for row in trials) > report["wall_seconds"] + 60:
+    known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))
+    if not 0 < report["wall_seconds"] <= limits["wall_seconds"] + 60 or known_seconds > report["wall_seconds"] + 60:
         return "its times do not add up"
     return None
 
@@ -724,10 +742,17 @@ def finished_tasks(
 
 # Cost and forecast ---------------------------------------------------------------------------------
 
-def task_seconds(row: Mapping[str, Any]) -> Optional[float]:
-    """Setup, work and tests of one agent task. Unknown as soon as one part is."""
-    parts = [row["setup_seconds"], row["agent_seconds"], row["test_seconds"]]
-    return None if None in parts else round(sum(parts), 1)
+def task_costs(report: Mapping[str, Any]) -> Tuple[List[Optional[float]], List[int]]:
+    """Setup, work, tests and server tokens per task, including its recorded first try."""
+    earlier = {(row["task"], row["trial"]): row for row in report["set_aside"]}
+    seconds, tokens = [], []
+    for row in report["trials"]:
+        first_try = earlier.get((row["task"], row["trial"]))
+        tries = [first_try, row] if first_try else [row]
+        parts = [attempt.get(key) for attempt in tries for key in ("setup_seconds", "agent_seconds", "test_seconds")]
+        seconds.append(None if None in parts else round(sum(parts), 1))
+        tokens.append(sum(attempt["server_output_tokens"] for attempt in tries))
+    return seconds, tokens
 
 
 def spread(values: Sequence[Optional[float]]) -> Dict[str, Any]:
@@ -742,9 +767,14 @@ def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     """What one measured step cost, beside what it achieved."""
     if "-agent-" in name:
         rows, summary = report["trials"], report["summary"]
+        times, counts = task_costs(report)
+        seconds, tokens = spread(times), spread(counts)
+        if summary["interrupted_tries"]:
+            for recorded in (seconds, tokens):
+                recorded.update(partial=True, total=None)
         return {"tasks": len(rows), "passed": summary["passed"], "passed_in_time": summary["passed_in_time"], "out_of_time": summary["out_of_time"],
                 "unreadable_replies": summary["unreadable_replies"], "tries_interrupted_or_run_again": summary["interrupted_tries"] + summary["run_again"],
-                "seconds_per_task": spread([task_seconds(row) for row in rows]), "output_tokens_per_task": spread([row["server_output_tokens"] for row in rows]),
+                "seconds_per_task": seconds, "output_tokens_per_task": tokens,
                 "wall_seconds": report["wall_seconds"]}
     items, metric = report["items"], lane.METRICS[lane.load_panel(report["identity"]["panel_id"])["benchmark"]][0]
     correct = [item for item in items if item["scores"][metric] == 1]
@@ -772,13 +802,15 @@ def _scaled(totals: Mapping[str, float], by: float, digits: int) -> Dict[str, fl
 
 def forecast_agent(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     """All 30 reference tasks, of which the 12 measured ones are part."""
+    if report["summary"]["interrupted_tries"]:
+        return {"withheld": "interrupted tries left only partial measurements"}
     rows, pins = report["trials"], agent.load_tasks()
-    times = [task_seconds(row) for row in rows]
+    times, tokens = task_costs(report)
     if None in times:
         return {"withheld": "the time of %d tasks is not known" % times.count(None)}
-    rest = max(0.0, report["wall_seconds"] - sum(times)) / len(times)  # images, server start, tries that were repeated
+    rest = max(0.0, report["wall_seconds"] - sum(times)) / len(times)  # images and server start, after charging every recorded try
     times = [value + rest for value in times]
-    tokens, gpus = [row["server_output_tokens"] for row in rows], settings(name, "cuda")["gpus"]
+    gpus = settings(name, "cuda")["gpus"]
     hours = _scaled(project(times, 30 - len(times), sum(times)), 1 / 3600, 2)
     worst = sum(task["agent_seconds"] for task in agent.chosen_tasks(pins, "sample_30")) + 30 * statistics.mean(
         [value - row["agent_seconds"] for value, row in zip(times, rows)])
@@ -793,7 +825,9 @@ def forecast_finished(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     long tasks are the likeliest to be cut off, so this is rather too low.
     """
     rows = report["trials"]
-    times, tokens = [task_seconds(row) for row in rows], [row["server_output_tokens"] for row in rows]
+    if report["summary"]["interrupted_tries"]:
+        return {"withheld": "interrupted tries left only partial measurements"}
+    times, tokens = task_costs(report)
     if len(rows) < 3 or None in times:
         known = len(times) - times.count(None)
         return {"withheld": "%d finished tasks with a known time are too few" % known}

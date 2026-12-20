@@ -153,6 +153,12 @@ thinking with thinking switched off, that is recorded as a finding.
 **The forecast** is for the 30 reference tasks, of which the 12 are part, with a rough 95% range. Beside it stands
 the time if every task used all it is allowed. What was not measured is withheld.
 
+Both recorded tries of a repeated task count toward its time and tokens. The token
+limit also includes the allowance for unfinished replies. An unknown duration withholds
+the time total and the forecast. An interruption without a trial record leaves both time
+and token totals unknown, even if a later try earned a grade. A forecast based on just
+the graded part of a step counts only those tasks and their recorded retries.
+
 SciCode is not part of this packet yet.
 
 ## What is sent back

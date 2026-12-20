@@ -97,7 +97,9 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     change(made)
     made["trials"] = [row for row in made["trials"] if row]
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
-    made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0, "unlogged_tokens_at_most": 0}
+    unfinished = sum(row.get("ending") != "finished" for row in [*counted, *made["set_aside"]])
+    made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0,
+                       "unlogged_tokens_at_most": unfinished * asked["limits"]["output_tokens_per_reply"]}
     made["identity_sha256"] = lane._digest(made["identity"])
     return made
 
@@ -330,6 +332,60 @@ class PacketTests(PacketCase):
             self.assertIn("another version", self.problem(name, older[name]))
             self.assertEqual((self.problem(name, text_report(name)), self.problem("small-bbeh-native", older["small-bbeh-native"])), ("accepted", "accepted"))
 
+    def test_an_interrupted_try_keeps_its_grade_but_does_not_support_a_cost_forecast(self):
+        name = "strong-agent-native"
+        report = agent_report(name)
+        summary = agent.summarize(report["trials"], len(report["trials"]), interrupted_tries=1)
+        summary.update(interrupted_tries=1, unlogged_tokens_at_most=packet.AGENT["output_tokens_per_reply"])
+        report["summary"] = summary
+        self.assertEqual(self.problem(name, report), "accepted")
+        cost = packet.cost(name, report)
+        self.assertEqual(cost["passed"], summary["passed"])
+        for key in ("seconds_per_task", "output_tokens_per_task"):
+            self.assertTrue(cost[key]["partial"])
+            self.assertIsNone(cost[key]["total"])
+        self.assertIn("withheld", packet.forecast_agent(name, report))
+        summary["time_per_task"] = agent_report(name)["summary"]["time_per_task"]
+        self.assertIn("summary does not match", self.problem(name, report))
+
+    def test_a_recorded_retry_counts_once_against_cost_forecast_and_budget(self):
+        name = "strong-agent-native"
+        first = dict(agent_report(name)["trials"][0], status="ungraded", passed=None, ending="no_result", agent_seconds=100.0)
+        allowance = packet.AGENT["output_tokens_per_reply"]
+
+        def retried(**changes):
+            report = agent_report(name, set_aside=[{**first, **changes}])
+            report["wall_seconds"] += 130.0
+            return report
+
+        report = retried()
+        self.assertEqual(self.problem(name, report), "accepted")
+        self.assertEqual(report["summary"]["server_output_tokens"], 78000)
+        cost = packet.cost(name, report)
+        self.assertEqual((cost["seconds_per_task"]["total"], cost["output_tokens_per_task"]["total"]), (4750.0, 78000))
+        forecast = packet.forecast_agent(name, report)
+        self.assertEqual(forecast["hours"]["expected"], round(report["wall_seconds"] * 30 / 12 / 3600, 2))
+        self.assertEqual(forecast["output_tokens"]["expected"], 195000)
+
+        left = packet.AGENT["total_output_tokens"] - 72000 - allowance
+        boundary = retried(server_output_tokens=left)
+        self.assertEqual(self.problem(name, boundary), "accepted")
+        boundary["summary"]["unlogged_tokens_at_most"] = 0
+        self.assertIn("unfinished", self.problem(name, boundary))
+        missing_usage = retried()
+        del missing_usage["set_aside"][0]["server_output_tokens"]
+        self.assertIn("measurements", self.problem(name, missing_usage))
+        self.assertIn("more output tokens", self.problem(name, retried(server_output_tokens=left + 1)))
+        for change in ({"server_output_tokens": None}, {"server_output_tokens": -1}, {"server_output_tokens": True},
+                       {"server_output_tokens": 1}, {"agent_seconds": -1}, {"turns": -1}, {"passed": False}):
+            with self.subTest(change=change):
+                self.assertIn("measurements", self.problem(name, retried(**change)))
+        self.assertIn("times do not add up", self.problem(name, retried(agent_seconds=1000.0)))
+        missing = retried(test_seconds=None)
+        self.assertEqual(self.problem(name, missing), "accepted")
+        self.assertIsNone(packet.cost(name, missing)["seconds_per_task"]["total"])
+        self.assertIn("withheld", packet.forecast_agent(name, missing))
+
     def test_each_weak_agent_result_is_refused(self):
         name = "strong-agent-native"
         other = agent_report(name, change=edit("machine", "gpus", to=["NVIDIA GeForce RTX 3090, 580.1"] * 2))
@@ -358,7 +414,7 @@ class PacketTests(PacketCase):
         report = agent_report(name)
         self.assertIn("summary does not match", self.problem(name, {**report, "summary": {**report["summary"], "passed": 12}}))
         for change in (edit("trials", 0, "output_tokens", to=None), lambda made: made["trials"][0].update(ending="out_of_time", server_output_tokens=0, output_tokens=0),
-                       edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "ungraded", "passed": None, "agent_seconds": 1.0}])):
+                       edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "ungraded", "passed": None, "ending": "no_result", "agent_seconds": 1.0, "server_output_tokens": 0}])):
             self.assertEqual(self.problem(name, agent_report(name, change=change)), "accepted", "unusual, but it can happen")
         self.assertIn("not the run", self.problem(name, agent_report("small-agent-native")))
 
@@ -553,6 +609,30 @@ class PacketTests(PacketCase):
                 self.run_packet(reports={name: weak}, places={name: place} if place else None)
                 self.assertEqual((self.verdict()["forecast"]["strong"], name in self.verdict()["cost"]), ({"withheld": name + " was not measured"}, False))
 
+    def test_a_partial_forecast_counts_retries_and_checks_the_ungraded_attempt(self):
+        name = "strong-agent-native"
+        first = dict(agent_report(name)["trials"][0], status="ungraded", passed=None, ending="no_result", agent_seconds=100.0)
+
+        def six(report):
+            report["trials"][6:] = []
+            report["trials"][-1].update(status="ungraded", passed=None, ending="no_result")
+            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=4000.0)
+
+        report = agent_report(name, change=six, set_aside=[first])
+        self.run_packet(reports={name: report})
+        result = self.verdict()
+        self.assertFalse(result["passed"])
+        cost, projected = result["cost"][name], result["forecast"]["strong"]
+        self.assertEqual((cost["tasks"], projected["from_tasks"]), (5, 5))
+        self.assertEqual(cost["output_tokens_per_task"]["total"], 36000)
+        self.assertEqual(cost["seconds_per_task"]["total"], 1880.0)
+        self.assertEqual(projected["output_tokens"]["expected"], 216000)
+        self.assertEqual(projected["hours"]["expected"], round(1880 * 6 / 3600, 2))
+        report["summary"]["interrupted_tries"] = 1
+        self.assertIn("withheld", packet.forecast_finished(name, report))
+        report["trials"][-1]["server_output_tokens"] = -1
+        self.assertIn("no valid measurements", packet.agent_problem(name, report, "cuda", SERVER, cut_off=True))
+
     def test_a_lane_that_will_not_stop_is_stopped_by_force(self):
         started = time.monotonic()
         with mock.patch.object(packet, "GRACE", 1), self.assertRaises(first.StageTimeout), packet.step_clock(1):
@@ -600,7 +680,7 @@ class PacketTests(PacketCase):
         with self.assertRaisesRegex(packet.PacketError, "differs from the packet summary"):
             packet.verify(self.sealed({name: data for name, data in files.items() if name != "strong-agent-native/report.json"}))
         for change, message in (
-                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"), 
+                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"),
                 (edit("packet_version", to="x"), "not a packet B archive"), (edit("commit", to=None), "expected commit"), (edit("spent_seconds", to=10.0**6), "does not follow"),
                 (edit("cost", "strong-agent-native", "passed", to=12), "does not follow"), (edit("forecast", "strong", "hours", "expected", to=0.1), "does not follow"),
                 (edit("steps", "strong-mmlu-native", "devices", to={"CPU": 1.0}), "does not follow"), (edit("steps", "strong-mmlu-native", "skipped", to="left out by the owner"), "cannot be right"),
