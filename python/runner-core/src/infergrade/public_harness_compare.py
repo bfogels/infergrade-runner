@@ -314,37 +314,49 @@ def _drawn(report: Report) -> List[Tuple[Any, ...]]:
     return [(item["reply_sha256"], item["output_tokens"], item["reasoning_characters"]) for item in report["items"]]
 
 
+def _attempt_starts(report: Report, seen: Collection[int] = ()) -> Tuple[int, ...]:
+    """A retry may start in the same second. Two independent runs cannot share a start."""
+    attempts = report.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        raise lane.HarnessError("missing attempt start times")
+    started = tuple(a.get("started_unix") if isinstance(a, dict) else None for a in attempts)
+    if any(type(t) is not int or not 0 < t <= sys.float_info.max for t in started):
+        raise lane.HarnessError("invalid attempt start time")
+    if any(t in seen for t in started):
+        raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
+    if started != tuple(sorted(started)):
+        raise lane.HarnessError("decreasing attempt start times")
+    return started
+
+
 def _no_shared_attempt(reports: Sequence[Report]) -> None:
     seen: set = set()
-    for report in reports:  # only one run can start at a time, so a shared start means shared replies
-        attempts = report.get("attempts")
-        if not isinstance(attempts, list) or not attempts:
-            raise lane.HarnessError("missing attempt start times")
-        started = [a.get("started_unix") if isinstance(a, dict) else None for a in attempts]
-        if any(type(t) is not int or not 0 < t <= sys.float_info.max for t in started):
-            raise lane.HarnessError("invalid attempt start time")
-        if seen.intersection(started):
-            raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
-        if started != sorted(started):
-            raise lane.HarnessError("decreasing attempt start times")
-        seen.update(started)
+    for report in reports:
+        seen.update(_attempt_starts(report, seen))
+
+
+def _attempt_times(report: Report, *, allow_missing: bool = False) -> List[float]:
+    """Validate even a partial time record before treating the cost as unknown."""
+    minimum, maximum = lane.LIMITS["wall_seconds"]
+    limit = report["identity"]["limits"].get("wall_seconds", maximum)
+    if type(limit) is not int or not minimum <= limit <= maximum:
+        raise lane.HarnessError("invalid wall time limit")
+    attempts = report["attempts"]
+    times = [a["wall_seconds"] for a in attempts if "wall_seconds" in a]
+    if any(type(t) not in (int, float) or not 0 <= t <= limit for t in times) or attempts[-1].get("wall_seconds") == 0:
+        raise lane.HarnessError("invalid attempt wall time")
+    if math.fsum(times) > limit:
+        raise lane.HarnessError("attempts exceed the run's wall time limit")
+    if len(times) != len(attempts):
+        if allow_missing:
+            return []
+        raise lane.HarnessError("missing attempt wall time")
+    return times
 
 
 def _whole_run_seconds(reports: Sequence[Report]) -> float:
     """Each seed has its own wall budget. An interrupted try can have saved zero seconds."""
-    minimum, maximum = lane.LIMITS["wall_seconds"]
-    elapsed: List[float] = []
-    for report in reports:
-        limit = report["identity"]["limits"].get("wall_seconds", maximum)
-        if type(limit) is not int or not minimum <= limit <= maximum:
-            raise lane.HarnessError("invalid wall time limit")
-        times = [attempt.get("wall_seconds") for attempt in report["attempts"]]
-        if any(type(t) not in (int, float) or not 0 <= t <= limit for t in times) or not times[-1]:
-            raise lane.HarnessError("invalid attempt wall time")
-        if math.fsum(times) > limit:
-            raise lane.HarnessError("attempts exceed the run's wall time limit")
-        elapsed.extend(times)
-    return math.fsum(elapsed)
+    return math.fsum(t for report in reports for t in _attempt_times(report))
 
 
 def _by_seed(sides: Mapping[str, Sequence[Report]]) -> List[Tuple[Report, Report]]:

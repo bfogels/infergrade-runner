@@ -40,6 +40,11 @@ incremental changes only — see the git history.
   with the one in use on pinned current models: loading, device, memory, chat template, tool
   calls, thinking, answers and speed. The result is qualified, rejected or not proven, for
   exactly those files. It changes no pin and offers nothing.
+- Adds the experimental `index-components` command and a draft of the rules that decide
+  whether a public benchmark is fit to be shown as a component of a capability index. It
+  finds every benchmark run in a folder, holds each component against three gates and usually
+  answers "insufficient evidence". The rules are not frozen. There is no combined number and
+  no automatic winner, and nothing feeds an existing score.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build
