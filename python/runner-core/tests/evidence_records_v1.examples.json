@@ -105,6 +105,12 @@
        "cache_bytes": 352321536,
        "low_bytes": 2182075360,
        "high_bytes": 2987381728
+      },
+      {
+       "status": "unknown",
+       "reasons": [
+        "cache_type_outside_policy"
+       ]
       }
      ]
     },
@@ -141,11 +147,23 @@
     "engine_support": [
      {
       "level": "parsed",
-      "evidence_class": "estimated",
+      "evidence_class": "observed",
       "source": "page",
       "tested": true,
+      "build": "b13526",
+      "engine": "llama.cpp",
+      "platform": "linux-x64-cpu",
+      "finding": "metadata_and_word_list_read",
+      "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+     },
+     {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
       "build": "b13368",
-      "engine": "llama.cpp"
+      "tested": false,
+      "finding": "named_in_source"
      }
     ],
     "highest_level": "parsed",
@@ -217,6 +235,71 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the highest level, qualified",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "qualified",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -270,6 +353,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -278,7 +367,7 @@
     }
    },
    {
-    "why": "observed is not a class that metadata can have",
+    "why": "a fact that calls itself observed",
     "record": {
      "schema_version": "infergrade.experimental.model_readiness.v1",
      "experimental": true,
@@ -323,6 +412,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -376,6 +471,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -384,7 +485,485 @@
     }
    },
    {
-    "why": "a fact without a source",
+    "why": "a simulated fact",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "simulated",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a fact without a class",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a class on something that is not a fact",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files.",
+     "benchmark_result": {
+      "evidence_class": "observed",
+      "points": 91.2
+     }
+    }
+   },
+   {
+    "why": "a class on the report itself",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files.",
+     "evidence_class": "observed"
+    }
+   },
+   {
+    "why": "a level under another name",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published",
+      "evidence_level": "benchmarked"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a memory row that says measured",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "measured",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a state that is a sentence",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "loads and runs on a 16 GB Mac, verified"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a finding that is not a known word",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "finding": "works"
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a fact whose source is not listed",
     "record": {
      "schema_version": "infergrade.experimental.model_readiness.v1",
      "experimental": true,
@@ -429,6 +1008,73 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a fact whose source is not a name",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": [
+       "page"
+      ],
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -481,6 +1127,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -489,7 +1141,567 @@
     }
    },
    {
-    "why": "parsed without a tested build",
+    "why": "a source whose date is not a time",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": true,
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a source without an address",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a source that is a local file",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "file:///etc/passwd",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "sources that are a list",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": [],
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "no sources at all",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a model state that is not known",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "ready"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "a model that is a list",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": [],
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "parsed without a test",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": false,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "tested is a word, not true",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": "yes",
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "parsed without a build",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "parsed that is only estimated",
     "record": {
      "schema_version": "infergrade.experimental.model_readiness.v1",
      "experimental": true,
@@ -522,9 +1734,130 @@
        "level": "parsed",
        "evidence_class": "estimated",
        "source": "page",
-       "tested": false,
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
        "build": "b13368",
-       "engine": "llama.cpp"
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "observed without the engine's digest",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "parsed",
+     "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "observed with a short file digest",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "abc"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
       }
      ],
      "highest_level": "parsed",
@@ -563,15 +1896,82 @@
      "engine_support": [
       {
        "level": "parsed",
-       "evidence_class": "estimated",
+       "evidence_class": "observed",
        "source": "page",
        "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
        "build": "b13368",
-       "engine": "llama.cpp"
+       "tested": false,
+       "finding": "named_in_source"
       }
      ],
      "highest_level": "loaded",
      "statement": "An engine build read the metadata of a file. Whether the whole model loads has not been tested."
+    }
+   },
+   {
+    "why": "a summary below the facts",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "engine_support": [
+      {
+       "level": "parsed",
+       "evidence_class": "observed",
+       "source": "page",
+       "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
+       "build": "b13368",
+       "tested": false,
+       "finding": "named_in_source"
+      }
+     ],
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
     }
    },
    {
@@ -606,11 +2006,23 @@
      "engine_support": [
       {
        "level": "parsed",
-       "evidence_class": "estimated",
+       "evidence_class": "observed",
        "source": "page",
        "tested": true,
+       "build": "b13526",
+       "engine": "llama.cpp",
+       "platform": "linux-x64-cpu",
+       "finding": "metadata_and_word_list_read",
+       "engine_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+       "file_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      {
+       "level": "inspected",
+       "evidence_class": "externally_reported",
+       "source": "page",
        "build": "b13368",
-       "engine": "llama.cpp"
+       "tested": false,
+       "finding": "named_in_source"
       }
      ],
      "highest_level": "parsed",
@@ -618,61 +2030,7 @@
     }
    },
    {
-    "why": "a promise that the model is loadable",
-    "record": {
-     "schema_version": "infergrade.experimental.model_readiness.v1",
-     "experimental": true,
-     "generated_at": "2026-12-20T03:00:00Z",
-     "model": {
-      "id": "Maker/New-3B",
-      "state": "available"
-     },
-     "sources": {
-      "page": {
-       "url": "https://huggingface.co/Maker/New-3B",
-       "retrieved_at": "2026-12-20T03:00:00Z",
-       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      }
-     },
-     "published": {
-      "level": "discovered",
-      "evidence_class": "externally_reported",
-      "source": "page",
-      "state": "published"
-     },
-     "not_tested": [
-      "loaded",
-      "executed",
-      "benchmarked",
-      "qualified"
-     ],
-     "file_metadata": {
-      "level": "inspected",
-      "evidence_class": "externally_reported",
-      "source": "page",
-      "architecture": "llama",
-      "context_tokens": 131072,
-      "loadable": true
-     },
-     "memory": {
-      "level": "inspected",
-      "evidence_class": "estimated",
-      "source": "page",
-      "estimates": [
-       {
-        "status": "estimated",
-        "cache_bytes": 352321536,
-        "low_bytes": 2182075360,
-        "high_bytes": 2987381728
-       }
-      ]
-     },
-     "highest_level": "inspected",
-     "statement": "The published metadata was read. No engine build has been tested on these files."
-    }
-   },
-   {
-    "why": "a promise of support",
+    "why": "a size-only memory estimate",
     "record": {
      "schema_version": "infergrade.experimental.model_readiness.v1",
      "experimental": true,
@@ -714,15 +2072,19 @@
       "estimates": [
        {
         "status": "estimated",
-        "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
      "highest_level": "inspected",
-     "statement": "The published metadata was read. No engine build has been tested on these files.",
-     "supported": true
+     "statement": "The published metadata was read. No engine build has been tested on these files."
     }
    },
    {
@@ -768,6 +2130,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -821,6 +2189,12 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -874,6 +2248,990 @@
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
         "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "nested deeper than any real report",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files.",
+     "deep": [
+      [
+       [
+        [
+         [
+          [
+           [
+            [
+             [
+              [
+               [
+                [
+                 [
+                  [
+                   [
+                    [
+                     [
+                      [
+                       [
+                        [
+                         [
+                          [
+                           [
+                            [
+                             [
+                              [
+                               [
+                                [
+                                 [
+                                  [
+                                   [
+                                    [
+                                     [
+                                      [
+                                       [
+                                        [
+                                         [
+                                          [
+                                           [
+                                            []
+                                           ]
+                                          ]
+                                         ]
+                                        ]
+                                       ]
+                                      ]
+                                     ]
+                                    ]
+                                   ]
+                                  ]
+                                 ]
+                                ]
+                               ]
+                              ]
+                             ]
+                            ]
+                           ]
+                          ]
+                         ]
+                        ]
+                       ]
+                      ]
+                     ]
+                    ]
+                   ]
+                  ]
+                 ]
+                ]
+               ]
+              ]
+             ]
+            ]
+           ]
+          ]
+         ]
+        ]
+       ]
+      ]
+     ]
+    }
+   },
+   {
+    "why": "the key loadable",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "loadable": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key loads",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "loads": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key runs",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "runs": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key runnable",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "runnable": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key compatible",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "compatible": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key supported",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "supported": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key works",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "works": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key verified",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "verified": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key Loadable",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "Loadable": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key is_runnable",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "is_runnable": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key will_load",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "will_load": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key verdict",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "verdict": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key rank",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "rank": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "the key score",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "score": true
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
        }
       ]
      },
@@ -1037,7 +3395,9 @@
     "unit": "elo",
     "run_by": "unknown",
     "reported_on": null,
-    "flags": [],
+    "flags": [
+     "the_source_says_more"
+    ],
     "source": {
      "kind": "maker",
      "publisher": "Maker",
@@ -1082,7 +3442,7 @@
      "standard_error": null,
      "interval_95_half_width": null
     },
-    "observation_id": "ext_5e413ef6a89af03ae0bb",
+    "observation_id": "ext_bad1b6588813011880ff",
     "not_recorded": [
      "model_revision",
      "weight_precision",
@@ -1164,7 +3524,7 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_dd8b00be2b6d5d6c0214",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1242,7 +3602,85 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_e2358e6a6550e610eeaa",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "another kind of record",
+    "record": {
+     "schema_version": "infergrade.result.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_a0da49f8854f6e6d95bf",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1320,7 +3758,7 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_0660df1082c338d0ae52",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1398,7 +3836,163 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_9740c20c326907895b66",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "an address without a host",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_eab19482e272c19af32d",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "an address with a sentence after it",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B#It did well",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_55fc1a13228600fbba0e",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1476,7 +4070,7 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_682af989f45b6c5e22a6",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1554,7 +4148,85 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_a6d7135aff61d27bafcd",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a retrieval date written loosely",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-1-1T1:1:1Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_d22d021ed5237973beba",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1632,7 +4304,319 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_304fbc615b23a065a46b",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a kind of source that does not exist",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "rumour",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_902854709046d07b7b13",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a model without an owner",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_939af5c5d706a8b6fdf0",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a benchmark without a name",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": null,
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_cce02c7a70a877ad3a30",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a revision that is not a commit",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "main",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_8f263d8e86354fc6fdad",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1710,7 +4694,7 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_f14669fdb06d63f0295f",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1790,7 +4774,549 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_4319a20d464735f15ecf",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a part is missing a field",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_fd8a50607566994adfcf",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a whole part is missing",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "observation_id": "ext_3f47d7a709333dbb3671",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a sentence where a name belongs",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": "We evaluated the model with great care on all of these tasks and it did well"
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_42c576c9db766f094419",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a name with a line break",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": "one\ntwo",
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_040c1925c1582c9fe775",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a flag that is a sentence",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [
+      "The model did well.\nReally."
+     ],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_6003b938c2a84414b9a0",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a flag given twice",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [
+      "the_source_says_more",
+      "the_source_says_more"
+     ],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_227b98f3b99313a1f28c",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "flags that are not a list",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": "the_source_says_more",
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_95bd9c822d2343e400d4",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1868,7 +5394,85 @@
       "standard_error": null,
       "interval_95_half_width": null
      },
-     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "observation_id": "ext_3af47356b81b3dd330f0",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "true as a value",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": true,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_8292b48f430c07aa00bd",
      "not_recorded": [
       "model_revision",
       "weight_precision",
@@ -1925,6 +5529,472 @@
       "task": null
      },
      "value": 101,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_995103da0ec2a97e9c74",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a share below 0",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": -1,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_9030c2b2f6475170bcb7",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a negative number of items",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": -5,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_f8cdb53ae6e88cae2b5e",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded"
+     ]
+    }
+   },
+   {
+    "why": "an unknown unit",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "stars",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_ae4702a09da1d11c17c8",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out",
+      "the_unit_is_not_a_share_of_items"
+     ]
+    }
+   },
+   {
+    "why": "someone unknown ran it",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "a friend",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_f878b5dd0289883abfdb",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a day that is not a date",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-13-40",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_b6db00213ba8dd44cb7e",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
+     "comparability_limits": [
+      "the_maker_ran_its_own_test",
+      "harness_not_recorded",
+      "benchmark_version_not_recorded",
+      "reasoning_mode_not_recorded",
+      "weight_precision_not_recorded",
+      "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a value edited after the fact",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 80.8,
      "harness": {
       "name": null,
       "version": null
@@ -2049,11 +6119,11 @@
     }
    },
    {
-    "why": "an unknown unit",
+    "why": "a limit is removed",
     "record": {
      "schema_version": "infergrade.experimental.external_observation.v1",
      "evidence_class": "externally_reported",
-     "unit": "stars",
+     "unit": "percent",
      "run_by": "maker",
      "reported_on": "2026-11-03",
      "flags": [],
@@ -2116,6 +6186,77 @@
       "number_of_items",
       "trials"
      ],
+     "comparability_limits": []
+    }
+   },
+   {
+    "why": "an identifier of the wrong kind",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": 5,
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
+     ],
      "comparability_limits": [
       "the_maker_ran_its_own_test",
       "harness_not_recorded",
@@ -2123,6 +6264,76 @@
       "reasoning_mode_not_recorded",
       "weight_precision_not_recorded",
       "the_uncertainty_cannot_be_worked_out"
+     ]
+    }
+   },
+   {
+    "why": "a derived field is missing",
+    "record": {
+     "schema_version": "infergrade.experimental.external_observation.v1",
+     "evidence_class": "externally_reported",
+     "unit": "percent",
+     "run_by": "maker",
+     "reported_on": "2026-11-03",
+     "flags": [],
+     "source": {
+      "kind": "maker",
+      "publisher": "Maker",
+      "url": "https://huggingface.co/Maker/New-3B",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "locator": null,
+      "conditions_locator": null,
+      "retrieved_at": "2026-12-20T03:00:00Z"
+     },
+     "model": {
+      "id": "Maker/New-3B",
+      "name_at_source": null,
+      "revision": null,
+      "precision": null
+     },
+     "benchmark": {
+      "name": "IFBench",
+      "version": null,
+      "subset": null,
+      "metric": "prompt-level loose",
+      "task": null
+     },
+     "value": 70.8,
+     "harness": {
+      "name": null,
+      "version": null
+     },
+     "settings": {
+      "reasoning": null,
+      "temperature": null,
+      "top_p": null,
+      "top_k": null,
+      "reply_limit": null,
+      "context_tokens": null,
+      "turns": null,
+      "engine": null,
+      "judge": null
+     },
+     "sample": {
+      "items": null,
+      "trials": null,
+      "standard_error": null,
+      "interval_95_half_width": null
+     },
+     "observation_id": "ext_c65a4c01cdd7c67d3ce7",
+     "not_recorded": [
+      "model_revision",
+      "weight_precision",
+      "benchmark_version",
+      "which_items",
+      "harness",
+      "harness_version",
+      "reasoning_mode",
+      "temperature",
+      "reply_limit",
+      "engine",
+      "number_of_items",
+      "trials"
      ]
     }
    }
