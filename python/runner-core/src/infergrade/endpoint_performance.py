@@ -40,6 +40,7 @@ KINDS = ("first", "follow_up", "fresh")
 DOCUMENT_ROOM = 6144  # tokens for the longest request, 2,700 by one tokenizer, with room for wordier ones
 CHATS = {DOCUMENTS: DOCUMENT_ROOM, **long_documents.ROOM}  # every workload that asks in conversations, with the tokens to keep for its longest request
 ROUND = 90  # requests of all 30 conversations. A longer level asks them again without a pause, each time with new marks
+SHORTENED = 0.8  # of the known length: a server that counts less read a shortened prompt. Models count 4 to 25% more or fewer tokens than o200k_base
 REUSED_TOO_MUCH = 0.25  # of a prompt that shares only the chat template with anything earlier
 LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
 # AIPerf's first-answer time may differ from the raw stream events by at most this much.
@@ -381,6 +382,46 @@ def by_round(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: 
     return found
 
 
+def known_lengths(workload: str) -> Optional[List[int]]:
+    """The length of each planned request in o200k_base tokens, without the mark. None for a workload that has none."""
+    return lane._load(lane._resources() / "workloads" / "request_tokens.json")["workloads"].get(workload)
+
+
+def shortened_prompts(rows: List[Mapping[str, Any]], workload: str) -> Optional[int]:
+    """Answered requests of which the server counted far fewer prompt tokens than were sent, as if it had cut them.
+
+    A server that refuses a long request says so. One that silently drops the start of it answers very fast. None if the server did not count.
+    """
+    known = known_lengths(workload)
+    answered = [row for row in rows if row["outcome"] == "answered"]
+    if not known or not answered or any(type(row.get("prompt_tokens")) is not int for row in answered):
+        return None
+    return sum(row["prompt_tokens"] < SHORTENED * known[row["request"] % len(known)] for row in answered)
+
+
+def slower_at_the_end(rounds: Optional[Sequence[Mapping[str, Any]]]) -> Optional[str]:
+    """The written rule for a long level: is its last round clearly slower than its first?
+
+    Clearly slower means a median time to the first answer more than 1.5 times the first round's, a 95th percentile more
+    than 2 times, a median time to a finished reply more than 1.5 times, or 5 points fewer on time. The first round
+    includes a cold start, so the rule leans towards silence.
+    """
+    if not rounds or len(rounds) < 2:
+        return None
+    first, last = rounds[0], rounds[-1]
+    found = []
+    for field, share, name in (("first_answer_ms", "p50", "median first answer"), ("first_answer_ms", "p95", "95th percentile of the first answer"),
+                               ("finished_ms", "p50", "median finished reply")):
+        a, b = ((part.get(field) or {}).get(share) for part in (first, last))
+        if a and b and b > (2.0 if share == "p95" else 1.5) * a:
+            found.append("%s %.0f ms, against %.0f ms in the first" % (name, b, a))
+    if first.get("on_time_share") is not None and last.get("on_time_share") is not None and last["on_time_share"] < first["on_time_share"] - 0.05:
+        found.append("%d%% on time, against %d%%" % (round(100 * last["on_time_share"]), round(100 * first["on_time_share"])))
+    if last.get("first_answer_ms") is None and first.get("first_answer_ms") is not None:
+        found.append("no first answer could be timed")
+    return "the last of %d rounds was clearly slower: %s" % (len(rounds), "; ".join(found)) if found else None
+
+
 def unexpected_reuse(rows: List[Mapping[str, Any]]) -> Optional[int]:
     """First questions and new documents that the server had partly read before. Their times are then too good. None if the server did not say."""
     new = [row for row in rows if row.get("kind") in ("first", "fresh")]
@@ -489,7 +530,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary,
                                "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
                                "by_round": by_round(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
-                               "unexpected_reuse": unexpected_reuse(requests) if documents else None, "requests": requests})
+                               "unexpected_reuse": unexpected_reuse(requests) if documents else None,
+                               "shortened_prompts": shortened_prompts(requests, request["workload"]), "requests": requests})
                 if container:
                     count, earlier = vllm.metrics(base[:-3]), count
                     levels[-1]["preemptions"] = vllm.preemptions(earlier, count)
@@ -579,6 +621,7 @@ def command(args: argparse.Namespace) -> int:
     if report["state"] != "complete":
         print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
     print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "server_failure": report.get("server_failure"), "evidence_tier": report["evidence_tier"],
-                      "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {})}
+                      "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {}),
+                                  **{key: level.get(key) for key in ("shortened_prompts", "by_round")}, "slower_at_the_end": slower_at_the_end(level.get("by_round"))}
                                  for level in report["levels"]]}, indent=2))
     return lane.EXIT_CODES[report["state"]]

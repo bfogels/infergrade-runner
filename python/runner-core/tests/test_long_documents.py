@@ -179,6 +179,7 @@ class RealTests(unittest.TestCase):
                     tokens.append(sum(counts[place:place + len(request)]))
                     place += len(request)
                 self.assertEqual(workload["request_tokens"], {"shortest": min(tokens), "longest": max(tokens), "all": sum(tokens)})
+                self.assertEqual(perf.known_lengths(name), tokens)
 
     def test_long_conversations_with_the_real_client(self):
         for name in ("contract-chat-30-4k-v1", "contract-chat-30-32k-v1"):

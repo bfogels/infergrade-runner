@@ -51,7 +51,10 @@ reads the same text up to a few tokens. Each conversation asks:
 For every workload that asks in conversations, `requests_per_level` is a multiple of 3 up to 90, or a
 [multiple of 90](#long-runs), and `concurrency` is how many conversations run at once. A question waits for the last answer of its own
 conversation. Each level reports the three kinds under `by_kind`. If a question and its reply do not
-fit, the run stops with `context_too_small`. Nothing is graded: this says how fast answers come, not
+fit and the server refuses it, the run stops with `context_too_small`. A server can instead cut the
+prompt and answer very fast. So `shortened_prompts` counts answered requests of which the server
+counted fewer than 80% of the tokens that were sent, by o200k_base; models count from 4% fewer to 25%
+more. Above 0, the times of that level are too good. Null means the server did not count. Nothing is graded: this says how fast answers come, not
 whether they are right.
 
 `prompt_tokens` and `reused_prompt_tokens` are the server's own counts over the answered
@@ -112,7 +115,11 @@ short run, round up, and multiply by 90. Set `limits.wall_seconds` well above th
 
 `by_round` has the figures of every 90 requests in order, with the time they began and ended. `requests`
 keeps every single one. `by_minute` of each card has its use, power and temperature on the same clock.
-Judge such a run by its last rounds: an average lets the cool start hide the warm end.
+Judge such a run by its last rounds: an average lets the cool start hide the warm end. The printed
+summary and `--compare` show every round, and call the last one clearly slower if its median time to the
+first answer is over 1.5 times the first round's, its 95th percentile over 2 times, its median time to a
+finished reply over 1.5 times, or its share on time more than 5 points lower. The first round includes a
+cold start, so the rule leans towards saying nothing.
 
 ## vLLM
 
@@ -205,8 +212,8 @@ observations. They do not say why a server is fast or slow.
 | `ours_after_load_mib`, `ours_peak_mib` | What the driver counts for the server's own processes |
 | `not_ours_peak_mib` | The most held by everything else: other programs, a desktop, the driver |
 | `used_by_this_run` | Whether one of the server's processes was on this card |
-| `busy_percent`, `power_watts`, `temperature_c` | Mean and peak of the whole card while questions were open |
-| `by_minute` | The mean of those three for each minute, with the time it began |
+| `busy_percent`, `power_watts`, `temperature_c` | Mean and peak of the whole card from the end of loading to the end of the last level. Pauses between levels, a few seconds each, are included |
+| `by_minute` | The mean of those three for each minute, with the time it began and how many readings it rests on |
 | `largest_gap_seconds` | The longest time between two readings. A peak in between would go unseen |
 
 **Whose memory it is.** Runner follows the server's process and everything it starts. If it cannot tell
@@ -220,7 +227,14 @@ them from others, `memory_attributable` is false, the `ours` and `not_ours` fiel
 | `process_owner_unknown` | A listed process could not be found on this machine |
 | `process_list_unreadable` | nvidia-smi listed the cards but not the programs |
 | `server_not_started_by_runner` | The server was attached |
+| `card_not_readable` | nvidia-smi named the card but never read it, for example `[GPU is lost]`. All its figures are null |
 | `another_program_computing` | Memory is still told apart, but `activity_attributable` is false: use, power and temperature are partly another program's |
+| `unlisted_memory_grew` | As above. Memory that no listed process holds grew by more than 1 GiB during the run |
+
+The process list has compute programs only. A desktop, a game or another graphics program is not in it,
+so its memory counts as not ours and its use of the card cannot be told apart from ours. Runner notices
+it only when that memory grows during the run, which is why `unlisted_memory_grew` exists. Asking
+nvidia-smi twice per second may itself cost a little time; this was not measured.
 
 **Not measured.** Without a usable `nvidia-smi` the section says `not_measured` and why, with no figures.
 That is always so on a Mac, where only memory pressure is read. A single value the card does not report

@@ -114,6 +114,30 @@ class DocumentTests(unittest.TestCase):
         self.assertIsNone(perf.by_round(rows[:90], 2000, False))
         self.assertIsNone(perf.by_round([{**row, "kind": None} for row in rows], 2000, False))
 
+    def test_the_rule_for_a_slower_last_round(self):
+        def part(p50, p95, finished=1000.0, share=1.0):
+            return {"first_answer_ms": {"p50": p50, "p95": p95}, "finished_ms": {"p50": finished, "p95": finished}, "on_time_share": share}
+
+        self.assertIsNone(perf.slower_at_the_end([part(100, 200)]))
+        self.assertIsNone(perf.slower_at_the_end([part(100, 200), part(150, 400, 1500, 0.95)]))  # at every limit, not over it
+        for last, said in ((part(151, 200), "median first answer 151 ms"), (part(100, 401), "95th percentile"), (part(100, 200, 1501), "median finished reply"),
+                           (part(100, 200, share=0.94), "94% on time, against 100%"), ({**part(100, 200), "first_answer_ms": None}, "no first answer")):
+            with self.subTest(said=said):
+                self.assertIn(said, perf.slower_at_the_end([part(100, 200), part(100, 200), last]))
+
+    def test_a_prompt_the_server_counted_far_shorter_is_named(self):
+        known = perf.known_lengths(perf.DOCUMENTS)
+        self.assertEqual(len(known), 90)
+        rows = [{"request": n, "outcome": "answered", "prompt_tokens": known[n] + 40} for n in range(6)]
+        self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 0)
+        rows[4]["prompt_tokens"] = int(0.79 * known[4])
+        self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 1)
+        rows[1]["prompt_tokens"] = None
+        self.assertIsNone(perf.shortened_prompts(rows, perf.DOCUMENTS))
+        self.assertIsNone(perf.shortened_prompts(rows, "short-chat-30-v1"))
+        long = [{"request": n, "outcome": "answered", "prompt_tokens": 10} for n in range(180)]
+        self.assertEqual(perf.shortened_prompts(long, "contract-chat-30-4k-v1"), 180)
+
     def test_each_kind_of_question_is_reported_on_its_own(self):
         rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "first_answer_ms": 100.0 * (n % 3 + 1), "total_ms": 1000.0, "tokens": 5, "prompt_tokens": 100,
                  "reused_prompt_tokens": 90 if n % 3 == 1 else 0, "separate_thinking": False, "finish_reason": "stop"} for n in range(6)]
