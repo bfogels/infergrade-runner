@@ -18,6 +18,11 @@ for tag in b13368 b13526; do
     --platform macos-arm64 --output $tag-receipt.json --retain-runtime-dir builds/$tag
 done
 
+# Once per machine: the build in use against itself. Is this machine steady enough?
+infergrade engine-qualification baseline --platform metal \
+  --in-use builds/b13368/llama-b13368/llama-server \
+  --model lfm3-1.7b=/models/LFM3-1.7B-Q4_K_M.gguf --output runs/baseline
+
 infergrade engine-qualification run --platform metal \
   --in-use builds/b13368/llama-b13368/llama-server \
   --candidate builds/b13526/llama-b13526/llama-server \
@@ -43,8 +48,18 @@ by default, so the result says whether it was that release (`in_use_is_the_pinne
 | 5 | None rejected, at least one not proven |
 
 `show` uses the same codes for the families it lists; `--family` picks some of them.
+A baseline ends with 0 (`baseline_steady`) or 5, and never counts for any build.
 Unset `LD_LIBRARY_PATH` first: with it, both builds could load the same other libraries, so
 `run` refuses.
+
+**Start with the baseline.** It takes as long as one family. If it is not steady, no build can
+qualify on that machine with that model, and the record shows which check is the reason, such as
+too much spread in speed or answers that the build does not repeat.
+
+**A person can still accept a build that ends "not proven".** That outcome means this command
+could not show that nothing got worse. It is not a finding against the build. Read the reasons
+and the figures in the record, look at what differs, and write the decision down in the pull
+request that moves the pin. The record itself stays "not proven".
 
 ## What is checked
 
@@ -55,14 +70,14 @@ new one does not keeps the new one from qualifying.
 | Check | Rejected if the new build | Not proven if |
 |---|---|---|
 | `load` | fails to load the model, or dies while answering, twice | it worked only the second time, both builds report the same name or none, or the build in use cannot open the model |
-| `device` | keeps weights, layers, cache or compute memory on the CPU that the build in use keeps on the GPU | the log does not show it, the GPUs differ, or a build uses another kind of device. A Metal run never counts as CUDA, nor a GPU build as CPU |
+| `device` | keeps weights, layers, cache or compute memory on the CPU that the build in use keeps on the GPU | the log does not show it, the GPUs differ, a kind of memory on the CPU grew by over 16 MiB and 5%, or a build uses another kind of device. A Metal run never counts as CUDA, nor a GPU build as CPU |
 | `settings` | | the log does not confirm context, template or plain greedy sampling |
-| `memory` | reserves over 5% more for the same settings, in all or on the GPU | it leaves out a kind of memory that the build in use reports |
+| `memory` | reserves over 5% more for the same settings, in all or on the GPU | it leaves out a kind of memory that the build in use reports, or reports a new one |
 | `template` | drops a message, an earlier tool call, a tool or a parameter from the prompt | it writes a prompt differently |
-| `tools` | breaks a call that works in the build in use: an error, broken arguments, a call left in the text, or none when one was required | its calls come back differently in any way, or the build in use makes no usable call either |
-| `thinking` | loses the on/off switch, mixes thinking into the answer, or thinks more often when it is off | answers with thinking on differ by more than noise, or no question was thought about and then answered by both |
+| `tools` | breaks a call that works in the build in use: an error, broken arguments, a call left in the text, or none when one was required | its replies come back differently in any way, unless it repairs a broken call, or the build in use makes no usable call at all |
+| `thinking` | loses the on/off switch, mixes thinking into the answer, or thinks more often when it is off | thinking replies differ by more than noise in their first 256 tokens, it does not finish one that the build in use finishes, or neither question was thought about and then answered by both |
 | `answers` | fails on a question, or loses on the graded panel | they differ by more than noise and no graded panel settles it |
-| `speed` | is more than 5% slower, beyond doubt | 5% slower is not ruled out, or it fails a timed request that the build in use answers |
+| `speed` | is more than 5% slower, beyond doubt | 5% slower is not ruled out, it fails a timed request that the build in use answers, its streamed replies are not the ones it gives without streaming, or follow-ups reuse less of the conversation |
 
 A request that fails is tried once more. If it then works, the build is not rejected, but it
 is not qualified either, unless the build in use needed the second try as well.
@@ -113,26 +128,37 @@ so. Look at `worst_mean_drift` in the first real records before relying on them.
 
 ## Speed
 
-Six pairs, each build started fresh, in alternating order (old-new, new-old, ...). Each turn
+Pairs of runs in alternating order (old-new, new-old, ...), each build started fresh. Each turn
 times two workloads of [`endpoint-performance`](endpoint_performance.md), one request at a time:
 15 short prompts with 128 tokens each, and two conversations about long documents. For every
 prompt the new build's time is divided by the old one's, and the middle value counts for the
 pair. Three things are judged apart: writing, the first token of a short prompt, and reading
 a long prompt (about 2,700 new tokens).
 
-The spread between the six pairs gives a 90% interval. All of it must be below 5% slower to
-pass, and all of it above to reject. What six pairs can tell depends on that spread:
+**Two looks.** Speed is judged after six pairs. If that leaves it open and nothing else is, six
+more follow in the same run, and all twelve are judged. Never more. Both looks use the stricter
+97.5% bound on each side, so looking twice keeps the risk for each measure at 5% at most. The
+whole interval must be below 5% slower to pass, and above to reject.
 
-| Spread between pairs | An equally fast build passes one measure | All three | One measure rejects, 4 times in 5, from a real slowdown of |
-|---|---|---|---|
-| 1% | 100% | 100% | 6.3% |
-| 2% | 100% | 100% | 7.5% |
-| 3% | 96% | 88% | 8.8% |
-| 5% | 66% | 29% | 11.4% |
+| Spread between pairs | A good build passes after six pairs | After up to twelve | A build exactly 5% slower at one thing passes | Twelve pairs reject, 4 times in 5, from a real slowdown of |
+|---|---|---|---|---|
+| 2% | 99% | 100% | 4% | 6.9% |
+| 3% | 69% | 100% | 4% | 7.8% |
+| 4% | 30% | 92% | 3% | 8.8% |
+| 5% | 12% | 66% | 2% | 9.8% |
+| 8% | 1% | 12% | 1% | 12.7% |
 
-"All three" assumes that they vary independently and equally. If they move together it is
-higher. A build that is exactly 5% slower passes at most 1 time in 20. Every record states its
-own spreads, the slowdown it would have rejected, and how many questions were left out.
+"Passes" means all three measures, simulated as varying independently with the same spread. If
+they move together, a good build passes more often. Every record states its own spreads, the
+slowdown it would have rejected, and how many questions were left out. On a machine with a
+spread of 8% hardly any build can qualify, which the baseline shows beforehand.
+
+**What is streamed is checked too,** because people read streams. A short reply that was streamed
+must be the one the same build gave without streaming, with the same length and ending. So a
+harmless different word does not count here, and a stream that is cut, garbled or mixed with
+thinking does. Replies to long prompts carry a random mark, so there only the kind of thinking
+and, over all pairs, earlier endings are compared. Follow-up questions are not part of the 5%
+rule. They count if the new build reuses less of the conversation, or takes over 1.5 times as long.
 
 A pair that is interrupted or disturbed by memory pressure is thrown away whole and measured
 again, and so is one in which the build in use failed; the record counts these. If the new
@@ -150,8 +176,9 @@ a record whose outcome does not follow from its own checks. Records it sets asid
 
 **Every run counts.** A family is qualified only if all its valid records say so, and `show`
 lists each one against it. If one pass were enough, a build exactly 5% slower would get through
-10% of the time in two runs and 23% in five. So a new run never undoes an earlier one. To
-finish a run, for example with `--graded`, use `--resume` in the same folder.
+10% of the time in two runs and 23% in five. So a new run never undoes an earlier one, and a
+run that was started and given up counts against the build until it is finished. To finish a
+run, also to add `--graded`, use `--resume` in the same folder.
 
 ## Sentinel models
 
@@ -173,8 +200,9 @@ and digest. Facts are from the Hugging Face API on 19 December 2026.
 
 Estimates for an M1 Pro with 16 GB from earlier speeds on that machine, not measured with
 this command: about 20 minutes for `lfm3-1.7b`, 30 for `minicpm5-2b`, 40 for `spark-x2.6-4b`,
-35 for `gemma-4-e4b` and `minicpm5-15b-a2.5b`, and 70 for `ornith-1.5-9b`. The machine has
-to stay quiet. `--graded` adds one to six hours per family, only if it is needed.
+35 for `gemma-4-e4b` and `minicpm5-15b-a2.5b`, and 70 for `ornith-1.5-9b`. Six more
+pairs add 15 to 45 minutes. The machine has to stay quiet. `--graded` adds one to six hours per
+family, only if it is needed.
 
 ## Limits
 
@@ -182,6 +210,8 @@ to stay quiet. `--graded` adds one to six hours per family, only if it is needed
 - A model that only the new build opens cannot qualify, because there is nothing to compare
   with. The record says that the new build opens it.
 - **Loading time is not judged.** One user at a time, up to 8,192 tokens of context, text only.
+- Only the first 256 tokens of a thinking reply are compared, and whether it ends with an answer.
+  Later on, a harmless rounding change leads to other words too easily.
 - Two packages of the same release report the same name, so they end as "not proven".
 - Memory is what the server reports reserving at load, not a measured peak.
 - Device use is the server's own report. A build that claims the GPU and computes on the CPU

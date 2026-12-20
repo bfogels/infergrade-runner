@@ -36,7 +36,7 @@ from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
 from infergrade.statistical_bounds import wilson_score_interval
 
-RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v2"
+RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v3"
 # Fixed before any build is tried, and part of every record. docs/engine_qualification.md gives the reasons.
 RULES: Dict[str, Any] = {
     "context_tokens": 8192, "load_tries": 2,
@@ -45,8 +45,10 @@ RULES: Dict[str, Any] = {
     "mean_drift": 0.01,     # nats, over the tokens both builds wrote alike, for every question by itself
     "compared_share": 0.5,  # of the old build's tokens, for short and for long questions. After two answers part, nothing can be compared
     "tool_tokens": 512, "thinking_tokens": 2048,
-    "memory_growth": 0.05, "moved_to_cpu": 0.05,
-    "speed_pairs": 6, "speed_tolerance": 0.05, "timed_share": 0.75,
+    "thinking_compared": 256,  # first tokens of a thinking reply. Deep in a long thought, a harmless rounding change leads elsewhere
+    "memory_growth": 0.05, "moved_to_cpu": 0.05, "cpu_growth_mib": 16,
+    "speed_looks": [[6, 2.571], [12, 2.201]],  # pairs, and the two-sided 95% point of Student's t for them. Two looks share the 5% risk
+    "speed_tolerance": 0.05, "timed_share": 0.75, "reuse_lost": 0.05, "follow_up_slowdown": 1.5,
     "speed_short": {"requests": 15, "tokens": 128}, "speed_long": {"requests": 6, "tokens": 32},
     "graded_panel": "mmlu-pro-compare-350-v1", "graded_margin": 0.05, "graded_tokens": 4096,
     "graded_comparison": graded_runs.COMPARE_VERSION,
@@ -57,9 +59,8 @@ CHECKS = ("load", "device", "settings", "memory", "template", "tools", "thinking
 # How llama.cpp names this platform's own memory. CUDA_Host is ordinary memory, so it is not a GPU.
 HOST = re.compile(r"(?i)(cpu|amx|blas|\w+_host)")
 PLATFORMS = {"metal": re.compile(r"(?i)(mtl|metal)"), "cuda": re.compile(r"(?i)cuda\d"), "cpu": HOST}
-EXIT_CODES = {"qualified": 0, "rejected": 4, "not_proven": 5}
+EXIT_CODES = {"qualified": 0, "rejected": 4, "not_proven": 5, "baseline_steady": 0, "baseline_not_steady": 5}
 LOAD_SECONDS, REQUEST_SECONDS, SETTLE_SECONDS = 600, 900, 120
-T95 = 2.015  # one-sided 95% point of Student's t for six pairs
 MEASURES = {"per_token": "writing", "first_token": "the first token", "reading": "reading long prompts"}
 _BUFFER = re.compile(r"\w:\s+(\S+)\s+([\w ]+?)\s+buffer size\s*=\s*([\d.]+) MiB")
 _HOST_REASONS = {"interrupted", "memory_pressure_critical"}
@@ -296,6 +297,10 @@ def check_device(before: Mapping[str, Any], after: Mapping[str, Any], platform: 
             unseen.append(kind)
     if unseen:
         return _verdict("unproven", "it does not say where its %s memory is" % unseen[0], **figures)
+    for kind in sorted({*before["memory"], *after["memory"]}):
+        old_rest, new_rest = (_split(step, kind, platform)[1] for step in (before, after))
+        if new_rest - old_rest > max(RULES["cpu_growth_mib"], RULES["memory_growth"] * old_rest):
+            return _verdict("unproven", "its %s memory on the CPU grew from %.0f to %.0f MiB" % (kind, old_rest, new_rest), **figures)
     if layers[0][0] is None or layers[1][0] is None:
         return _verdict("unproven", "the server does not say how many layers run on the GPU", **figures)
     if not before["gpu"] or before["gpu"] != after["gpu"]:
@@ -318,6 +323,7 @@ def check_memory(before: Mapping[str, Any], after: Mapping[str, Any], platform: 
     unseen = sorted(kind for kind, sizes in before["memory"].items() if any(sizes.values()) and not any(after["memory"].get(kind, {}).values()))
     if unseen:  # a missing line is not zero memory
         return _verdict("unproven", "it does not report its %s memory, which the build in use does" % " and ".join(unseen), by_kind=[step["memory"] for step in (before, after)])
+    new_kinds = sorted(kind for kind, sizes in after["memory"].items() if any(sizes.values()) and not any(before["memory"].get(kind, {}).values()))
     totals = [sum(size for sizes in step["memory"].values() for size in sizes.values()) for step in (before, after)]
     device = [sum(_split(step, kind, platform)[0] for kind in step["memory"]) for step in (before, after)]
     growth = max(new / old - 1 for old, new in (totals, device) if old)
@@ -325,6 +331,8 @@ def check_memory(before: Mapping[str, Any], after: Mapping[str, Any], platform: 
                "by_kind": [step["memory"] for step in (before, after)]}
     if growth > RULES["memory_growth"]:
         return _verdict("fail", "it reserves %.1f%% more memory for the same settings" % (100 * growth), **figures)
+    if new_kinds:
+        return _verdict("unproven", "it reports %s memory, which the build in use does not have" % " and ".join(new_kinds), **figures)
     return _verdict("pass", **figures)
 
 
@@ -391,8 +399,15 @@ def tool_outcome(case: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
 
 def _called(reply: Mapping[str, Any]) -> List[Any]:
     """All that came back, with the arguments read, so that spacing inside them does not matter."""
-    given = [(call["function"]["name"], call["function"]["arguments"]) for call in reply["calls"]]
-    return [reply["content"].strip(), reply["reasoning"].strip(), reply["finish"], [(name, json.loads(text) if isinstance(text, str) else text) for name, text in given]]
+    if reply["error"]:
+        return [reply["error"]]
+    calls = []
+    for call in reply["calls"]:
+        given = call["function"]["arguments"]
+        with contextlib.suppress(ValueError, TypeError):
+            given = json.loads(given)
+        calls.append((call["function"]["name"], given))
+    return [reply["content"].strip(), reply["reasoning"].strip(), reply["finish"], calls]
 
 
 def check_tools(before: Mapping[str, Any], after: Mapping[str, Any], requests: Mapping[str, Any]) -> Dict[str, Any]:
@@ -407,7 +422,10 @@ def check_tools(before: Mapping[str, Any], after: Mapping[str, Any], requests: M
         return _verdict("fail", "it breaks tool calls that work in the build in use", **figures)
     if worse:
         return _verdict("unproven", "it answers in words where the build in use calls a tool", **figures)
-    if any(_called(before["tools"][case["name"]]) != _called(after["tools"][case["name"]]) for case in cases if old[case["name"]] == "call"):
+    if any(new[name] not in ("call", "no call") and new[name] != old[name] for name in old):
+        return _verdict("unproven", "it makes a broken tool call where the build in use makes none", **figures)
+    # Anything else that differs counts too, unless the build in use got it wrong and the new one gets it right.
+    if any(_called(before["tools"][name]) != _called(after["tools"][name]) for name in old if old[name] in ("call", "no call") or new[name] != "call"):
         return _verdict("unproven", "its tool calls come back differently, and no graded panel covers that", **figures)
     return _verdict("pass", **figures)
 
@@ -422,15 +440,15 @@ def _thinks(reply: Mapping[str, Any]) -> str:
 def check_thinking(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[str, Any]:
     switches = [step["server"]["thinking_switch"] for step in (before, after)]
     on = {name: [_thinks(step["thinking"][name]) if not step["thinking"][name]["error"] else "error" for step in (before, after)] for name in before["thinking"]}
-    replies = compare_answers(before["thinking"], after["thinking"])
-    complete = [all(step["thinking"][name].get("finish") == "stop" and step["thinking"][name]["content"].strip() for step in (before, after))
-                for name in on if on[name] == ["separate", "separate"]]
+    replies = compare_answers(before["thinking"], after["thinking"], RULES["thinking_compared"])
+    finished = {name: [step["thinking"][name].get("finish") == "stop" and bool(step["thinking"][name]["content"].strip()) for step in (before, after)] for name in on}
+    complete = [finished[name] == [True, True] for name in on if on[name] == ["separate", "separate"]]
     off = [(old, after["answers"][name]) for name, old in before["answers"].items() if not old["error"] and not after["answers"].get(name, {"error": 1})["error"]]
     shown = [[_thinks(reply) != "none" for reply in both] for both in off]
     # The same tokens split differently between thinking and answer: only the server's reading of them changed.
     leaked = sum(old["ids"] == new["ids"] and bool(old["ids"]) and _thinks(new) == "mixed in" and _thinks(old) != "mixed in" for old, new in off)
     figures = {"switch": switches, "on": on, "off_replies": len(off), "off_with_thinking": [sum(column) for column in zip(*shown)] if shown else None, "newly_leaked": leaked,
-               "replies": replies}
+               "finished": finished, "replies": replies}
     if switches[0] is True and switches[1] is False:
         return _verdict("fail", "switching thinking on or off no longer changes the prompt", **figures)
     if any(old != "error" and new == "error" for old, new in on.values()):
@@ -445,6 +463,8 @@ def check_thinking(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[
         return _verdict("unproven", "the server does not show whether thinking can be switched", **figures)
     if not any(complete) or ["mixed in", "none"] in on.values():
         return _verdict("unproven", "no question was thought about and then answered by both builds" if not any(complete) else "it shows no thinking where the build in use does", **figures)
+    if [True, False] in finished.values():
+        return _verdict("unproven", "with thinking on it does not finish a question that the build in use finishes", **figures)
     if not is_noise(replies):
         return _verdict("unproven", "with thinking on it answers differently by more than rounding explains, and no graded panel covers that", **figures)
     return _verdict("pass", **figures)
@@ -458,21 +478,25 @@ def _near_tie(one: Mapping[str, Any], other: Mapping[str, Any], at: int) -> bool
     return all(theirs is not None and theirs >= own + math.log(RULES["near_tie"]) for theirs, own in rated)
 
 
-def compare_answers(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[str, Any]:
-    """Where two sets of answers part ways, and how far the probabilities of the tokens before that moved, question by question."""
+def compare_answers(before: Mapping[str, Any], after: Mapping[str, Any], first: Optional[int] = None) -> Dict[str, Any]:
+    """Where two sets of answers part ways, and how far the probabilities of the tokens before that moved, question by question.
+
+    With `first`, only that many tokens of each answer are compared.
+    """
     same, near, apart, returned, unreadable, shared, written, moved = 0, 0, [], [], [], 0, 0, {}
     for name, one in before.items():
         two = after.get(name) or {"error": "missing"}
         if one["error"] or two["error"] or not one["ids"] or not two["ids"]:
             unreadable.append(name)
             continue
-        at = next((n for n, (a, b) in enumerate(zip(one["ids"], two["ids"])) if a != b), min(len(one["ids"]), len(two["ids"])))
-        shared, written = shared + at, written + len(one["ids"])
+        mine, theirs = one["ids"][:first], two["ids"][:first]
+        at = next((n for n, (a, b) in enumerate(zip(mine, theirs)) if a != b), min(len(mine), len(theirs)))
+        shared, written = shared + at, written + len(mine)
         if at:
             moved[name] = math.fsum(abs(a - b) for a, b in zip(one["logprobs"][:at], two["logprobs"][:at])) / at
-        if one["ids"] == two["ids"]:
+        if mine == theirs:
             same += 1
-            if any(one[key] != two[key] for key in ("content", "reasoning", "finish")):
+            if one["ids"] == two["ids"] and any(one[key] != two[key] for key in ("content", "reasoning", "finish")):
                 returned.append(name)
         elif _near_tie(one, two, at):
             near += 1
@@ -521,29 +545,67 @@ def check_answers(before: Mapping[str, Any], after: Mapping[str, Any], again: Op
 
 # Speed ------------------------------------------------------------------------------
 
-def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any]) -> Dict[str, Any]:
+def _streamed(output: Path, asked: int) -> Dict[int, Dict[str, str]]:
+    """The text of every streamed reply, from the client's raw record."""
+    found = {}
+    for number, raw in perf._by_request(output / "private" / "load-1" / "profile_export_raw.jsonl", asked).items():
+        text = {"content": "", "reasoning": ""}
+        for response in raw.get("responses") or []:
+            for packet in response.get("packets") or []:
+                with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+                    for choice in json.loads(packet["value"]).get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        text["content"] += delta.get("content") or ""
+                        text["reasoning"] += delta.get("reasoning_content") or delta.get("reasoning") or ""
+        found[number] = text
+    return found
+
+
+def _same_streamed(row: Mapping[str, Any], own: Optional[Mapping[str, Any]]) -> bool:
+    """Is a streamed reply what the same build answered to the same question without streaming, up to the shorter limit?"""
+    if not own or own["error"] or not row.get("streamed") or (row.get("inline_thinking") and _thinks(own) != "mixed in"):
+        return False
+    limit, whole = RULES["speed_short"]["tokens"], own["tokens"] <= RULES["speed_short"]["tokens"]
+    texts = [(row["streamed"][part].strip(), own[part].strip()) for part in ("content", "reasoning")]
+    return (row["tokens"], row["finish_reason"]) == (min(own["tokens"], limit), own["finish"] if whole else "length") \
+        and all(streamed == said if whole else said.startswith(streamed) for streamed, said in texts)
+
+
+def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """The new build's time over the old one's, as the middle value over the same questions. Above 1 is slower.
 
-    Each argument holds a "short" and a "long" report. The long one times reading: the first token after about 2,700 new ones.
+    Each build gives a "short" and a "long" report. The long one times reading: the first token after about 2,700 new ones.
+    `answers` holds each build's own answers without streaming. People read streams, so a fast stream of something else is no result.
     """
-    ratios: Dict[str, List[float]] = {name: [] for name in MEASURES}
-    failed, lost, left_out, asked = [0, 0], 0, 0, 0
+    ratios: Dict[str, List[float]] = {name: [] for name in (*MEASURES, "follow_up")}
+    failed, lost, left_out, asked, matched, strayed, thinks, reuse, shorter = [0, 0], 0, 0, 0, 0, 0, 0, 0, [0, 0]
     for length in ("short", "long"):
         rows = [run[length]["levels"][0]["requests"] for run in (in_use, candidate)]
         if len(rows[0]) != len(rows[1]):
             return {"problem": "the two builds were not asked the same number of questions"}
-        for both in zip(*rows):
+        for number, both in enumerate(zip(*rows)):
             answered = [row["outcome"] == "answered" for row in both]
             failed, lost = [count + (not fine) for count, fine in zip(failed, answered)], lost + (answered == [True, False])
-            if length == "long" and both[0].get("kind") == "follow_up":
-                continue  # the server may reuse most of that prompt
-            asked += 1
+            follow_up = length == "long" and both[0].get("kind") == "follow_up"
+            asked += not follow_up
             if not all(answered) or any(not row.get("first_token_ms") or not row.get("total_ms") or not row.get("tokens") for row in both):
-                left_out += 1
+                left_out += not follow_up
                 continue
+            if length == "short":
+                kept = [_same_streamed(row, own.get("short-%d" % number)) for row, own in zip(both, answers)]
+                matched, strayed = matched + kept[0], strayed + (kept == [True, False])
+            elif any(both[0].get(key) != both[1].get(key) for key in ("inline_thinking", "separate_thinking")):
+                thinks += 1
+            else:  # a random mark in front differs, so single replies may too. check_speed looks at all of them together
+                shorter = [count + (mine["tokens"] < other["tokens"]) for count, mine, other in zip(shorter, both, reversed(both))]
             prompts = [(row.get("prompt_tokens") or 0) - (row.get("reused_prompt_tokens") or 0) for row in both]
+            if follow_up:
+                shares = [(row.get("reused_prompt_tokens") or 0) / max(row.get("prompt_tokens") or 0, 1) for row in both]
+                reuse += shares[1] < shares[0] - RULES["reuse_lost"]
+                ratios["follow_up"].append(both[1]["first_token_ms"] / both[0]["first_token_ms"])
+                continue
             if length == "long":
-                if min(prompts) > 0 and abs(prompts[1] / prompts[0] - 1) < 0.02:  # a short random mark is all that differs
+                if min(prompts) > 0 and abs(prompts[1] / prompts[0] - 1) < 0.02:  # the mark is all that differs
                     ratios["reading"].append((both[1]["first_token_ms"] / prompts[1]) / (both[0]["first_token_ms"] / prompts[0]))
                 else:
                     left_out += 1
@@ -554,9 +616,16 @@ def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any]) -> Di
                 continue
             ratios["per_token"].append(paces[1] / paces[0])
             ratios["first_token"].append(both[1]["first_token_ms"] / both[0]["first_token_ms"])
-    found = {"problem": None, "asked": asked, "left_out": left_out, "failed": failed}
+    found = {"problem": None, "asked": asked, "left_out": left_out, "failed": failed, "long_replies_shorter": shorter}
     if lost:
         return {**found, "problem": "the new build failed %d timed requests that the build in use answered" % lost}
+    if strayed or thinks:
+        return {**found, "problem": "%d replies of the new build are not the same when they are streamed" % strayed if strayed else
+                "thinking comes back differently in %d streamed replies to long prompts" % thinks}
+    if matched < RULES["timed_share"] * len(in_use["short"]["levels"][0]["requests"]):
+        return {**found, "problem": "streamed replies of the build in use do not match its own answers, so streaming could not be checked"}
+    if reuse:
+        return {**found, "problem": "in %d follow-up questions the new build reuses less of the earlier conversation" % reuse}
     if left_out > (1 - RULES["timed_share"]) * asked or not all(ratios.values()):
         return {**found, "problem": "%d of %d questions could not be timed on both builds" % (left_out, asked)}
     return {**found, **{name: median(values) for name, values in ratios.items()}}
@@ -573,15 +642,23 @@ def chance_above(threshold: float, pairs: int, shift: float) -> float:
     return total / weight
 
 
-def rejected_from(spread: float, pairs: int) -> float:
+def rejected_from(spread: float, pairs: int, threshold: float) -> float:
     """The smallest real slowdown that this many pairs would reject 4 times out of 5, if pairs differ by this much."""
     if not spread:
         return 1 + RULES["speed_tolerance"]
     low, high = 0.0, 10.0
     for _ in range(40):
         middle = (low + high) / 2
-        low, high = (middle, high) if chance_above(T95, pairs, middle * math.sqrt(pairs)) < 0.8 else (low, middle)
+        low, high = (middle, high) if chance_above(threshold, pairs, middle * math.sqrt(pairs)) < 0.8 else (low, middle)
     return (1 + RULES["speed_tolerance"]) * math.exp(high * spread)
+
+
+def speed_side(logs: Sequence[float], threshold: float) -> Tuple[str, float, float]:
+    """("faster than the limit", "slower" or "open"), and the interval of the slowdown."""
+    reach = threshold * stdev(logs) / math.sqrt(len(logs))
+    low, high = math.exp(mean(logs) - reach), math.exp(mean(logs) + reach)
+    limit = 1 + RULES["speed_tolerance"]
+    return "slower" if low > limit else "fine" if high < limit else "open", low, high
 
 
 def check_speed(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -590,22 +667,28 @@ def check_speed(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     problem = next((pair["problem"] for pair in pairs if pair["problem"]), None)
     if problem:
         return _verdict("unproven", problem)
-    if len(pairs) != RULES["speed_pairs"]:
-        return _verdict("unproven", "only %d of %d pairs were measured" % (len(pairs), RULES["speed_pairs"]))
+    threshold = dict(map(tuple, RULES["speed_looks"])).get(len(pairs))
+    if not threshold:
+        return _verdict("unproven", "only %d pairs were measured; it is judged after %s" % (len(pairs), " and ".join(str(count) for count, _ in RULES["speed_looks"])))
     figures: Dict[str, Any] = {"pairs": len(pairs), "tries_thrown_away": sum(pair["tries"] - 1 for pair in pairs),
-                               "questions_left_out": sum(pair["left_out"] for pair in pairs), "failed_requests": [sum(column) for column in zip(*(pair["failed"] for pair in pairs))]}
-    limit = 1 + RULES["speed_tolerance"]
+                               "questions_left_out": sum(pair["left_out"] for pair in pairs), "failed_requests": [sum(column) for column in zip(*(pair["failed"] for pair in pairs))],
+                               "long_replies_shorter": [sum(column) for column in zip(*(pair["long_replies_shorter"] for pair in pairs))],
+                               "follow_up": math.exp(mean(math.log(pair["follow_up"]) for pair in pairs))}
+    sides = {}
     for name in MEASURES:
         logs = [math.log(pair[name]) for pair in pairs]
-        reach = T95 * stdev(logs) / math.sqrt(len(logs))
-        figures[name] = {"slowdown": math.exp(mean(logs)), "interval_90": [math.exp(mean(logs) - reach), math.exp(mean(logs) + reach)],
-                         "each_pair": [pair[name] for pair in pairs], "spread": stdev(logs), "would_reject_from": rejected_from(stdev(logs), len(logs))}
-    slower = [words for name, words in MEASURES.items() if figures[name]["interval_90"][0] > limit]
-    unsure = [words for name, words in MEASURES.items() if figures[name]["interval_90"][1] >= limit]
-    if slower:
-        return _verdict("fail", "it is more than %d%% slower at %s" % (100 * RULES["speed_tolerance"], " and ".join(slower)), **figures)
-    if unsure:
-        return _verdict("unproven", "a slowdown of %d%% or more at %s is not ruled out" % (100 * RULES["speed_tolerance"], " and ".join(unsure)), **figures)
+        sides[name], low, high = speed_side(logs, threshold)
+        figures[name] = {"slowdown": math.exp(mean(logs)), "interval_95": [low, high], "each_pair": [pair[name] for pair in pairs],
+                         "spread": stdev(logs), "would_reject_from": rejected_from(stdev(logs), len(logs), threshold)}
+    for side, status, words in (("slower", "fail", "it is more than %d%% slower at %s"), ("open", "unproven", "a slowdown of %d%% or more at %s is not ruled out")):
+        named = [MEASURES[name] for name in MEASURES if sides[name] == side]
+        if named:
+            return _verdict(status, words % (100 * RULES["speed_tolerance"], " and ".join(named)), **figures)
+    sooner, later = figures["long_replies_shorter"][1], figures["long_replies_shorter"][0]
+    if paired.score_interval(sooner, later, len(pairs) * RULES["speed_long"]["requests"])[0] > 0:
+        return _verdict("unproven", "its streamed replies to long prompts end sooner", **figures)
+    if figures["follow_up"] > RULES["follow_up_slowdown"]:
+        return _verdict("unproven", "follow-up questions take %.1f times as long" % figures["follow_up"], **figures)
     return _verdict("pass", **figures)
 
 
@@ -651,8 +734,11 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
     return {**check, "status": "pass", "why": "%s, but the graded panel shows no loss" % check["why"]}
 
 
-def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Every check, in order. Whatever could not be looked at is "not_run", never a pass. "graded" needs the graded panel to decide."""
+def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any], baseline: bool = False) -> Dict[str, Dict[str, Any]]:
+    """Every check, in order. Whatever could not be looked at is "not_run", never a pass. "graded" needs the graded panel to decide.
+
+    In a baseline the build in use plays both parts, so one name for both is right.
+    """
     before, after = steps.get("in_use"), steps.get("candidate")
     checks = {name: _verdict("not_run", "an earlier check ended the run") for name in CHECKS}
     if not before or not after:
@@ -666,7 +752,7 @@ def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) 
         return checks
     shy = [which for which, step in (("the build in use", before), ("the new build", after)) if not all(step["server"][key] for key in ("build", "chat_template_sha256", "served_model_sha256"))]
     problem = "%s does not identify itself" % shy[0] if shy else \
-        "both builds call themselves %s, so it is not shown that two different ones ran" % after["server"]["build"] if before["server"]["build"] == after["server"]["build"] else \
+        "both builds call themselves %s, so it is not shown that two different ones ran" % after["server"]["build"] if before["server"]["build"] == after["server"]["build"] and not baseline else \
         "it worked only on the second try: %s" % after["earlier_failures"][0] if after["earlier_failures"] else None
     checks["load"] = _verdict("unproven" if problem else "pass", problem, tries=[before["tries"], after["tries"]])
     checks.update(device=check_device(before, after, platform), settings=check_settings(before, after), memory=check_memory(before, after, platform),
@@ -680,8 +766,8 @@ def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) 
     return checks
 
 
-def judge(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
-    return {name: settle(check, steps.get("graded")) for name, check in _look(steps, platform, requests).items()}
+def judge(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any], baseline: bool = False) -> Dict[str, Dict[str, Any]]:
+    return {name: settle(check, steps.get("graded")) for name, check in _look(steps, platform, requests, baseline).items()}
 
 
 def outcome(checks: Mapping[str, Mapping[str, Any]]) -> str:
@@ -714,7 +800,7 @@ def _hold(role: str, request: Mapping[str, Any], private: Path, asked: Mapping[s
         say("%s: %s; trying once more" % (role, found["why"]))
 
 
-def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], private: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
+def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], answers: Sequence[Mapping[str, Any]], private: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
     """Both builds one after the other, the new one first in every second pair. A pair is measured whole or not at all.
 
     It is tried again only if the build in use failed. What the new build fails at stays.
@@ -727,7 +813,7 @@ def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], privat
         attempt.mkdir(mode=0o700)
         for role, length in [(role, length) for role in order for length in ("short", "long")]:
             _calm(say)
-            say("speed, pair %d of %d, %s, %s prompts" % (number, RULES["speed_pairs"], role, length))
+            say("speed, pair %d, %s, %s prompts" % (number, role, length))
             load = RULES["speed_" + length]
             wanted = {"request_version": perf.REQUEST_VERSION, "workload": "short-chat-30-v1" if length == "short" else perf.DOCUMENTS, **requests[role],
                       "load": {"concurrency": [1], "requests_per_level": load["requests"]}, "reply": {"max_tokens": load["tokens"], "thinking": False},
@@ -745,9 +831,13 @@ def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], privat
             if report["state"] != "complete":
                 problem = "%s could not be timed: %s" % (role, report["stopped_by"])
                 break
+            if length == "short":
+                streamed = _streamed(attempt / role / length, load["requests"])
+                for row in report["levels"][0]["requests"]:
+                    row["streamed"] = streamed.get(row["request"])
             reports.setdefault(role, {})[length] = report
         else:
-            return {**pair_slowdown(reports["in_use"], reports["candidate"]), "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
+            return {**pair_slowdown(reports["in_use"], reports["candidate"], answers), "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
         if role == "candidate":
             break  # trying again would hide that the new build failed
     return {"problem": problem, "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
@@ -793,18 +883,23 @@ def _pinned(build: Optional[str]) -> Optional[bool]:
 
 def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Path], platform: str, output: Path, cache: Path, *, graded: bool = False,
             resume: bool = False, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
-    """One family on one platform. Finished steps are on disk, so a stopped run goes on where it was."""
+    """One family on one platform. Finished steps are on disk, so a stopped run goes on where it was.
+
+    One build in both parts is a baseline: it shows whether this machine is steady enough, and says nothing about any build.
+    """
     if os.environ.get("LD_LIBRARY_PATH"):
         raise lane.HarnessError("LD_LIBRARY_PATH is set, so both builds could load the same other libraries; unset it and start again")
     data = load_data()
     if not model.is_file() or model.stat().st_size != sentinel["size_bytes"] or lane._sha256_file(model) != sentinel["sha256"]:
         raise lane.HarnessError("the model file for %s is missing or is not the pinned %s" % (sentinel["family"], sentinel["file"]))
     builds = {role: build_files(path, role.replace("_", " ")) for role, path in binaries.items()}
-    if builds["in_use"] == builds["candidate"]:
+    baseline = binaries["in_use"] == binaries["candidate"]
+    if builds["in_use"] == builds["candidate"] and not baseline:
         raise lane.HarnessError("both paths hold the same build")
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")  # may hold a card's serial, so records keep a digest
     identity = {"platform": platform, "family": sentinel["family"], "model": {key: sentinel[key] for key in ("architecture", "repository", "revision", "file", "sha256", "size_bytes")},
                 "in_use": builds["in_use"], "candidate": builds["candidate"], "rules": RULES, "requests_sha256": lane._digest(data["requests"]),
-                "machine": {"system": host.system(), "arch": host.machine(), "visible_gpus": os.environ.get("CUDA_VISIBLE_DEVICES")},
+                "machine": {"system": host.system(), "arch": host.machine(), "visible_gpus_sha256": lane._digest(visible) if visible is not None else None},
                 "runner": {"version": __version__, "gate_sha256": lane._digest([lane._sha256_file(Path(module)) for module in (__file__, perf.__file__, lane.__file__)])}}
     folder, private = output / ("%s-%s" % (platform, sentinel["family"])), output / ("%s-%s" % (platform, sentinel["family"])) / "private"
     if (folder / "identity.json").is_file():
@@ -825,7 +920,7 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
         return lane._load(path)
 
     def verdicts() -> Dict[str, Dict[str, Any]]:
-        return judge(steps, platform, data["requests"])
+        return judge(steps, platform, data["requests"], baseline)
 
     for role in ("in_use", "candidate"):
         say("%s: %s" % (sentinel["family"], role))
@@ -836,20 +931,26 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
         say("%s: in_use again, for the noise floor" % sentinel["family"])
         steps["in_use_again"] = step("in_use_again", lambda: _hold("in_use_again", requests["in_use"], private, asked, None, cache, say))
         steps["pairs"] = []
-        while outcome(verdicts()) != "rejected" and len(steps["pairs"]) < RULES["speed_pairs"] and not any(pair["problem"] for pair in steps["pairs"]):
-            number = len(steps["pairs"]) + 1
-            steps["pairs"].append(step("pair-%d" % number, lambda: _measure_pair(number, requests, private, cache, say)))
-        raw = {check["status"] for check in _look(steps, platform, data["requests"]).values()}
+        answers = [steps[role]["answers"] for role in ("in_use", "candidate")]
+        for pairs, _ in RULES["speed_looks"]:
+            checks = _look(steps, platform, data["requests"], baseline)
+            if outcome(checks) == "rejected" or (steps["pairs"] and (checks["speed"]["status"] == "pass" or any(
+                    check["status"] not in ("pass", "graded") for name, check in checks.items() if name != "speed"))):
+                break  # decided, or a second look could not change the outcome
+            while len(steps["pairs"]) < pairs and not any(pair["problem"] for pair in steps["pairs"]):
+                number = len(steps["pairs"]) + 1
+                steps["pairs"].append(step("pair-%d" % number, lambda: _measure_pair(number, requests, answers, private, cache, say)))
+        raw = {check["status"] for check in _look(steps, platform, data["requests"], baseline).values()}
         if raw == {"pass", "graded"} and graded:  # with anything else open, hours of grading could not change the outcome
             steps["graded"] = step("graded", lambda: _grade(requests, builds, private, cache, say))
     if {role: build_files(path, role) for role, path in binaries.items()} != builds:
         raise lane.HarnessError("a build's files changed during the run; nothing was recorded")
     checks = verdicts()
     named = {role: (steps[role].get("server") or {}).get("build") for role in ("in_use", "candidate")}
-    record = {"record_version": RECORD_VERSION, "experimental": True, "publishable": False, "outcome": outcome(checks),
+    record = {"record_version": RECORD_VERSION, "experimental": True, "publishable": False, "outcome": {"qualified": "baseline_steady"}.get(outcome(checks), "baseline_not_steady") if baseline else outcome(checks),
               "why": ["%s: %s" % (name, checks[name]["why"]) for name in CHECKS if checks[name]["status"] != "pass"],
               "notes": [NOTE, *("%s: %s" % (name, checks[name]["why"]) for name in CHECKS if checks[name]["status"] == "pass" and checks[name]["why"])],
-              "valid_for": "exactly these two builds, this model file and this platform", "identity": identity, "identity_sha256": lane._digest(identity),
+              "valid_for": "no build: one build was compared with itself" if baseline else "exactly these two builds, this model file and this platform", "identity": identity, "identity_sha256": lane._digest(identity),
               "reported_builds": named, "in_use_is_the_pinned_release": _pinned(named["in_use"]), "checks": checks, "graded": steps.get("graded"), "not_covered": data["not_covered"],
               "memory_pressure_watched": lane.machine_sample()["pressure_level"] is not None, "finished_unix": int(time.time())}
     write_json_atomic(str(folder / "record.json"), record)
@@ -877,16 +978,19 @@ def standing(records: Sequence[Mapping[str, Any]], candidate: Mapping[str, str],
     for sentinel in load_data()["sentinels"]:
         wanted = {"candidate": candidate, "in_use": in_use, "platform": platform, "family": sentinel["family"]}
         about = [record for record in records if isinstance(record, dict) and isinstance(record.get("identity"), dict) and all(record["identity"].get(key) == value for key, value in wanted.items())]
+        unfinished = [record for record in about if record.get("unfinished") and record["identity"].get("rules") == RULES]
         mine = [record for record in about if readable(record) and record["identity"]["model"]["sha256"] == sentinel["sha256"]]
         against = [{"outcome": record["outcome"], "why": record.get("why"), "finished_unix": record.get("finished_unix")} for record in mine if record["outcome"] != "qualified"]
-        outcomes = {record["outcome"] for record in mine}
+        if unfinished:  # perhaps it was given up because it looked bad
+            against.append({"outcome": "unfinished", "why": ["%d runs were started and never finished; finish them with --resume" % len(unfinished)], "finished_unix": None})
+        outcomes = {record["outcome"] for record in mine} | ({"unfinished"} if unfinished else set())
         if outcomes == {"qualified"}:
             result, why = "qualified", []
         elif "rejected" in outcomes and "qualified" not in outcomes:
             result, why = "rejected", []
         else:
-            result, why = "not_proven", ["the records disagree, and a later run does not undo an earlier one"] if "qualified" in outcomes else [] if mine else ["no valid record"]
-        found[sentinel["family"]] = {"outcome": result, "why": why, "records": len(mine), "against": against, "set_aside": len(about) - len(mine)}
+            result, why = "not_proven", ["not every run says so, and a later run does not undo an earlier one"] if "qualified" in outcomes else [] if mine or unfinished else ["no valid record"]
+        found[sentinel["family"]] = {"outcome": result, "why": why, "records": len(mine), "against": against, "unfinished": len(unfinished), "set_aside": len(about) - len(mine) - len(unfinished)}
     return found
 
 
@@ -895,15 +999,20 @@ def standing(records: Sequence[Mapping[str, Any]], candidate: Mapping[str, str],
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="qualification_action", required=True)
     run = actions.add_parser("run", help="Compare a new build with the one in use, one model family after the other.")
+    baseline = actions.add_parser("baseline", help="Compare the build in use with itself. Do this once per machine first: it shows whether the machine is steady enough.")
     show = actions.add_parser("show", help="What saved records say about a build. Starts nothing.")
-    for action in (run, show):
-        action.add_argument("--candidate", required=True, help="llama-server of the new build, with its libraries beside it.")
+    for action in (run, baseline, show):
+        if action is not baseline:
+            action.add_argument("--candidate", required=True, help="llama-server of the new build, with its libraries beside it.")
         action.add_argument("--in-use", help="llama-server of the build in use. Default: the managed runtime that is selected.")
         action.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
-    run.add_argument("--model", action="append", required=True, metavar="FAMILY=FILE", help="A sentinel family and its pinned GGUF file. Repeat for more families.")
-    run.add_argument("--output", required=True, help="A folder for the records. Each family gets its own folder inside.")
+    for action in (run, baseline):
+        action.add_argument("--model", action="append", required=True, metavar="FAMILY=FILE", help="A sentinel family and its pinned GGUF file. Repeat for more families.")
+        action.add_argument("--output", required=True, help="A folder for the records. Each family gets its own folder inside.")
+    baseline.set_defaults(graded=False, candidate=None)
     run.add_argument("--graded", action="store_true", help="If answers or prompts changed, also run a graded panel on both builds. This can take hours.")
-    run.add_argument("--resume", action="store_true", help="Continue a stopped run with the same files.")
+    for action in (run, baseline):
+        action.add_argument("--resume", action="store_true", help="Continue a stopped run with the same files.")
     show.add_argument("--records", required=True, help="A folder that holds records, at any depth.")
     show.add_argument("--family", action="append", help="Only this sentinel family. Repeat for more. Default: all of them.")
 
@@ -934,12 +1043,19 @@ def _code(codes: Sequence[int]) -> int:
 def command(args: argparse.Namespace) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
-        binaries = {"in_use": _in_use(args.in_use), "candidate": Path(args.candidate)}
+        in_use = _in_use(args.in_use)
+        binaries = {"in_use": in_use, "candidate": Path(args.candidate) if args.candidate else in_use}
+        if args.candidate and Path(args.candidate) == in_use:
+            raise lane.HarnessError("both paths hold the same build; use `baseline` to compare a build with itself")
         if args.qualification_action == "show":
             records = []
             for path in sorted(Path(args.records).rglob("record.json")):
                 with contextlib.suppress(OSError, ValueError):
                     records.append(lane._load(path))
+            for path in sorted(Path(args.records).rglob("identity.json")):
+                if not (path.parent / "record.json").is_file():
+                    with contextlib.suppress(OSError, ValueError):
+                        records.append({"unfinished": True, "identity": lane._load(path)})
             files = {role: build_files(path, role.replace("_", " ")) for role, path in binaries.items()}
             stands = standing(records, files["candidate"], files["in_use"], args.platform)
             if set(args.family or []) - set(stands):
