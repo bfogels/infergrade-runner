@@ -385,6 +385,18 @@ class RecordingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recording.digest_view(capture.path, expected_requests=1)
 
+    def test_an_unreadable_store_cannot_reserve_another_session(self):
+        with patch.object(recording, "MAX_SESSIONS", 2):
+            first = self.opened()
+            folder = first.path.parent
+            before = set(folder.iterdir())
+            with patch.object(os, "scandir", side_effect=PermissionError), self.assertRaises(PermissionError):
+                self.opened()
+            self.assertEqual(set(folder.iterdir()), before)
+            self.opened()  # A readable listing proves one slot is still free.
+            with self.assertRaisesRegex(ValueError, "full"):
+                self.opened()
+
     def test_size_and_retention_limits_do_not_overwrite_earlier_records(self):
         with patch.object(recording, "MAX_SESSIONS", 2):
             first = self.opened(limit=512)
