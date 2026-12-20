@@ -69,8 +69,12 @@ Two protocols:
 ```json
 "protocol": "reference_v1",
 "sampler": {"settings": {"temperature": 0.6, "top_p": 0.95},
-            "source": "https://huggingface.co/<org>/<model>/blob/<commit>/README.md"}
+            "source": "https://huggingface.co/<org>/<model>/blob/<commit>/README.md"},
+"seed": 2
 ```
+
+`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` with
+a temperature above 0 takes one. `paired_v1` draws nothing and always sends 1.
 
 Unknown fields are refused. There is no simulated mode.
 
@@ -146,37 +150,148 @@ An item the model left unanswered counts as wrong, as in both harnesses.
 ## Compare two runs
 
 ```bash
-infergrade public-benchmark compare --reference runs/q8 --candidate runs/q4 --margin 0.03
+infergrade public-benchmark compare --comparator runs/q8 --candidate runs/q4 --margin 0.03 --repeat runs/q4-again
 ```
 
-Both runs must be finished, and regraded as they are now: the regrade holds a digest of
+Every run must be finished, and regraded as it is now: the regrade holds a digest of
 the report. The command asks no model and grades nothing. It recomputes the totals from
 the items and refuses a report that does not add up.
 Choose the margin, the loss you accept, before the runs. For several planned claims,
 divide the error rate: `--alpha 0.01` for five.
 
+The comparator, such as Q8, is what the candidate is measured against. It is not the
+truth: nothing here says how the full-precision model would answer, and a difference can
+be an improvement.
+
 It **refuses** two runs that differ in anything but the model file: panel, protocol,
-limits, server file and settings, harness, Runner's lane code, or what the server
+limits, seed, server file and settings, harness, Runner's lane code, or what the server
 reported about its build, chat template, context and GPU layers. It does not know whether both ran
 on the same machine, so make sure of that yourself.
 
-| Verdict | The interval of candidate minus reference (95% unless you set `--alpha`) |
+### What was found
+
+Each question lands in one of four groups: both right, both wrong, gained or lost. So an
+equal total cannot hide changed answers. `outcome` sums them up, the same way in both
+directions, from the interval of candidate minus comparator (95% unless you set `--alpha`):
+
+| `outcome` | Meaning |
+|---|---|
+| `improvement_detected`, `loss_detected` | The whole interval is on one side of zero. `change_detected` says the same as `gain` or `loss` |
+| `equivalent_within_margin` | The whole interval is within the margin, and includes zero |
+| `unresolved` | None of these |
+| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
+
+Found is not the same as important. `larger_than_margin` is true if the whole interval lies
+beyond the margin, false if all of it lies within, and empty if neither is certain. An
+interval from -2.8 to -0.4 points is a real loss **and** within a 3-point margin. An
+improvement is not a claim until new questions confirm it.
+
+`verdict` answers the narrower question "is damage ruled out?":
+
+| `verdict` | The interval |
 |---|---|
 | `no_damage_beyond_margin` | Lies entirely above minus the margin |
 | `damage_beyond_margin` | Lies entirely below minus the margin |
 | `unresolved` | Neither. `items_to_clear` estimates how many questions it would take |
-| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, or a server that Runner did not start |
 
-`change_detected` says whether the interval excludes zero. It is empty when the verdict is
-withheld, so such a run cannot serve as a control either. "No damage" also needs a
-low-bit control that does show damage, and a repeat. The command does not check those.
-The output shows what each run got right, so that two runs near zero are not mistaken for
-two good ones. Use one Runner version for all runs you compare. The method and its limits are
-in [paired difference](paired_difference.md). Two runs of the same file show the noise.
+So an interval from -1 to 5 points rules out damage, while `outcome` is `unresolved`.
+
+"No damage" also needs a low-bit control that does show a loss, and a repeat. The command
+does not check the control, and a withheld run cannot serve as one. `passed` shows what each
+run got right, so that two runs near zero are not mistaken for two good ones. Use one Runner
+version for all runs you compare; `analysis` records which code made the comparison. The
+method and its limits are in [paired difference](paired_difference.md).
+
+### The reply limit
+
+A reply that was cut off might have ended differently with more room. So every result is
+worked out three times: as graded, with every question that was cut off in either run
+counted as lost, and with all of them counted as won. If `outcome`, `larger_than_margin`,
+`verdict` or `change_detected` is not the same all three times, `budget_specific` is true and
+`budget_label` names the limit it holds for. `cut_off_check` shows all three.
+
+### Time and length
+
+Every report has an `observed` section, and the comparison shows it for both sides.
+
+- **Seconds and output tokens per question:** median, 95th percentile (nearest rank),
+  longest and total. A missing value is counted, ranks as the largest and leaves no total.
+- **Per correct and finished answer:** all time or tokens spent, also on wrong answers,
+  divided by the answers that were correct and finished. Empty if there were none. Cut-off
+  and empty replies are never finished.
+- **On time:** the share of all scheduled questions that were correct and finished within
+  10, 30, 60, 120 and 240 seconds.
+- `side_by_side` has the ratios, question by question, and is empty if any value is missing.
+
+These times are **indicative**. They come from quality runs, on a machine that other
+programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
+other machines, but only compare them between files of one model.
+
+`correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
+questions that were correct and finished in fewer than N tokens. It stops at the run's own
+limit. It is not the score a cut-off reply would get. To see whether such a curve
+holds, run the same setup at a smaller limit and compare the two question by question:
+
+```bash
+infergrade public-benchmark check-curve --longer runs/q4-8k --shorter runs/q4-4k
+```
+
+### A repeat
+
+`--repeat` takes a second run of the comparator's or the candidate's setup. It shows how
+many answers, replies and seconds change when nothing was changed. Any other setup is refused.
+If the repeat changes as many answers as the pair does, the pair shows noise. With greedy
+sampling or the same seed, a repeat only shows how repeatable the machine is. With
+another seed it shows how much another draw changes.
+
+### Several seeds
+
+A `reference_v1` run draws its answers at random. One seed for each file is a fair test, but
+needs more questions. If the panel is too small for that, run every file with the same few
+seeds and give one folder for each:
+
+```bash
+infergrade public-benchmark compare --margin 0.03 \
+  --comparator runs/q8-seed1 runs/q8-seed2 --candidate runs/q4-seed1 runs/q4-seed2
+```
+
+Answers are paired by question and seed. Whole questions are resampled, so three draws
+of one question never count as three questions.
+
+Questions needed for an 80% chance of "equivalent within the margin", if the candidate
+really answers like the comparator:
+
+| Margin | Changed by another draw | 1 seed | 2 seeds | 3 seeds | 5 seeds |
+|---|---|---|---|---|---|
+| 3 points | 10% | 1,168 | 690 | 460 | 276 |
+| 3 points | 20% | 2,335 | 1,380 | 920 | 552 |
+| 3 points | 30% | 3,503 | 2,069 | 1,380 | 828 |
+| 5 points | 10% | 421 | 249 | 166 | 100 |
+| 5 points | 20% | 841 | 497 | 331 | 199 |
+| 5 points | 30% | 1,261 | 745 | 497 | 298 |
+
+- The second column is `changed_share_in_repeat`, from a repeat with another seed. Measure it first.
+- The sizes are `items_to_clear(changed / seeds, margin, alpha, power=0.9)`, with half the
+  error rate for several seeds, as `compare_groups` uses.
+- Twelve of them were also simulated, 100 to 1,000 comparisons each. The chance was 75 to 82% from
+  199 questions up, 69% at 166 and 67% at 100. So do not use fewer than 200 questions.
+- **Seeds save questions, not time.** Two or more seeds take about 18% more replies in all
+  than one seed with more questions.
+- This is the best case. If the change also moves 3% of the questions for good, more seeds
+  do not help with that part: at 3 points and 20%, 3 seeds then need 1,334 questions, not 920.
+- "No damage" alone needs about a quarter fewer.
+
+### Changed in version 2 of the comparison
+
+`reference` is called `comparator` in the output. `--comparator` replaces `--reference`, which
+still works. `identity_sha256` now lists each side's runs. The other fields of version 1
+keep their names and meaning, and the rest is new. Reports made before `observed` was added
+can still be compared: the same numbers are worked out from their items. A report that
+lacks what this needs is refused.
 
 ## Files
 
-`report.json` holds counts, settings, token totals and per-item outcomes without
+`report.json` holds counts, settings, token totals, lengths, times and per-item outcomes without
 question or reply text. `private/` (owner-only) holds the native logs, questions,
 replies and server log. `run.json` records identity and attempts, and is what
 `--resume` checks. EvalScope saves replies at once but publishes grades only when
@@ -196,6 +311,8 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   Inspect makes up to three attempts with the same inner retries, so up to 9 requests.
 - On an attached server Runner cannot confirm which sampler was used. vLLM can also
   take defaults from the model's `generation_config.json`.
+- llama-server does not log the seed, so a run cannot prove that it took effect. A
+  comparison is withheld if two seeds gave exactly the same replies.
 - The log check reads llama-server's format at b13368. A build that logs differently
   gets no score until its format is added.
 - The server is identified by the digest of its binary and of the shared libraries

@@ -141,6 +141,18 @@ class RequestTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "not allowed otherwise"):
             lane.validate_request(dict(self.request, sampler=good["sampler"]))
 
+    def test_a_seed_is_only_for_answers_drawn_at_random(self):
+        sampler = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        drawn = dict(self.request, protocol="reference_v1", sampler=sampler)
+        self.assertEqual([lane.generation_config(lane.validate_request(request))["seed"] for request in (self.request, drawn, dict(drawn, seed=7), dict(drawn, seed=lane.MAX_SEED))],
+                         [1, 1, 7, lane.MAX_SEED])
+        for seed in (0, -1, lane.MAX_SEED + 1, 2**32 - 1, True, 1.0, "1", None):
+            with self.subTest(seed), self.assertRaisesRegex(lane.HarnessError, "seed must be"):
+                lane.validate_request(dict(drawn, seed=seed))
+        for request in (dict(self.request, seed=1), dict(drawn, sampler=dict(sampler, settings={"temperature": 0.0}), seed=2)):
+            with self.assertRaisesRegex(lane.HarnessError, "seed is only for reference_v1"):
+                lane.validate_request(request)
+
     def test_attach_is_loopback_http_only(self):
         for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
                     "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
@@ -210,7 +222,7 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_inspect"})
+                          for a in node.names}, {"__version__", "public_harness_evidence", "public_harness_inspect"})
         adapter = ast.parse(Path(lane.inspect_log.__file__).read_text(encoding="utf-8"))
         self.assertFalse([node for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")])
         self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
@@ -683,6 +695,24 @@ class RunTests(unittest.TestCase):
         used = report["attempts"][0]["server_logged"]["samplers"]
         self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
         self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
+
+    def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        request = dict(make_request(self.work, thinks=True), protocol="reference_v1", seed=7, sampler={"source": source, "settings": {"temperature": 0.6}})
+        report = self.run_lane(request)
+        sent = Path(request["model"]["path"] + ".requests").read_text().splitlines()
+        self.assertEqual((len(sent), {json.loads(body)["seed"] for body in sent}), (4, {7}))
+        self.assertEqual((report["state"], report["identity"]["generation"]["seed"]), ("complete", 7))
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+
+    def test_lengths_and_times_are_reported_for_complete_runs_only(self):
+        (self.home / "venv/bin/fail").write_text("")
+        request = make_request(self.work)
+        self.assertIsNone(self.run_lane(request)["observed"])
+        (self.home / "venv/bin/fail").unlink()
+        found = self.run_lane(request, resume=True)["observed"]
+        self.assertEqual((found["scheduled"], found["output_tokens"]["total"], found["seconds"]["median"], found["output_tokens_per_item_limit"]), (4, 240, 0.1, 256))
+        self.assertEqual((found["metrics"]["prompt_level_loose"]["correct_and_finished"], found["metrics"]["prompt_level_strict"]["correct_and_finished"]), (2, 1))
 
     def test_sampling_runs_need_every_requested_sampler_in_the_chain(self):
         request = {"protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.6, "top_k": 20, "top_p": 0.9}}}

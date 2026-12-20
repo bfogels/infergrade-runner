@@ -1,15 +1,19 @@
-"""Comparing two finished runs: only fair pairs, and no verdict from runs that cannot carry one."""
+"""Comparing finished runs: only fair pairs, no verdict from runs that cannot carry one, and every result with its limit."""
 import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
+import zlib
 
 from infergrade import cli
+from infergrade import paired_difference as paired
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as pair
+from infergrade import public_harness_evidence as evidence
 
 
 class CompareTests(unittest.TestCase):
@@ -18,18 +22,19 @@ class CompareTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name)
 
-    def made(self, name, wrong=(), panel="mmlu-pro-compare-350-v1", model="a", scores=None, identity=(), items=(), regrade=(), server=(), seal=True, **report):
+    def made(self, name, wrong=(), panel="mmlu-pro-compare-350-v1", model="a", scores=None, identity=(), items=(), regrade=(), server=(), seal=True, seed=1, temperature=0.0, limit=4096, **report):
         """A finished and regraded run in which every question is right except `wrong`. `items` changes the first items."""
         pinned = lane.load_panel(panel)
         metrics, ids = lane.METRICS[pinned["benchmark"]], pinned["item_ids"]
-        rows = [lane._item(item, "%s-%s" % (model, n in wrong), "stop", 100, 50, 1.5, None, dict.fromkeys(metrics, scores[n] if scores else float(n not in wrong)), metrics, 4096)
+        rows = [lane._item(item, "%s-%s-%s" % (model, n in wrong, seed), "stop", 100, 50, 1.5, None, dict.fromkeys(metrics, scores[n] if scores else float(n not in wrong)), metrics, limit)
                 for n, item in enumerate(ids)]
         for row, change in zip(rows, items):
             row.update(change)
-        known = {"panel_id": panel, "panel_sha256": lane._digest(pinned), "protocol": "paired_v1", "limits": {"x": 1}, "model": {"label": model, "sha256": model * 64}, "port": ord(model),
+        known = {"panel_id": panel, "panel_sha256": lane._digest(pinned), "protocol": "paired_v1", "limits": {"output_tokens_per_item": limit, "x": 1},
+                 "generation": {"seed": seed, "temperature": temperature, "max_tokens": limit}, "model": {"label": model, "sha256": model * 64}, "port": ord(model),
                  "runner": {"v": 1}, **dict(identity)}
         made = {"report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": known, "identity_sha256": lane._digest(known), "items": rows,
-                "summary": lane.summarize(rows, metrics), "thinking": {"requested": "off"}, "attempts": [{"started_unix": sum(map(ord, name))}],
+                "summary": lane.summarize(rows, metrics), "thinking": {"requested": "off"}, "attempts": [{"started_unix": zlib.crc32(name.encode()), "wall_seconds": 600.0}],
                 "reported_server": {"build": "b1", "chat_template_sha256": "t", "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": 9, "gpu_layers_total": 9, **dict(server)}, **report}
         folder = self.work / name
         folder.mkdir(exist_ok=True)
@@ -62,7 +67,7 @@ class CompareTests(unittest.TestCase):
                 answer = found["metrics"]["correct"]
                 self.assertEqual((answer["verdict"], (answer["gains"], answer["losses"]), len(answer["changed_items"])), (verdict, change, sum(change)))
                 self.assertEqual((found["items"], found["publishable"], found["same_model_file"]), (350, False, False))
-                self.assertEqual(answer["passed"], {"reference": 250, "candidate": 350 - len(wrong)})
+                self.assertEqual(answer["passed"], {"comparator": 250, "candidate": 350 - len(wrong)})
 
     def test_a_repeat_is_named_as_one(self):
         found = pair.run(self.made("one"), self.made("two"), 0.03, 0.05)
@@ -72,7 +77,7 @@ class CompareTests(unittest.TestCase):
         shutil.copytree(self.work / "one", self.work / "copy")
         with self.assertRaisesRegex(lane.HarnessError, "copies of one run"):
             pair.run(self.work / "one", self.work / "copy", 0.03, 0.05)
-        self.edit(self.work / "copy", lambda report: report["attempts"].append({"started_unix": 5}), seal=True)
+        self.edit(self.work / "copy", lambda report: report["attempts"].append({"started_unix": 5, "wall_seconds": 1.0}), seal=True)
         with self.assertRaisesRegex(lane.HarnessError, "share replies"):  # copied half way, then finished on its own
             pair.run(self.work / "one", self.work / "copy", 0.03, 0.05)
 
@@ -83,7 +88,7 @@ class CompareTests(unittest.TestCase):
 
     def test_an_unfair_pair_is_refused(self):
         reference = self.made("q8")
-        for label, change, message in (("limits", {"identity": {"limits": {"x": 2}}}, "differ in: limits"), ("protocol", {"identity": {"protocol": "reference_v1"}}, "protocol"),
+        for label, change, message in (("limits", {"identity": {"limits": {"output_tokens_per_item": 4096, "x": 2}}}, "differ in: limits"), ("protocol", {"identity": {"protocol": "reference_v1"}}, "protocol"),
                                        ("our code", {"identity": {"runner": {"v": 2}}}, "runner"), ("panel", {"panel": "mmlu-pro-28-v1"}, "panel_id"),
                                        ("engine", {"server": {"build": "b2"}}, "build"), ("template", {"server": {"chat_template_sha256": "u"}}, "chat_template"),
                                        ("half on the GPU", {"server": {"gpu_layers_offloaded": 4}}, "gpu_layers"), ("one attached", {"evidence_tier": "community_observation"}, "managed"), ("another context", {"server": {"context_tokens_per_slot": 4096}}, "context_tokens")):
@@ -93,6 +98,7 @@ class CompareTests(unittest.TestCase):
     def test_unfinished_or_unproven_runs_are_refused(self):
         reference = self.made("q8")
         for label, change, message in (("incomplete", {"state": "incomplete"}, "complete runs"), ("older report", {"report_version": "old"}, "complete runs"),
+                                       ("a run without its seed", {"identity": {"generation": {}}}, "which seed"),
                                        ("regrade of another run", {"regrade": {"identity_sha256": "x"}}, "regrade"), ("regrade differs", {"regrade": {"harness_regrade_identical": False}}, "regrade"),
                                        ("authors differ", {"regrade": {"authors_scorer_identical": False}}, "regrade"),
                                        ("a listed mismatch", {"regrade": {"metrics": {"correct": {"run": 350, "harness_regrade_mismatches": [1]}}}}, "regrade"),
@@ -130,13 +136,13 @@ class CompareTests(unittest.TestCase):
                 found = pair.run(self.made("q8", items=items if weak_side == "q8" else ()), self.made("q4", range(100), model="b", items=items if weak_side == "q4" else ()), 0.03, 0.05)
                 answer = found["metrics"]["correct"]
                 self.assertEqual((answer["verdict"], answer["change_detected"]), (verdict, None if words else "loss"), "a withheld control has shown nothing")
-                self.assertIn(words or "", " ".join(found["weak_spots"]["reference" if weak_side == "q8" else "candidate"]))
+                self.assertIn(words or "", " ".join(found["weak_spots"]["comparator" if weak_side == "q8" else "candidate"]))
                 self.assertLess(answer["interval"][1], 0)
 
     def test_thinking_that_was_asked_for_must_be_there(self):
         asked = {"thinking": {"requested": "on"}}
         found = pair.run(self.made("q8", **asked), self.made("q4", model="b", items=[{"reasoning_characters": 9}], **asked), 0.03, 0.05)
-        self.assertEqual((found["metrics"]["correct"]["verdict"], len(found["weak_spots"]["reference"]), found["weak_spots"]["candidate"]), ("withheld", 1, []))
+        self.assertEqual((found["metrics"]["correct"]["verdict"], len(found["weak_spots"]["comparator"]), found["weak_spots"]["candidate"]), ("withheld", 1, []))
 
     def test_two_attached_servers_get_no_verdict(self):
         unknown = {"evidence_tier": "community_observation", "reported_server": {}}
@@ -152,6 +158,176 @@ class CompareTests(unittest.TestCase):
             for key in ("item_ids", "strata", "item_sha256", "sent_sha256"):
                 self.assertEqual(part[key], whole[key][:count])
 
+    def found(self, comparator, candidate, **options):
+        return pair.run(comparator, candidate, 0.03, 0.05, **options)
+
+    def test_equal_totals_do_not_hide_changed_answers(self):
+        answer = self.found(self.made("q8", range(100)), self.made("q4", range(20, 120), model="b"))["metrics"]["correct"]
+        self.assertEqual(answer["answers"], {"both_right": 230, "both_wrong": 80, "gained": 20, "lost": 20})
+        self.assertEqual((answer["changed_share"], answer["difference"], answer["passed"]), (40 / 350, 0.0, {"comparator": 250, "candidate": 250}))
+
+    def test_found_is_kept_apart_from_larger_than_the_margin(self):
+        for interval, change, verdict, expected in (
+                ((-0.028, -0.004), "loss", "no_damage_beyond_margin", ("loss_detected", False)), ((-0.08, -0.04), "loss", "damage_beyond_margin", ("loss_detected", True)),
+                ((-0.06, -0.01), "loss", "unresolved", ("loss_detected", None)), ((0.004, 0.028), "gain", "no_damage_beyond_margin", ("improvement_detected", False)),
+                ((0.04, 0.08), "gain", "no_damage_beyond_margin", ("improvement_detected", True)), ((0.01, 0.06), "gain", "no_damage_beyond_margin", ("improvement_detected", None)),
+                ((-0.02, 0.02), None, "no_damage_beyond_margin", ("equivalent_within_margin", False)), ((-0.02, 0.03), None, "no_damage_beyond_margin", ("unresolved", None)),
+                ((-0.05, 0.02), None, "unresolved", ("unresolved", None)), ((-0.02, 0.02), None, "unresolved", ("unresolved", None)), (None, None, "unresolved", ("unresolved", None)),
+                ((-0.08, -0.04), None, "withheld", ("withheld", None))):
+            with self.subTest(interval=interval, verdict=verdict):
+                self.assertEqual(pair.outcome({"interval": interval, "margin": 0.03, "verdict": verdict, "change_detected": change}), expected)
+
+    def test_a_gain_and_a_loss_of_one_size_get_the_same_treatment(self):
+        one, two = self.made("one", range(100)), self.made("two", range(160), model="b")
+        loss, gain = self.found(one, two)["metrics"]["correct"], self.found(two, one)["metrics"]["correct"]
+        self.assertEqual([(a["outcome"], a["larger_than_margin"]) for a in (loss, gain)], [("loss_detected", True), ("improvement_detected", True)])
+        for left, right in zip(loss["interval"], reversed(gain["interval"])):
+            self.assertAlmostEqual(left, -right)
+        self.assertIn("not a claim", " ".join(self.found(one, two)["notes"]))
+
+    def test_cut_off_replies_that_could_decide_it_make_a_result_budget_specific(self):
+        """WD-026: two equal runs, each with the same 14 wrong answers cut off. No changed answer, and still not settled."""
+        capped = [{"hit_token_cap": True}] * 14
+        answer = self.found(self.made("q8", range(14), items=capped), self.made("q4", range(14), model="b", items=capped))["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["outcome"], answer["answers"]["both_wrong"]), ("no_damage_beyond_margin", "equivalent_within_margin", 14))
+        self.assertIs(answer["budget_specific"], True)
+        self.assertIn("budget-specific", answer["budget_label"])
+        self.assertIn("4096", answer["budget_label"])
+        check = answer["cut_off_check"]
+        self.assertEqual((check["cut_off_in_either"], check["cut_off_counted_as_lost"]["difference"], check["cut_off_counted_as_won"]["difference"]), (14, -0.04, 0.04))
+        self.assertEqual([check[way]["outcome"] for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won")],
+                         ["equivalent_within_margin", "loss_detected", "improvement_detected"])
+        self.assertEqual(check["cut_off_counted_as_lost"]["interval"], list(paired.score_interval(0, 14, 350)))
+
+    def test_a_result_the_cut_off_replies_cannot_change_still_names_its_limit(self):
+        for items, cut in (((), 0), ([{"hit_token_cap": True}], 1)):
+            answer = self.found(self.made("q8"), self.made("q4", range(100), model="b", items=items))["metrics"]["correct"]
+            self.assertEqual((answer["budget_specific"], answer["cut_off_check"]["cut_off_in_either"], answer["outcome"]), (False, cut, "loss_detected"))
+            self.assertIn("at a limit of 4096", answer["budget_label"])
+
+    def test_a_withheld_result_is_withheld_all_three_ways(self):
+        """WD-028: a second way of counting must not bring back a verdict that the weak run lost."""
+        answer = self.found(self.made("q8"), self.made("q4", model="b", items=[{"inline_think_tag": True}] * 10))["metrics"]["correct"]
+        self.assertEqual((answer["outcome"], answer["larger_than_margin"], answer["budget_specific"], answer["budget_label"]), ("withheld", None, None, "withheld"))
+        for way in ("as_graded", "cut_off_counted_as_lost", "cut_off_counted_as_won"):
+            self.assertEqual((answer["cut_off_check"][way]["verdict"], answer["cut_off_check"][way]["change_detected"]), ("withheld", None))
+
+    def test_time_and_length_stand_beside_the_score(self):
+        found = self.found(self.made("q8"), self.made("q4", model="b", items=[{"seconds": 3.0, "output_tokens": 200}] * 350))
+        self.assertEqual((found["side_by_side"]["seconds"]["median_ratio"], found["side_by_side"]["output_tokens"]["total_ratio"]), (2.0, 4.0))
+        self.assertEqual([found["observed"][side]["metrics"]["correct"]["seconds_per_correct_finished_answer"] for side in ("comparator", "candidate")], [1.5, 3.0])
+        self.assertEqual(found["whole_run_seconds"], {"comparator": 600.0, "candidate": 600.0})
+        self.assertIn("indicative", found["side_by_side"]["timing"])
+
+    def test_a_repeat_shows_the_noise_beside_the_pair(self):
+        q8, q4 = self.made("q8"), self.made("q4", range(6), model="b")
+        self.assertIsNone(self.found(q8, q4)["metrics"]["correct"]["changed_share_in_repeat"], "no repeat is not the same as no noise")
+        for side, again, changed in (("candidate", self.made("q4-again", range(3, 8), model="b"), 5), ("comparator", self.made("q8-again", range(2)), 2)):
+            found = self.found(q8, q4, repeat=again)
+            self.assertEqual((found["repeat"]["repeats"], found["repeat"]["items"], found["repeat"]["seeds"]), (side, 350, [1, 1]))
+            answer = found["metrics"]["correct"]
+            self.assertEqual((answer["changed_share"], answer["changed_share_in_repeat"]), (6 / 350, changed / 350))
+            self.assertIn("nothing about another draw", found["repeat"]["shows"])
+        self.assertEqual(found["repeat"]["metrics"]["correct"]["answers"], {"both_right": 348, "both_wrong": 0, "gained": 0, "lost": 2})
+
+    def test_a_repeat_of_something_else_is_refused(self):
+        q8, q4 = self.made("q8"), self.made("q4", model="b")
+        for label, change, message in (("another file", {"model": "c"}, "model"), ("another limit", {"model": "b", "limit": 8192}, "generation, limits"), ("another engine", {"model": "b", "server": {"build": "b2"}}, "build"),
+                                       ("another seed is another setting when nothing is drawn", {"model": "b", "identity": {"protocol": "reference_v1"}}, "protocol"),
+                                       ("an attached server", {"model": "b", "evidence_tier": "community_observation"}, "managed")):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, "not the same setup as either side.*" + message):
+                self.found(q8, q4, repeat=self.made("again", **change))
+        with self.assertRaisesRegex(lane.HarnessError, "with itself"):
+            self.found(q8, q4, repeat=q4)
+        shutil.copytree(q4, self.work / "copy")
+        with self.assertRaisesRegex(lane.HarnessError, "copies of one run"):
+            self.found(q8, q4, repeat=self.work / "copy")
+        unproven = {"identity": {"model": {"label": "m"}}, "evidence_tier": "community_observation"}
+        with self.assertRaisesRegex(lane.HarnessError, "nothing proves"):
+            self.found(self.made("one", **unproven), self.made("two", **unproven), repeat=self.made("three", **unproven))
+
+    def drawn(self, name, wrong, seed, model="a", **change):
+        return self.made(name, wrong, model=model, seed=seed, temperature=1.0, identity={"protocol": "reference_v1"}, items=[{"reasoning_characters": 9}], thinking={"requested": "on"}, **change)
+
+    def test_several_seeds_count_each_question_once(self):
+        """Three draws of 350 questions are 350 groups, not 1,050 questions."""
+        wrong = {1: (range(20), range(40)), 2: (range(10), range(5, 30)), 3: (range(15), range(30))}
+        q8 = [self.drawn("q8-%d" % seed, wrong[seed][0], seed) for seed in (1, 2, 3)]
+        q4 = [self.drawn("q4-%d" % seed, wrong[seed][1], seed, "b") for seed in (3, 1, 2)]  # in any order
+        found = self.found(q8, q4)
+        answer = found["metrics"]["correct"]
+        changes = {str(item): [float((n in wrong[seed][0]) - (n in wrong[seed][1])) for seed in (1, 2, 3)] for n, item in enumerate(lane.load_panel("mmlu-pro-compare-350-v1")["item_ids"])}
+        self.assertEqual(answer["interval"], list(paired.clustered_interval(changes, 0.025)))
+        self.assertEqual((answer["groups"], answer["items"], found["items"], found["replies_per_side"], found["seeds"]), (350, 1050, 350, 1050, [1, 2, 3]))
+        self.assertEqual(answer["answers"], {"both_right": 350 * 3 - 40 - 30 - 30, "both_wrong": 20 + 5 + 15, "gained": 5, "lost": 20 + 20 + 15})
+        self.assertEqual((answer["outcome"], len(answer["changed_items"])), ("loss_detected", 35), "questions 1 to 5 and 11 to 40")
+        self.assertEqual(found["observed"]["candidate"]["scheduled"], 1050)
+
+    def test_cut_off_replies_are_counted_three_ways_for_every_seed(self):
+        capped = {"hit_token_cap": True, "reasoning_characters": 9}
+        sides = [[self.drawn("%s-%d" % (model, seed), range(20), seed, model) for seed in (1, 2)] for model in "ab"]
+        self.edit(sides[1][0], lambda report: ([item.update(capped) for item in report["items"][:12]], report.update(summary=lane.summarize(report["items"], ("correct",)))), seal=True)
+        check = self.found(*sides)["metrics"]["correct"]["cut_off_check"]
+        self.assertEqual((check["cut_off_in_either"], check["cut_off_counted_as_lost"]["difference"], check["cut_off_counted_as_won"]["difference"]), (12, -12 / 700, 12 / 700))
+
+    def test_runs_are_paired_by_seed_or_refused(self):
+        one, two, other = self.drawn("a1", (), 1), self.drawn("a2", range(1), 2), [self.drawn("b1", (), 1, "b"), self.drawn("b2", range(1), 2, "b")]
+        for label, comparator, candidate, message in (("another seed", one, other[1], r"comparator used \[1\] and the candidate \[2\]"), ("a seed short", [one, two], other[0], "paired by seed"),
+                                                      ("a seed twice", [one, self.drawn("a1b", range(2), 1)], other, "two runs with one seed"),
+                                                      ("two files on one side", [one, self.drawn("c2", range(1), 2, "c")], other, "not one setup: the runs also differ in: model")):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
+                self.found(comparator, candidate)
+        self.assertEqual(self.found(one, other[0], repeat=other[1])["repeat"]["shows"], "how much another draw changes")
+
+    def test_a_seed_without_effect_gets_no_verdict(self):
+        runs = [self.drawn("a1", (), 1), self.drawn("a2", (), 2)]
+        self.edit(runs[1], lambda report: [item.update(reply_sha256=other["reply_sha256"]) for item, other in zip(report["items"], lane._load(runs[0] / "report.json")["items"])], seal=True)
+        found = self.found(runs, [self.drawn("b1", (), 1, "b"), self.drawn("b2", (), 2, "b")])
+        self.assertEqual((found["metrics"]["correct"]["outcome"], found["weak_spots"]["candidate"]), ("withheld", []))
+        self.assertIn("the seed had no effect", found["weak_spots"]["comparator"][0])
+
+    def test_reports_from_before_lengths_and_times_were_added(self):
+        old, new = self.made("q8"), self.made("q4", model="b")
+        limit = 4096
+
+        def add(report):
+            report["observed"] = evidence.observed(report["items"], ("correct",), (), limit)
+        self.edit(new, add, seal=True)
+        self.assertEqual(self.found(old, new)["observed"]["comparator"], self.found(old, new)["observed"]["candidate"], "worked out from the items either way")
+        for label, change, message in (("flattering times", lambda r: r["observed"]["seconds"].update(median=0.1), "do not match"), ("nothing", lambda r: r.update(observed=None), "another Runner version"),
+                                       ("another version", lambda r: r["observed"].update(observed_version="v9"), "another Runner version"),
+                                       ("no length limit flag", lambda r: r["items"][0].pop("empty_answer"), "older Runner made this report")):
+            with self.subTest(label):
+                self.edit(new, add, seal=True)
+                self.edit(new, change, seal=True)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.found(old, new)
+                new = self.made("q4", model="b")
+
+    def test_a_derived_curve_is_checked_against_a_real_run(self):
+        long = self.made("8k", range(10), limit=8192, items=[{}] * 20 + [{"output_tokens": 5000}, {"output_tokens": 4096}, {"output_tokens": 300}])
+        real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "hit_token_cap": True}] * 2 + [{"output_tokens": 300}])
+        found = pair.check_curve(long, real)
+        self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
+        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "derived": 337, "real": 337})
+        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "derived": 338, "real": 338})
+        moved = pair.check_curve(long, self.made("4k-b", range(1, 11), items=[{}] * 20 + [{"hit_token_cap": True}] * 2))["metrics"]["correct"]
+        self.assertEqual((moved["holds"], len(moved["items_that_differ"])), (False, 2), "equal totals, other questions")
+        self.assertEqual(len({step["tokens"]: step for step in moved["correct_and_finished_within_tokens"] if step["derived"] == step["real"]}), 5 - 1)
+        for label, pair_of, message in (("the wrong way round", (real, long), "larger"), ("another file", (long, self.made("x", model="b")), "differ in: model"),
+                                        ("another engine", (long, self.made("y", server={"build": "b2"})), "build")):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
+                pair.check_curve(*pair_of)
+
+    def test_the_sizes_in_the_docs_are_computed(self):
+        text = (Path(__file__).resolve().parents[3] / "docs/public_harness_lane.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| (\d) points \| (\d+)% \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \| ([\d,]+) \|$", text, re.MULTILINE)
+        self.assertEqual(len(rows), 6)
+        for margin, changed, *sizes in rows:
+            for seeds, size in zip((1, 2, 3, 5), sizes):
+                wanted = paired.items_to_clear(int(changed) / 100 / seeds, int(margin) / 100, alpha=0.05 if seeds == 1 else 0.025, power=0.9)
+                self.assertEqual(int(size.replace(",", "")), wanted, (margin, changed, seeds))
+
     def test_the_command(self):
         self.made("q8"), self.made("q4", model="b")
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -159,6 +335,14 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((code, json.loads(out.getvalue())["margin"]), (0, 0.03))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["public-benchmark", "compare", "--reference", str(self.work / "q8"), "--candidate", str(self.work / "q4"), "--margin", "3"]), 2)
+        several = ["--comparator", str(self.drawn("a1", (), 1)), str(self.drawn("a2", range(1), 2)), "--candidate", str(self.drawn("b1", (), 1, "b")), str(self.drawn("b2", range(1), 2, "b")),
+                   "--repeat", str(self.drawn("b3", range(3), 3, "b")), "--margin", "0.03"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["public-benchmark", "compare", *several]), 0)
+        self.assertEqual((json.loads(out.getvalue())["seeds"], json.loads(out.getvalue())["repeat"]["seeds"]), ([1, 2], [1, 3]))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["public-benchmark", "check-curve", "--longer", str(self.made("8k", limit=8192)), "--shorter", str(self.work / "q8")]), 0)
+        self.assertTrue(json.loads(out.getvalue())["metrics"]["correct"]["holds"])
 
 
 if __name__ == "__main__":
