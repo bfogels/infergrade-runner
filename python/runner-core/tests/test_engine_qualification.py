@@ -271,7 +271,7 @@ class BuildTests(GateCase):
         self.assertEqual((record["outcome"], record["why"]), ("baseline_steady", []))
         self.assertFalse(gate.readable(record), "it must never count for a build")
         shaky = self.build("shaky", fails_first=True, pace=1.0)
-        with mock.patch.object(gate, "pair_slowdown", lambda *arguments: {**dict.fromkeys((*gate.MEASURES, "follow_up"), 1.0 + 0.3 * (len(self.timed) % 4 == 0)), "problem": None, "asked": 1, "left_out": 0,
+        with mock.patch.object(gate, "pair_slowdown", lambda *arguments: {**dict.fromkeys((*gate.MEASURES, *gate.GUARDS), 1.0 + 0.3 * (len(self.timed) % 4 == 0)), "problem": None, "asked": 1, "left_out": 0,
                                                                             "failed": [0, 0], "long_replies_shorter": [0, 0]}):
             record = self.qualify(shaky, in_use=shaky, output="shaky")
         self.assertEqual(record["outcome"], "baseline_not_steady")
@@ -614,7 +614,7 @@ class RuleTests(unittest.TestCase):
 
 class SpeedTests(unittest.TestCase):
     def pairs(self, *slowdowns, **other):
-        return [{"problem": None, "tries": 1, "left_out": 0, "failed": [0, 0], "long_replies_shorter": [0, 0], "follow_up": 1.0, **dict.fromkeys(gate.MEASURES, value), **other} for value in slowdowns]
+        return [{"problem": None, "tries": 1, "left_out": 0, "failed": [0, 0], "long_replies_shorter": [0, 0], **dict.fromkeys(gate.GUARDS, 1.0), **dict.fromkeys(gate.MEASURES, value), **other} for value in slowdowns]
 
     def test_the_whole_interval_decides(self):
         for label, slowdowns, status in (("equal", (1.0, 1.01, 0.99, 1.0, 1.01, 0.99), "pass"), ("faster", (0.5, 0.51, 0.49, 0.5, 0.5, 0.5), "pass"), ("slower", (1.1, 1.11, 1.09, 1.1, 1.12, 1.1), "fail"),
@@ -643,6 +643,18 @@ class SpeedTests(unittest.TestCase):
         for other in (reports(short=changed(timed_rows(1.0), 15, prompt_tokens=99)), reports(long=long_rows(1.0, extra=300)), reports(long=changed(long_rows(1.0), 6, reused_prompt_tokens=2690))):
             self.assertIsNotNone(slowdown(good, other)["problem"], "another prompt is another task")
 
+    def test_a_slowdown_in_few_questions_or_after_long_prompts_is_not_hidden(self):
+        rows = timed_rows(1.0)
+        for row in rows[:7]:
+            row.update(total_ms=row["total_ms"] * 2 - 100, first_token_ms=200.0)
+        found = slowdown(reports(), reports(short=rows))
+        self.assertEqual((round(found["per_token"], 6), round(found["first_token"], 6)), (1.0, 1.0), "the middle value does not see it")
+        self.assertGreater(found["summed_writing"], 1.4)
+        long = [{**row, "total_ms": row["first_token_ms"] + (row["total_ms"] - row["first_token_ms"]) * 5} for row in long_rows(1.0)]
+        self.assertAlmostEqual(slowdown(reports(), reports(long=long))["long_writing"], 5.0)
+        for name, words in (("summed_writing", "all short questions together, writing takes over 10% longer"), ("long_writing", "writing after a long prompt takes over 10% longer")):
+            self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 6, **{name: 1.3}))["why"], words)
+
     def test_a_harmless_flip_does_not_look_like_a_streaming_fault(self):
         """The new build answers one question with other words, streamed or not."""
         other = {**OWN, "short-3": {**OWN["short-3"], "content": "put otherwise", "tokens": 90}}
@@ -653,9 +665,12 @@ class SpeedTests(unittest.TestCase):
         self.assertIn("could not be checked", slowdown(reports(), reports(), {}, OWN)["problem"], "without a control nothing was checked")
 
     def test_a_long_answer_is_streamed_up_to_the_shorter_limit(self):
-        own = {"error": None, "content": "one two three", "reasoning": "", "tokens": 256, "finish": "length"}
-        row = {"tokens": 128, "finish_reason": "length", "streamed": {"content": "one two", "reasoning": ""}}
-        for change, same in (({}, True), ({"finish_reason": "stop"}, False), ({"tokens": 90}, False), ({"inline_thinking": True}, False), ({"streamed": {"content": "one too", "reasoning": ""}}, False), ({"streamed": {"content": "one two", "reasoning": "hm"}}, False)):
+        pieces = ["one", " two"] + [" x"] * 126 + [" three"] * 128
+        own = {"error": None, "content": "".join(pieces), "reasoning": "", "tokens": 256, "finish": "length", "texts": pieces}
+        row = {"tokens": 128, "finish_reason": "length", "streamed": {"content": "".join(pieces[:128]), "reasoning": ""}}
+        self.assertFalse(gate._same_streamed(row, {**own, "texts": None}), "without each token's text nothing is checked")
+        self.assertFalse(gate._same_streamed(row, {**own, "reasoning": "hm"}), "thinking makes the cut unknown")
+        for change, same in (({}, True), ({"streamed": {"content": "one two", "reasoning": ""}}, False), ({"streamed": {"content": "word " * 128, "reasoning": ""}}, False), ({"finish_reason": "stop"}, False), ({"tokens": 90}, False), ({"inline_thinking": True}, False), ({"streamed": {"content": "one too", "reasoning": ""}}, False), ({"streamed": {"content": "one two", "reasoning": "hm"}}, False)):
             self.assertEqual(gate._same_streamed({**row, **change}, own), same, change)
 
     def test_the_documented_chances_are_what_two_looks_give(self):

@@ -36,7 +36,7 @@ from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
 from infergrade.statistical_bounds import wilson_score_interval
 
-RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v3"
+RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v4"
 # Fixed before any build is tried, and part of every record. docs/engine_qualification.md gives the reasons.
 RULES: Dict[str, Any] = {
     "context_tokens": 8192, "load_tries": 2,
@@ -49,6 +49,7 @@ RULES: Dict[str, Any] = {
     "memory_growth": 0.05, "moved_to_cpu": 0.05, "cpu_growth_mib": 16,
     "speed_looks": [[6, 2.571], [12, 2.201]],  # pairs, and the two-sided 95% point of Student's t for them. Two looks share the 5% risk
     "speed_tolerance": 0.05, "timed_share": 0.75, "reuse_lost": 0.05, "follow_up_slowdown": 1.5,
+    "guard_slowdown": 1.10,  # summed times and writing after a long prompt: coarse checks beside the 5% rule
     "speed_short": {"requests": 15, "tokens": 128}, "speed_long": {"requests": 6, "tokens": 32},
     "graded_panel": "mmlu-pro-compare-350-v1", "graded_margin": 0.05, "graded_tokens": 4096,
     "graded_comparison": graded_runs.COMPARE_VERSION,
@@ -61,6 +62,8 @@ HOST = re.compile(r"(?i)(cpu|amx|blas|\w+_host)")
 PLATFORMS = {"metal": re.compile(r"(?i)(mtl|metal)"), "cuda": re.compile(r"(?i)cuda\d"), "cpu": HOST}
 EXIT_CODES = {"qualified": 0, "rejected": 4, "not_proven": 5, "baseline_steady": 0, "baseline_not_steady": 5}
 LOAD_SECONDS, REQUEST_SECONDS, SETTLE_SECONDS = 600, 900, 120
+GUARDS = {"follow_up": "follow-up questions", "summed_writing": "all short questions together, writing", "summed_first_token": "all short questions together, first tokens",
+          "long_writing": "writing after a long prompt"}
 MEASURES = {"per_token": "writing", "first_token": "the first token", "reading": "reading long prompts"}
 _BUFFER = re.compile(r"\w:\s+(\S+)\s+([\w ]+?)\s+buffer size\s*=\s*([\d.]+) MiB")
 _HOST_REASONS = {"interrupted", "memory_pressure_critical"}
@@ -183,7 +186,7 @@ def _reply(body: Any, error: Optional[str]) -> Dict[str, Any]:
         message, tokens = choice["message"], (choice.get("logprobs") or {}).get("content") or []
         return {"error": None, "content": message.get("content") or "", "reasoning": message.get("reasoning_content") or "",
                 "calls": message.get("tool_calls") or [], "finish": choice["finish_reason"], "tokens": body["usage"]["completion_tokens"],
-                "ids": [token["id"] for token in tokens], "logprobs": [float(token["logprob"]) for token in tokens],
+                "ids": [token["id"] for token in tokens], "texts": [token.get("token") for token in tokens], "logprobs": [float(token["logprob"]) for token in tokens],
                 "others": [{str(other["id"]): float(other["logprob"]) for other in token["top_logprobs"]} for token in tokens]}
     except (LookupError, TypeError, ValueError, AttributeError):
         return {"error": "an unexpected answer"}
@@ -566,9 +569,14 @@ def _same_streamed(row: Mapping[str, Any], own: Optional[Mapping[str, Any]]) -> 
     if not own or own["error"] or not row.get("streamed") or (row.get("inline_thinking") and _thinks(own) != "mixed in"):
         return False
     limit, whole = RULES["speed_short"]["tokens"], own["tokens"] <= RULES["speed_short"]["tokens"]
+    if not whole:  # a cut stream must be exactly the first tokens of the answer; that needs each token's text, and an answer without thinking
+        pieces = own.get("texts") or []
+        if own["reasoning"].strip() or len(pieces) < limit or not all(isinstance(piece, str) for piece in pieces[:limit]):
+            return False
+        return (row["tokens"], row["finish_reason"], row["streamed"]["reasoning"].strip(), row["streamed"]["content"].strip()) == \
+            (limit, "length", "", "".join(pieces[:limit]).strip())
     texts = [(row["streamed"][part].strip(), own[part].strip()) for part in ("content", "reasoning")]
-    return (row["tokens"], row["finish_reason"]) == (min(own["tokens"], limit), own["finish"] if whole else "length") \
-        and all(streamed == said if whole else said.startswith(streamed) for streamed, said in texts)
+    return (row["tokens"], row["finish_reason"]) == (own["tokens"], own["finish"]) and all(streamed == said for streamed, said in texts)
 
 
 def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -577,7 +585,8 @@ def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answe
     Each build gives a "short" and a "long" report. The long one times reading: the first token after about 2,700 new ones.
     `answers` holds each build's own answers without streaming. People read streams, so a fast stream of something else is no result.
     """
-    ratios: Dict[str, List[float]] = {name: [] for name in (*MEASURES, "follow_up")}
+    ratios: Dict[str, List[float]] = {name: [] for name in (*MEASURES, "follow_up", "long_writing")}
+    sums: Dict[str, List[float]] = {"writing": [0.0, 0.0], "first_token": [0.0, 0.0]}
     failed, lost, left_out, asked, matched, strayed, thinks, reuse, shorter = [0, 0], 0, 0, 0, 0, 0, 0, 0, [0, 0]
     for length in ("short", "long"):
         rows = [run[length]["levels"][0]["requests"] for run in (in_use, candidate)]
@@ -607,6 +616,9 @@ def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answe
             if length == "long":
                 if min(prompts) > 0 and abs(prompts[1] / prompts[0] - 1) < 0.02:  # the mark is all that differs
                     ratios["reading"].append((both[1]["first_token_ms"] / prompts[1]) / (both[0]["first_token_ms"] / prompts[0]))
+                    if min(row["tokens"] for row in both) >= 8:
+                        ratios["long_writing"].append(((both[1]["total_ms"] - both[1]["first_token_ms"]) / (both[1]["tokens"] - 1)) /
+                                                      ((both[0]["total_ms"] - both[0]["first_token_ms"]) / (both[0]["tokens"] - 1)))
                 else:
                     left_out += 1
                 continue
@@ -616,6 +628,9 @@ def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answe
                 continue
             ratios["per_token"].append(paces[1] / paces[0])
             ratios["first_token"].append(both[1]["first_token_ms"] / both[0]["first_token_ms"])
+            for role, (pace, row) in enumerate(zip(paces, both)):  # a middle value hides anything wrong with under half of the questions
+                sums["writing"][role] += pace
+                sums["first_token"][role] += row["first_token_ms"]
     found = {"problem": None, "asked": asked, "left_out": left_out, "failed": failed, "long_replies_shorter": shorter}
     if lost:
         return {**found, "problem": "the new build failed %d timed requests that the build in use answered" % lost}
@@ -628,7 +643,7 @@ def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any], answe
         return {**found, "problem": "in %d follow-up questions the new build reuses less of the earlier conversation" % reuse}
     if left_out > (1 - RULES["timed_share"]) * asked or not all(ratios.values()):
         return {**found, "problem": "%d of %d questions could not be timed on both builds" % (left_out, asked)}
-    return {**found, **{name: median(values) for name, values in ratios.items()}}
+    return {**found, **{name: median(values) for name, values in ratios.items()}, **{"summed_" + name: new / old for name, (old, new) in sums.items()}}
 
 
 def chance_above(threshold: float, pairs: int, shift: float) -> float:
@@ -673,7 +688,7 @@ def check_speed(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     figures: Dict[str, Any] = {"pairs": len(pairs), "tries_thrown_away": sum(pair["tries"] - 1 for pair in pairs),
                                "questions_left_out": sum(pair["left_out"] for pair in pairs), "failed_requests": [sum(column) for column in zip(*(pair["failed"] for pair in pairs))],
                                "long_replies_shorter": [sum(column) for column in zip(*(pair["long_replies_shorter"] for pair in pairs))],
-                               "follow_up": math.exp(mean(math.log(pair["follow_up"]) for pair in pairs))}
+                               **{name: math.exp(mean(math.log(pair[name]) for pair in pairs)) for name in GUARDS}}
     sides = {}
     for name in MEASURES:
         logs = [math.log(pair[name]) for pair in pairs]
@@ -689,6 +704,9 @@ def check_speed(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         return _verdict("unproven", "its streamed replies to long prompts end sooner", **figures)
     if figures["follow_up"] > RULES["follow_up_slowdown"]:
         return _verdict("unproven", "follow-up questions take %.1f times as long" % figures["follow_up"], **figures)
+    slow = [words for name, words in GUARDS.items() if name != "follow_up" and figures[name] > RULES["guard_slowdown"]]
+    if slow:
+        return _verdict("unproven", "%s take%s over %d%% longer" % (" and ".join(slow), "" if len(slow) > 1 else "s", 100 * (RULES["guard_slowdown"] - 1)), **figures)
     return _verdict("pass", **figures)
 
 
