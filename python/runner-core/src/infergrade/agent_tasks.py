@@ -15,6 +15,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -474,11 +475,19 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
 
 def read_trial(job: Path, task: Mapping[str, Any]) -> Dict[str, Any]:
     """The outcome of one Harbor job. Only numbers and known names; no text from the model or the task."""
-    row: Dict[str, Any] = {"status": "ungraded", "passed": None, "ending": "no_result"}
     found = [path for path in job.glob("*/result.json")]
     if len(found) != 1:
-        return row
+        return {"status": "ungraded", "passed": None, "ending": "no_result"}
     result, lock = lane._load(found[0]), lane._load(found[0].parent / "lock.json")
+    listing = None
+    with contextlib.suppress(OSError, ValueError):
+        listing = lane._load(found[0].parent / "verifier/ctrf.json")
+    return grade(result, lock, listing, task)
+
+
+def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any]) -> Dict[str, Any]:
+    """The outcome from what Harbor wrote, already read: its result, its lock and its test listing (None if absent)."""
+    row: Dict[str, Any] = {"status": "ungraded", "passed": None, "ending": "no_result"}
     if lock["task"]["digest"] != task["digest"]:
         raise lane.HarnessError("Harbor ran other files than the pinned task %s" % task["name"])
     error, rewards = (result.get("exception_info") or {}).get("exception_type"), (result.get("verifier_result") or {}).get("rewards") or {}
@@ -488,7 +497,7 @@ def read_trial(job: Path, task: Mapping[str, Any]) -> Dict[str, Any]:
                context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
                setup_seconds=_total(_seconds(result.get("environment_setup")), _seconds(result.get("agent_setup"))), test_seconds=_seconds(result.get("verifier")))
     if error in _SCORED_ENDINGS and set(rewards) == {"reward"} and rewards["reward"] in (0, 1) and row["turns"]:
-        if _tests_ran(found[0].parent):
+        if _tests_ran(listing):
             row.update(status="graded", passed=bool(rewards["reward"]))
         else:
             row["ending"] = "tests_did_not_start"
@@ -500,13 +509,13 @@ def _count(value: Any) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
 
 
-def _tests_ran(trial: Path) -> bool:
+def _tests_ran(listing: Any) -> bool:
     """Every task installs its test tools first and writes 0 if even that fails. Its test listing tells the two apart.
 
     The listing is there even if the tests could not be read, for example because the agent broke a file they import.
     """
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        return type(lane._load(trial / "verifier/ctrf.json")["results"]["summary"]["tests"]) is int
+    with contextlib.suppress(KeyError, TypeError):
+        return type(listing["results"]["summary"]["tests"]) is int
     return False
 
 
@@ -650,8 +659,16 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         if not record["complete"]:  # a finished run keeps the facts it was made with
             record["docker"] = offered
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
-        if request["server"]["mode"] == "managed" and not record["trying"]:
-            reason = _settle_final(record, request, output) or reason
+        schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
+        if not record["trying"]:
+            # After the server has stopped, its whole log once more: what it wrote as it shut down belongs to the last
+            # try. Only then, and only if that is known, can the run be complete.
+            if request["server"]["mode"] == "managed":
+                reason = reason or settle_log(record, log_count(output / "private/server.log", _asked(record)))
+                if not reason and record["output_tokens"] + record["unlogged_tokens"] > request["limits"]["total_output_tokens"]:
+                    reason = "output_token_limit"
+            record["complete"] = reason is None and sum(row["status"] == "graded" for row in record["trials"]) == schedule
+            write_json_atomic(str(output / "run.json"), record)
     schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
     summary = summarize(record["trials"], schedule, record["set_aside"], interrupted_tries=record["interrupted_tries"])
     summary.update(interrupted_tries=record["interrupted_tries"], unlogged_tokens_at_most=record["unlogged_tokens"])
@@ -666,26 +683,63 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     return report
 
 
-def _settle_final(record: Dict[str, Any], request: Mapping[str, Any], output: Path) -> Optional[str]:
-    """After the server has stopped, its whole log once more: what it wrote as it shut down is charged to the last try."""
+_TIMING = rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens"
+
+
+def log_count(log: Path, asked: bool) -> Optional[int]:
+    """The server's own count of every reply in its whole log, or None when it cannot tell.
+
+    The one reader that settles a run's tokens. A log that is missing after anything was asked, or that cannot be
+    opened or read, is not known.
+    """
     try:
-        logged = sum(lane._server_evidence(output / "private/server.log")["lengths"])
+        with open(log, "rb") as handle:
+            data = handle.read()
+    except FileNotFoundError:
+        return None if asked else 0
     except OSError:
-        logged = None
-    reason = None
-    if logged is None or logged < record["output_tokens"]:
-        record["tokens_unknown"], reason = True, "output_tokens_unknown"
-    elif logged > record["output_tokens"]:
-        if record.get("last_try"):
-            kind, index = record["last_try"]
-            record[kind][index]["server_output_tokens"] = (record[kind][index]["server_output_tokens"] or 0) + logged - record["output_tokens"]
-        record["output_tokens"] = logged
-    if not reason and record["output_tokens"] + record["unlogged_tokens"] > request["limits"]["total_output_tokens"]:
-        reason = "output_token_limit"
-    if reason:
-        record["complete"] = False
-    write_json_atomic(str(output / "run.json"), record)
-    return reason
+        return None
+    return sum(int(n) for n in re.findall(_TIMING, data))
+
+
+def settle_log(record: Dict[str, Any], count: Optional[int]) -> Optional[str]:
+    """Charge what the server logged beyond what is counted to the last finished try. None, or why it cannot.
+
+    While the answer is unknown nothing changes: the pointer to the last try stays, and the run cannot be complete.
+    """
+    if count is None:
+        return "server_log_could_not_be_read"
+    if count < record["output_tokens"]:
+        record["tokens_unknown"] = True  # shorter than what was already counted from it: for good
+        return "output_tokens_unknown"
+    if count > record["output_tokens"]:
+        row = _last_try(record)
+        if row is not None:
+            row["server_output_tokens"] = (row["server_output_tokens"] or 0) + count - record["output_tokens"]
+        record["output_tokens"] = count
+    return None
+
+
+def _last_try(record: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    if not record.get("last_try"):
+        return None
+    kind, index = record["last_try"]
+    if kind not in ("trials", "set_aside") or type(index) is not int or not 0 <= index < len(record[kind]):
+        raise lane.HarnessError("run.json points at a try it does not hold; preserve the folder and check it")
+    return record[kind][index]
+
+
+def _point_to(record: Dict[str, Any], row: Optional[Mapping[str, Any]]) -> None:
+    """Keep the pointer on the same row after rows moved between lists."""
+    for kind in ("trials", "set_aside"):
+        for index, candidate in enumerate(record[kind]):
+            if candidate is row:
+                record["last_try"] = [kind, index]
+                return
+
+
+def _asked(record: Mapping[str, Any]) -> bool:
+    return any(session.get("asked") for session in record["sessions"])
 
 
 def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mapping[str, Any], dataset: Path, guard: Path, home: Path, output: Path,
@@ -697,31 +751,28 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]
-    logged_now = None
-    if managed:
-        try:
-            logged_now = sum(lane._server_evidence(log)["lengths"])
-        except OSError:
-            record["tokens_unknown"] = True  # the earlier log cannot be read, so nothing can be charged from it
-    if not record["trying"] and logged_now is not None and logged_now > record["output_tokens"] and record.get("last_try"):
-        # Replies the server logged after the last save: while the task was cleaned up, or as the server shut down.
-        # They belong to the last try and are charged to it, before any row moves.
-        kind, index = record["last_try"]
-        late = logged_now - record["output_tokens"]
-        record[kind][index]["server_output_tokens"] = (record[kind][index]["server_output_tokens"] or 0) + late
-        record["output_tokens"] = logged_now
-    record.pop("last_try", None)  # rows move below; a later try sets it again
+    logged_now = log_count(log, _asked(record)) if managed else None
+    if managed and logged_now is None:
+        return "server_log_could_not_be_read"  # nothing is changed, and the same read happens on the next resume
+    if not record["trying"] and managed:
+        problem = settle_log(record, logged_now)
+        if problem:
+            write_json_atomic(str(output / "run.json"), record)
+            return problem
+    last = _last_try(record)
     # A trial without a grade says nothing yet, so resuming runs it again, once. Trying until it passes would bias the score.
     again = [row for row in record["trials"] if row["status"] != "graded" and tries(row, record["set_aside"]) + 1 < MAX_TRIES]
     record["trials"] = [row for row in record["trials"] if row not in again]
     record["set_aside"] += again
+    _point_to(record, last)  # the same row, wherever it is now
     done = {(row["task"], row["trial"]) for row in record["trials"]}
     by_name = {task["name"]: task for task in chosen_tasks(pins, request["tasks"])}
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         trying = record["trying"]
-        found, unresolved = graded_left_behind(private, by_name[trying["task"]], trying["trial"])
-        if unresolved:  # a grade may be there: nothing may run until it can be read, and nothing is changed
+        answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"])
+        if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
             return "a_trial_could_not_be_read"
+        found = found if answer == GRADED else None
         if not found and trying.get("graded"):
             return "a_graded_try_cannot_be_found"  # its grade was read once; it may never run again
         logged = logged_now if managed else None
@@ -741,14 +792,16 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             record["tokens_unknown"] = True  # the log is shorter than what was already counted from it
         elif logged_now is not None:
             record["output_tokens"] = logged_now  # the killed try took everything logged since its start
+    if record["complete"] and record["tokens_unknown"]:
+        record["complete"] = False
     # A grade that was read but never proven is final: running the task again could give the opposite grade.
     # This also finds it in a checkpoint an older Runner left, from the trial folder.
     recorded = {(row["task"], row["trial"]) for row in [*record["trials"], *record["set_aside"]] if row["status"] == "graded"}
     for name, trial in sorted({(task["name"], trial) for task, trial in schedule} - done - recorded):
-        found, unresolved = graded_left_behind(private, by_name[name], trial)
-        if unresolved:
+        answer, found = earlier_try(private, by_name[name], trial)
+        if answer == UNKNOWN:
             return "a_trial_could_not_be_read"
-        if found:  # its tokens were counted for the run, but not for this try
+        if answer == GRADED:  # its tokens were counted for the run, but not for this try
             record["set_aside"].append(unproven_row(found, name, trial, None, "a_graded_try_was_not_proven"))
     final = next((row["unproven"] for row in record["set_aside"] if row.get("unproven")), None)
     if final:
@@ -954,7 +1007,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     return reason
             settle()
             reason = over(process, stop)  # a limit passed in the last task counts too
-            record["complete"] = reason is None and all(row["status"] == "graded" for row in record["trials"])
+            record["complete"] = False  # set in `run` once the final log is settled
             return reason
     finally:
         save()
@@ -1008,31 +1061,66 @@ def _reported_context(base: str, server: Mapping[str, Any]) -> int:
     raise lane.HarnessError("this server does not report its context size, which the agent needs")
 
 
-def graded_left_behind(private: Path, task: Mapping[str, Any], trial: int) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """(a readable grade in one of this task's trial folders, whether a file that could hold one could not be read).
+EMPTY, GRADED, UNKNOWN = "proven_empty", "has_a_grade", "cannot_tell"
 
-    A folder without a result is an empty try that may run again. A result, lock or test listing that is there but
-    cannot be read leaves the question open: nothing may run until it can be read, on a later try.
+
+def earlier_try(private: Path, task: Mapping[str, Any], trial: int) -> Tuple[str, Any]:
+    """Whether an earlier try of this task left a grade. The one place that decides whether a task may run again.
+
+    Returns (EMPTY, None), (GRADED, outcome) or (UNKNOWN, why). EMPTY needs positive proof: every directory that
+    could hold a result was listed with a call that raises on failure, and every file there was read and parsed
+    with errors propagating. Anything else, an error, an entry that cannot be listed, statted or read, a file
+    half written or gone between listing and reading, is UNKNOWN: then nothing may run, nothing is changed, and
+    the same check runs again on the next resume.
     """
     pattern = re.compile(r"^%s(-[0-9a-f]{32})?-%d$" % (re.escape(task["name"]), trial))
-    for folder in sorted(private.glob("%s-*" % glob_escape(task["name"]))) if private.is_dir() else ():
-        if not pattern.match(folder.name) or folder.is_symlink() or not (folder / "job").is_dir():
-            continue
-        results = list((folder / "job").glob("*/result.json"))
-        if not results:
-            continue
-        try:
-            for path in (results[0], results[0].parent / "lock.json", results[0].parent / "verifier/ctrf.json"):
-                if path.exists():
-                    lane._load(path)
-            outcome = read_trial(folder / "job", task)
-        except OSError:
-            return None, True
-        except (ValueError, KeyError, TypeError, lane.HarnessError):
-            continue  # cut off while it was written: no grade can be read from it, now or later
-        if outcome["status"] == "graded":
-            return {**outcome, "unreadable_replies": unreadable_replies(folder / "job")}, False
-    return None, False
+
+    def entries(folder: Path) -> Dict[str, os.stat_result]:
+        with os.scandir(folder) as listing:
+            return {entry.name: entry.stat(follow_symlinks=False) for entry in listing}
+
+    def is_dir(info: os.stat_result) -> bool:
+        if stat.S_ISLNK(info.st_mode):
+            raise lane.HarnessError("a link where a trial folder belongs")
+        return stat.S_ISDIR(info.st_mode)
+
+    def read(path: Path) -> Any:
+        with open(path, "rb") as handle:
+            return json.loads(handle.read().decode("utf-8"))
+
+    found = None
+    try:
+        for name, info in sorted(entries(private).items()):
+            if not pattern.match(name) or not is_dir(info):
+                continue
+            folder = private / name
+            inside = entries(folder)
+            if "job" not in inside:
+                continue  # Harbor never started here: nothing can have been graded
+            if not is_dir(inside["job"]):
+                raise lane.HarnessError("the trial's job is not a folder")
+            results = 0
+            for run_name, run_info in sorted(entries(folder / "job").items()):
+                if not is_dir(run_info):
+                    continue
+                files = entries(folder / "job" / run_name)
+                if "result.json" not in files:
+                    continue  # no result yet: Harbor writes it last
+                results += 1
+                if results > 1:
+                    raise lane.HarnessError("more than one result for one try")
+                result, lock = read(folder / "job" / run_name / "result.json"), read(folder / "job" / run_name / "lock.json")
+                listing = None
+                if "verifier" in files and is_dir(files["verifier"]) and "ctrf.json" in entries(folder / "job" / run_name / "verifier"):
+                    listing = read(folder / "job" / run_name / "verifier/ctrf.json")
+                outcome = grade(result, lock, listing, task)
+                if outcome["status"] == "graded":
+                    if found:
+                        raise lane.HarnessError("two grades for one task")
+                    found = {**outcome, "unreadable_replies": unreadable_replies(folder / "job")}
+    except Exception as error:  # noqa: BLE001 - every failure means the answer is not known
+        return UNKNOWN, "%s: %s" % (type(error).__name__, error)
+    return (GRADED, found) if found else (EMPTY, None)
 
 
 def glob_escape(text: str) -> str:

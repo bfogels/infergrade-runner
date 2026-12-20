@@ -1,6 +1,7 @@
 """Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
 import contextlib
 import inspect
+import errno
 import json
 import os
 from pathlib import Path
@@ -185,6 +186,8 @@ class AccountingTests(unittest.TestCase):
         @contextlib.contextmanager
         def server(*_args):
             now[:] = [servers.pop(0)]
+            (self.work / "out/private").mkdir(parents=True, exist_ok=True)
+            (self.work / "out/private/server.log").touch()  # a started server has its log, empty or not
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
             if stopping:
                 stopping()  # what the server writes as it shuts down
@@ -875,6 +878,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(first["stopped_by"], "server_log_could_not_be_read")
         record = lane._load(self.work / "out/run.json")
         record["set_aside"] = [row for row in record["set_aside"] if not row.get("unproven")]  # as an older Runner left it
+        record.pop("last_try", None)
         (self.work / "out/run.json").write_text(json.dumps(record))
         ran, (after,) = self._resumed(request, True)
         self.assertEqual((len(ran), after["state"], after["stopped_by"]), (0, "incomplete", "a_graded_try_was_not_proven"))
@@ -934,15 +938,12 @@ class AccountingTests(unittest.TestCase):
                 self.work = Path(folder)
                 request = agent_request(self.work)
                 self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed before the grade was saved")))
-                failed, real = [], lane._load
-
-                def flaky(path):
-                    if path.name == "result.json" and not failed:
-                        failed.append(1)
-                        raise OSError("could not be read this once")
-                    return real(path)
-                with mock.patch.object(lane, "_load", side_effect=flaky):
+                result = next(self.work.rglob("result.json"))
+                result.chmod(0o000)  # a real read failure, on this resume only
+                try:
                     ran, (blocked,) = self._resumed(request, not won)
+                finally:
+                    result.chmod(0o600)
                 self.assertEqual((len(ran), blocked["state"], blocked["stopped_by"]), (0, "incomplete", "a_trial_could_not_be_read"))
                 ran, (after,) = self._resumed(request, not won)
                 self.assertEqual((len(ran), after["state"]), (0, "incomplete"))
@@ -976,6 +977,115 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual(lane._load(self.work / "out/run.json")["output_tokens"], 24)
                 if state == "incomplete":
                     self.assertEqual(report["stopped_by"], "output_token_limit")
+
+    def test_a_job_folder_that_cannot_be_listed_runs_nothing(self):
+        """access64: real permissions, no injected fault."""
+        for won in (False, True):
+            with self.subTest(won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed before the grade was saved")))
+                job, = self.work.rglob("job")
+                job.chmod(0o100)
+                try:
+                    ran, (blocked,) = self._resumed(request, not won)
+                finally:
+                    job.chmod(0o700)
+                self.assertEqual((len(ran), blocked["state"], blocked["stopped_by"]), (0, "incomplete", "a_trial_could_not_be_read"))
+                ran, (after,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), after["state"], [row["passed"] for row in after["set_aside"] if row.get("unproven")]), (0, "incomplete", [won]))
+
+    def test_a_log_that_cannot_be_read_at_resume_keeps_the_run_from_completing(self):
+        """open72b: killed as the server shut down, after 5 + 19 logged tokens; the log cannot be read once."""
+        request = agent_request(self.work, limits={"total_output_tokens": 50})
+
+        def shutdown():
+            self.generate(request, 19)
+            raise SystemExit("killed during shutdown")
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
+            with self.assertRaises(SystemExit):
+                self.whole_runs(request, [{}], 1, stopping=shutdown)
+        self.assertFalse(lane._load(self.work / "out/run.json")["complete"], "not complete before the final log is settled")
+        log = self.work / "out/private/server.log"
+        log.chmod(0o000)
+        try:
+            _ran, (blocked,) = self._resumed(request, True)
+        finally:
+            log.chmod(0o600)
+        self.assertEqual((blocked["state"], blocked["stopped_by"]), ("incomplete", "server_log_could_not_be_read"))
+        self.assertEqual(lane._load(self.work / "out/run.json")["last_try"], ["trials", 0], "the pointer to the last try is kept")
+        ran, (after,) = self._resumed(request, True)
+        self.assertEqual((len(ran), after["state"], after["summary"]["server_output_tokens"], [row["server_output_tokens"] for row in after["trials"]]),
+                         (0, "complete", 24, [24]))
+
+    def test_only_a_proven_empty_earlier_try_allows_a_rerun(self):
+        """The table: every file and folder the proof touches, in every state. Real permissions where possible."""
+        paths = {"private": "", "trial folder": "log-summary-date-ranges-0", "job": "log-summary-date-ranges-0/job",
+                 "run folder": "log-summary-date-ranges-0/job/trial-0", "result.json": "log-summary-date-ranges-0/job/trial-0/result.json",
+                 "lock.json": "log-summary-date-ranges-0/job/trial-0/lock.json", "verifier": "log-summary-date-ranges-0/job/trial-0/verifier",
+                 "ctrf.json": "log-summary-date-ranges-0/job/trial-0/verifier/ctrf.json"}
+        # Missing: what the answer must be when only this one is missing. Without a result, or with a result whose
+        # tests never ran (no verifier, no listing), there is proof that nothing was graded.
+        missing = {"private": agents.UNKNOWN, "trial folder": agents.EMPTY, "job": agents.EMPTY, "run folder": agents.EMPTY,
+                   "result.json": agents.EMPTY, "lock.json": agents.UNKNOWN, "verifier": agents.EMPTY, "ctrf.json": agents.EMPTY}
+        real_open, real_scandir = open, os.scandir
+        table = []
+        for name, relative in paths.items():
+            for state in ("missing", "present", "unreadable", "raises on open", "raises on read", "half written", "vanishes"):
+                with tempfile.TemporaryDirectory() as folder:
+                    private = Path(folder) / "private"
+                    self.trial_into(private / "log-summary-date-ranges-0/job", rewards={"reward": 1})
+                    target = private / relative
+                    is_file = name.endswith(".json")
+                    if state == "half written" and not is_file:
+                        continue
+                    patches = contextlib.ExitStack()
+                    if state == "missing":
+                        shutil.rmtree(target) if target.is_dir() else target.unlink()
+                    elif state == "unreadable":
+                        target.chmod(0o000 if is_file else 0o100)
+                    elif state == "half written":
+                        target.write_bytes(target.read_bytes()[: len(target.read_bytes()) // 2])
+                    elif state in ("raises on open", "vanishes") and is_file:
+                        def opened(path, *args, kind=state, at=target, **kwargs):
+                            if Path(path) == at:
+                                if kind == "vanishes":
+                                    at.unlink()
+                                    return real_open(path, *args, **kwargs)
+                                raise OSError(errno.EIO, "could not open")
+                            return real_open(path, *args, **kwargs)
+                        patches.enter_context(mock.patch.object(agents, "open", opened, create=True))
+                    elif state == "raises on read" and is_file:
+                        def opened(path, *args, at=target, **kwargs):
+                            handle = real_open(path, *args, **kwargs)
+                            if Path(path) == at:
+                                handle.read = mock.Mock(side_effect=OSError(errno.EIO, "could not read"))
+                            return handle
+                        patches.enter_context(mock.patch.object(agents, "open", opened, create=True))
+                    elif state in ("raises on open", "raises on read", "vanishes"):
+                        def listed(path, *args, kind=state, at=target, **kwargs):
+                            if Path(path) == at:
+                                if kind == "vanishes":
+                                    shutil.rmtree(at)
+                                    return real_scandir(path, *args, **kwargs)
+                                raise OSError(errno.EIO, "could not list")
+                            return real_scandir(path, *args, **kwargs)
+                        patches.enter_context(mock.patch.object(agents.os, "scandir", listed))
+                    try:
+                        with patches:
+                            answer, _ = agents.earlier_try(private, TASK, 0)
+                    finally:
+                        for path in [private, *private.rglob("*")] if private.exists() else []:
+                            with contextlib.suppress(OSError):
+                                path.chmod(0o700 if path.is_dir() else 0o600)
+                    expected = {"missing": missing[name], "present": agents.GRADED}.get(state, agents.UNKNOWN)
+                    table.append((name, state, answer))
+                    with self.subTest(path=name, state=state):
+                        self.assertEqual(answer, expected)
+        reruns = {(name, state) for name, state, answer in table if answer == agents.EMPTY}
+        self.assertEqual(reruns, {(name, "missing") for name, answer in missing.items() if answer == agents.EMPTY},
+                         "only a proof that nothing was graded allows a task to run again")
 
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}

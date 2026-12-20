@@ -73,7 +73,10 @@ a network that is not seen removed, or a Docker that does not answer, makes the 
 without an agent turn moved no task traffic: it is an ordinary try without a grade. A try whose grade was read but could not be proven (the server log shows fewer tokens than the agent
 reports, the log cannot be read, or an attached server went away or changed) is kept in `set_aside` with its
 grade and `unproven`, and the run stops for good: running the task again could give the opposite grade. The
-same holds for a Runner killed after it read a grade, found from the trial folder at resume. An interrupted try is
+same holds for a Runner killed after it read a grade, found from the trial folder at resume. A task runs again only
+on proof that its earlier try left no grade: every folder that could hold a result is listed, and every file there
+read, with any error stopping the run instead (`earlier_try`). Its tokens are settled the same way from the whole
+server log (`log_count`); while the log cannot be read, the run cannot be complete and nothing is changed. An interrupted try is
 kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
 one more try.
 `free_disk_gb` is checked for the output folder and for the disk with Docker's images.
