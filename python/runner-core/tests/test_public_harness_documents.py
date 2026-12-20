@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from infergrade import cli
 from infergrade import public_harness as lane
@@ -102,6 +103,22 @@ class LoadTests(unittest.TestCase):
         identities = [lane._identity(asked, lane.load_panel(SMALL), {}, 1) for asked in (plain, busy)]
         self.assertEqual([documents.load_of(identity) for identity in identities], [documents.load_of(plain), documents.load_of(busy)])
         self.assertEqual(documents.load_of(lane._identity(request("ifbench-30-v1"), lane.load_panel("ifbench-30-v1"), {}, 1)), {})
+
+    def test_the_code_digest_covers_this_adapter_for_its_own_panels_only(self):
+        def code(panel):
+            asked, _ = documents.with_load(request(panel), lane.load_panel(panel))
+            return lane._identity(asked, lane.load_panel(panel), {}, 1)["runner"]["lane_sha256"]
+
+        others = ("ifbench-30-v1", "super-gpqa-26-v1", "mrcr-2needle-12-v1", "mmlu-pro-28-v1")
+        before = [code(panel) for panel in (SMALL, *others)]
+        self.assertEqual(set(before[1:]), {lane._digest([lane._sha256_file(Path(module.__file__)) for module in (lane, lane.inspect_log)])}, "the server packet computes it like this")
+        with tempfile.TemporaryDirectory() as folder:
+            changed = Path(folder) / "adapter.py"
+            changed.write_text(Path(documents.__file__).read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+            with mock.patch.object(documents, "__file__", str(changed)):
+                after = [code(panel) for panel in (SMALL, *others)]
+        self.assertNotEqual(after[0], before[0])
+        self.assertEqual(after[1:], before[1:])
 
     def test_an_attached_server_may_not_contradict_the_load(self):
         asked = dict(request(concurrency=4), server={"mode": "attach"})

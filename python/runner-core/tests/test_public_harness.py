@@ -333,6 +333,14 @@ class RunTests(unittest.TestCase):
         logged = report["attempts"][0]["server_logged"]
         self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
         self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")
+        # What one panel needs must not change the reports of the others: the server packets read them strictly.
+        self.assertEqual([sorted(part) for part in (report, report["identity"], report["attempts"][0], report["items"][0])], [
+            ["attempts", "evidence_tier", "experimental", "identity", "identity_sha256", "items", "model_label", "native_logs", "publishable", "report_version",
+             "reported_server", "requested_server", "state", "summary", "thinking"],
+            ["generation", "harness", "limits", "model", "panel_id", "panel_sha256", "port", "protocol", "request_version", "runner", "sampler", "server"],
+            ["asked", "items_already_answered", "machine_after", "machine_before", "machine_peak", "number", "outcome", "server", "server_logged", "started_unix", "wall_seconds"],
+            ["empty_answer", "finish_reason", "hit_token_cap", "inline_think_tag", "input_tokens", "item_id", "model_reply", "output_tokens", "reasoning_characters",
+             "reply_sha256", "scores", "seconds", "status"]])
         text = (self.out / "report.json").read_text() + (self.out / "run.json").read_text()
         for private in ("question", str(self.work), "s3cret"):
             self.assertNotIn(private, text)

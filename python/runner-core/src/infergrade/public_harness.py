@@ -983,10 +983,11 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key != "path"}
+    code = [__file__, inspect_log.__file__, *([documents.__file__] if panel["benchmark"] == documents.BENCHMARK else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__, documents.__file__)])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in code])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1169,7 +1170,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
             # On disk before the first question, so replies always have a recorded author.
-            attempt.update(server=seen, asked=True, server_log_start=log_start)
+            attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
