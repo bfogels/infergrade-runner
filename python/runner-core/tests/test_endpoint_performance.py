@@ -272,6 +272,18 @@ class AccountingTests(unittest.TestCase):
             raw["responses"][-1]["packets"].insert(0, {"name": "error", "value": "server unavailable"})
         self.assertEqual(self._edited_stream(edit)[0]["outcome"], "failed")
 
+    def test_sse_error_event_overrides_a_normal_stop(self):
+        for event in ("error", "message"):
+            with self.subTest(event=event):
+                def edit(raw, measured):
+                    raw["responses"][-1]["packets"][:0] = [
+                        {"name": "event", "value": event},
+                        {"name": "data", "value": json.dumps({"message": "overloaded", "code": 503})},
+                    ]
+                rows = self._edited_stream(edit)
+                self.assertEqual(rows[0]["outcome"], "failed" if event == "error" else "answered")
+                self.assertEqual(perf.summarize(rows, 2000)["on_time"], 1 if event == "error" else 2)
+
     def test_context_error_is_not_hidden_by_cancellation_or_a_second_error(self):
         context = {"code": 400, "message": "maximum context length exceeded"}
         for where in ("raw", "response", "packet", "event"):

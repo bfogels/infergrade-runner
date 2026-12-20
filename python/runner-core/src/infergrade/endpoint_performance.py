@@ -190,7 +190,8 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
         for packet in response.get("packets") or []:
             with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
                 note_error(packet.get("error"))
-                named_error = packet.get("name") == "error"
+                # AIPerf stores the SSE field and its value separately.
+                named_error = packet.get("name") == "error" or (packet.get("name") == "event" and packet.get("value") == "error")
                 if named_error:  # Even plain text or a truncated error must count.
                     failed = True
                 event = json.loads(packet["value"])
