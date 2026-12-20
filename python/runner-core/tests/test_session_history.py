@@ -1,6 +1,7 @@
 """Offline reconstruction from synthetic copies of the native lane fixtures."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,27 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((result.rows_checked, result.groups_checked), (2, 2))
         self.assertIn("report digest in legacy regrade", result.unavailable)
         self.assertEqual((result.evidence_class, result.publishable), ("replayed", False))
+
+    def test_only_wilson_endpoints_can_differ_by_machine_roundoff(self):
+        report = self.panel()
+        summary = report["summary"]
+        score = summary["scores"]["correct"]
+        low, high = score["wilson_95"]
+        epsilon = sys.float_info.epsilon
+        for change in ({"wilson_95": [low + 2 * epsilon, high]}, {"wilson_95": [low, high + epsilon]},
+                       {"wilson_95": [low, True]}, {"wilson_95": [low]}, {"rate": 1.0 - epsilon},
+                       {"passed": 2.0}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "summary"):
+                edited = dict(summary, scores={"correct": dict(score, **change)})
+                self.saved(dict(report, summary=edited))
+        score["wilson_95"] = [low + epsilon, high - epsilon]
+        self.assertEqual(self.saved(report).rows_checked, 2)
+        # Even an accepted rounding difference cannot change a bound report.
+        (self.root / "rescore.json").write_text(json.dumps({"identity_sha256": report["identity_sha256"],
+                                                           "report_sha256": lane._digest(report)}))
+        score["wilson_95"] = [low, high]
+        with self.assertRaisesRegex(lane.HarnessError, "binding"):
+            self.saved(report)
 
     def test_matching_attempts_must_still_confirm_the_requested_server(self):
         report = self.panel()
