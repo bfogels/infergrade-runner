@@ -204,7 +204,7 @@ this hardware was known.
   includes our b13368. It was seen once, on Windows with a laptop RTX 3070 and a compressed (q8_0) cache, which
   this packet does not use. Nobody has confirmed it for Linux, two cards or Ornith. It may apply.
 - **So the strong model is checked before its long steps:** load it on both cards as the agent step will, read
-  one prompt of about 60,000 tokens, write three replies, grade nothing. If the server dies, a reply is a run of
+  one prompt of about 60,000 tokens, write three replies of up to 1,024 tokens, grade nothing. If the server dies, a reply is a run of
   one repeated character, or every reply is cut off, the strong steps do not start and the reason is recorded;
   the small model's steps are unaffected. This notices replies of one character and loops that run to the
   limit. It would not notice a loop that ends before the limit, or one that starts only later in a long agent

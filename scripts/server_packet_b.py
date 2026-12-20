@@ -595,8 +595,8 @@ class Watch(first.GpuWatch):
 # Running one step ------------------------------------------------------------------------------
 
 # The strong model's check before its long steps. Not graded: it shows only whether the server works.
-CHECK = {"cuda": {"context": 65536, "prompt_tokens": 60000, "reply_tokens": 512},
-         "cpu": {"context": 8192, "prompt_tokens": 1500, "reply_tokens": 32}, "seconds": 900}
+CHECK = {"cuda": {"context": 65536, "prompt_tokens": 60000, "reply_tokens": 1024},
+         "cpu": {"context": 8192, "prompt_tokens": 1500, "reply_tokens": 512}, "seconds": 900}
 CHECK_ASKS = ("What is the largest number in the list above? Answer in one sentence.",
               "Write three sentences about the sea.", "Explain in two sentences what a prime number is.")
 
