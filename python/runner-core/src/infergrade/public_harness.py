@@ -987,7 +987,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__, scicode.__file__)])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__)])}}
 
 
 def _libraries_digest(binary: Path) -> str:

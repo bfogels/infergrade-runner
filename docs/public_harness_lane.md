@@ -17,6 +17,7 @@ too small to compare models.
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 
 ## Use it
 
@@ -173,6 +174,66 @@ low-bit control that does show damage, and a repeat. The command does not check 
 The output shows what each run got right, so that two runs near zero are not mistaken for
 two good ones. Use one Runner version for all runs you compare. The method and its limits are
 in [paired difference](paired_difference.md). Two runs of the same file show the noise.
+
+## SciCode
+
+65 research problems, each split into 1 to 15 steps. The model writes one Python function per
+step and sees its own earlier answers. The harness then runs the code against the authors'
+stored results. **This panel needs Docker**, for the run and for `rescore`.
+
+```bash
+infergrade public-benchmark prepare --harness inspect --scicode
+```
+
+That fetches 1 GB of test data and builds a container on your machine. Nothing is uploaded.
+
+**What is scored, and why**
+
+- **Scientific background is off.** The authors call this their standard setup, and their
+  leaderboard uses it: the model gets no background text and builds on its own earlier steps.
+  It is also the harness's default. With background on, they say, the test is more about coding and
+  following instructions. Many published scores use background on. Do not compare those with these.
+- **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
+  has to pass, is always shown beside it. The authors rank by the second. In their paper the best model
+  solved 3 of 65 problems and 26% of the steps, so for small local models only the steps can show a
+  difference.
+- **Whole problems are resampled, never steps,** because steps build on each other. The report
+  gives an interval from 10 problems with a passed step, so never for the 6. `compare` follows the same rule.
+
+**The panels.** `scicode-6-v1` is for measuring time and cost, not for comparing models.
+`scicode-59-v1` holds every other problem and is kept apart.
+
+**Why Runner builds its own container.** The one that comes with the harness installs whatever is
+newest. In it STOCK_RESULT
+Runner uses Inspect's public `--sandbox` option to swap the container. Prompts, tests and grading
+stay as they are. Ours has a fixed base image, hash-locked packages with SciPy 1.13.1, and the
+authors' own comparison module. `prepare` checks every installed file against a pinned digest.
+
+**Model-written code runs only in there:** no network, no folder of yours, no Docker
+socket, no root, no credentials. It gets 2 processors, 8 GB of memory, 512 processes, 3 GB of
+temporary space, and 5 minutes per step, the harness's default. Steps are tested one after another. Each
+problem starts in a new container. Docker itself is the wall, so keep it up to date.
+
+**What differs from the other panels**
+
+- A problem counts once, with one entry per step: reply length, time, how the reply ended, and whether
+  it passed. An interrupted problem is asked again from its first step, and finished ones are kept.
+- `rescore` runs the saved replies through the whole benchmark again. It asks no model, but the tests need
+  the container, so `rescore.json` says `test_container_used`. No separate authors' scorer is pinned.
+- The total-token limit is checked after each problem, not after each reply.
+- `tests_out_of_time` counts steps stopped by the clock. Those depend on this machine's speed.
+- Three of the 291 steps have no test, because the authors supply their code in their own runs. The harness asks
+  for them and passes any code that runs. `steps_without_a_test` and `passed_without_a_test` show them. None is
+  among the 6.
+- **A reply that ends the program early, for example with `exit()`, passes its step,** because the harness's tests
+  come after the model's code. Nothing in the report flags it. Read the saved replies before you trust a surprising score.
+- Give the server room for the whole conversation: up to 10,000 tokens of questions (4,000 for the 6 problems)
+  plus all replies. With 4,096 output tokens per reply, that is 32,768 for the 6. A conversation that does not fit
+  gets no score.
+- The harness holds the 1 GB of test data in memory several times over while it copies it, so keep 6 GB free besides the
+  container's 8 GB.
+- If Runner itself is killed, a container can stay behind, idle. The next start in that folder removes it, or use
+  `docker rm -f $(docker ps -aq --filter label=infergrade.scicode)`.
 
 ## Files
 

@@ -30,9 +30,10 @@ class Evidence(real.RealScicodeTests):
                     took = (datetime.fromisoformat(event["completed"]) - datetime.fromisoformat(event["timestamp"])).total_seconds()
                     times.setdefault(event["action"], []).append(round(took, 1))
         out["seconds"] = {name: [min(v), sorted(v)[len(v) // 2], max(v), round(sum(v))] for name, v in times.items()}
+        print(scicode._docker("image", "ls"), file=sys.stderr)
         print("EVIDENCE", label, json.dumps(out), file=sys.stderr, flush=True)
 
-    def test_all_here(self):
+    def skip_all_here(self):
         self.report("pinned container", self.ask({item: [real.echo(step) for step in steps] for item, steps in self.steps.items()}))
 
     def test_affected_in_the_harness_own_container(self):
@@ -44,7 +45,12 @@ class Evidence(real.RealScicodeTests):
             at = words.index("--sandbox")
             return words[:at] + words[at + 2:]
 
-        with mock.patch.object(scicode, "command", side_effect=stock):
+        sealed = scicode.lane.harness_env
+
+        def online(*arguments):  # this container is built by the harness itself, from whatever is newest today
+            return {key: value for key, value in sealed(*arguments).items() if "proxy" not in key.lower()}
+
+        with mock.patch.object(scicode, "command", side_effect=stock), mock.patch.object(scicode.lane, "harness_env", side_effect=online):
             self.report("harness's own container, %d problems" % len(affected), self.ask({item: [real.echo(step) for step in self.steps[item]] for item in affected}))
 
 

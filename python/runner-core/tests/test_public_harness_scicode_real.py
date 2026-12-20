@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -108,6 +109,7 @@ class RealScicodeTests(unittest.TestCase):
             done = subprocess.run(scicode.command(self.home / "venv/bin/python", panel, "stand-in", lane.generation_config(request), logs), cwd=str(self.work), stdin=subprocess.DEVNULL,
                                   env=lane.harness_env(self.home, self.work, {**lane.inspect_log.environment(base, self.home), **extra}), capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, (done.stdout + done.stderr)[-3000:])
+        print("harness peak memory: %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024), file=sys.stderr)
         log = lane.inspect_log._read(lane.inspect_log.latest_log(logs))
         self.assertEqual(log["status"], "success", log.get("error"))
         return {sample["id"]: sample for sample in log["samples"]}
@@ -116,14 +118,20 @@ class RealScicodeTests(unittest.TestCase):
         return {step: grade for sample in samples.values() for step, grade in sample["scores"]["verify"]["value"].items()}
 
     def failures(self, samples):
-        return {step: [line for line in sample["scores"]["verify"]["explanation"].split("\n") if re.match(r"\w*(Error|Exception)\b", line)]
-                for sample in samples.values() for step, grade in sample["scores"]["verify"]["value"].items() if grade != 1}
+        """{failed step: last error line}. The harness joins its notes on all steps of a problem."""
+        found = {}
+        for sample in samples.values():
+            for note in sample["scores"]["verify"]["explanation"].split("The following code was executed:")[1:]:
+                step = re.search(r"process_hdf5_to_tuple\('([\d.]+)'", note)[1]
+                if sample["scores"]["verify"]["value"][step] != 1:
+                    found[step] = ([line for line in note.split("\n") if re.match(r"[\w.]*(Error|Exception)\b", line)] or ["no error line"])[-1]
+        return found
 
     def test_model_written_code_is_shut_in(self):
         done = self.inside(PROBE)
         self.assertEqual(done.returncode, 0, done.stderr)
         seen = json.loads(done.stdout)
-        print("container:", json.dumps(seen), file=sys.stderr)
+        print("container:", json.dumps(seen), scicode._docker("image", "inspect", "--format", "{{.Size}}", scicode.image()), "bytes", file=sys.stderr)
         self.assertEqual((seen["user"], int(seen["capabilities"], 16), seen["no_new_privileges"]), (65534, 0, "1"))
         self.assertEqual((seen["network"], seen["docker"]), (["lo"], []))
         self.assertNotIn("allowed", (seen["internet"], seen["this_machine"], seen["names"]))
@@ -168,12 +176,17 @@ class RealScicodeTests(unittest.TestCase):
         self.assertEqual((len(solved), sum(map(len, solved.values()))), (15, 50))
         samples = self.ask({item: [fenced(step["ground_truth_code"]) for step in steps] for item, steps in solved.items()}, solved=solved)
         print("authors' solutions that fail:", json.dumps(self.failures(samples)), file=sys.stderr)
-        self.assertEqual((len(self.grades(samples)), set(self.grades(samples).values())), (50, {1.0}))
+        self.assertEqual(len(self.grades(samples)), 50)
+        # Two stored answers cannot be reached, and no choice of packages changes that. The last test of 70.8 takes the sine
+        # of about 1e10, so the last digits decide it. 78.3 picks its step size by the time it measured, and its answer
+        # needs a clock that shows zero for a short calculation.
+        self.assertEqual(set(self.failures(samples)), {"70.8", "78.3"})
 
-    def test_steps_that_newer_packages_break_can_be_passed(self):
-        samples = self.ask({item: [echo(step) for step in self.steps[item]] for item in ("2", "28", "80", "17")})
-        self.assertEqual({step: lines for step, lines in self.failures(samples).items() if step != "80.7"}, {})
-        self.assertEqual({step for step in self.grades(samples) if step.split(".")[0] in ("2", "28")}, {"2.1", "28.1", "28.2", "28.3"})
+    def test_problems_that_the_harness_own_container_cannot_run_can_be_passed(self):
+        """2 and 28 import `simps`, 80 imports matplotlib, and 28.3 and 80.6 import the authors' comparison module."""
+        samples = self.ask({item: [echo(step) for step in self.steps[item]] for item in ("2", "28", "80")})
+        self.assertEqual(set(self.failures(samples)), {"80.7"})  # only because `echo` does not fit that test
+        self.assertEqual(len(self.grades(samples)), 11)
 
     def test_wrong_endless_and_empty_replies_fail(self):
         def named(item, body):

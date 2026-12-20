@@ -377,7 +377,7 @@ class BenchTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
-        self.assertEqual(scicode.verified(self.cache), {"container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
+        self.assertEqual(scicode.verified(self.cache), {"adapter_sha256": lane._sha256_file(Path(scicode.__file__)), "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
         for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors")):
             self.docker(**state)
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):

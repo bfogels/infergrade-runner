@@ -131,7 +131,7 @@ def prepare(cache: Path, harness: Path) -> Path:
 
 
 def verified(cache: Path) -> Dict[str, Any]:
-    """Identity of the prepared container. Docker's image id covers every byte that was checked after the build."""
+    """Identity of this module and of the prepared container. Docker's image id covers every byte that was checked after the build."""
     home = folder(cache)
     try:
         ready = lane._load(home / "ready.json")
@@ -149,7 +149,8 @@ def verified(cache: Path) -> Dict[str, Any]:
     offered = json.loads(_docker("info", "--format", "{{json .}}"))
     if (offered.get("NCPU") or 0) < _CPUS:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
-    return {"container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"adapter_sha256": lane._sha256_file(Path(__file__)),
+            "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # One start of the harness ----------------------------------------------------------------
