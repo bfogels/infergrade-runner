@@ -807,7 +807,7 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
         if not resume:
             raise lane.HarnessError("this folder already holds a run of %s; pass --resume to continue it, or choose a new folder" % sentinel["family"])
         if lane._load(folder / "identity.json") != json.loads(json.dumps(identity)):
-            raise lane.HarnessError("the earlier run had other files, rules or Runner code; start a new folder")
+            raise lane.HarnessError("the earlier run had other files, rules, visible GPUs or Runner code; start a new folder")
     asked = questions(cache)
     private.mkdir(parents=True, exist_ok=True, mode=0o700)
     write_json_atomic(str(folder / "identity.json"), identity)

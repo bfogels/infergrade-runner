@@ -284,6 +284,8 @@ class RunTests(GateCase):
         shown = json.loads(out)
         self.assertEqual((code, shown["note"], shown["families"]["stand-in"]["outcome"], shown["families"]["other"]["why"]), (5, gate.NOTE, "qualified", ["no valid record"]))
         self.assertEqual([self.command(*show, "--family", family)[0] for family in ("stand-in", "other", "nobody")], [0, 5, 2], "0 only if everything shown is qualified")
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="1"):
+            self.assertIn("visible GPUs", json.loads(self.command(*run, "--resume")[1])["families"]["stand-in"]["why"][0])
         (self.work / "new/libllama.so").write_text("other")
         self.assertIn("other files", json.loads(self.command(*run, "--resume")[1])["families"]["stand-in"]["why"][0])
 
@@ -460,6 +462,8 @@ class RuleTests(unittest.TestCase):
         step = lambda address: {"memory": {"model": {"CUDA0": 9.0}}, "server": {"gpu_layers_offloaded": 9, "gpu_layers_total": 9}, "gpu": ["CUDA0 (RTX) (0000:%s)" % address]}  # noqa: E731
         self.assertEqual([gate.check_device(step("01"), step(other), "cuda")["status"] for other in ("01", "02")], ["pass", "unproven"])
         self.assertEqual(gate.check_device(step("01"), step("02"), "cuda")["gpu"], [["RTX"], ["RTX"]], "a record names the card, not its address")
+        silent = {**step("01"), "gpu": []}
+        self.assertEqual(gate.check_device(silent, silent, "cuda")["why"], "the server does not name its GPU")
 
     def test_memory_that_shrinks_is_not_memory_that_moved(self):
         step = lambda **sizes: {"memory": {"model": {"MTL0": 1000.0}, "compute": {"MTL0": 80.0, "CPU": 10.0, **sizes}}, "server": {"gpu_layers_offloaded": 9, "gpu_layers_total": 9}, "gpu": ["MTL0 (M)"]}  # noqa: E731
@@ -485,6 +489,7 @@ class RuleTests(unittest.TestCase):
         for before, after, status in ((("separate", "none"), ("separate", "mixed in"), "fail"), (("separate", "separate"), ("separate", "none"), "fail"), (("separate", "mixed in"), ("separate", "none"), "unproven"),
                                       (("separate", "none"), ("separate", "none"), "pass")):
             self.assertEqual(gate.check_thinking(step(*before), step(*after))["status"], status, (before, after))
+        self.assertIn("shows no thinking", gate.check_thinking(step("separate", "mixed in"), step("separate", "none"))["why"])
 
 
 class SpeedTests(unittest.TestCase):
