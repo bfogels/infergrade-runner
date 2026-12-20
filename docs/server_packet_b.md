@@ -152,7 +152,10 @@ Neither format independently records the history of each download.
 **Agent traffic.** Each agent step may use 20 GB of task traffic: images (counted at their unpacked size,
 more than what is downloaded) and everything the task containers send and receive. It is read from this
 machine's own counters for the task's network, in its own thread, at least every second; a longer gap
-makes the traffic unknown. When the step is stopped, the running task is removed, which may take 5 seconds;
+makes the traffic unknown. Each task's network also lives a moment after its last reading: that moment, from the last reading to the
+removal of the network that the packet sees, is charged as if the card ran at its full rated speed in both
+directions, for every task; a network that cannot be seen removed makes the traffic unknown, and so does a
+Docker that does not answer the removal. When the step is stopped, the running task is removed, which may take 5 seconds;
 a longer removal also makes the traffic unknown. Up to 6 seconds of traffic can therefore pass after the
 stop, in both directions at the full rated speed of your fastest network card. So the step stops earlier,
 by exactly that much, and the 20 GB hold even in that worst case: on a 1 Gbit/s card it stops at 18.5 GB,

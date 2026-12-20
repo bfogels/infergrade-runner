@@ -186,7 +186,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": True, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -633,6 +633,53 @@ class AccountingTests(unittest.TestCase):
         agents.Traffic(record, "run", 5, assumed_mbit=100)
         self.assertEqual(record["traffic"]["stop_at_bytes"], 5 * 10**9 - 150_000_000)
 
+    def _bridge_task(self, traffic, clock, name, each):
+        """A task whose network carries `each` bytes per direction by its last reading."""
+        traffic.new_task()
+        bridge = self.work / ("br-" + name) / "statistics"
+        bridge.mkdir(parents=True)
+        traffic._networks = lambda: [name] if bridge.exists() else []
+        for value in (0, each):
+            for side in ("tx_bytes", "rx_bytes"):
+                (bridge / side).write_text("%d\n" % value)
+            clock[0] += 0.5
+            self.assertIsNone(traffic.look())
+        return bridge
+
+    def test_every_network_end_is_charged_at_full_rate_in_both_directions(self):
+        """Each task's network lives on after its last reading. Over many tasks those moments add up."""
+        clock, record = [0.0], {}
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "rated_mbit", return_value=1000), \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
+            traffic = agents.Traffic(record, "run", 20)
+            for n in range(3):
+                bridge = self._bridge_task(traffic, clock, "seen%d" % n, 1000)
+                clock[0] += 0.8
+                shutil.rmtree(bridge.parent)
+                self.assertIsNone(traffic.look(), "seen gone by the watch")
+            for n in range(2):
+                bridge = self._bridge_task(traffic, clock, "closed%d" % n, 1000)
+                clock[0] += 0.18
+                shutil.rmtree(bridge.parent)  # the watch had ended; the next task's start must close this one
+            traffic.new_task()
+            rate = 2 * 125_000_000
+            self.assertEqual(record["traffic"]["bytes"], 5 * 2000 + int(3 * 0.8 * rate) + int(2 * 0.18 * rate) + 5 * 0, record)
+            self.assertEqual(record["traffic"]["tails_seconds"], 2.76)
+            bridge = self._bridge_task(traffic, clock, "stays", 10)
+            traffic.new_task()  # its network was never removed: what it carries next would go uncounted
+            self.assertTrue(record["traffic"]["unknown"])
+
+    def test_a_clean_up_that_docker_does_not_answer_makes_the_traffic_unknown(self):
+        record = {}
+        traffic = agents.Traffic(record, "run", 1)
+        traffic.look = mock.Mock(return_value="traffic_limit")
+        with mock.patch.object(agents, "docker", side_effect=lane.HarnessError("no answer")):
+            self.assertFalse(agents.clean_up("run"))
+            watch = agents.TrafficWatch(traffic, "run")
+            watch._done.wait = lambda _seconds: False
+            watch._watch()
+        self.assertEqual((watch.reason, record["traffic"].get("unknown")), ("traffic_cannot_be_counted", True))
+
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}
         traffic = agents.Traffic(record, "run", 1)
@@ -646,7 +693,7 @@ class AccountingTests(unittest.TestCase):
     def test_the_watch_cuts_the_task_off_at_once(self):
         removed, traffic = [], mock.Mock(limit=1, kept={})
         traffic.look.side_effect = [None, None, "traffic_limit"]
-        with mock.patch.object(agents, "clean_up", side_effect=removed.append):
+        with mock.patch.object(agents, "clean_up", side_effect=lambda run: removed.append(run) or True):
             with agents.TrafficWatch(traffic, "run") as watch:
                 time.sleep(2.5)
         self.assertEqual((watch.reason, removed, traffic.look.call_count), ("traffic_limit", ["run"], 3))
@@ -659,7 +706,8 @@ class AccountingTests(unittest.TestCase):
         def new_task(traffic):  # the second try gets as far as a network, as a task does that starts
             real(traffic)
             starts.append(1)
-            traffic.bridge = self.work if len(starts) > 1 else None
+            traffic.bridge = self.work / "removed/statistics" if len(starts) > 1 else None  # a network, gone at the end
+            traffic._networks = list
         with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "new_task", new_task):
             ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}, {}], 2)
         first, second = reports
@@ -678,7 +726,7 @@ class AccountingTests(unittest.TestCase):
         request["limits"] = {**request["limits"], "traffic_gb": 10}
 
         def seen(traffic):
-            traffic.bridge, traffic.counted, traffic.looked = self.work, (0, 0), 0.0
+            traffic.bridge, traffic.counted, traffic.looked, traffic.gone = self.work, (0, 0), 0.0, True
         with mock.patch.object(agents, "image_bytes", return_value=6 * 10**9), mock.patch.object(agents.Traffic, "new_task", seen):
             first_task = agents.chosen_tasks(PINS, "sample_12")[0]
             ran, reports = self.whole_runs(request, [{"rewards": {"reward": 0.0}, "digest": first_task["digest"]}], 2)

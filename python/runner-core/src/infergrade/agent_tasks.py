@@ -209,12 +209,35 @@ class Traffic:
         self.new_task()
 
     def new_task(self) -> None:
+        if getattr(self, "bridge", None) is not None:
+            self.close()  # the last task's network must be seen gone, and its last unread moment charged
         self.bridge: Optional[Path] = None
         self.counted, self.reads, self.gone = (0, 0), 0, False
         self.looked = self.started = self.read_at = time.monotonic()
 
     def book(self, count: int) -> None:
         self.kept["bytes"] += count
+
+    def charge_tail(self, limit: float) -> Optional[str]:
+        """The network was seen gone. What it carried since the last reading is charged at full rate, both ways."""
+        tail = time.monotonic() - self.read_at
+        self.gone = True
+        if tail > limit:
+            return self.unknown()
+        self.book(int(math.ceil(tail * self.kept["rated_mbit"] * 1e6 / 8 * 2)))
+        self.kept["tails_seconds"] = round(self.kept.get("tails_seconds", 0.0) + tail, 2)
+        return self.over()
+
+    def close(self) -> Optional[str]:
+        """End the count for this task: its network must be verifiably gone. Otherwise the traffic is unknown."""
+        if not self.limit or self.bridge is None or self.gone or self.kept.get("unknown"):
+            return self.over()
+        try:
+            if self.bridge.parent.exists() or self._networks():
+                return self.unknown()  # still there: what it carries from now on would go uncounted
+        except (OSError, lane.HarnessError, subprocess.SubprocessError):
+            return self.unknown()
+        return self.charge_tail(CUT_SECONDS)
 
     def unknown(self) -> str:
         self.kept["unknown"] = True
@@ -242,10 +265,7 @@ class Traffic:
             elif not self.bridge.parent.exists() and not self._networks():
                 # Docker removed the network at the end of the task. What it moved after the last reading is
                 # within the gap only if that reading was recent; from then on there is nothing to count.
-                if time.monotonic() - self.read_at > MAX_GAP:
-                    return self.unknown()
-                self.gone = True
-                return self.over()
+                return self.charge_tail(MAX_GAP)
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
@@ -309,13 +329,16 @@ class TrafficWatch:
             self.reason = self.traffic.look()
             if self.reason:
                 started = time.monotonic()
-                with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
-                    clean_up(self.run_id)
+                if not clean_up(self.run_id):
+                    self.reason = self.traffic.unknown()  # nothing is known to be removed
                 taken = time.monotonic() - started
                 self.traffic.kept["longest_cut_seconds"] = round(max(self.traffic.kept.get("longest_cut_seconds", 0.0), taken), 2)
                 if taken > CUT_SECONDS:
                     self.reason = self.traffic.unknown()  # what passed during a longer removal is beyond the stated bound
                 return
+
+    def running(self) -> bool:
+        return self._thread.is_alive()
 
     def __enter__(self) -> "TrafficWatch":
         if self.traffic.limit:
@@ -333,13 +356,20 @@ def image_bytes(task: Mapping[str, Any]) -> int:
     return int(docker("image", "inspect", "--format", "{{.Size}}", _pinned(task)))
 
 
-def clean_up(run_id: str) -> None:
-    """Remove only what carries this run's label. Harbor removes its own, unless it was killed."""
-    for kind, list_command, remove in (("container", ("ps", "-aq"), ("rm", "-f", "-v")), ("network", ("network", "ls", "-q"), ("network", "rm"))):
-        with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
+def clean_up(run_id: str) -> bool:
+    """Remove only what carries this run's label. Harbor removes its own, unless it was killed.
+
+    False if Docker did not answer, so that nothing is known to be gone.
+    """
+    answered = True
+    for _kind, list_command, remove in (("container", ("ps", "-aq"), ("rm", "-f", "-v")), ("network", ("network", "ls", "-q"), ("network", "rm"))):
+        try:
             found = docker(*list_command, "--filter", "label=%s=%s" % (_LABEL, run_id)).split()
             if found:
                 docker(*remove, *found)
+        except (lane.HarnessError, subprocess.SubprocessError):
+            answered = False
+    return answered
 
 
 def own_addresses() -> Dict[str, str]:
@@ -704,7 +734,13 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                             time.sleep(1.0)
                             reason = watch.reason or over(process, stop)
                             save()
-                    reason = reason or watch.reason
+                        # Removed while the watch still reads, so that the network's last moment is charged too.
+                        if not clean_up(record["run_id"]) and traffic.limit:
+                            reason = reason or traffic.unknown()
+                        waited = time.monotonic()
+                        while traffic.limit and watch.running() and not traffic.gone and time.monotonic() - waited < CUT_SECONDS:
+                            time.sleep(0.1)
+                    reason = reason or watch.reason or (traffic.close() if traffic.limit else None)
                 finally:
                     clean_up(record["run_id"])
                     put_back(record["image"])

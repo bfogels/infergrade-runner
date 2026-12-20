@@ -944,11 +944,12 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "the tasks ran with other GPUs than this step uses"
     traffic = report["traffic"]
     moved, gap, cut = traffic["bytes"], traffic["longest_gap_seconds"], traffic.get("longest_cut_seconds", 0.0)
+    tails = traffic.get("tails_seconds", 0.0)
     rated, stop = traffic["rated_mbit"], traffic["stop_at_bytes"]
     if not {"bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes"} <= set(traffic) <= {
-            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds"} \
+            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds", "tails_seconds"} \
             or report["stopped_by"] == "traffic_cannot_be_counted" \
-            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut)) \
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut, tails)) \
             or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
             or rated != limits.get("assumed_mbit", rated) \
             or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) or stop < agent.overshoot_bytes(rated) \
