@@ -38,16 +38,18 @@ LOAD_SECONDS = 1800
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}")
 # Weights as safetensors, plus settings and tokenizer. No Python and no pickles, which could run code.
+_PARSER = re.compile(r"[a-z0-9_]{1,40}")  # a name, never a file; vLLM refuses names it does not know
 _MODEL_FILE = re.compile(r"[A-Za-z0-9][\w.-]{0,199}\.(safetensors|json|jinja|txt|model|tiktoken)")
 
 # Why a server failed, each with the text in the log that shows it. The first match wins, because
 # one failure often causes others. The wording comes from vLLM v0.35.0, Docker and NVIDIA's toolkit.
 FAILURES = {
-    "driver_too_old": "the NVIDIA driver is too old for this image",
+    "driver_too_old": "the NVIDIA driver is older than Runner or the image accepts",
     "gpu_container_support_missing": "Docker cannot pass NVIDIA cards to a container; install the NVIDIA Container Toolkit",
     "image_missing": "the pinned image is not on this machine",
     "docker_unavailable": "Docker is missing or does not answer",
     "unsupported_architecture": "this vLLM release does not support the model's architecture",
+    "format_not_offered": "the weights are 4-bit floating-point numbers, such as NVFP4, for which NVIDIA reports wrong results in this image's CUDA version",
     "unsupported_option": "vLLM does not accept one of the options for this model",
     "context_longer_than_the_model_allows": "the model was not made for a context this long",
     "context_does_not_fit": "the memory left beside the weights cannot hold one full context",
@@ -68,7 +70,7 @@ _SIGNS = (
     ("image_missing", r"No such image|Unable to find image"),
     ("docker_unavailable", r"Cannot connect to the Docker daemon|permission denied while trying to connect to the [Dd]ocker"),
     ("unsupported_architecture", r"Model architectures? .{1,200}? (?:are|is) not supported|Model architectures .{1,200}? failed to be inspected|was supported in vLLM until"),
-    ("unsupported_option", r"error: (?:unrecognized arguments|argument )|Unknown quantization method|Quantization method specified in the model config"),
+    ("unsupported_option", r"error: (?:unrecognized arguments|argument )|Unknown quantization method|Quantization method specified in the model config|invalid reasoning parser"),
     ("context_longer_than_the_model_allows", r"User-specified max_model_len \(\d+\) is greater than the derived max_model_len"),
     ("context_does_not_fit", r"To serve at least one request with the model's max seq len"),
     ("out_of_memory", r"CUDA out of memory|OutOfMemoryError|No available memory for the cache blocks|is less than desired GPU memory utilization"),
@@ -128,6 +130,11 @@ def image_reference(pin: Mapping[str, Any]) -> str:
     return "%s@%s" % (pin["image"], pin["digest"])
 
 
+def image_ids(pin: Mapping[str, Any]) -> List[str]:
+    """Docker names an image by its settings or, with the newer image store, by its manifest. Each fixes every byte."""
+    return [pin["config_digest"], pin["digest"], pin["index_digest"]]
+
+
 # Request ----------------------------------------------------------------------------------------
 
 def validate(model: Any, server: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -156,8 +163,8 @@ def validate(model: Any, server: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         raise lane.HarnessError("server.context_tokens or server.max_sessions is out of range")
     if not 0.1 <= server["memory_share"] <= 0.98 or round(server["memory_share"], 2) != server["memory_share"]:
         raise lane.HarnessError("server.memory_share must be between 0.1 and 0.98, with at most two decimals")
-    if "reasoning_parser" in server and server["reasoning_parser"] not in pin["reasoning_parsers"]:
-        raise lane.HarnessError("server.reasoning_parser must be one of vLLM's own: %s" % ", ".join(pin["reasoning_parsers"]))
+    if "reasoning_parser" in server and not _PARSER.fullmatch(server["reasoning_parser"]):
+        raise lane.HarnessError("server.reasoning_parser must be the name of one of vLLM's own parsers, such as qwen3")
     return model, server
 
 
@@ -179,6 +186,17 @@ def _docker(*arguments: str, timeout: float = 60) -> "subprocess.CompletedProces
         return subprocess.run(["docker", *arguments], env=_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         raise ServerFailure("docker_unavailable") from None
+
+
+def owner_of(cache: Path) -> str:
+    """Names this cache folder on this machine. Two machines or containers that share one Docker can have the same path, but not the same random file and host name.
+
+    Call it with the benchmark lock held.
+    """
+    path = cache / "vllm-owner"
+    if not path.is_file():
+        path.write_text(uuid.uuid4().hex, encoding="utf-8")
+    return lane._digest([path.read_text(encoding="utf-8"), platform.node()])[:16]
 
 
 def clean_up(label: str, value: str) -> bool:
@@ -224,6 +242,27 @@ def check_files(model: Mapping[str, Any]) -> None:
         raise lane.HarnessError("these model files are not the requested ones: %s" % ", ".join(wrong))
 
 
+def weight_format(model: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """How config.json says the weights are stored. None if it describes no quantization."""
+    try:
+        config = lane._load(Path(model["folder"]) / "config.json")
+        parts = [part for part in (config, config.get("text_config")) if isinstance(part, dict)]
+    except (OSError, ValueError, AttributeError):
+        raise lane.HarnessError("the model's config.json cannot be read") from None
+    found = next((part[key] for part in parts for key in ("quantization_config", "compression_config") if part.get(key)), None)
+    if not isinstance(found, dict):
+        return None
+    groups = [group for group in (found.get("config_groups") or {}).values() if isinstance(group, dict)] if isinstance(found.get("config_groups"), dict) else []
+    schemes = [scheme for group in groups for scheme in (group.get("weights"), group.get("input_activations")) if isinstance(scheme, dict)]
+
+    def name(value: Any) -> str:  # these words come from a stranger's file
+        return value if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,40}", value) else "other"
+    return {"method": name(found.get("quant_method")), "formats": sorted({name(part["format"]) for part in (found, *groups) if part.get("format")}),
+            "weight_types": sorted({"%s%s" % (name(group["weights"].get("type", "int")), _number(group["weights"].get("num_bits"))) for group in groups if isinstance(group.get("weights"), dict)}
+                                   or ({"int%s" % _number(found["bits"])} if "bits" in found else set())),
+            "four_bit_floats": "nvfp4" in json.dumps(found).lower() or any(scheme.get("type") == "float" and scheme.get("num_bits") == 4 for scheme in schemes)}
+
+
 def check_machine(request: Mapping[str, Any], owner: str) -> List[Dict[str, Any]]:
     """Refuse before anything starts. Returns the requested cards. Call it with the benchmark lock held."""
     pin = load_pin()
@@ -243,6 +282,8 @@ def check_machine(request: Mapping[str, Any], owner: str) -> List[Dict[str, Any]
     if any(card["uuid"] in busy for card in cards):
         raise lane.HarnessError("not started: another program is computing on a requested card")
     check_files(request["model"])
+    if (weight_format(request["model"]) or {}).get("four_bit_floats"):
+        raise ServerFailure("format_not_offered")
     return cards
 
 
@@ -252,6 +293,8 @@ def _check_docker(pin: Mapping[str, Any]) -> None:
     image = _docker("image", "inspect", "--format", "{{.Id}}", image_reference(pin))
     if image.returncode:
         raise ServerFailure("image_missing" if "no such image" in image.stderr.lower() else "docker_unavailable", "run --prepare-vllm first")
+    if image.stdout.strip() not in image_ids(pin):
+        raise ServerFailure("image_missing", "Docker has another image under that name")
 
 
 def _check_driver(pin: Mapping[str, Any], cards: Sequence[Mapping[str, Any]]) -> None:
@@ -259,7 +302,8 @@ def _check_driver(pin: Mapping[str, Any], cards: Sequence[Mapping[str, Any]]) ->
     offered = re.search(r"CUDA (?:UMD )?Version:\s*([\d.]+)", lane._output("nvidia-smi"))
     if not offered or not version_at_least(offered.group(1), pin["minimum_driver_cuda"]) \
             or not all(version_at_least(card["driver_version"], pin["minimum_driver"]) for card in cards):
-        raise ServerFailure("driver_too_old", "driver %s or newer is needed, which offers CUDA %s" % (pin["minimum_driver"], pin["minimum_driver_cuda"]))
+        raise ServerFailure("driver_too_old", "Runner asks for driver %s or newer, which offers CUDA %s; this limit is Runner's own and cautious, see docs/endpoint_performance.md"
+                            % (pin["minimum_driver"], pin["minimum_driver_cuda"]))
 
 
 # Container ----------------------------------------------------------------------------------------
@@ -291,11 +335,13 @@ def run_command(request: Mapping[str, Any], cards: Sequence[Mapping[str, Any]], 
     offline = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1", "NO_COLOR": "1", "VLLM_LOGGING_LEVEL": "INFO",
                # Docker copies proxies from the user's settings into every container, and those can hold passwords.
                **{key: "" for proxy in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy") for key in (proxy, proxy.upper())}}
-    pin = load_pin()
+    # Wide limits, so that a runaway server is stopped, and named by Docker, before it takes the machine down.
+    pin, memory = load_pin(), "%db" % (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 9 // 10)
     return ["docker", "run", "--name", name, *labels, "--pull", "never", "--platform", pin["platform"], "--init", "--network", name, "--dns", "127.0.0.1",
             "--publish", "127.0.0.1:%d:8000" % port, *gpu_option(cards),
             "--mount", "type=bind,source=%s,target=/model,readonly" % request["model"]["folder"],
             "--user", "2000:0", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--shm-size", "8g",
+            "--pids-limit", "8192", "--memory", memory, "--memory-swap", memory,
             *(part for key, value in offline.items() for part in ("--env", "%s=%s" % (key, value))),
             image_reference(pin), *serve_options(request)]
 
@@ -323,6 +369,18 @@ def container(request: Mapping[str, Any], cards: Sequence[Mapping[str, Any]], po
             keeper.wait()
     finally:
         server.stopped = clean_up(RUN_LABEL, run)
+        if not server.stopped:  # said here, because a server that is refused at load leaves no report
+            print("warning: Docker did not confirm that the vLLM container is gone. It may still hold the cards. To remove it: docker rm -f %s; docker network rm %s" % (name, name),
+                  file=sys.stderr, flush=True)
+
+
+def still_as_requested(request: Mapping[str, Any], seen: Mapping[str, Any]) -> bool:
+    """The same checks again, for the look at the end."""
+    try:
+        check_settings(request, seen)
+    except ServerFailure:
+        return False
+    return True
 
 
 def wait_ready(base: str, server: Any, stop: Any, deadline: float, log: Path) -> None:
@@ -466,12 +524,15 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
         "online_quantization": ("None", used.get("quantization_config"), start)}
     if "reasoning_parser" in asked:
         settings["reasoning_parser"] = (asked["reasoning_parser"], given.get("reasoning_parser"), options)
+    running = _docker("inspect", "--format", "{{.Image}}", server.name).stdout.strip()
+    settings["image"] = (pin["digest"], pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")
     capacity = re.findall(r"GPU KV cache size: ([\d,]+) tokens(?:, Maximum concurrency for [\d,]+ tokens per request: ([\d.]+)x)?", text)
     return {"engine": "vllm", "build": version, "served_model_sha256": lane._digest([listed.get("id"), listed.get("root")]) if listed else None,
             "context_tokens_per_slot": listed.get("max_model_len"), "slots": given.get("max_num_seqs"), "chat_template_sha256": template,
             "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": switch,
             "settings": {name: {"requested": wanted, "effective": found, "source": source} for name, (wanted, found, source) in settings.items()},
             "placement": placement(server), "architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
+            "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
             "kv_cache_dtype": used.get("kv_cache_dtype"), "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.
             "kv_cache_tokens": int(capacity[-1][0].replace(",", "")) if capacity else None,

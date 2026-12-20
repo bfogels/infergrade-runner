@@ -77,7 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             labels = 'engine="0",model_name="%s"' % LABEL
             self.answer("# HELP vllm:generation_tokens_total Number of generation tokens processed.\n# TYPE vllm:generation_tokens_total counter\n"
                         + "".join('vllm:%s_total{%s} %s\n' % (name, labels, float(COUNT[name])) for name in ("generation_tokens", "num_preemptions"))
-                        + "vllm:cache_config_info{%s} 1.0\n" % ",".join('%s="%s"' % pair for pair in {**CACHE, "engine": "0"}.items()))
+                        + "vllm:cache_config_info{%s} 1.0\n" % ",".join('%s="%s"' % pair for pair in {**CACHE, "engine": "0", **(BEHAVIOR.get("later", {}) if COUNT["requests"] else {})}.items()))
         else:
             self.answer({}, 404)
 

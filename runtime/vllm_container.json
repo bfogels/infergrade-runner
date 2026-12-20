@@ -16,12 +16,13 @@
   "cuda": "13.2.1",
   "minimum_driver_cuda": "13.2",
   "minimum_driver": "595.58.03",
-  "driver_note": "The image asks for a driver that offers CUDA 13.2 (NVIDIA_REQUIRE_CUDA in its settings). The exceptions it lists for older drivers name data-centre and workstation brands, not GeForce. NVIDIA's CUDA 13.2 Update 1 release notes give 595.58.03 as the Linux minimum.",
+  "driver_note": "595.58.03 is Runner's own, cautious limit. It is the Linux driver NVIDIA lists for CUDA 13.2 Update 1, which is in this image. NVIDIA also lets CUDA 13 programs run on driver 580 or newer, and vLLM's install page says R580 or newer. Runner asks for more for two reasons. The image itself asks for a driver that offers CUDA 13.2 (NVIDIA_REQUIRE_CUDA), and the exceptions it lists for older drivers do not name GeForce cards. And a speed result should not depend on a compatibility mode. Nobody here has tried an older driver.",
   "driver_sources": [
     "https://docs.nvidia.com/cuda/archive/13.2.1/cuda-toolkit-release-notes/index.html",
+    "https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html",
     "https://docs.vllm.ai/en/stable/getting_started/installation/gpu/"
   ],
-  "known_issue": "NVIDIA says cuBLAS in CUDA 13.2 Update 1 can give wrong results for NVFP4 weights. That format is not offered here.",
+  "known_issue": "NVIDIA says cuBLAS in CUDA 13.2 Update 1 can give wrong results for NVFP4 weights. vLLM would load them through compressed-tensors, so Runner reads config.json and refuses 4-bit floating-point weights.",
   "formats": {
     "bfloat16": {
       "dtype": "bfloat16",
@@ -63,49 +64,5 @@
         "fp8"
       ]
     }
-  },
-  "reasoning_parsers": [
-    "cohere_command3",
-    "cohere_command4",
-    "deepseek_r1",
-    "deepseek_v3",
-    "deepseek_v4",
-    "deepseek_v41",
-    "ernie45",
-    "gemma4",
-    "glm45",
-    "glm47",
-    "granite",
-    "granite_thinking_parser",
-    "holo2",
-    "hunyuan_a13b",
-    "hy_v3",
-    "hy_v4",
-    "inkling",
-    "k2_horizon",
-    "kimi_k2",
-    "kimi_k3",
-    "ling3",
-    "mimo",
-    "minicpmv",
-    "minimax_m2",
-    "minimax_m2_append_think",
-    "minimax_m3",
-    "mistral",
-    "muse",
-    "muse_glimmer",
-    "musespark",
-    "nemotron_v3",
-    "olmo3",
-    "openai_gptoss",
-    "plamo3",
-    "poolside_v1",
-    "qwen3",
-    "ripple",
-    "seed_oss",
-    "step3",
-    "step3p5",
-    "step5",
-    "zaya"
-  ]
+  }
 }

@@ -399,7 +399,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         lane.check_files(request)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
-        owner = lane._digest(str(cache.resolve()))[:16]
+        owner = vllm.owner_of(cache) if container else ""
         cards = vllm.check_machine(request, owner) if container else []
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=managed))
@@ -481,7 +481,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             after = None
             if reason is None:
                 after = vllm.observe(base, request, process, log) if container else lane.observe_server(base, request, log if managed else None)
-            if after and (lane._replaced(seen, after) or container and [card["card"] for card in after["placement"]] != request["server"]["cards"]):
+            if after and (lane._replaced(seen, after) or container and not vllm.still_as_requested(request, after)):
                 reason = "server_changed_during_the_run"
         if container and not process.stopped:
             reason = reason or "server_could_not_be_removed"
