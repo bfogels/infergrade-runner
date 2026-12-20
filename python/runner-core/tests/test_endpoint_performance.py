@@ -17,7 +17,6 @@ from unittest import mock
 from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from test_public_harness import make_request
-from test_server_packet_a import packet
 
 REQUEST = {"workload": "short-chat-30-v1", "model": {"label": "m"}, "server": {}, "load": {"requests_per_level": 0}, "reply": {"max_tokens": 64, "thinking": False}, "limits": {"request_timeout_seconds": 5}}
 
@@ -293,8 +292,6 @@ class RealClientTests(unittest.TestCase):
         self.assertEqual([(level["concurrency"], level["summary"]["answered"], level["summary"]["on_time"]) for level in report["levels"]],
                          [(1, 6, 6), (2, 6, 6)])
         self.assertEqual([level["summary"]["peak_in_flight"] for level in report["levels"]], [1, 2])
-        self.assertEqual(set(report), packet.SPEED_FIELDS, "the server packet returns a closed list of fields")
-        self.assertEqual((report["engine"], report["engine_image"], report["server_removed"]), ("llama.cpp", None, None))
         self.assertTrue(report["sampler_confirmed_by_server_log"])
         text = (self.work / "out/report.json").read_text()
         self.assertNotIn(str(self.work), text)

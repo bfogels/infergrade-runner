@@ -453,11 +453,12 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                             or ("memory_pressure_critical" if pressure == 4 else None)
                 requests = account(folder, request, planned)
                 summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"], client_seconds(folder))
-                count, earlier = vllm.metrics(base[:-3]) if container else "", count
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary,
-                               "preemptions": vllm.preemptions(earlier, count) if container else None,
                                "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
                                "unexpected_reuse": unexpected_reuse(requests) if documents else None, "requests": requests})
+                if container:
+                    count, earlier = vllm.metrics(base[:-3]), count
+                    levels[-1]["preemptions"] = vllm.preemptions(earlier, count)
                 if container and reason is None and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and fail every request politely
                 if reason is None and container and any(row.get("context_too_small") for row in requests):
@@ -483,14 +484,9 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 reason = "server_changed_during_the_run"
         if container and not process.stopped:
             reason = reason or "server_could_not_be_removed"
-        pin = vllm.load_pin() if container else None
         report = {
             "report_version": REPORT_VERSION, "experimental": True, "publishable": False,
             "engine": "vllm" if container else "llama.cpp" if managed else None,
-            "engine_image": {key: pin[key] for key in ("image", "digest", "engine_version", "cuda")} if pin else None,
-            "server_failure": vllm.diagnose(vllm._text(log, log_start), loading=False) if container and reason == "server_exited" else None,
-            "server_removed": process.stopped if container else None,
-            "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM if container else None,
             "hardware": hardware(),
             "state": "complete" if reason is None else "incomplete", "stopped_by": reason,
             "evidence_tier": "managed_local_run" if managed else "community_observation", "model_label": request["model"]["label"],
@@ -507,6 +503,11 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
             "client_errors": client_errors(private) if reason else None}
+        if container:  # only where they say something
+            pin = vllm.load_pin()
+            report.update(engine_image={key: pin[key] for key in ("image", "digest", "engine_version", "cuda")}, server_removed=process.stopped,
+                          server_failure=vllm.diagnose(vllm._text(log, log_start), loading=False) if reason == "server_exited" else None,
+                          settings_not_used_by_the_engine=vllm.NOT_USED_BY_VLLM)
         write_json_atomic(str(output / "report.json"), report)
         return report
 
@@ -541,7 +542,7 @@ def command(args: argparse.Namespace) -> int:
         return 2
     if report["state"] != "complete":
         print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
-    print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "server_failure": report["server_failure"], "evidence_tier": report["evidence_tier"],
+    print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "server_failure": report.get("server_failure"), "evidence_tier": report["evidence_tier"],
                       "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {})}
                                  for level in report["levels"]]}, indent=2))
     return lane.EXIT_CODES[report["state"]]
