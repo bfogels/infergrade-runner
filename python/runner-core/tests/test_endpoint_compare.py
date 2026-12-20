@@ -199,7 +199,7 @@ class CompareTests(unittest.TestCase):
             made["levels"][0]["by_round"] = perf.by_round(requests, 2000, False)
             return json.loads(json.dumps(made))
 
-        found = pair.compare(self.llama | {"levels": long(30.0)["levels"], "request": long(30.0)["request"]}, long(1990.0))
+        found = pair.compare(long(30.0), long(1990.0))
         level = found["levels"][0]
         self.assertEqual([part["first_answer_ms"]["p95"] for part in level["second"]["by_round"]], [30.0, 30.0, 1990.0])
         said = " ".join(found["sides"]["second"]["weak_spots"])
