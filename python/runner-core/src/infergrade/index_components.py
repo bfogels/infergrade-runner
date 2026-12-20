@@ -1,17 +1,18 @@
-"""Experimental: which public benchmarks may enter a capability index, and what finished runs say about it.
+"""Experimental: is a public benchmark fit to be shown as a component of a capability index?
 
-Reads the draft specification in runtime/index_components and finished, regraded runs of the
-public benchmark lane. Asks no model and grades nothing. Every gate can answer "insufficient
-evidence", and that is the normal answer. Nothing here is public, and while the specification
-is a draft nothing here is frozen. See docs/index_components.md.
+Reads the draft rules in runtime/index_components and every finished, regraded run of the
+public benchmark lane under one folder. Asks no model and grades nothing. Each gate can answer
+"insufficient evidence", and that is the normal answer. There is no combined number and no
+automatic winner here. See docs/index_components.md.
 """
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -20,13 +21,15 @@ from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_compare as pair
 from .paths import runner_root
+from .statistical_bounds import wilson_score_interval
 
 SPEC_VERSION = "infergrade.index_components.experimental_v1"
 EVIDENCE_VERSION = "infergrade.index_evidence.experimental_v1"
 REPORT_VERSION = "infergrade.index_components_report.experimental_v1"
 NOT_PUBLIC = "Private working evidence. Nothing here is public, a ranking or a recommendation."
 PASS, FAIL, OPEN = "pass", "fail", "insufficient_evidence"
-GATES = ("integrity", "response_budget", "headroom_and_separation", "added_value", "ranking_safety")
+GATES = ("integrity", "response_budget", "headroom_and_separation")
+JUDGED = ("headline", "candidate")  # a candidate is measured like a headline component, but nothing may rest on it yet
 Answer = Dict[str, Any]
 
 
@@ -54,13 +57,21 @@ def rule(spec: Mapping[str, Any], group: str, name: str) -> Any:
     return spec["rules"][group][name]["value"]
 
 
-def headline(spec: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    return [part for part in spec["components"] if part["status"] == "headline"]
+def judged_parts(spec: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    return [part for part in spec["components"] if part["status"] in JUDGED]
 
 
 def uncovered(spec: Mapping[str, Any]) -> List[str]:
-    """Planned categories that no headline component measures. They stay visible; their weight is not spread silently."""
-    return [category["id"] for category in spec["categories"] if not any(part["category"] == category["id"] for part in headline(spec))]
+    """Planned categories that no component measures."""
+    return [category["id"] for category in spec["categories"] if not any(part["category"] == category["id"] for part in judged_parts(spec))]
+
+
+def _at(spec: Mapping[str, Any], path: str) -> Any:
+    """The value that a decision settles, such as rules.evidence.seeds_with_thinking_on or components.mrcr.planned_panel."""
+    found: Any = spec
+    for step in path.split("."):
+        found = next(entry for entry in found if entry["id"] == step) if isinstance(found, list) else found[step]
+    return found["value"] if isinstance(found, dict) and set(found) == {"value", "reason", "source"} else found
 
 
 def check_spec(spec: Mapping[str, Any]) -> None:
@@ -70,13 +81,13 @@ def check_spec(spec: Mapping[str, Any]) -> None:
     if spec.get("spec_sha256") != spec_digest(spec):
         raise RuleError("the index specification does not match its digest; a change needs a new revision and digest")
     ids = [part["id"] for part in spec["components"]]
-    if len(set(ids)) != len(ids) or set(spec["rules"]) != {*GATES, "margins", "error_control"}:
+    if len(set(ids)) != len(ids) or set(spec["rules"]) != {*GATES, "evidence", "margins", "error_control"}:
         raise RuleError("the index specification repeats a component, or lacks a gate")
     for part in spec["components"]:
-        if part["status"] not in ("headline", "diagnostic") or (part["status"] == "headline") != (part["weight_percent"] > 0) or not part["reason"]:
+        if part["status"] not in (*JUDGED, "diagnostic") or (part["status"] in JUDGED) != (part["weight_percent"] > 0) or not part["reason"]:
             raise RuleError("%s needs a status that fits its weight, and a reason" % part["id"])
     for category in spec["categories"]:
-        members = [part["weight_percent"] for part in headline(spec) if part["category"] == category["id"]]
+        members = [part["weight_percent"] for part in judged_parts(spec) if part["category"] == category["id"]]
         if members and not math.isclose(sum(members), category["weight_percent"]):
             raise RuleError("the components of %s do not add up to its weight" % category["id"])
     if not math.isclose(sum(category["weight_percent"] for category in spec["categories"]), 100):
@@ -86,11 +97,13 @@ def check_spec(spec: Mapping[str, Any]) -> None:
             if set(entry) != {"value", "reason", "source"} or not entry["reason"] or not entry["source"]:
                 raise RuleError("%s.%s needs a value, a reason and a source" % (group, name))
     if spec["state"] == "reviewed":
-        waiting = [question["id"] for question in spec["open_questions"] if not question["decision"]]
-        blank = [part["id"] for part in headline(spec) if not part["planned_panel"]["panel_id"] or not part["reply_limit_tokens"] or not part["checked_by"]
-                 or not spec["outcomes"].get(part["category"])]
-        if waiting or blank or not spec["review"] or not spec["index_mode"]:
+        waiting = [question["id"] for question in spec["open_questions"] if question["decision"] is None]
+        blank = [part["id"] for part in spec["components"] if part["status"] == "headline" and (not part["planned_panel"]["panel_id"] or not part["reply_limit_tokens"])]
+        if waiting or blank or not spec["review"] or not spec["confirmation_mode"]:
             raise RuleError("a reviewed specification still has open points: %s" % ", ".join(waiting + blank or ["review"]))
+        for question in spec["open_questions"]:  # a decision that the rules do not carry out is no decision
+            if question["settles"] and _at(spec, question["settles"]) != question["decision"]:
+                raise RuleError("the decision on %s is %r, but the rules say %r" % (question["id"], question["decision"], _at(spec, question["settles"])))
 
 
 # Evidence --------------------------------------------------------------------------------------
@@ -98,6 +111,7 @@ def check_spec(spec: Mapping[str, Any]) -> None:
 @dataclass(frozen=True)
 class Run:
     """One finished run of one panel. `passed` holds one bit per question, in the panel's order."""
+    folder: str
     setup: str
     family: str
     checkpoint: str
@@ -107,6 +121,7 @@ class Run:
     items: Tuple[Any, ...]
     mode: str
     limit: int
+    seed: int = 1
     passed: Optional[int] = None
     values: Optional[Tuple[float, ...]] = None  # scores that are not only right or wrong
     cut_off: int = 0
@@ -118,6 +133,10 @@ class Run:
     report: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
 
     @property
+    def grades(self) -> List[float]:
+        return list(self.values) if self.values is not None else [float((self.passed or 0) >> n & 1) for n in range(len(self.items))]
+
+    @property
     def score(self) -> float:
         return math.fsum(self.values) / len(self.values) if self.values is not None else _ones(self.passed or 0) / len(self.items)
 
@@ -127,8 +146,8 @@ class Run:
         return len(self.weak) == int(self.cut_off > pair.MAX_CUT_OFF * len(self.items))
 
     def score_on(self, items: Sequence[Any]) -> float:
-        place = {item: n for n, item in enumerate(self.items)}
-        return math.fsum(self.values[place[item]] if self.values is not None else (self.passed or 0) >> place[item] & 1 for item in items) / len(items)
+        grades = dict(zip(self.items, self.grades))
+        return math.fsum(grades[item] for item in items) / len(items)
 
 
 @dataclass(frozen=True)
@@ -165,31 +184,60 @@ def check_decisions(values: Any, setups: Mapping[str, Mapping[str, Any]]) -> Lis
     return decisions
 
 
-def read_runs(folders: Sequence[str], base: Path, setups: Mapping[str, Mapping[str, Any]]) -> Tuple[List[Run], List[Dict[str, Any]]]:
-    """(runs, refused). A run that cannot be counted is named with its reason and never just left out."""
+def read_runs(base: Path, setups: Mapping[str, Mapping[str, Any]]) -> Tuple[List[Run], List[Dict[str, Any]]]:
+    """(runs, not counted). Every run under the folder is either used or named with the reason. Nobody lists them by hand."""
     runs, refused, files = [], [], {setup["model_sha256"]: setup for setup in setups.values()}
-    for folder in folders:
+    for folder in _folders(base):
+        name = str(folder.relative_to(base))
         try:
-            runs.append(_read_run(base / folder, files))
+            if folder.is_symlink():
+                raise RuleError("it is a link and is not followed")
+            runs.append(_read_run(folder, name, files))
         except (lane.HarnessError, KeyError, TypeError, ValueError) as error:
-            refused.append({"run": folder, "benchmark": _benchmark(base / folder), "because": str(error) if isinstance(error, lane.HarnessError) else "its report has an unexpected shape"})
-    seen: Dict[float, int] = {}
+            refused.append({"run": name, **_about(folder, files), "because": str(error) if isinstance(error, lane.HarnessError) else "its report has an unexpected shape"})
+    seen: Dict[float, str] = {}
+    copies = {}
     for run in runs:
         for start in run.started:
-            seen[start] = seen.get(start, 0) + 1
-    if any(count > 1 for count in seen.values()):
-        raise RuleError("two listed runs are copies of one run, or share replies from one attempt")
-    return runs, refused
+            if start in seen:
+                copies[run.folder] = copies[seen[start]] = "two runs are copies of one run, or share replies from one attempt"
+            seen[start] = run.folder
+    refused += [{"run": run.folder, "benchmark": run.benchmark, "setup": run.setup, "because": copies[run.folder]} for run in runs if run.folder in copies]
+    return [run for run in runs if run.folder not in copies], refused
 
 
-def _benchmark(folder: Path) -> Optional[str]:
-    try:
-        return lane.load_panel(lane._load(folder / "report.json")["identity"]["panel_id"])["benchmark"]
-    except (OSError, ValueError, KeyError, TypeError, lane.HarnessError):
-        return None
+def _folders(base: Path) -> List[Path]:
+    """Folders of the public benchmark lane, also unfinished ones. Reports of other lanes are not benchmark runs."""
+    if not base.is_dir():
+        raise RuleError("the folder of runs does not exist")
+    found = []
+    for here, folders, names in os.walk(str(base)):
+        found += [Path(here, name) for name in folders if Path(here, name).is_symlink()]
+        folders[:] = [name for name in folders if name != "private"]
+        if {"run.json", "report.json"} & set(names):
+            try:
+                version = str(lane._load(Path(here, "report.json")).get("report_version")) if "report.json" in names else lane.REPORT_VERSION
+            except (OSError, ValueError, AttributeError):
+                version = lane.REPORT_VERSION
+            if version.startswith("infergrade.public_harness_report"):
+                found.append(Path(here))
+    return sorted(found)
 
 
-def _read_run(folder: Path, files: Mapping[str, Mapping[str, Any]]) -> Run:
+def _about(folder: Path, files: Mapping[str, Mapping[str, Any]]) -> Dict[str, Optional[str]]:
+    """Which benchmark and setup a run that cannot be counted belongs to, as far as it says."""
+    about: Dict[str, Optional[str]] = {"benchmark": None, "setup": None}
+    for name in ("report.json", "run.json"):
+        try:
+            identity = lane._load(folder / name)["identity"]
+            about["setup"] = about["setup"] or (files.get(identity["model"].get("sha256") or "") or {}).get("setup")
+            about["benchmark"] = about["benchmark"] or lane.load_panel(identity["panel_id"])["benchmark"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, lane.HarnessError):
+            continue
+    return about
+
+
+def _read_run(folder: Path, name: str, files: Mapping[str, Mapping[str, Any]]) -> Run:
     report = pair.load(folder)
     identity, items = report["identity"], report["items"]
     setup = files.get(identity["model"].get("sha256") or "")
@@ -203,7 +251,7 @@ def _read_run(folder: Path, files: Mapping[str, Mapping[str, Any]]) -> Run:
         raise RuleError("the server generated %d replies for %d questions, so some were asked again" % (asked, len(items)))
     continuous = metric in lane._CONTINUOUS
     return Run(
-        setup=setup["setup"], family=setup["family"], checkpoint=setup["checkpoint"], strong=setup["strong"], benchmark=benchmark, panel=identity["panel_id"],
+        folder=name, seed=pair._seed(report), setup=setup["setup"], family=setup["family"], checkpoint=setup["checkpoint"], strong=setup["strong"], benchmark=benchmark, panel=identity["panel_id"],
         items=tuple(item["item_id"] for item in items), mode=identity["protocol"], limit=identity["limits"]["output_tokens_per_item"],
         passed=None if continuous else sum(1 << n for n, score in enumerate(scores) if score == 1), values=tuple(scores) if continuous else None,
         cut_off=sum(item["hit_token_cap"] for item in items), weak=tuple(pair.weak_spots(report)),
@@ -243,6 +291,10 @@ def not_comparable(one: Run, two: Run) -> Optional[str]:
     return "; ".join(weak) or None
 
 
+def mean_score(runs: Sequence[Run]) -> float:
+    return math.fsum(run.score for run in runs) / len(runs)
+
+
 def repeats_it(first: Run, other: Run) -> bool:
     """The same setup once more, with the same or another seed. A seed without any effect proves nothing."""
     if not first.report or not other.report:
@@ -253,26 +305,32 @@ def repeats_it(first: Run, other: Run) -> bool:
 
 # Statistics ------------------------------------------------------------------------------------
 
-def compare(reference: Run, candidate: Run, margin: float, alpha: float) -> Answer:
-    """Candidate minus reference on identical questions, with paired_difference's intervals."""
-    if reference.items != candidate.items:
+def compare(reference: Sequence[Run], candidate: Sequence[Run], margin: float, alpha: float) -> Answer:
+    """Candidate minus reference on identical questions and seeds, as graded and with every cut-off reply counted as lost and as won.
+
+    Real runs go through the comparison command's own check. Invented runs have no replies that could be cut off.
+    """
+    if any(one.items != two.items for one, two in zip(reference, candidate)):
         raise RuleError("two runs of one panel hold different questions")
-    if reference.values is not None and candidate.values is not None:
-        return paired.compare_groups({str(item): [b - a] for item, a, b in zip(reference.items, reference.values, candidate.values)}, margin, alpha)
-    a, b = reference.passed or 0, candidate.passed or 0
-    return paired.compare(_ones(b & ~a), _ones(a & ~b), len(reference.items), margin, alpha)
-
-
-def three_ways(reference: Run, candidate: Run, margin: float, alpha: float) -> Answer:
-    """As graded, and with every cut-off reply counted as lost and as won. The comparison command's own check, not a second one."""
-    if not reference.report or not candidate.report:
-        answer = compare(reference, candidate, margin, alpha)  # invented runs have no replies that could be cut off
+    if not all(run.report for run in (*reference, *candidate)):
+        (one,), (two,) = reference, candidate
+        a, b = one.passed or 0, two.passed or 0
+        answer = paired.compare(_ones(b & ~a), _ones(a & ~b), len(one.items), margin, alpha)
         return {**answer, "ways": [answer], "budget_label": None}
-    if reference.items != candidate.items:
-        raise RuleError("two runs of one panel hold different questions")
-    metric = lane.METRICS[reference.benchmark][0]
-    answer = pair._three_ways(reference.report["items"], candidate.report["items"], reference.limit, metric, margin, alpha, False)
+    before, after = ([item for run in runs for item in run.report["items"]] for runs in (reference, candidate))  # type: ignore[index]
+    answer = pair._three_ways(before, after, reference[0].limit, lane.METRICS[reference[0].benchmark][0], margin, alpha, False)
     return {**answer, "ways": [answer, *({**answer, **answer["cut_off_check"][name]} for name in ("cut_off_counted_as_lost", "cut_off_counted_as_won"))]}
+
+
+def score_interval(runs: Sequence[Run], alpha: float) -> Optional[Tuple[float, float]]:
+    """For one setup's own score. Several seeds or scores between 0 and 1 are resampled by whole question."""
+    first = runs[0]
+    if len(runs) == 1 and first.values is None:
+        return wilson_score_interval(_ones(first.passed or 0), len(first.items), 1 - alpha)
+    try:
+        return paired.clustered_interval({str(item): grades for item, grades in zip(first.items, zip(*(run.grades for run in runs)))}, alpha / 2)
+    except paired.TooFewChanges:
+        return None
 
 
 def call(answer: Answer) -> Optional[str]:
@@ -283,58 +341,41 @@ def call(answer: Answer) -> Optional[str]:
     return "equivalent" if inside else None
 
 
-def combined(parts: Sequence[Tuple[float, Answer]]) -> Optional[Tuple[float, float, float]]:
-    """(difference, low, high) of a weighted sum over separate question sets, or None if one part has no interval.
-
-    Zou and Donner's (2008) way to add intervals: each side keeps its own distance. Checked in test_index_components.
-    """
-    if not parts or any(answer["interval"] is None for _, answer in parts):
-        return None
-    total = math.fsum(weight for weight, _ in parts)
-    middle = math.fsum(weight * answer["difference"] for weight, answer in parts) / total
-    below = math.sqrt(math.fsum((weight * (answer["difference"] - answer["interval"][0])) ** 2 for weight, answer in parts)) / total
-    above = math.sqrt(math.fsum((weight * (answer["interval"][1] - answer["difference"])) ** 2 for weight, answer in parts)) / total
-    return middle, middle - below, middle + above
-
-
-def rate_bound(wrong: int, judged: int, confidence: float = 0.95) -> float:
-    """One-sided exact (Clopper-Pearson) upper bound for a share. With no error it needs 29 cases to get below 10%."""
-    if type(wrong) is not int or type(judged) is not int or not 0 <= wrong <= judged or not 0 < confidence < 1:
-        raise ValueError("wrong and judged must be whole numbers with 0 <= wrong <= judged")
-    if wrong == judged:
-        return 1.0
-    low, high = wrong / judged, 1.0
-    for _ in range(60):
-        middle = (low + high) / 2
-        reach = math.fsum(math.comb(judged, k) * middle ** k * (1 - middle) ** (judged - k) for k in range(wrong + 1))
-        low, high = (middle, high) if reach > 1 - confidence else (low, middle)
-    return high
-
-
-def independent(pairs: Sequence[Tuple[str, str]]) -> List[int]:
-    """Places of the pairs that share no model with an earlier one. Eight models give at most four such pairs."""
-    used: set = set()
-    chosen = []
-    for place, models in enumerate(pairs):
-        if not used & set(models):
-            used |= set(models)
-            chosen.append(place)
-    return chosen
-
-
 # One field of setups ---------------------------------------------------------------------------
 
 class Field:
-    """Runs, the decisions they should settle, and the rules. Built from files, or by the simulation."""
+    """Runs, the setups and runs that were planned, the decisions, and the rules. Built from files, or by the simulation."""
 
-    def __init__(self, spec: Mapping[str, Any], runs: Sequence[Run], decisions: Sequence[Decision], refused: Sequence[Mapping[str, Any]] = ()) -> None:
-        self.spec, self.runs, self.decisions, self.refused = spec, list(runs), list(decisions), list(refused)
+    def __init__(self, spec: Mapping[str, Any], runs: Sequence[Run], decisions: Sequence[Decision], refused: Sequence[Mapping[str, Any]] = (),
+                 setups: Sequence[str] = (), plan: Optional[Sequence[Mapping[str, Any]]] = None) -> None:
+        self.spec, self.decisions, self.refused, self.plan = spec, list(decisions), list(refused), plan
+        self.setups = list(setups) or sorted({run.setup for run in runs})
+        self.runs, self.unplanned = self._planned(runs)
         self.alpha = rule(spec, "error_control", "alpha")
-        self.checkpoint = {run.setup: run.checkpoint for run in self.runs}
         self._lanes: Dict[Tuple[str, str], Dict[Tuple[str, int], Dict[str, List[Run]]]] = {}
         for run in sorted(self.runs, key=lambda run: run.started):
             self._lanes.setdefault((run.benchmark, run.mode), {}).setdefault((run.panel, run.limit), {}).setdefault(run.setup, []).append(run)
         self._answers: Dict[Any, Answer] = {}
+
+    def _planned(self, runs: Sequence[Run]) -> Tuple[List[Run], List[str]]:
+        """(runs to use, folders of runs that nobody planned). Runs with more room are planned for whoever runs out of it."""
+        if self.plan is None:
+            return list(runs), []
+        left = {(entry["benchmark"], entry["setup"], seed): 1 + (entry["repeats"] if place == 0 else 0) for entry in self.plan for place, seed in enumerate(entry["seeds"])}
+        parts, use, rest = {part["benchmark"]: part for part in judged_parts(self.spec)}, [], []
+        factor = rule(self.spec, "response_budget", "limit_factor")
+        for run in sorted(runs, key=lambda run: run.started):
+            part, key = parts.get(run.benchmark), (run.benchmark, run.setup, run.seed)
+            fits = part is not None and run.mode == self.spec["confirmation_mode"] and key in left
+            limit = part["reply_limit_tokens"] if part else None
+            if fits and limit and run.panel == (part["rerun_panel"] or part["planned_panel"]["panel_id"]) and run.limit >= factor * limit:  # type: ignore[index]
+                use.append(run)
+            elif fits and run.panel == part["planned_panel"]["panel_id"] and run.limit == limit and left[key]:  # type: ignore[index]
+                left[key] -= 1
+                use.append(run)
+            else:
+                rest.append(run.folder)
+        return use, rest
 
     def lanes(self, benchmark: str, mode: str) -> Dict[Tuple[str, int], Dict[str, List[Run]]]:
         return self._lanes.get((benchmark, mode), {})
@@ -350,6 +391,30 @@ class Field:
         best = max(lanes, key=rank)
         return best, lanes[best], bool(plan) and best[0] == plan and part["reply_limit_tokens"] in (None, best[1])
 
+    @staticmethod
+    def used(tries: Sequence[Run]) -> List[Run]:
+        """The earliest run of each seed, so that nobody can pick the best."""
+        first: Dict[int, Run] = {}
+        for run in tries:
+            first.setdefault(run.seed, run)
+        runs = [first[seed] for seed in sorted(first)]
+        drawn = [pair._drawn(run.report) for run in runs if run.report]
+        idle = any(one == two for one, two in itertools.combinations(drawn, 2))
+        return [replace(run, weak=(*run.weak, pair._IDLE_SEED)) for run in runs] if idle else runs
+
+    def missing_runs(self, part: Mapping[str, Any], mode: str) -> List[Dict[str, Any]]:
+        """Planned runs that are not there. Without a plan, every listed setup is expected to have one."""
+        key, runs, _ = self.lane(part, mode)
+        if self.plan is None:
+            return [{"setup": setup, "because": "%s has no run" % setup} for setup in self.setups if key and setup not in runs]
+        found = []
+        for entry in (entry for entry in self.plan if entry["benchmark"] == part["benchmark"]):
+            for place, seed in enumerate(entry["seeds"]):
+                have, want = sum(run.seed == seed for run in runs.get(entry["setup"], [])), 1 + (entry["repeats"] if place == 0 else 0)
+                if have < want:
+                    found.append({"setup": entry["setup"], "because": "%s, seed %d: %d of %d planned runs" % (entry["setup"], seed, have, want)})
+        return found
+
     def margin(self, decision: Decision) -> float:
         return rule(self.spec, "margins", "same_checkpoint" if decision.kind == "same_checkpoint" else "cross_model")
 
@@ -357,51 +422,61 @@ class Field:
         """None if a setup has no run here. An answer that may not be used has no call and says why."""
         if decision.reference not in runs or decision.candidate not in runs:
             return None
-        one, two, alpha = runs[decision.reference][0], runs[decision.candidate][0], alpha or self.alpha
-        key = (one.benchmark, one.panel, one.mode, one.limit, decision, alpha)
+        first, alpha = runs[decision.reference][0], alpha or self.alpha
+        key = (first.benchmark, first.panel, first.mode, first.limit, decision, alpha)
         if key not in self._answers:
-            problem = not_comparable(one, two)
+            one, two = (self.used(runs[setup]) for setup in (decision.reference, decision.candidate))
+            seeds = [[run.seed for run in side] for side in (one, two)]
+            problem = "the reference used seeds %s and the candidate %s" % tuple(seeds) if seeds[0] != seeds[1] or not seeds[0] else next(
+                filter(None, itertools.starmap(not_comparable, zip(one, two))), None)
             if problem:
                 self._answers[key] = {"withheld_because": problem, "call": None, "interval": None, "ways": []}
             else:
-                found = three_ways(one, two, self.margin(decision), alpha)
+                found = compare(one, two, self.margin(decision), alpha)
                 calls = {call(way) for way in found["ways"]}  # a call that depends on the cut-off replies is none
                 self._answers[key] = {**found, "withheld_because": found.get("withheld_because"), "call": calls.pop() if len(calls) == 1 else None}
         return self._answers[key]
 
-    def short_of_field(self, runs: Mapping[str, List[Run]], planned: bool) -> List[str]:
+    def sound(self, runs: Mapping[str, List[Run]]) -> Dict[str, List[Run]]:
+        """Setups that count: enough seeds, and no weak spot except cut-off replies, which have their own gate."""
+        found = {}
+        for setup, tries in runs.items():
+            used = self.used(tries)
+            if len(used) >= self.seeds(tries[0].mode) and all(run.sound for run in used):
+                found[setup] = used
+        return found
+
+    def seeds(self, mode: str) -> int:
+        return rule(self.spec, "evidence", "seeds_with_thinking_on") if lane.PROTOCOLS[mode]["thinking"] else 1
+
+    def short_of_field(self, part: Mapping[str, Any], mode: str) -> List[str]:
         """What is missing before a gate may pass or fail."""
+        _, runs, planned = self.lane(part, mode)
         missing = [] if planned else ["no run of the planned panel at the planned reply limit"]
-        first = [tries[0] for tries in runs.values() if tries[0].sound]
+        first = [used[0] for used in self.sound(runs).values()]
         for name, count in (("checkpoints", len({run.checkpoint for run in first})), ("families", len({run.family for run in first})),
                             ("strong_checkpoints", len({run.checkpoint for run in first if run.strong}))):
             needed = rule(self.spec, "headroom_and_separation", name)
             if count < needed:
                 missing.append("%d of %d %s" % (count, needed, name.replace("_", " ")))
-        return missing
+        few = sorted(setup for setup, tries in runs.items() if len(self.used(tries)) < self.seeds(mode))
+        missing += ["fewer than %d seeds: %s" % (self.seeds(mode), ", ".join(few))] if few else []
+        return missing + ["missing: " + entry["because"] for entry in self.missing_runs(part, mode)]
 
     def call_of(self, part: Mapping[str, Any], mode: str, decision: Decision) -> Optional[str]:
         return (self.answer(self.lane(part, mode)[1], decision) or {}).get("call")
 
-    def outside(self, benchmark: Optional[str], mode: str, decision: Decision) -> Optional[str]:
-        """Which setup a benchmark outside the index favours, on its largest panel."""
-        lanes = self.lanes(benchmark, mode) if benchmark else {}
-        found = [(len(runs[decision.reference][0].items), limit, runs) for (_, limit), runs in lanes.items() if decision.reference in runs and decision.candidate in runs]
-        answer = self.answer(max(found, key=lambda entry: entry[:2])[2], decision) if found else None
-        return answer["call"] if answer and answer["call"] in ("candidate", "reference") else None
-
     def check(self, part: Mapping[str, Any], mode: str, decision: Decision) -> Optional[Dict[str, Any]]:
-        """The same decision on a larger panel of other questions, from a benchmark that the specification names for this."""
+        """The same decision on a larger panel of other questions of the same benchmark. It shows whether a call was luck."""
         _, own, _ = self.lane(part, mode)
         if decision.reference not in own:
             return None
         asked, best = set(own[decision.reference][0].items), None
-        for benchmark in part["checked_by"]:
-            for (panel, limit), runs in self.lanes(benchmark, mode).items():
-                answer = self.answer(runs, decision)
-                items = runs[decision.reference][0].items if answer else ()
-                if answer and len(items) > len(asked) and (benchmark != part["benchmark"] or not asked & set(items)) and (best is None or len(items) > best["items"]):
-                    best = {"benchmark": benchmark, "panel": panel, "items": len(items), "call": answer["call"], "same_benchmark": benchmark == part["benchmark"], "answer": answer}
+        for (panel, _), runs in self.lanes(part["benchmark"], mode).items():
+            answer = self.answer(runs, decision)
+            items = runs[decision.reference][0].items if answer else ()
+            if answer and len(items) > len(asked) and not asked & set(items) and (best is None or len(items) > best["items"]):
+                best = {"panel": panel, "items": len(items), "call": answer["call"], "answer": answer}
         return best
 
 
@@ -423,37 +498,42 @@ def _gate(result: str, because: Sequence[str], **numbers: Any) -> Dict[str, Any]
 
 
 def integrity(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
-    _, runs, planned = field.lane(part, mode)
+    _, runs, _ = field.lane(part, mode)
     refused = [entry for entry in field.refused if entry["benchmark"] in (part["benchmark"], None)]
     problems = ["%s: %s" % (entry["run"], entry["because"]) for entry in refused] if len(refused) > rule(field.spec, "integrity", "refused_runs") else []
-    missing = field.short_of_field(runs, planned)
+    missing = field.short_of_field(part, mode)
     if part["regrade"] == "harness_and_authors" and any(not run.authors for tries in runs.values() for run in tries):
         missing.append("no regrade by the authors' own scorer")
     return _decided(problems, missing, {"counted": sum(map(len, runs.values())), "refused": len(refused)})
 
 
 def response_budget(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
-    key, runs, planned = field.lane(part, mode)
-    trigger, factor, shift, most = (rule(field.spec, "response_budget", name) for name in ("cut_off_share", "limit_factor", "score_shift", "cut_off_share_at_most"))
-    shares = {setup: tries[0].cut_off / len(tries[0].items) for setup, tries in runs.items()}
+    key, runs, _ = field.lane(part, mode)
+    trigger, factor, shift, most, fewest = (rule(field.spec, "response_budget", name) for name in ("cut_off_share", "limit_factor", "score_shift", "cut_off_share_at_most", "rerun_questions"))
+    used = {setup: field.used(tries) for setup, tries in runs.items()}
+    shares = {setup: sum(run.cut_off for run in tries) / sum(len(run.items) for run in tries) for setup, tries in used.items() if tries}
     numbers: Dict[str, Any] = {"reply_limit_tokens": key[1] if key else None, "cut_off_share": shares, "with_more_room": {}}
-    problems, missing = ["%s: %.0f%% of replies were cut off" % (setup, 100 * share) for setup, share in shares.items() if share > most], field.short_of_field(runs, planned)
+    problems, missing = ["%s: %.0f%% of replies were cut off" % (setup, 100 * share) for setup, share in shares.items() if share > most], field.short_of_field(part, mode)
     if key and any(share > trigger for share in shares.values()):  # then every setup is asked again, not only the one that ran out of room
-        wider: Dict[str, Run] = {}
-        for (_, limit), others in field.lanes(part["benchmark"], mode).items():
+        chosen = part["rerun_panel"] or key[0]  # named beforehand, or the whole panel
+        wider: Dict[str, List[Run]] = {}
+        for (panel, limit), others in field.lanes(part["benchmark"], mode).items():
             for setup, tries in others.items():
-                if limit >= factor * key[1] and setup in runs and set(tries[0].items) <= set(runs[setup][0].items):
-                    wider[setup] = tries[0]
+                more = field.used(tries)
+                if panel == chosen and limit >= factor * key[1] and [run.seed for run in more] == [run.seed for run in used.get(setup, [])] and set(tries[0].items) <= set(used[setup][0].items):
+                    wider[setup] = more
         absent = sorted(set(runs) - set(wider))
         if absent:
-            missing.append("over %.0f%% of replies were cut off, and there is no run with %gx the room for: %s" % (100 * trigger, factor, ", ".join(absent)))
-        tight = {setup: runs[setup][0].score_on(run.items) for setup, run in wider.items()}
-        for setup, run in wider.items():
-            numbers["with_more_room"][setup] = {"items": len(run.items), "score": [tight[setup], run.score], "cut_off_share": run.cut_off / len(run.items)}
-            if abs(run.score - tight[setup]) > shift:
-                problems.append("%s: more room moved the score by %.1f points" % (setup, 100 * abs(run.score - tight[setup])))
+            missing.append("over %.0f%% of replies were cut off, and there is no run of %s with %gx the room for: %s" % (100 * trigger, chosen, factor, ", ".join(absent)))
+        if wider and len(next(iter(wider.values()))[0].items) < fewest:
+            missing.append("the runs with more room have fewer than %d questions" % fewest)
+        tight, roomy = ({setup: math.fsum(run.score_on(more[0].items) for run in source[setup]) / len(more) for setup, more in wider.items()} for source in (used, wider))
+        for setup, more in wider.items():
+            numbers["with_more_room"][setup] = {"items": len(more[0].items), "score": [tight[setup], roomy[setup]], "cut_off_share": sum(run.cut_off for run in more) / sum(len(run.items) for run in more)}
+            if abs(roomy[setup] - tight[setup]) > shift:
+                problems.append("%s: more room moved the score by %.1f points" % (setup, 100 * abs(roomy[setup] - tight[setup])))
         for one, two in itertools.combinations(sorted(wider), 2):
-            if (tight[one] - tight[two]) * (wider[one].score - wider[two].score) < 0:
+            if (tight[one] - tight[two]) * (roomy[one] - roomy[two]) < 0:
                 problems.append("more room changed the order of %s and %s" % (one, two))
     return _decided(problems, missing, numbers)
 
@@ -466,133 +546,52 @@ def _decided(problems: List[str], missing: List[str], numbers: Mapping[str, Any]
 
 
 def headroom_and_separation(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
-    _, runs, planned = field.lane(part, mode)
+    """Separation decides. Scores near the ceiling or the floor are flagged for a person, as the plan says."""
+    _, runs, _ = field.lane(part, mode)
     ceiling, near, share, wanted = (rule(field.spec, "headroom_and_separation", name) for name in ("ceiling", "points_from_chance", "share_at_floor", "separated_pairs"))
     scores: Dict[str, List[float]] = {}  # all files of one checkpoint: the best counts for the ceiling, the worst for the floor
-    for tries in (tries for tries in runs.values() if tries[0].sound):
-        scores.setdefault(tries[0].checkpoint, []).append(tries[0].score)
-    top, floor = sorted(map(max, scores.values()))[-2:], [name for name, found in scores.items() if min(found) <= part["chance"] + near]
-    problems, missing = [], field.short_of_field(runs, planned)
+    strong = set()
+    for used in field.sound(runs).values():
+        scores.setdefault(used[0].checkpoint, []).append(mean_score(used))
+        strong |= {used[0].checkpoint} if used[0].strong else set()
+    top, floor = sorted(max(scores[name]) for name in strong)[-2:], [name for name, found in scores.items() if min(found) <= part["chance"] + near]
+    problems, missing, flags = [], field.short_of_field(part, mode), []
     if len(top) == 2 and top[0] > ceiling:
-        problems.append("the two highest scores are above %.0f%%" % (100 * ceiling))
+        flags.append("ceiling: both strongest models are above %.0f%%" % (100 * ceiling))
     if scores and len(floor) >= share * len(scores):
-        problems.append("%d of %d checkpoints sit within %.0f points of chance" % (len(floor), len(scores), 100 * near))
+        flags.append("floor: %d of %d checkpoints sit within %.0f points of chance" % (len(floor), len(scores), 100 * near))
     pairs = [decision for decision in field.decisions if decision.kind == "cross_family"]
-    repeats = [abs(tries[0].score - other.score) for tries in runs.values() for other in tries[1:] if repeats_it(tries[0], other)]
+    repeats = [abs(one.score - two.score) for tries in runs.values() for one, two in itertools.combinations(tries, 2) if repeats_it(one, two)]
     noise, separated, answered = max(repeats, default=None), [], 0
     for decision in pairs:
         answer = field.answer(runs, decision, paired.family_alpha(len(pairs), field.alpha))
         answered += bool(answer and not answer["withheld_because"])
-        if answer and answer["interval"] and max(answer["interval"][0], -answer["interval"][1]) > (noise or 0):
+        if answer and answer["call"] in ("candidate", "reference") and max(answer["interval"][0], -answer["interval"][1]) > (noise or 0):
             separated.append([decision.reference, decision.candidate])
     if noise is None:
-        missing.append("no identical repeat, so the run-to-run noise is unknown")
+        missing.append("no repeat of any setup, so the run-to-run noise is unknown")
     if len(separated) < wanted:
         (missing if answered < len(pairs) or not pairs else problems).append("%d of %d listed cross-family pairs told apart" % (len(separated), len(pairs)))
-    return _decided(problems, missing, {"scores": scores, "at_floor": sorted(floor), "chance": part["chance"], "repeat_noise": noise, "separated": separated, "pairs_answered": answered})
-
-
-def _weights(spec: Mapping[str, Any], names: Sequence[str], change: Mapping[str, float] = {}) -> Dict[str, float]:
-    """The planned rule for any set of components: categories as planned, equal shares within one."""
-    share = {category["id"]: category["weight_percent"] * change.get(category["id"], 1) for category in spec["categories"]}
-    home = {part["id"]: part["category"] for part in headline(spec)}
-    return {name: share[home[name]] / sum(home[other] == home[name] for other in names) for name in names}
-
-
-def _index_call(answers: Mapping[str, Answer], weights: Mapping[str, float]) -> Optional[str]:
-    found = combined([(weight, answers[name]) for name, weight in weights.items()])
-    return None if found is None else "candidate" if found[1] > 0 else "reference" if found[2] < 0 else None
-
-
-def _trial(field: Field, mode: str) -> Tuple[List[str], List[Tuple[Decision, Dict[str, Answer], Dict[str, str]]]]:
-    """For each cross-model decision: every component's answer and what the outside outcomes say. Only offline trials use this."""
-    lanes = {part["id"]: field.lane(part, mode) for part in headline(field.spec)}
-    missing = sorted(name for name, (_, _, planned) in lanes.items() if not planned)
-    rows = []
-    for decision in field.decisions:
-        if decision.kind == "same_checkpoint":
-            continue
-        answers = {name: field.answer(runs, decision) for name, (_, runs, planned) in lanes.items() if planned}
-        truths = {category: found for category, found in ((category, field.outside(benchmark, mode, decision)) for category, benchmark in field.spec["outcomes"].items()) if found}
-        if answers and all(answer and answer["interval"] for answer in answers.values()):
-            rows.append((decision, answers, truths))  # type: ignore[arg-type]
-    return missing, rows
-
-
-def added_value(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
-    """Does the index with this component agree with outside outcomes more often than without it?"""
-    if not field.spec["outcomes"].get(part["category"]):
-        return _gate(OPEN, ["no outside outcome is agreed for %s" % part["category"]])
-    missing, rows = _trial(field, mode)
-    names = [] if not rows else list(rows[0][1])
-    others = [name for name in names if name != part["id"]]
-    if part["id"] not in names or not others:
-        return _gate(OPEN, ["no decision has both this component's answer and the others'"])
-    told = [(decision, truths[part["category"]], _index_call(answers, _weights(field.spec, names)), _index_call(answers, _weights(field.spec, others)))
-            for decision, answers, truths in rows if part["category"] in truths]
-    chosen = [told[place] for place in independent([(field.checkpoint[row[0].reference], field.checkpoint[row[0].candidate]) for row in told])]
-    numbers = {"decisions_judged": len(told), "independent": len(chosen), "right_only_with_it": sum(one == truth != two for _, truth, one, two in chosen),
-               "right_only_without_it": sum(two == truth != one for _, truth, one, two in chosen)}
-    if missing:
-        return _gate(OPEN, ["no planned run of: " + ", ".join(missing)], **numbers)
-    if not chosen:
-        return _gate(OPEN, ["no decision was settled by the outside outcome"], **numbers)
-    low, high = paired.score_interval(numbers["right_only_with_it"], numbers["right_only_without_it"], len(chosen), field.alpha)
-    numbers["interval"] = [low, high]
-    if low > 0 and not field.short_of_field(*field.lane(part, mode)[1:]):
-        return _gate(PASS, [], **numbers)
-    if high < 0:
-        return _gate(FAIL, ["the index agrees with the outside outcome less often with it than without it"], **numbers)
-    return _gate(OPEN, ["%d independent decisions do not show that it helps" % len(chosen)], **numbers)
-
-
-def ranking_safety(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
-    """Are its calls between models right, on a larger panel of other questions?"""
-    _, runs, planned = field.lane(part, mode)
-    decisions = [decision for decision in field.decisions if decision.kind != "same_checkpoint"]
-    calls = [(decision, field.call_of(part, mode, decision)) for decision in decisions]
-    made = [(decision, found) for decision, found in calls if found in ("candidate", "reference")]
-    return _safety(field, [(decision, judged(found, field.check(part, mode, decision))) for decision, found in made], len(decisions), field.short_of_field(runs, planned))
-
-
-def _safety(field: Field, made: Sequence[Tuple[Decision, Optional[str]]], listed: int, missing: List[str]) -> Dict[str, Any]:
-    wanted, most, confidence = (rule(field.spec, "ranking_safety", name) for name in ("resolved_share", "wrong_share", "confidence"))
-    told = [(decision, found) for decision, found in made if found in ("right", "wrong")]
-    alone = independent([(field.checkpoint[decision.reference], field.checkpoint[decision.candidate]) for decision, _ in told])
-    count = {name: sum(found == name for _, found in made) for name in ("right", "wrong", "not_settled")}
-    # Every wrong call counts against the independent ones only, so shared models cannot make a panel look safer.
-    bound = rate_bound(min(count["wrong"], len(alone)), len(alone), confidence) if alone else None
-    open_calls = count["wrong"] + count["not_settled"]
-    cautious = rate_bound(min(open_calls, len(alone)), len(alone), confidence) if alone else None
-    numbers = {"decisions_listed": listed, "calls": len(made), **count, "independent": len(alone), "wrong_share_at_most": bound, "wrong_share_at_most_if_not_settled_is_wrong": cautious}
-    needed = next(n for n in itertools.count(1) if rate_bound(0, n, confidence) < most)
-    if missing or not listed:
-        return _gate(OPEN, missing or ["no cross-model decision is listed"], **numbers)
-    if len(made) < wanted * listed:
-        return _gate(FAIL, ["it settles %d of %d listed decisions" % (len(made), listed)], **numbers)
-    plainly = sum(told[place][1] == "wrong" for place in alone)  # to fail, only independent wrong calls count
-    if alone and 1 - rate_bound(len(alone) - plainly, len(alone), confidence) > most:
-        return _gate(FAIL, ["%d of %d independent calls were wrong" % (plainly, len(alone))], **numbers)
-    if bound is None or bound >= most:
-        return _gate(OPEN, ["%d independent checked decisions; %d without an error are needed" % (len(alone), needed)], **numbers)
-    return _gate(PASS, [], **numbers)
+    return {**_decided(problems, missing, {"scores": scores, "at_floor": sorted(floor), "chance": part["chance"], "repeat_noise": noise, "separated": separated, "pairs_answered": answered}), "flags": flags}
 
 
 def gates(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Dict[str, Any]]:
-    return {gate.__name__: gate(field, part, mode) for gate in (integrity, response_budget, headroom_and_separation, added_value, ranking_safety)}
+    return {gate.__name__: gate(field, part, mode) for gate in (integrity, response_budget, headroom_and_separation)}
 
 
 def standing(results: Mapping[str, Mapping[str, Any]]) -> str:
+    """Fit to be shown as a component result? It says nothing about a combined number or a winner."""
     found = {gate["result"] for gate in results.values()}
-    return "kept_out" if FAIL in found else OPEN if OPEN in found else "passes_every_gate"
+    flagged = any(gate.get("flags") for gate in results.values())
+    return "does_not_meet_the_draft_rules" if FAIL in found else OPEN if OPEN in found else "meets_the_draft_rules" + (", flagged" if flagged else "")
 
 
 # Report ----------------------------------------------------------------------------------------
 
 def _component(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, Any]:
     key, runs, planned = field.lane(part, mode)
-    first = [tries[0] for tries in runs.values()]
-    others = [other for other in headline(field.spec) if other["id"] != part["id"]]
+    used = {setup: found for setup, found in ((setup, field.used(tries)) for setup, tries in runs.items()) if found}
+    others = [other for other in judged_parts(field.spec) if other["id"] != part["id"]]
     rows, changed = [], {kind: {"listed": 0, "answered": 0, "calls": 0, "changed": 0, "changed_right": 0, "changed_wrong": 0, "changed_cannot_tell": 0} for kind in ("cross_model", "same_checkpoint")}
     for decision in field.decisions:
         answer, tally = field.answer(runs, decision), changed["same_checkpoint" if decision.kind == "same_checkpoint" else "cross_model"]
@@ -610,23 +609,25 @@ def _component(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, An
             tally["changed_" + (outcome if outcome in ("right", "wrong") else "cannot_tell")] += 1
         rows.append({"reference": decision.reference, "candidate": decision.candidate, "kind": decision.kind, **{name: answer.get(name) for name in (
             "gains", "losses", "items", "difference", "interval", "margin", "change_detected", "call", "budget_label", "withheld_because")}, "changes_the_decision": moves, "checked": outcome,
-            "checked_on": check and {name: check[name] for name in ("benchmark", "panel", "items", "call", "same_benchmark")}})
+            "checked_on": check and {name: check[name] for name in ("panel", "items", "call")}})
     overlap = {}
-    for other in headline(field.spec):
+    for other in judged_parts(field.spec):
         both = [(field.call_of(part, mode, decision), field.call_of(other, mode, decision)) for decision in field.decisions
                 if field.answer(runs, decision) and field.answer(field.lane(other, mode)[1], decision)]
         if other["id"] != part["id"] and both:
             overlap[other["id"]] = {"decisions": len(both), "same_call": sum(one == two is not None for one, two in both), "opposite_call": sum({one, two} == {"candidate", "reference"} for one, two in both),
                                     "only_this": sum(one is not None and two is None for one, two in both), "only_the_other": sum(one is None and two is not None for one, two in both)}
-    costs = {name: None if not first or any(not run.cost or run.cost[name] is None for run in first) else math.fsum(run.cost[name] for run in first)  # type: ignore[index]
+    spent = [run.cost for tries in runs.values() for run in tries]  # repeats and other seeds cost time too
+    costs = {name: None if not spent or any(not cost or cost[name] is None for cost in spent) else math.fsum(cost[name] for cost in spent)  # type: ignore[index]
              for name in ("machine_hours", "gpu_hours", "input_tokens", "output_tokens", "answer_seconds")}
     right = sum(tally["changed_right"] for tally in changed.values())
-    results = gates(field, part, mode) if part["status"] == "headline" else {}
-    return {"label": label(field.spec, part, mode, key), "planned_panel": planned, "missing_for_every_gate": field.short_of_field(runs, planned), "setups": {
-                run.setup: {"score": run.score, "items": len(run.items), "cut_off": run.cut_off, "runs": len(runs[run.setup]), "weak_spots": list(run.weak), "cost": run.cost} for run in first},
+    results = gates(field, part, mode) if part["status"] in JUDGED else {}
+    return {"label": label(field.spec, part, mode, key), "planned_panel": planned, "missing_for_every_gate": field.short_of_field(part, mode) if key else ["no run"], "setups": {
+                setup: {"score": mean_score(found), "interval": score_interval(found, field.alpha), "items": len(found[0].items), "seeds": [run.seed for run in found], "runs": len(runs[setup]),
+                        "cut_off": sum(run.cut_off for run in found), "weak_spots": sorted({spot for run in found for spot in run.weak})} for setup, found in used.items()},
             "decisions": rows, "how_often_it_changes_a_decision": changed, "overlap": overlap,
             "cost": {**costs, "gpu_hours_per_right_change": costs["gpu_hours"] / right if costs["gpu_hours"] is not None and right else None, "timing": "indicative: taken during quality runs"},
-            "gates": results, "standing": standing(results) if results else "diagnostic: no weight, whatever it scores"}
+            "gates": results, "standing": standing(results) if results else "diagnostic: shown, never counted"}
 
 
 def label(spec: Mapping[str, Any], part: Mapping[str, Any], mode: str, key: Optional[Tuple[str, int]]) -> str:
@@ -634,69 +635,16 @@ def label(spec: Mapping[str, Any], part: Mapping[str, Any], mode: str, key: Opti
     return "%s, %s, %s" % (key[0], spec["modes"][mode]["label"], "replies of at most %s tokens" % format(key[1], ",")) if key else "no run"
 
 
-def composite(field: Field, confirmed: bool = False) -> Dict[str, Any]:
-    """Never a number unless every rule holds. A missing component withholds it; it is not zero and not skipped."""
-    spec, mode = field.spec, field.spec["index_mode"]
-    parts = {part["id"]: part for part in headline(spec)}
-    why = [] if spec["state"] == "reviewed" else ["the specification is a draft"]
-    why += [] if confirmed else ["these are not confirmation runs under a recorded specification"]
-    if not mode or not parts:
-        return {"score": None, "withheld_because": why + ["no mode or no component is chosen"]}
-    states = {name: standing(gates(field, part, mode)) for name, part in parts.items()}
-    why += ["%s: %s" % (name, state.replace("_", " ")) for name, state in states.items() if state != "passes_every_gate"]
-    lanes = {name: field.lane(part, mode) for name, part in parts.items()}
-    lacking = {setup: sorted(name for name, (_, runs, planned) in lanes.items() if not planned or setup not in runs or runs[setup][0].weak) for setup in field.checkpoint}
-    why += ["%s has no usable run of: %s" % (setup, ", ".join(names)) for setup, names in sorted((setup, names if len(names) < len(parts) else ["any component"]) for setup, names in lacking.items()) if names]
-    trial = _index_trial(field, mode)
-    why += [] if trial["beats_every_component_alone"] else ["it is not shown to settle held-out decisions better than one component alone"]
-    why += [] if trial["ranking_safety"]["result"] == PASS else ["its own ranking safety is not shown"]
-    result = {"score": None, "withheld_because": why, "not_covered": uncovered(spec), "trial": trial}
-    if not why:
-        weights = _weights(spec, list(parts))
-        result["score"] = {setup: 100 * math.fsum(weight * lanes[name][1][setup][0].score for name, weight in weights.items()) / math.fsum(weights.values()) for setup in sorted(lacking)}
-        result["labels"] = {name: label(spec, parts[name], mode, lanes[name][0]) for name in parts}
-    return result
-
-
-def _index_trial(field: Field, mode: str) -> Dict[str, Any]:
-    """The planned weights against each component alone, and under changed weights. Counts of decisions only, never a score."""
-    missing, rows = _trial(field, mode)
-    names = [] if not rows else list(rows[0][1])
-    alone: Dict[str, Any] = {}
-    for name in names:
-        changes: Dict[str, List[float]] = {}
-        for place in independent([(field.checkpoint[row[0].reference], field.checkpoint[row[0].candidate]) for row in rows]):
-            _, answers, truths = rows[place]
-            index, single = _index_call(answers, _weights(field.spec, names)), answers[name]["call"]
-            if truths:
-                changes[str(place)] = [float((index == truth) - (single == truth)) for truth in truths.values()]
-        found = paired.compare_groups(changes, 0.5, field.alpha) if changes else None  # only its interval is used, so the margin does not matter
-        alone[name] = {"decisions": len(changes), "index_right_more_often": bool(found and found["change_detected"] == "gain"), "interval": found and found["interval"]}
-    change, unstable = rule(field.spec, "added_value", "weight_change"), []
-    for decision, answers, _ in rows:
-        calls = {_index_call(answers, _weights(field.spec, names, {category["id"]: factor})) for category in field.spec["categories"] for factor in (1 - change, 1, 1 + change)}
-        if len(calls) > 1:
-            unstable.append([decision.reference, decision.candidate])
-    made = []
-    for decision, answers, truths in rows:
-        found = _index_call(answers, _weights(field.spec, names))
-        if found:
-            made.append((decision, None if not truths else "wrong" if any(truth != found for truth in truths.values()) else "right"))
-    listed = sum(decision.kind != "same_checkpoint" for decision in field.decisions)
-    return {"without_planned_runs": missing, "decisions": len(rows), "against_one_component": alone, "beats_every_component_alone": bool(alone) and not missing and all(
-        entry["index_right_more_often"] for entry in alone.values()), "unstable_if_weights_change": unstable,
-        "ranking_safety": _safety(field, made, listed, ["no planned run of: " + ", ".join(missing)] if missing else [])}
-
-
 def report(field: Field, purpose: str, confirmed: bool = False) -> Dict[str, Any]:
     """Every component in every mode. The two modes answer different questions and are never added up."""
     spec = field.spec
     return {"report_version": REPORT_VERSION, "experimental": True, "publishable": False, "notice": NOT_PUBLIC, "purpose": purpose,
             "specification": {"index": spec["index"], "revision": spec["revision"], "state": spec["state"], "frozen": bool(confirmed), "spec_sha256": spec["spec_sha256"],
-                              "open_questions": [question["id"] for question in spec["open_questions"] if not question["decision"]]},
+                              "open_questions": [question["id"] for question in spec["open_questions"] if question["decision"] is None]},
             "intervals": "plain %g%% intervals; exploratory" % (100 * (1 - field.alpha)) if not confirmed else "see claims for the adjusted ones",
-            "refused_runs": field.refused, "composite": composite(field, confirmed),
-            "components": {part["id"]: {"status": part["status"], "weight_percent": part["weight_percent"], "planned": part["planned_panel"],
+            "combined_number": None, "automatic_winner": None, "not_part_of_these_rules": spec["later"], "not_covered": uncovered(spec),
+            "not_counted": field.refused, "not_planned": field.unplanned,
+            "components": {part["id"]: {"status": part["status"], "planned": part["planned_panel"],
                                         "modes": {mode: _component(field, part, mode) for mode in spec["modes"]}} for part in spec["components"]}}
 
 
@@ -704,34 +652,31 @@ def overview(result: Mapping[str, Any]) -> List[str]:
     """The same report in a few lines for a person."""
     spec = result["specification"]
     lines = [NOT_PUBLIC, "%s, revision %d: %s, %d open questions, sha256 %s" % (spec["index"], spec["revision"], spec["state"].upper(), len(spec["open_questions"]), spec["spec_sha256"][:12])]
-    for entry in result["refused_runs"]:
-        lines.append("refused run %s: %s" % (entry["run"], entry["because"]))
+    lines += ["not counted: %s: %s" % (entry["run"], entry["because"]) for entry in result["not_counted"]]
+    lines += ["not planned, so not used: %s" % name for name in result["not_planned"]]
     for name, part in result["components"].items():
         for found in part["modes"].values():
             if found["label"] == "no run":
                 continue
             shared, counts = found["missing_for_every_gate"], list(found["how_often_it_changes_a_decision"].values())
-            lines.append("%s | %s | setups: %d | %s" % (name, found["label"], len(found["setups"]), found["standing"].replace("_", " ")))
+            lines.append("%s (%s) | %s | setups: %d | %s" % (name, part["status"], found["label"], len(found["setups"]), found["standing"].replace("_", " ")))
             lines.append("    decisions: %s" % ", ".join("%d %s" % (sum(count[name] for count in counts), words) for name, words in (
                 ("listed", "listed"), ("answered", "answered"), ("calls", "settled"), ("changed", "that only this component settles so"), ("changed_right", "of them checked right"),
                 ("changed_wrong", "checked wrong"), ("changed_cannot_tell", "that nothing can check"))))
             lines.append("    cost: %s" % ", ".join("%s %s" % ("unknown" if found["cost"][name] is None else format(found["cost"][name], style), words) for name, style, words in (
                 ("gpu_hours", ".2f", "GPU-hours"), ("output_tokens", ",.0f", "output tokens"))))
-            lines += ["    missing: " + "; ".join(shared)] if shared and found["gates"] else []
+            lines += ["    still needed: " + "; ".join(shared)] if shared and found["gates"] else []
             for gate, entry in found["gates"].items():
                 own = [reason for reason in entry["because"] if reason not in shared]
                 lines.append("    %s: %s%s" % (gate, entry["result"].replace("_", " "), " (%s)" % "; ".join(own) if own else ""))
-            lines += ["    warning: " + warning for entry in found["gates"].values() for warning in entry.get("warnings", [])]
+            lines += ["    warning: " + warning for entry in found["gates"].values() for warning in [*entry.get("warnings", []), *entry.get("flags", [])]]
     for claim in result.get("claims", []):
         asked = claim["questions"]
         lines.append("claim %s, %s against %s, %s: %s%s | new model family | kept-back questions: %d of %d" % (
             claim["component"], claim["candidate"], claim["reference"], claim["says"].replace("_", " "), claim["result"].replace("_", " "),
             " (%s)" % "; ".join(claim["because"]) if claim["because"] else "", asked["kept_back"], asked["asked"]))
     silent = [name for name, part in result["components"].items() if all(found["label"] == "no run" for found in part["modes"].values())]
-    lines.append("no run at all: " + (", ".join(silent) or "none"))
-    score = result["composite"]["score"]
-    lines.append("composite: " + ("withheld (%s)" % "; ".join(result["composite"]["withheld_because"]) if score is None else json.dumps(score)))
-    return lines
+    return lines + ["no run at all: " + (", ".join(silent) or "none"), "no combined number and no automatic winner: " + result["not_part_of_these_rules"]]
 
 
 # Command line ----------------------------------------------------------------------------------
@@ -741,7 +686,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="index_action", required=True)
     actions.add_parser("rules", help="Show the draft rules, their digest and the open questions.")
     show = actions.add_parser("report", help="What finished, regraded runs say about each component. Asks no model.")
-    show.add_argument("--evidence", required=True, help="File that lists the setups, runs and decisions.")
+    show.add_argument("--evidence", required=True, help="File that names the folder of runs, and in a pilot the setups and decisions.")
     show.add_argument("--output", help="Also write the complete report to this file.")
     index_confirmation.add_arguments(actions, show)
 
@@ -751,7 +696,7 @@ def command(args: argparse.Namespace) -> int:
     try:
         spec = load_spec()
         if args.index_action == "rules":
-            print(json.dumps({**{name: spec[name] for name in ("index", "revision", "state", "spec_sha256", "publishable", "index_mode", "categories", "components", "rules", "comparable", "open_questions")},
+            print(json.dumps({**{name: spec[name] for name in ("index", "revision", "state", "spec_sha256", "publishable", "confirmation_mode", "categories", "components", "rules", "comparable", "later", "open_questions")},
                               "frozen": False}, indent=2))
             return 0
         return index_confirmation.command(args, spec)

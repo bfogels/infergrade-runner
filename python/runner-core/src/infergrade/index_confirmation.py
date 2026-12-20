@@ -1,27 +1,32 @@
-"""Experimental: when evidence that was kept back for a capability index may be used.
+"""Experimental: when evidence that was kept back for the index components may be used.
 
-The order is fixed: an owner's review of the specification, then its digest with the plan of
-claims, then each opening of kept-back evidence, then the runs. This code cannot stop anyone
-from starting a model. It refuses to count a run that came too early. See docs/index_components.md.
+The order is fixed: an owner's review of the specification, then its digest with the plan, then
+each opening of kept-back evidence, then the runs. Records and openings share one log per
+machine, so a new record cannot make evidence fresh that an earlier one has opened. This code
+cannot stop anyone from starting a model. It refuses to count a run that came too early. See
+docs/index_components.md.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import index_components as index
 from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_compare as pair
 from .atomic_json import write_json_atomic
+from .paths import runner_output_root
 
 REGISTRY_VERSION = "infergrade.index_registry.experimental_v1"
 PLAN_VERSION = "infergrade.index_plan.experimental_v1"
-RECORD_VERSION = "infergrade.index_record.experimental_v1"
+LOG_VERSION = "infergrade.index_log.experimental_v1"
 CLAIMS = ("no_loss_beyond_margin", "detects_difference")
 
 
@@ -57,21 +62,22 @@ def _use(families: Mapping[str, Mapping[str, Any]], setup: Mapping[str, Any]) ->
     return family["use"]
 
 
-def check_pilot(spec: Mapping[str, Any], families: Mapping[str, Mapping[str, Any]], setups: Mapping[str, Mapping[str, Any]], runs: Sequence[index.Run]) -> None:
-    """Pilot runs may shape the rules, so they must not touch anything that is kept back."""
+def set_aside(spec: Mapping[str, Any], runs: Sequence[index.Run]) -> Dict[str, str]:
+    """Pilot runs may shape the rules, so a run on kept-back questions is named and left out."""
+    return {run.folder: "panel %s holds questions that are kept back, and the pilot may not use them" % run.panel for run in runs if questions_kept_back(spec, run.benchmark, run.items)}
+
+
+def check_pilot(families: Mapping[str, Mapping[str, Any]], setups: Mapping[str, Mapping[str, Any]]) -> None:
     for setup in setups.values():
         if _use(families, setup) != "pilot":
             raise index.RuleError("%s is kept for confirmation and cannot be used in the pilot. If it has run, it is pilot evidence now: move its family in the registry and name another" % setup["checkpoint"])
-    for run in runs:
-        if questions_kept_back(spec, run.benchmark, run.items):
-            raise index.RuleError("panel %s holds questions that are kept back" % run.panel)
 
 
 # Plan and record ---------------------------------------------------------------------------------
 
 def check_plan(value: Any, spec: Mapping[str, Any], families: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
-    """Setups, decisions and claims, all named before any confirmation run. A claim that cannot succeed is refused."""
-    plan = lane._exact(value, "plan", {"plan_version": str, "setups": list, "decisions": list, "claims": list})
+    """Setups, runs, decisions and claims, all named before any confirmation run. A claim that cannot succeed is refused."""
+    plan = lane._exact(value, "plan", {"plan_version": str, "setups": list, "runs": list, "decisions": list, "claims": list})
     if plan["plan_version"] != PLAN_VERSION or not plan["claims"]:
         raise index.RuleError("the plan needs version %s and at least one claim" % PLAN_VERSION)
     setups = index.check_setups(plan["setups"])
@@ -79,108 +85,141 @@ def check_plan(value: Any, spec: Mapping[str, Any], families: Mapping[str, Mappi
     for setup in setups.values():
         if _use(families, setup) != "confirmation":
             raise index.RuleError("%s is a pilot model and cannot serve as confirmation" % setup["checkpoint"])
-    short = ["%d of %d %s" % (len(found), index.rule(spec, "headroom_and_separation", name), name.replace("_", " ")) for name, found in (
-        ("checkpoints", {setup["checkpoint"] for setup in setups.values()}), ("families", {setup["family"] for setup in setups.values()}),
-        ("strong_checkpoints", {setup["checkpoint"] for setup in setups.values() if setup["strong"]})) if len(found) < index.rule(spec, "headroom_and_separation", name)]
-    if short:
-        raise index.RuleError("the plan is too small for the gates: " + ", ".join(short))
-    parts, alpha, seen = {part["id"]: part for part in index.headline(spec)}, paired.family_alpha(len(plan["claims"]), index.rule(spec, "error_control", "alpha")), set()
+    parts = {part["id"]: part for part in index.judged_parts(spec)}
+    runs = _planned_runs(plan["runs"], spec, setups, parts)
+    alpha = paired.family_alpha(len(plan["claims"]), index.rule(spec, "error_control", "alpha"))
+    planned, seen = {(run["component"], run["setup"]) for run in runs}, set()
     for claim in plan["claims"]:
         lane._exact(claim, "claim", {"component": str, "reference": str, "candidate": str, "says": str, **({"control": str} if claim.get("says") == "no_loss_beyond_margin" else {})})
         decision = next((found for found in decisions if [found.reference, found.candidate] == [claim["reference"], claim["candidate"]]), None)
         key = tuple(claim[name] for name in ("component", "reference", "candidate", "says"))
-        if claim["component"] not in parts or claim["says"] not in CLAIMS or not decision or key in seen:
+        if parts.get(claim["component"], {}).get("status") != "headline" or claim["says"] not in CLAIMS or not decision or key in seen:
             raise index.RuleError("a claim needs a headline component, a listed decision and one of: %s; and it may appear once" % ", ".join(CLAIMS))
         seen.add(key)
         control = claim.get("control")
         if control is not None and (control in (claim["reference"], claim["candidate"]) or [claim["reference"], control] not in plan["decisions"]
                                     or setups[control]["checkpoint"] != setups[claim["reference"]]["checkpoint"]):
             raise index.RuleError("the control of a claim is a third file of the reference's model, such as a very low-bit one, and [reference, control] is a listed decision")
+        if any((claim["component"], setup) not in planned for setup in _setups_of(claim)):
+            raise index.RuleError("a claim rests on a setup for which the plan has no run of %s" % claim["component"])
         items, margin = parts[claim["component"]]["planned_panel"]["items"], index.rule(spec, "margins", "same_checkpoint" if decision.kind == "same_checkpoint" else "cross_model")
         if claim["says"] == "no_loss_beyond_margin" and paired.fewest_items(margin, alpha) > items:
             raise index.RuleError("with %d claims, %s cannot rule out a loss of %g points even if nothing changes: it has %d questions and needs %d" % (
                 len(plan["claims"]), claim["component"], 100 * margin, items, paired.fewest_items(margin, alpha)))
-    return {**plan, "alpha_per_claim": alpha, "setups": setups, "decisions": decisions}
+    return {**plan, "alpha_per_claim": alpha, "setups": setups, "decisions": decisions, "runs": runs}
 
 
-def record(folder: Path, spec: Mapping[str, Any], registry: Any, plan: Any, now: Optional[float] = None) -> Dict[str, Any]:
-    """Write down, once, what the confirmation will be judged by."""
-    index.check_spec(spec)
-    if spec["state"] != "reviewed":
-        raise index.RuleError("the specification is a draft. Nothing can be frozen before the owner has reviewed it and decided its open questions")
-    checked = check_plan(plan, spec, check_registry(registry))
-    written = {"record_version": RECORD_VERSION, "recorded_unix": time.time() if now is None else now, "spec_sha256": spec["spec_sha256"], "registry_sha256": lane._digest(registry),
-               "plan_sha256": lane._digest(plan), "claims": len(plan["claims"]), "alpha_per_claim": checked["alpha_per_claim"]}
-    folder.mkdir(parents=True, exist_ok=True)
-    if (folder / "record.json").exists() or (folder / "openings.jsonl").exists():
-        raise index.RuleError("this folder already holds a record; a record is never replaced")
-    write_json_atomic(str(folder / "record.json"), written, durable=True)
-    return written
+def _setups_of(claim: Mapping[str, Any]) -> List[str]:
+    return [claim[name] for name in ("reference", "candidate", "control") if name in claim]
 
 
-def check_record(folder: Path, spec: Mapping[str, Any], registry: Any, plan: Any) -> Dict[str, Any]:
-    try:
-        written = lane._load(folder / "record.json")
-    except (OSError, ValueError):
-        raise index.RuleError("no digest of the specification is recorded, so nothing that is kept back may be opened") from None
-    index.check_spec(spec)
-    for name, digest in (("spec_sha256", spec["spec_sha256"]), ("registry_sha256", lane._digest(registry)), ("plan_sha256", lane._digest(plan))):
-        if written.get(name) != digest:
-            raise index.RuleError("the %s changed after it was recorded" % {"spec_sha256": "specification", "registry_sha256": "registry", "plan_sha256": "plan"}[name])
-    if written["record_version"] != RECORD_VERSION or spec["state"] != "reviewed":
-        raise index.RuleError("the record does not belong to a reviewed specification")
-    return written
+def _planned_runs(values: Sequence[Any], spec: Mapping[str, Any], setups: Mapping[str, Mapping[str, Any]], parts: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    runs = [lane._exact(value, "planned run", {"component": str, "setup": str, "seeds": list, "repeats": int}) for value in values]
+    seeds = index.rule(spec, "evidence", "seeds_with_thinking_on") if lane.PROTOCOLS[spec["confirmation_mode"]]["thinking"] else 1
+    for run in runs:
+        if run["component"] not in parts or run["setup"] not in setups or not parts[run["component"]]["planned_panel"]["panel_id"]:
+            raise index.RuleError("a planned run needs a listed setup and a component with a pinned panel")
+        if any(type(seed) is not int for seed in run["seeds"]) or len(set(run["seeds"])) != len(run["seeds"]) or len(run["seeds"]) < seeds or run["repeats"] < 0:
+            raise index.RuleError("a planned run needs at least %d different seeds here" % seeds)
+    if len({(run["component"], run["setup"]) for run in runs}) != len(runs):
+        raise index.RuleError("a component and setup are planned twice")
+    for component in {run["component"] for run in runs}:
+        models = [setups[run["setup"]] for run in runs if run["component"] == component]
+        short = ["%d of %d %s" % (len(found), index.rule(spec, "headroom_and_separation", name), name.replace("_", " ")) for name, found in (
+            ("checkpoints", {model["checkpoint"] for model in models}), ("families", {model["family"] for model in models}),
+            ("strong_checkpoints", {model["checkpoint"] for model in models if model["strong"]})) if len(found) < index.rule(spec, "headroom_and_separation", name)]
+        if short:
+            raise index.RuleError("the planned runs of %s are too few for its gates: %s" % (component, ", ".join(short)))
+    return [{**run, "benchmark": parts[run["component"]]["benchmark"]} for run in runs]
 
 
-# Openings ----------------------------------------------------------------------------------------
+# One log per machine -----------------------------------------------------------------------------
 
-def openings(folder: Path) -> List[Dict[str, Any]]:
-    """The log, checked line by line. Each line holds the digest of the one before, so a removed or edited line shows."""
-    previous, lines = lane._digest(lane._load(folder / "record.json")), []
-    path = folder / "openings.jsonl"
+def log_path() -> Path:
+    return runner_output_root() / "index-openings.jsonl"
+
+
+def read_log(path: Path) -> List[Dict[str, Any]]:
+    """Checked line by line. Each line holds the digest of the one before, so a removed or edited line shows."""
+    previous, lines = None, []
     for text in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
         line = json.loads(text)
-        if line.get("previous_sha256") != previous:
-            raise index.RuleError("the log of openings was changed")
+        if line.get("previous_sha256") != previous or line.get("log_version") != LOG_VERSION:
+            raise index.RuleError("the log of records and openings was changed")
         previous = lane._digest(line)
         lines.append(line)
     return lines
 
 
-def open_evidence(folder: Path, spec: Mapping[str, Any], registry: Any, plan: Any, kind: str, name: str, why: str, now: Optional[float] = None) -> Dict[str, Any]:
-    """Log that a kept-back family, or a benchmark's kept-back questions, will be used from now on."""
-    written = check_record(folder, spec, registry, plan)
-    families = check_registry(registry)
-    if kind == "family" and families.get(name, {}).get("use") != "confirmation":
-        raise index.RuleError("%s is not kept for confirmation" % name)
-    judges = {*spec["outcomes"].values(), *(benchmark for part in spec["components"] for benchmark in part["checked_by"])}
-    if kind == "questions" and name not in judges | {part["benchmark"] for part in spec["components"] if not part["all_questions_seen_in_pilot"]}:
-        raise index.RuleError("%s has no questions that are kept back" % name)
-    if kind not in ("family", "questions") or not why.strip():
-        raise index.RuleError("an opening names a family or a benchmark's questions, and says why")
-    with lane.file_lock(folder / ".lock"):
-        lines = openings(folder)
-        if any((line["kind"], line["name"]) == (kind, name) for line in lines):
-            raise index.RuleError("%s is already open" % name)
-        line = {"kind": kind, "name": name, "why": why.strip(), "opened_unix": time.time() if now is None else now, "previous_sha256": lane._digest(lines[-1] if lines else written)}
-        with open(folder / "openings.jsonl", "a", encoding="utf-8") as log:
-            log.write(json.dumps(line, sort_keys=True) + "\n")
-            log.flush()
-            os.fsync(log.fileno())
+def _append(path: Path, lines: Sequence[Mapping[str, Any]], entry: Mapping[str, Any], now: Optional[float]) -> Dict[str, Any]:
+    line = {"log_version": LOG_VERSION, "unix": time.time() if now is None else now, **entry, "previous_sha256": lane._digest(lines[-1]) if lines else None}
+    with open(path, "a", encoding="utf-8") as log:
+        log.write(json.dumps(line, sort_keys=True) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
     return line
 
 
-def check_confirmation(folder: Path, spec: Mapping[str, Any], registry: Any, plan: Any, runs: Sequence[index.Run]) -> None:
-    """A run counts only if its family and its questions were opened before it started."""
-    written, families = check_record(folder, spec, registry, plan), check_registry(registry)
-    opened = {(line["kind"], line["name"]): line["opened_unix"] for line in openings(folder)}
+def _needs(spec: Mapping[str, Any], plan: Mapping[str, Any]) -> Set[Tuple[str, str]]:
+    """Everything kept back that this plan will use."""
+    parts = {part["id"]: part for part in index.judged_parts(spec)}
+    used = [parts[run["component"]] for run in plan["runs"]]
+    return {("family", setup["family"]) for setup in plan["setups"].values()} | {("questions", part["benchmark"]) for part in used if questions_kept_back(
+        spec, part["benchmark"], lane.load_panel(part["planned_panel"]["panel_id"])["item_ids"])}
+
+
+def record(spec: Mapping[str, Any], registry: Any, plan: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """Write down what the confirmation will be judged by. Evidence opened under any earlier record is seen evidence."""
+    index.check_spec(spec)
+    if spec["state"] != "reviewed":
+        raise index.RuleError("the specification is a draft. Nothing can be frozen before the owner has reviewed it and decided its open questions")
+    checked, path = check_plan(plan, spec, check_registry(registry)), log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with lane.file_lock(path.with_suffix(".lock")):
+        lines = read_log(path)
+        seen = sorted({line["name"] for line in lines if line["kind"] != "record" and (line["kind"], line["name"]) in _needs(spec, checked)})
+        if seen:
+            raise index.RuleError("ALREADY SEEN, NOT FRESH: %s was opened under an earlier record. A new record does not make it unseen; keep back something else" % ", ".join(seen))
+        return _append(path, lines, {"kind": "record", "spec_sha256": spec["spec_sha256"], "registry_sha256": lane._digest(registry), "plan_sha256": lane._digest(plan),
+                                     "claims": len(plan["claims"]), "alpha_per_claim": checked["alpha_per_claim"], "earlier_records": sum(line["kind"] == "record" for line in lines)}, now)
+
+
+def check_record(spec: Mapping[str, Any], registry: Any, plan: Any) -> Tuple[Dict[str, Any], Dict[Tuple[str, str], float]]:
+    """(the newest record, what was opened under it). It has to be about exactly these files."""
+    index.check_spec(spec)
+    lines = read_log(log_path())
+    places = [place for place, line in enumerate(lines) if line["kind"] == "record"]
+    if not places:
+        raise index.RuleError("no digest of the specification is recorded, so nothing that is kept back may be opened")
+    written = lines[places[-1]]
+    for name, digest in (("specification", spec["spec_sha256"]), ("registry", lane._digest(registry)), ("plan", lane._digest(plan))):
+        if written[{"specification": "spec"}.get(name, name) + "_sha256"] != digest:
+            raise index.RuleError("the %s changed after it was recorded" % name)
+    return written, {(line["kind"], line["name"]): line["unix"] for line in lines[places[-1] + 1:]}
+
+
+def open_evidence(spec: Mapping[str, Any], registry: Any, plan: Any, kind: str, name: str, why: str, now: Optional[float] = None) -> Dict[str, Any]:
+    """Log that a kept-back family, or a benchmark's kept-back questions, will be used from now on."""
+    if not why.strip():
+        raise index.RuleError("an opening says why")
+    with lane.file_lock(log_path().with_suffix(".lock")) if log_path().parent.is_dir() else contextlib.nullcontext():
+        _, opened = check_record(spec, registry, plan)
+        if (kind, name) not in _needs(spec, check_plan(plan, spec, check_registry(registry))):
+            raise index.RuleError("the recorded plan does not need %s %s to be opened" % (kind, name))
+        if (kind, name) in opened:
+            raise index.RuleError("%s is already open" % name)
+        return _append(log_path(), read_log(log_path()), {"kind": kind, "name": name, "why": why.strip()}, now)
+
+
+def too_early(spec: Mapping[str, Any], opened: Mapping[Tuple[str, str], float], runs: Sequence[index.Run]) -> Dict[str, str]:
+    """Runs that started before their family and their questions were opened, by folder."""
+    found = {}
     for run in runs:
-        if families.get(run.family, {}).get("use") != "confirmation":
-            raise index.RuleError("%s is a pilot model and cannot serve as confirmation" % run.checkpoint)
         needed = [("family", run.family)] + ([("questions", run.benchmark)] if questions_kept_back(spec, run.benchmark, run.items) else [])
-        for key in needed:
-            if key not in opened or not run.started or min(run.started) < max(opened[key], written["recorded_unix"]):
-                raise index.RuleError("%s ran on %s before %s was opened, so it is pilot evidence and not a confirmation" % (run.checkpoint, run.panel, key[1]))
+        early = [name for kind, name in needed if (kind, name) not in opened or not run.started or min(run.started) < opened[kind, name]]
+        if early:
+            found[run.folder] = "it ran before %s was opened, so it is pilot evidence and not a confirmation" % " and ".join(early)
+    return found
 
 
 def judge(field: index.Field, plan: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -189,7 +228,7 @@ def judge(field: index.Field, plan: Mapping[str, Any]) -> List[Dict[str, Any]]:
     `as_graded` is the plain result. `result` also needs the same answer however the cut-off replies would
     have ended. "No loss" further needs the control to show a loss, because a blunt panel never finds one.
     """
-    parts = {part["id"]: part for part in index.headline(field.spec)}
+    parts = {part["id"]: part for part in index.judged_parts(field.spec)}
     return [_judge_claim(field, plan, claim, parts[claim["component"]]) for claim in plan["claims"]]
 
 
@@ -200,7 +239,7 @@ def _says(claim: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
 
 
 def _judge_claim(field: index.Field, plan: Mapping[str, Any], claim: Mapping[str, Any], part: Mapping[str, Any]) -> Dict[str, Any]:
-    mode, alpha = field.spec["index_mode"], plan["alpha_per_claim"]
+    mode, alpha = field.spec["confirmation_mode"], plan["alpha_per_claim"]
     _, runs, planned = field.lane(part, mode)
     decision = _decision(plan, claim["reference"], claim["candidate"])
     answer = field.answer(runs, decision, alpha) if planned else None
@@ -209,17 +248,19 @@ def _judge_claim(field: index.Field, plan: Mapping[str, Any], claim: Mapping[str
     shown = {**claim, "alpha": alpha, "new_model_family": True, "questions": {"asked": len(items), "kept_back": fresh}, "as_graded": None, "because": [],
              "changed_in_repeat": _repeat(runs, part, claim) if answer else None,  # reported, no pass mark
              "component_standing": index.standing(index.gates(field, part, mode))}
+    involved, benchmarks = _setups_of(claim), (part["benchmark"], None)
+    because = [entry["because"] for entry in field.missing_runs(part, mode) if entry["setup"] in involved]
+    because += ["%s was not counted: %s" % (entry["run"], entry["because"]) for entry in field.refused if entry["benchmark"] in benchmarks and entry["setup"] in (*involved, None)]
     if answer is None:
-        return {**shown, "result": "not_run"}
+        return {**shown, "result": "not_run", "because": because}
     shown.update({name: answer.get(name) for name in ("difference", "interval", "margin", "budget_label", "cut_off_check")})
     if not answer["ways"]:
-        return {**shown, "result": "withheld", "because": [answer["withheld_because"]]}
+        return {**shown, "result": "withheld", "because": [answer["withheld_because"], *because]}
     ways = [_says(claim, way) for way in answer["ways"]]
-    shown["as_graded"], because = ways[0], []
+    shown["as_graded"] = ways[0]
     if len(set(ways)) > 1:
-        return {**shown, "result": "depends_on_the_reply_limit", "because": ["counting cut-off replies as lost or as won changes the answer"]}
+        return {**shown, "result": "depends_on_the_reply_limit", "because": ["counting cut-off replies as lost or as won changes the answer", *because]}
     if ways[0].startswith("holds"):
-        because = ["%s was listed and refused: %s" % (entry["run"], entry["because"]) for entry in field.refused if entry["benchmark"] in (part["benchmark"], None)]
         if "control" in claim:
             because += _control_problem(field, runs, _decision(plan, claim["reference"], claim["control"]), alpha)
         if ways[0] == "holds_as_gain" and decision.kind == "same_checkpoint" and fresh < len(items):
@@ -255,12 +296,11 @@ def _control_problem(field: index.Field, runs: Mapping[str, List[index.Run]], de
 # Command line ------------------------------------------------------------------------------------
 
 def add_arguments(actions: Any, show: argparse.ArgumentParser) -> None:
-    freeze = actions.add_parser("record", help="Record the digest of a reviewed specification and the planned claims. Refuses a draft.")
+    freeze = actions.add_parser("record", help="Record the digest of a reviewed specification and the plan. Refuses a draft.")
     unseal = actions.add_parser("open", help="Log that kept-back evidence is used from now on. Refused before `record`.")
     for parser in (show, freeze, unseal):
         parser.add_argument("--registry", required=True, help="File that says which model families are for the pilot and which are kept back.")
-        parser.add_argument("--plan", required=parser is not show, help="File with the setups, decisions and claims of the confirmation.")
-        parser.add_argument("--ledger", required=parser is not show, help="Folder of the record and the log of openings.")
+        parser.add_argument("--plan", required=parser is not show, help="File with the setups, runs, decisions and claims of the confirmation.")
     unseal.add_argument("--kind", required=True, choices=("family", "questions"))
     unseal.add_argument("--name", required=True, help="The family, or the benchmark whose kept-back questions are used.")
     unseal.add_argument("--why", required=True)
@@ -268,39 +308,37 @@ def add_arguments(actions: Any, show: argparse.ArgumentParser) -> None:
 
 def command(args: argparse.Namespace, spec: Mapping[str, Any]) -> int:
     registry, plan = lane._load(Path(args.registry)), lane._load(Path(args.plan)) if args.plan else None
-    if args.index_action == "record":
-        print(json.dumps(record(Path(args.ledger), spec, registry, plan), indent=2, sort_keys=True))
+    if args.index_action != "report":
+        done = record(spec, registry, plan) if args.index_action == "record" else open_evidence(spec, registry, plan, args.kind, args.name, args.why)
+        print(json.dumps({**done, "log": str(log_path())}, indent=2, sort_keys=True))
+        print("%s logged in %s. Keep a copy: without it, or on another machine, nobody can tell what has been seen." % (done["kind"], log_path()), file=sys.stderr)
         return 0
-    if args.index_action == "open":
-        print(json.dumps(open_evidence(Path(args.ledger), spec, registry, plan, args.kind, args.name, args.why), indent=2, sort_keys=True))
-        return 0
-    result = evaluate(spec, registry, lane._load(Path(args.evidence)), Path(args.evidence).resolve().parent, plan, Path(args.ledger) if args.ledger else None)
+    result = evaluate(spec, registry, lane._load(Path(args.evidence)), Path(args.evidence).resolve().parent, plan)
     if args.output:
         write_json_atomic(args.output, result)
     print("\n".join(index.overview(result)))
     return 0
 
 
-def evaluate(spec: Mapping[str, Any], registry: Any, evidence: Any, base: Path, plan: Any = None, ledger: Optional[Path] = None) -> Dict[str, Any]:
-    """The report for a pilot set, or for a confirmation set whose setups and decisions come from the recorded plan."""
-    families = check_registry(registry)
-    if evidence.get("purpose") == "confirmation":
-        evidence = lane._exact(evidence, "evidence", {"evidence_version": str, "purpose": str, "runs": list})
-        if plan is None or ledger is None:
-            raise index.RuleError("a confirmation report needs --plan and --ledger")
-        check_record(ledger, spec, registry, plan)
-        checked: Dict[str, Any] = check_plan(plan, spec, families)
-    else:
-        evidence = lane._exact(evidence, "evidence", {"evidence_version": str, "purpose": str, "setups": list, "runs": list, "decisions": list})
-        setups = index.check_setups(evidence["setups"])
-        checked = {"setups": setups, "decisions": index.check_decisions(evidence["decisions"], setups)}
+def evaluate(spec: Mapping[str, Any], registry: Any, evidence: Any, base: Path, plan: Any = None) -> Dict[str, Any]:
+    """The report for a pilot folder, or for a confirmation folder that is held against the recorded plan."""
+    families, confirmed = check_registry(registry), evidence.get("purpose") == "confirmation"
+    evidence = lane._exact(evidence, "evidence", {"evidence_version": str, "purpose": str, "runs_under": str, **({} if confirmed else {"setups": list, "decisions": list})})
     if evidence["evidence_version"] != index.EVIDENCE_VERSION or evidence["purpose"] not in ("pilot", "confirmation"):
         raise index.RuleError("the evidence file needs version %s and purpose pilot or confirmation" % index.EVIDENCE_VERSION)
-    runs, refused = index.read_runs(evidence["runs"], base, checked["setups"])
-    confirmed = evidence["purpose"] == "confirmation"
+    opened: Dict[Tuple[str, str], float] = {}
     if confirmed:
-        check_confirmation(ledger, spec, registry, plan, runs)  # type: ignore[arg-type]
+        if plan is None:
+            raise index.RuleError("a confirmation report needs --plan")
+        _, opened = check_record(spec, registry, plan)
+        checked = check_plan(plan, spec, families)
     else:
-        check_pilot(spec, families, checked["setups"], runs)
-    field = index.Field(spec, runs, checked["decisions"], refused)
+        setups = index.check_setups(evidence["setups"])
+        checked = {"setups": setups, "decisions": index.check_decisions(evidence["decisions"], setups)}
+        check_pilot(families, setups)
+    runs, refused = index.read_runs(base / evidence["runs_under"], checked["setups"])
+    out = too_early(spec, opened, runs) if confirmed else set_aside(spec, runs)
+    # A pilot run on kept-back questions says nothing against the benchmark, so its gate does not hear of it.
+    refused += [{"run": run.folder, "benchmark": run.benchmark if confirmed else "kept back", "setup": run.setup, "because": out[run.folder]} for run in runs if run.folder in out]
+    field = index.Field(spec, [run for run in runs if run.folder not in out], checked["decisions"], refused, list(checked["setups"]), checked["runs"] if confirmed else None)
     return {**index.report(field, evidence["purpose"], confirmed), "claims": judge(field, checked) if confirmed else []}

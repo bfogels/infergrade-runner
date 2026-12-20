@@ -26,9 +26,10 @@ incremental changes only — see the git history.
   can send public conversations about documents (`document-chat-30-v1`), with follow-ups
   that may reuse what the server has read, and reports show how long finished replies took. Run `public-benchmark prepare` again to get them.
 - Adds the experimental `index-components` command and a draft of the rules that decide
-  which public benchmarks may enter a capability index. It holds finished, regraded runs
-  against five gates and usually answers "insufficient evidence". The rules are not
-  frozen, no combined score is printed, and nothing feeds an existing score.
+  whether a public benchmark is fit to be shown as a component of a capability index. It
+  finds every benchmark run in a folder, holds each component against three gates and usually
+  answers "insufficient evidence". The rules are not frozen. There is no combined number and
+  no automatic winner, and nothing feeds an existing score.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build
