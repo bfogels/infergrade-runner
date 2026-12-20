@@ -21,7 +21,7 @@ KNOWN = perf.known_lengths(perf.DOCUMENTS)["lengths"]  # what an honest server c
 def rows(first_ms=200.0, total_ms=1000.0, count=6, start=1):
     """One finished reply after another, as `account` returns them."""
     return [{"request": n, "outcome": "answered", "kind": perf.KINDS[n % 3], "first_answer_ms": first_ms, "total_ms": total_ms, "first_token_ms": first_ms, "finish_reason": "stop", "separate_thinking": False,
-             "inline_thinking": False, "tokens": 50, "thinking_tokens": None, "prompt_tokens": KNOWN[n % 90] + 40, "reused_prompt_tokens": 2600 if n % 3 == 1 else 0,
+             "inline_thinking": False, "tokens": 50, "thinking_tokens": None, "prompt_tokens": KNOWN[n % 90] + 40, "reused_prompt_tokens": min(600, KNOWN[n % 90]) if n % 3 == 1 else 0,
              "started_ns": start + n * 10 ** 9, "ended_ns": start + (n + 1) * 10 ** 9} for n in range(count)]
 
 
@@ -57,7 +57,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual([level[side]["first_answer_ms"]["p50"] for side in ("first", "second")], [200.0, 120.0])
         self.assertEqual([level[side]["finished_ms"]["p95"] for side in ("first", "second")], [1000.0, 700.0])
         self.assertEqual([(level[side]["on_time_share"], level[side]["tokens"]) for side in ("first", "second")], [(1.0, 300), (1.0, 300)])
-        self.assertEqual(level["second"]["by_kind"]["follow_up"]["reused_prompt_tokens"], 5200)
+        self.assertEqual(level["second"]["by_kind"]["follow_up"]["reused_prompt_tokens"], 1200)
         self.assertTrue(level["read_alike"])
         self.assertEqual(found["sides"]["first"]["weak_spots"], [])
         self.assertEqual(len(found["notes"]), 1)
@@ -188,7 +188,13 @@ class CompareTests(unittest.TestCase):
             for row in requests[180:]:
                 row["first_answer_ms"] = late_ms if row["request"] % 6 == 0 else 30.0
                 row["total_ms"] = late_ms + 400.0 if row["request"] % 6 == 0 else 400.0
+            start = 1
+            for row in requests:
+                end = start + int(row["total_ms"] * 1e6)
+                row.update(started_ns=start, ended_ns=end)
+                start = end
             made = report(requests)
+            made["request"]["limits"]["wall_seconds"] = 300
             made["request"]["load"]["requests_per_level"] = 270
             made["levels"][0]["by_round"] = perf.by_round(requests, 2000, False)
             return json.loads(json.dumps(made))
@@ -215,13 +221,13 @@ class CompareTests(unittest.TestCase):
         self.refused("card readings", second=broken)
 
     def test_consistent_summaries_cannot_hide_contradictory_request_records(self):
-        for change in ({"request": 1}, {"kind": "fresh"}, {"total_ms": 120}, {"reused_prompt_tokens": 2600}):
+        for change in ({"request": 1}, {"kind": "fresh"}, {"total_ms": 120}, {"reused_prompt_tokens": 2100}):
             with self.subTest(change=change):
                 requests = rows(150)
                 requests[0].update(change)
                 self.refused("do not follow from its requests", second=report(requests))
         requests = rows(150)
-        requests[0]["reused_prompt_tokens"] = 2600
+        requests[0]["reused_prompt_tokens"] = 2100
         reused = report(requests)
         reused["levels"][0]["unexpected_reuse"] = 1
         self.assertTrue(pair.compare(self.llama, reused)["sides"]["second"]["weak_spots"])
@@ -241,7 +247,7 @@ class CompareTests(unittest.TestCase):
         for row in requests:
             row["prompt_tokens"] = 2900
         for row in requests[:2]:
-            row["finish_reason"] = "length"
+            row.update(finish_reason="length", tokens=64)
         weak = report(requests, "vllm", sampler_confirmed_by_server_log=False)
         weak["levels"][0].update(unexpected_reuse=None, preemptions=3)
         weak["request"]["server"]["cards"] = [1]
@@ -256,7 +262,7 @@ class CompareTests(unittest.TestCase):
         for workload in perf.CHATS:
             with self.subTest(workload=workload):
                 requests = rows(count=180)
-                requests[0]["reused_prompt_tokens"] = 2600
+                requests[0]["reused_prompt_tokens"] = 2100
                 side = report(requests)
                 side["request"]["workload"] = workload
                 side["request"]["server"]["context_tokens"] = perf.CHATS[workload] + 64

@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import card_readings, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane
+from . import card_readings, endpoint_evidence, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane
 from .measurement_provenance import nonmeasurement as _nonmeasurement
 
 COMPARE_VERSION = "infergrade.endpoint_compare.experimental_v1"
@@ -33,22 +33,11 @@ def load(folder: Path) -> Dict[str, Any]:
     return report
 
 
-def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documents: bool) -> bool:
-    for n, row in enumerate(rows):
-        if type(row["request"]) is not int or row["request"] != n:
-            return False
-        if documents and row["kind"] != perf.KINDS[n % len(perf.KINDS)]:
-            return False
-        first, total = row.get("first_answer_ms"), row.get("total_ms")
-        if row["outcome"] == "answered" and first is not None and total is not None and first > total + perf.CLOCK_TOLERANCE_MS:
-            return False
-    return not documents or level["unexpected_reuse"] is None or level["unexpected_reuse"] == perf.unexpected_reuse(rows)
-
-
 def check(report: Any) -> None:
     if not isinstance(report, dict) or report.get("report_version") != perf.REPORT_VERSION or report.get("state") != "complete":
         raise lane.HarnessError("only complete endpoint performance runs can be compared")
-    if report.get("stopped_by") is not None or report.get("server_failure") or report.get("publishable", False) is not False or _nonmeasurement(report):
+    if report.get("stopped_by") is not None or report.get("server_failure") or report.get("client_errors") \
+            or report.get("publishable", False) is not False or _nonmeasurement(report):
         raise lane.HarnessError("a report is not a completed measurement")
     if not report.get("hardware"):
         raise lane.HarnessError("a run was made by an older Runner that did not record the hardware; run it again")
@@ -57,21 +46,16 @@ def check(report: Any) -> None:
         tier = {"managed": "managed_local_run", vllm.MODE: "managed_local_run", "attach": "community_observation"}.get(asked["server"]["mode"])
         if not tier or report["evidence_tier"] != tier:
             raise lane.HarnessError("a run's evidence tier contradicts its server mode")
-        if [level["concurrency"] for level in levels] != asked["load"]["concurrency"]:
+        if "model_label" in report and report["model_label"] != asked["model"]["label"]:
+            raise lane.HarnessError("a report names another model than its request")
+        if not levels or [level["concurrency"] for level in levels] != asked["load"]["concurrency"]:
             raise lane.HarnessError("a run does not hold every load level")
         for level in levels:
-            rows, target, thinking = level["requests"], asked["first_answer_target_ms"], asked["reply"]["thinking"]
-            # The client's own duration is not in the requests. A recorded one shorter than them changes the result here.
-            again = perf.summarize(rows, target, thinking, level["summary"]["seconds_to_drain"] or 0.0)
-            if len(rows) != asked["load"]["requests_per_level"] or again != level["summary"] \
-                    or perf.by_kind(rows, target, thinking) != level["by_kind"] or perf.by_round(rows, target, thinking) != level.get("by_round") \
-                    or not _consistent(rows, level, asked["workload"] in perf.CHATS) \
-                    or level.get("shortened_prompts", perf.shortened_prompts(rows, asked["workload"])) != perf.shortened_prompts(rows, asked["workload"]):
-                raise lane.HarnessError("a run's figures do not follow from its requests")
+            endpoint_evidence.check_level(asked, level, require_clocks=False, stopped_here=False)
         problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
         if problem:
             raise lane.HarnessError(problem)
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
         raise lane.HarnessError("a report has an unexpected shape") from None
 
 
