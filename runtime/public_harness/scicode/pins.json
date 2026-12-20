@@ -26,7 +26,7 @@
     }
   },
   "contents_sha256": {
-    "amd64": "8fd4265b808f0002e72f6ae4e9c3dd5428f20a4eb231bec08dec50e1728e71e1",
-    "arm64": "68b524beeae54c03073ecc581bb7d532543ffcdc144ccdd11e525e8dcf006a0c"
+    "amd64": "23c5d0c0fb158d4d7634834943d22017478e49d00691b3390b2b073273bf9ceb",
+    "arm64": "f49b87c33a454e70ca8f47d0be10f64014de6b2ce312d2bf65a6f72eead454fd"
   }
 }

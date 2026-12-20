@@ -111,6 +111,16 @@ class DefinitionTests(unittest.TestCase):
         for word in ("volumes", "privileged", "cap_add", "environment", "env_file", "secrets", "devices", "ports", "docker.sock", "unsafe"):
             self.assertNotIn(word, text)
 
+    def test_a_changed_file_in_the_container_needs_new_pins(self):
+        """If this fails, take new `contents_sha256` values for both processor types from the SciCode Container workflow first."""
+        built_from = {
+            "Dockerfile": "49982ff0e93f98c83e2589331ac0f25044155686fbd88de8b1bbaa3aed068587",
+            "requirements.lock.txt": "d875554f6a77d5b55fac7943a2f51b518b0738d5da7dffda2d8eea80b66f923b",
+            "sitecustomize.py": "338541b5c07ec2c094423703821e6463a20f490954635056bbb049f674dbab3c"}
+        self.assertEqual({name: lane._sha256_file(scicode._resources() / name) for name in built_from}, built_from)
+        self.assertEqual(scicode.load_pins()["contents_sha256"], {
+            "amd64": "23c5d0c0fb158d4d7634834943d22017478e49d00691b3390b2b073273bf9ceb", "arm64": "f49b87c33a454e70ca8f47d0be10f64014de6b2ce312d2bf65a6f72eead454fd"})
+
     def test_the_sign_that_tests_were_reached_changes_no_ending(self):
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / "process_data.py").write_text("x = 1")
