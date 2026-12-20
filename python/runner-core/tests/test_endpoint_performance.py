@@ -223,20 +223,23 @@ class AccountingTests(unittest.TestCase):
     def test_error_or_conflicting_finish_cannot_become_a_fast_answer(self):
         context = {"code": 400, "message": "maximum context length exceeded"}
         error = {"code": 500, "message": "generation failed"}
+        literal_text = {"choices": [{"delta": {"content": "an error in the example"}}]}
         cases = [
             ({"error": error}, False, False),
             ({"error": error, "choices": [{"delta": {"content": "failed"}}]}, False, False),
             ({"error": context}, False, True),
             ({"choices": [{"error": context}]}, False, True),
             ({"choices": [{"error": error}]}, False, False),
-            ({"choices": [{"delta": {"content": "an error in the example"}}]}, True, False),
+            (literal_text, True, False),
             ({"choices": [], "usage": {"completion_tokens": 2}}, True, False),
             ({"error": None}, True, False),
         ]
         for finish in ("stop", "length", "error", "content_filter", None):
             cases.append(({"choices": [{"finish_reason": finish}]}, finish in ("stop", None), False))
-        for event, valid, too_long in cases:
+        for event, allowed, too_long in cases:
             for position in (0, 1):  # before or after the normal stop
+                # The literal example counts as ordinary text only before the stop.
+                valid = allowed and (position == 0 or event != literal_text)
                 with self.subTest(event=event, position=position):
                     def edit(raw, measured):
                         raw["responses"][-1]["packets"].insert(position, {"value": json.dumps(event)})
@@ -320,6 +323,25 @@ class AccountingTests(unittest.TestCase):
         for edit in (late_stop, late_text):
             with self.subTest(edit=edit.__name__):
                 self.assertEqual(self._edited_stream(edit)[0]["outcome"], "failed")
+
+    def test_a_finished_answer_cannot_resume_before_the_usage_trailer(self):
+        for finish, tokens in (("stop", 2), ("length", 64)):
+            for done in (True, False):
+                for delta in ({"content": "more"}, {"reasoning": "more"}, {"reasoning_content": "more"},
+                              {"tool_calls": [{"index": 0}]}, {"function_call": {"name": "tool"}}, {"content": ""}, {}):
+                    def edit(raw, measured):
+                        events = [{"choices": [{"finish_reason": finish}]}, {"choices": [{"delta": delta}]},
+                                  {"choices": [], "usage": {"completion_tokens": tokens}}]
+                        raw["responses"][-1:] = [{"perf_ns": i * 10**6, "packets": [{"name": "data", "value": json.dumps(event)}]}
+                                                for i, event in enumerate(events, 300)]
+                        if done:
+                            raw["responses"][-1]["packets"].append({"name": "data", "value": "[DONE]"})
+
+                    with self.subTest(finish=finish, done=done, delta=delta):
+                        first, other = self._edited_stream(edit)
+                        expected = ("answered", 200) if delta in ({}, {"content": ""}) else ("failed", None)
+                        self.assertEqual((first["outcome"], first["first_answer_ms"]), expected)
+                        self.assertEqual(other["outcome"], "answered")
 
     def test_final_text_can_include_the_finish_with_usage_in_a_separate_chunk(self):
         def edit(raw, measured):

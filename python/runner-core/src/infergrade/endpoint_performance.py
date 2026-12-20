@@ -221,8 +221,9 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
                         failed = True
                     delta = choice.get("delta") or {}
                     # A final chunk can contain both the answer and its finish.
-                    # A later chunk cannot supply the first visible text.
-                    if (done and delta) or (finish and visible is None and delta.get("content")):
+                    # Usage can follow a finish, but generation cannot resume.
+                    if (done and delta) or (finish and any(delta.get(key) for key in
+                                                          ("content", "reasoning_content", "reasoning", "tool_calls", "function_call"))):
                         failed = True
                     finish = reason or finish
                     thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
