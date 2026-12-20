@@ -27,6 +27,7 @@ infergrade endpoint-performance --request-file request.json --output runs/speed
 `context_tokens` is per slot, and a managed server gets one slot per concurrent
 request. `server` also accepts the lane's `attach` form. Runner leaves an attached
 server running and labels the result `community_observation`. A run cannot be resumed.
+On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
 
 ## Workloads
 
@@ -51,7 +52,7 @@ is graded: this says how fast answers come, not whether they are right.
 
 `prompt_tokens` and `reused_prompt_tokens` are the server's own counts over the answered
 requests. Null means it did not report them for every one; vLLM reports reuse only when prompt
-token details are switched on. The random mark keeps a level from reusing an earlier one.
+token details are switched on, which Runner does for a server it starts. The random mark keeps a level from reusing an earlier one.
 `unexpected_reuse` counts first questions and fresh documents of which the server had read over
 a quarter before. Null means the server did not say, so nothing was checked. Above 0, look into
 the level before using it: a server with `--cache-reuse` gets an unfair head start, while a chat
@@ -60,6 +61,94 @@ template with a long built-in system prompt is harmless, because every request s
 MTRAG asks to be cited: Katsis et al., *MTRAG: A Multi-Turn Conversational Benchmark for
 Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
 [10.1162/TACL.a.19](https://doi.org/10.1162/TACL.a.19).
+
+## vLLM
+
+**State:** built and tested with stand-ins for the server and the cards. No NVIDIA card has run it
+yet, so there is no CUDA result.
+
+Runner starts one image, [vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0),
+pinned by digest in [`runtime/vllm_container.json`](../runtime/vllm_container.json). It needs Linux
+on x86-64, Docker, the NVIDIA Container Toolkit, and driver 595.58.03 or newer.
+
+Get the image (10 GB) and one model first. This is the only step that uses the network. It prints
+the `model` part of the request, with a SHA-256 for every file.
+
+```bash
+infergrade endpoint-performance --prepare-vllm ORG/MODEL@FULL_COMMIT --output /models/my-model
+```
+
+```json
+"model": {"label": "my-model", "repository": "ORG/MODEL", "revision": "<commit>",
+          "folder": "/models/my-model", "files": {"config.json": "<sha256>", "model.safetensors": "<sha256>"}},
+"server": {"mode": "managed_vllm", "cards": [0], "format": "bfloat16", "context_tokens": 16384,
+           "max_sessions": 4, "memory_share": 0.9, "prefix_caching": true}
+```
+
+| Option | Meaning |
+|---|---|
+| `cards` | 1, 2, 4 or 8 cards as `nvidia-smi` numbers them. The model is split across all of them |
+| `format` | What the weights are: `bfloat16`, `float16`, `awq`, `gptq`, `compressed-tensors` or `fp8` |
+| `context_tokens` | Longest question plus answer of one session |
+| `max_sessions` | How many requests run at once; at least the highest `concurrency`. It reserves no memory |
+| `memory_share` | Share of each card's memory vLLM may fill. This is a budget, not how busy the card is |
+| `prefix_caching` | Reuse what was read before. Must be off for `short-chat-30-v1`, which repeats its prompts |
+| `reasoning_parser` | Optional, one of vLLM's own names. Needed for `"thinking": true` |
+
+**What the container gets.** The model folder read-only, the chosen cards and one loopback port. It
+runs as an ordinary user without capabilities, credentials, proxies or Docker's socket. It has no
+name server, and answers from outside this machine cannot reach it. It could still open a connection
+to a service on this machine that listens on every address.
+
+**What is read back.** Each setting in `reported_server.settings` has what was requested, what is in
+use and where that was read: vLLM's start-up log, `/v1/models`, `/version` or `/metrics`. A difference,
+a missing value or a second engine is a refusal. `nvidia-smi` must show the container's own processes
+on exactly the requested cards, each holding at least its part of the weights.
+
+Two settings rest on weaker evidence. `max_sessions` and `sampler_defaults` are read from the options
+as the server understood them, because vLLM prints no final value. `thinking_switch` shows that the
+chat template reacts to the switch, not that the model obeys.
+
+**Sampler.** vLLM logs the sampler of every request, and all of them must be plain greedy. Requests are
+the same bytes as for llama.cpp, so they hold names vLLM does not know. It ignores those, and the report
+lists them under `settings_not_used_by_the_engine`. None changes a greedy answer.
+
+**Memory.** `full_contexts_that_fit` says how many sessions could fill their context at the same time.
+If it is below the load, vLLM may throw out a running request and start it over. `preemptions` counts
+that per level.
+
+**When it fails.** The message names one cause, such as `out_of_memory_at_load`, `context_does_not_fit`,
+`unsupported_architecture`, `unsupported_option`, `image_missing` or `driver_too_old`. If it ends during
+a run, the report is incomplete and `server_failure` names the cause. If a question and its reply do not
+fit, the run stops with `context_too_small`.
+
+**Stopping.** The container is removed after every run, after Ctrl-C, and when Runner is killed. If the
+small process that does this is killed too, the next run removes what is left. Only containers and
+networks with Runner's own label are touched. `server_removed` is Docker's confirmation.
+
+## Comparing two runs
+
+```bash
+infergrade endpoint-performance --compare runs/llama-cpp runs/vllm
+```
+
+This shows time to the first answer, time to finished replies, share on time and tokens, side by side.
+
+| Label | When |
+|---|---|
+| `controlled` | Same weight files and same settings. Only the engine build differs |
+| `practical_deployment` | Everything else: two whole setups, each in a format its engine supports |
+
+Nobody can choose the label. A GGUF file and safetensors are never the same weights, so llama.cpp
+against vLLM is always `practical_deployment`, and `not_controlled_because` says why.
+
+The runs must match in workload, load levels, reply limit, thinking mode, answer target, timeout,
+request settings, client, hardware, context per session and number of cards. Otherwise they are refused.
+A report whose figures do not follow from its own requests is refused too.
+
+`winner` is always empty, because one run of each setup cannot name one. Repeat both in alternating
+order, each time on a fresh server. `weak_spots` and `notes` say what to know before believing a figure,
+for example that the servers counted different prompt lengths for the same questions.
 
 ## What the numbers mean
 
@@ -108,7 +197,8 @@ Evaluating Retrieval-Augmented Generation Systems*, TACL 13, 2025,
   answer later levels faster because of it.
 - A managed server keeps only what is still in its slots. It stores no earlier prompts in
   memory, unlike llama-server's default, so someone who returns to an older document waits longer.
-- No GPU memory, use or power is recorded yet.
+- No GPU memory, use or power is recorded during the load. For vLLM, `placement` has the memory on
+  each card once the model was loaded.
 - AIPerf talks to itself through socket files in the temporary folder. A long `TMPDIR` on
   macOS can exceed the limit for such paths, and the run then ends with
   `client_records_incomplete`.
