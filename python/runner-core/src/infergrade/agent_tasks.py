@@ -171,6 +171,14 @@ def put_back(image: Optional[Mapping[str, Any]]) -> None:
             docker("rmi", image["pinned"])
 
 
+def image_disk() -> Path:
+    """The nearest folder of this machine to where Docker keeps its images, to see how much room is left there."""
+    folder = Path(docker("info", "--format", "{{.DockerRootDir}}") or "/")
+    while not folder.exists():  # with Docker in a virtual machine there is no such folder here
+        folder = folder.parent
+    return folder
+
+
 def clean_up(run_id: str) -> None:
     """Remove only what carries this run's label. Harbor removes its own, unless it was killed."""
     for kind, list_command, remove in (("container", ("ps", "-aq"), ("rm", "-f", "-v")), ("network", ("network", "ls", "-q"), ("network", "rm"))):
@@ -414,6 +422,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
+    disks = (output, image_disk())
     deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]
@@ -444,7 +453,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
             or ("output_token_limit" if record["output_tokens"] + record["unlogged_tokens"] > limits["total_output_tokens"] else None) \
             or ("memory_pressure_critical" if lane.machine_sample()["pressure_level"] == 4 else None) \
-            or ("disk_almost_full" if shutil.disk_usage(output).free / 1e9 < limits["free_disk_gb"] else None)
+            or ("disk_almost_full" if min(shutil.disk_usage(disk).free for disk in disks) / 1e9 < limits["free_disk_gb"] else None)
 
     def note(image: Optional[Dict[str, Any]]) -> None:
         record["image"] = image

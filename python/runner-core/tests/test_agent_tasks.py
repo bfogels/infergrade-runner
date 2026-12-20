@@ -164,7 +164,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -377,6 +377,14 @@ class AccountingTests(unittest.TestCase):
         with mock.patch.object(agents, "docker", side_effect=lambda *a, **k: calls.append(a) or ""), mock.patch.object(agents, "_image_id", side_effect=lambda name: name):
             agents.put_back({"pinned": "t@x", "tag": "t:1", "was_here": True, "tag_was": "sha256:old"})
         self.assertEqual(calls, [], "the user moved the name since")
+
+    def test_a_full_disk_where_docker_keeps_its_images_stops_the_run(self):
+        """The output folder can have room while the images' disk runs full."""
+        with mock.patch.object(agents.shutil, "disk_usage", side_effect=lambda path: mock.Mock(free=(900 if Path(path).name == "out" else 1) * 10**9)):
+            ran, reports = self.whole_runs(agent_request(self.work), [{}], 1)
+        self.assertEqual((ran, reports[0]["stopped_by"]), ([], "disk_almost_full"))
+        with mock.patch.object(agents, "docker", return_value=str(self.work / "not/here/docker")):
+            self.assertEqual(agents.image_disk(), self.work)
 
     def test_an_attached_server_must_say_how_big_its_context_is(self):
         for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):

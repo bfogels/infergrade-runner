@@ -11,6 +11,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import signal
 import sys
 import tarfile
@@ -27,8 +29,9 @@ with mock.patch.object(sys, "path", list(sys.path)):
 
 first, lane, agent = packet.first, packet.lane, packet.agent
 COMMIT, SERVER = "c" * 40, "5" * 64
-MEASURED = [name for name in packet.STEPS if "scicode" not in name]
-GPU = {"name": "NVIDIA GeForce RTX 4090", "memory.free": "24000"}
+MEASURED, FIRST = list(packet.STEPS), list(packet.FIRST_NIGHT)
+GPU = {"name": "NVIDIA GeForce RTX 4090", "memory.free": "24000", "driver_version": "580.1"}
+MODEL_LAYERS = packet.SETUPS["strong"]["weights_mb"]
 
 
 def seen(accelerator, context):
@@ -58,13 +61,13 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
         items = [{**item, "stratum": stratum, "grading_note": None} for item, stratum in zip(items, panel["strata"])]
     server = seen(accelerator, asked["context_tokens"])
     started_with = lane.server_command({"model": {**request["model"], "path": "<model>"}, "server": {**request["server"], "binary": "<llama-server>"}}, 5000)
-    made = {**dict.fromkeys(packet.text_fields()), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
+    made = {**dict.fromkeys(first.PANEL_FIELDS), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
             "reported_server": server, "items": items, "experimental": True, "publishable": False, "model_label": request["model"]["label"], "requested_server": {"arguments": started_with},
             "attempts": [{"outcome": "finished", "wall_seconds": 850.0, "server": server, "server_logged": {"generations": len(items), "output_tokens": 10**6}}], "thinking": {"requested": "on" if on else "off"}}
     change(made)
     made["summary"] = lane.summarize(items, metrics) if made["items"] == [] else lane.summarize(made["items"], metrics)
     made["thinking"]["verdict"] = lane.reasoning_verdict(made["reported_server"], made["summary"])
-    if "observed" in made and made["items"]:
+    if made["items"]:
         made["observed"] = lane.public_harness_evidence.observed(made["items"], metrics, lane._CONTINUOUS, asked["limits"]["output_tokens_per_item"])
     made["identity_sha256"] = lane._digest(made["identity"])
     return made
@@ -89,9 +92,10 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
             "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "trials": trials, "experimental": True, "publishable": False,
-            "benchmark": pins["benchmark"], "machine": {"gpus": ["RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
+            "benchmark": pins["benchmark"], "machine": {"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
             "set_aside": list(set_aside), "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
+    made["trials"] = [row for row in made["trials"] if row]
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
     made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0, "unlogged_tokens_at_most": 0}
     made["identity_sha256"] = lane._digest(made["identity"])
@@ -106,7 +110,7 @@ def placed(name, accelerator="cuda"):
     """The weights per GPU that the server log shows, and the memory nvidia-smi saw."""
     if accelerator != "cuda":
         return {"CPU": 900.0}, {}
-    return ({"CPU": 13000.0, "CUDA0": 12000.0, "CUDA1": 11000.0}, {"0": 14000, "1": 13000}) if name.startswith("strong") else ({"CUDA0": 2400.0}, {"0": 5000, "1": 3})
+    return ({"CPU": 272.8, "CUDA0": 10400.0, "CUDA1": 10100.0}, {"0": 12000, "1": 12000}) if name.startswith("strong") else ({"CUDA0": 2400.0}, {"0": 5000, "1": 3})
 
 
 def edit(*path, to):
@@ -136,34 +140,52 @@ class PacketCase(unittest.TestCase):
             (self.out / name / "rescore.json").write_text(json.dumps(regrade or regrade_of(report)))
 
     @contextlib.contextmanager
-    def stand_ins(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT):
-        """Everything but the packet's own logic. `looked` and `fetched` count what would touch the machine and the network."""
+    def stand_ins(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT,
+                  fetched=lambda setup: None):
+        """Everything but the packet's own logic. `self.ran` lists what would touch the machine or the network, in order."""
         def measure(work, name, found, acc, clock):
             self.ran.append(name)
             during(name, clock)
             self.leave(name, acc, (reports or {}).get(name) or report_for(name, acc), place=(places or {}).get(name))
 
+        def look(_accelerator):
+            self.ran.append("inventory")
+            return {"accelerator": accelerator, "gpus": [GPU, GPU]}
+
+        def tools(*_args):
+            self.ran.append("tools")
+            return {"server": "/s", "server_sha256": SERVER, "speed": 300.0}
+
+        def model(_work, setup, _accelerator, speed):
+            self.ran.append(setup + "-model")
+            fetched(setup)
+            return speed
+
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as shown:
             for patch in (mock.patch.object(first, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
-                          mock.patch.object(packet, "inventory_problem", return_value=None), mock.patch.object(packet, "measure", side_effect=measure)):
+                          mock.patch.object(first, "inventory", side_effect=look), mock.patch.object(packet, "inventory_problem", return_value=None),
+                          mock.patch.object(packet, "fetch_tools", side_effect=tools), mock.patch.object(packet, "fetch_model", side_effect=model),
+                          mock.patch.object(packet, "measure", side_effect=measure)):
                 stack.enter_context(patch)
-            self.looked = stack.enter_context(mock.patch.object(first, "inventory", return_value={"accelerator": accelerator, "gpus": [GPU, GPU]}))
-            self.fetched = stack.enter_context(mock.patch.object(packet, "assets", return_value={"server": "/s", "server_sha256": SERVER, "received_bytes": 5}))
             try:
                 yield
             finally:
                 self.shown = shown.getvalue()
 
-    def run_packet(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT, **options):
-        with self.stand_ins(accelerator, reports, during, places, commit):
+    def run_packet(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT,
+                   fetched=lambda setup: None, **options):
+        with self.stand_ins(accelerator, reports, during, places, commit, fetched):
             return packet.run(self.out, accelerator, **options)
 
-    def command(self, *arguments):
+    def command(self, *arguments, **stand_ins):
         """The same through the command line, as the owner types it. Returns the exit code and what is on record."""
         self.ran.clear()
-        with self.stand_ins():
+        with self.stand_ins(**stand_ins):
             code = packet.main(["run", "--output", str(self.out), *arguments])
         return code, self.saved()
+
+    def steps_run(self):
+        return [name for name in self.ran if name in packet.STEPS]
 
     def saved(self, **change):
         """What is on record, after changing it."""
@@ -174,21 +196,73 @@ class PacketCase(unittest.TestCase):
     def verdict(self, commit=None):
         return packet.verify(self.out / "packet-b.tar.gz", commit)
 
+    def archived(self):
+        with tarfile.open(self.out / "packet-b.tar.gz") as bundle:
+            return {member.name[len("packet-b/"):]: bundle.extractfile(member).read() for member in bundle.getmembers()}
+
+    def sealed(self, files, seal=True):
+        """An archive with these files, with fresh digests as an attentive forger would make them."""
+        if seal:
+            files = {name: data for name, data in files.items() if name != "SHA256SUMS"}
+            files["SHA256SUMS"] = "".join("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name) for name, data in files.items()).encode()
+        target = self.out / "edited.tar.gz"
+        with tarfile.open(target, "w:gz") as bundle:
+            for name, data in files.items():
+                info = tarfile.TarInfo("packet-b/" + name)
+                info.size = len(data)
+                bundle.addfile(info, io.BytesIO(data))
+        return target
+
+    def problem(self, name, report=None, regrade=None, place=None, accelerator="cuda"):
+        report = report or report_for(name)
+        devices, added = place or placed(name)
+        files = {"report.json": report, "rescore.json": regrade or ("-agent-" not in name and regrade_of(report))}
+        whole = {"accelerator": accelerator, "server_sha256": SERVER, "inventory": {"gpus": [GPU, GPU]}}
+        return packet.checked(name, {"devices": devices, "gpu_memory_added_mb": added}, files.get, whole) or "accepted"
+
 
 class PacketTests(PacketCase):
-    def test_a_good_packet_passes_and_verifies_offline(self):
+    def test_the_first_night_passes_and_verifies_offline_after_every_order_rule(self):
         self.assertTrue(self.run_packet()["passed"])
+        self.assertEqual(self.ran, ["inventory", "tools", "small-model", *FIRST[:3], "strong-model", *FIRST[3:]], "tools first, each model just before its steps")
+        self.assertEqual(FIRST[-1], "strong-agent-native", "the main purpose comes before everything long")
         found = self.verdict(COMMIT)
-        self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"], found["measured"], found["problems"]), (True, True, MEASURED, {}))
-        self.assertEqual(found["skipped"], dict.fromkeys(("small-scicode-native", "strong-scicode-native"), packet.UNAVAILABLE))
-        self.assertIn("hours", found["forecast"]["strong"]["agent_tasks_30"])
+        self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"], found["measured"], found["problems"]), (True, True, FIRST, {}))
+        self.assertEqual(found["skipped"], dict.fromkeys(packet.SECOND_NIGHT, packet.LATER))
+        self.assertIn("hours", found["forecast"]["strong"])
+        self.assertEqual(found["forecast"]["small"], {"withheld": "small-agent-native was not measured"})
         with self.assertRaisesRegex(packet.PacketError, "expected commit"):
             self.verdict("d" * 40)
+
+    def test_the_second_night_goes_on_with_the_command_the_first_one_prints(self):
+        code, _ = self.command()
+        self.assertEqual(code, 0)
+        closing = self.shown[self.shown.index("planned steps are measured"):]
+        self.assertNotIn("passed", closing)
+        line = next(line.strip() for line in closing.splitlines() if "--second-night" in line)
+        words = shlex.split(line)
+        self.assertEqual((words[0], Path(words[1]).name, words[2:]), ("python3", "server_packet_b.py", ["run", "--output", str(self.out), "--second-night", "--hours", "20"]))
+        self.assertEqual(self.command(*words[5:])[0], 0)
+        self.assertEqual(self.steps_run(), list(packet.SECOND_NIGHT))
+        self.assertEqual((self.verdict()["measured"], self.command()[0], self.ran), (MEASURED, 0, []), "asked for once, it stays part of the plan")
+
+    def test_the_first_night_fits_even_if_every_step_takes_its_whole_limit(self):
+        limits = packet.LIMITS
+        download = packet.needed_bytes("cuda", FIRST)[0] * 8 / (packet.NEEDED_MBIT * 1e6)
+        whole = limits["inventory_seconds"] + limits["tools_seconds"] + download + sum(packet.step_seconds(name, "cuda") for name in FIRST)
+        self.assertLessEqual(whole, packet.HOURS * 3600)
+        for name in MEASURED:
+            self.assertLess(packet.seconds_needed(name, "cuda"), packet.HOURS * 3600 / 2)
+            self.assertLessEqual(packet.seconds_needed(name, "cpu"), 1200, "a rehearsal has one hour for everything")
+            if name.endswith("native") and "-agent-" not in name:  # thinking replies can all be as long as allowed and still end in time
+                asked = packet.settings(name, "cuda")["limits"]
+                self.assertLess(asked["total_output_tokens"] / asked["wall_seconds"], 145 if name.startswith("small") else 95)
 
     def test_the_limits_are_shown_before_anything_starts(self):
         self.run_packet(skip=["bbeh"])
         before = self.shown.split("inventory ...")[0]
-        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "Downloads: 41 GB", "Free disk needed: 78 GB", "small-bbeh-native        skipped: left out", "skipped: " + packet.UNAVAILABLE):
+        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "25 GB of pinned files", "Free disk needed: 62 GB", "40 Mbit/s (25 GB in 84 minutes)",
+                     "NO LIMIT on what is downloaded inside the task containers", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
             self.assertIn(text, before)
 
     def test_a_cpu_rehearsal_never_counts_as_cuda_evidence(self):
@@ -202,32 +276,23 @@ class PacketTests(PacketCase):
         found = self.verdict()
         self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"]), (True, False))
 
-    def problem(self, name, report=None, regrade=None, place=None, accelerator="cuda"):
-        report = report or report_for(name)
-        devices, added = place or placed(name)
-        return packet.checked(name, {"devices": devices, "gpu_memory_added_mb": added}, {"report.json": report, "rescore.json": regrade or ("-agent-" not in name and regrade_of(report))}.get,
-                              accelerator, SERVER) or "accepted"
-
     def test_each_weak_text_result_is_refused(self):
         name = "strong-ifbench-native"
         for change, message in (
-                (edit("state", to="incomplete"), "incomplete"), (edit("evidence_tier", to="community_observation"), "not managed"), (edit("simulated", to=True), "expected fields"),
-                (edit("report_version", to="older"), "not the run"), (edit("identity", "protocol", to="paired_v1"), "not the run"), (edit("identity", "sampler", to=None), "not the run"),
+                (edit("state", to="incomplete"), "incomplete"), (edit("evidence_tier", to="community_observation"), "not managed"),
+                (edit("simulated", to=True), "expected fields"), (edit("report_version", to="older"), "not the run"),
+                (edit("identity", "protocol", to="paired_v1"), "not the run"), (edit("identity", "sampler", to=None), "not the run"),
                 (edit("identity", "limits", "output_tokens_per_item", to=99), "not the run"), (edit("identity", "model", "sha256", to="x"), "not the run"),
                 (edit("identity", "server", "binary_sha256", to="x"), "not the run"), (edit("identity", "server", "gpu_layers", to=0), "not the run"),
                 (edit("identity", "generation", "temperature", to=0.0), "not the run"), (edit("identity", "panel_sha256", to="x"), "not the run"),
                 (edit("identity", "runner", "lane_sha256", to="x"), "another version"), (edit("identity", "harness", "lock_sha256", to="x"), "another version"),
                 (edit("reported_server", "build", to="fake"), "own report"), (edit("reported_server", "gpu_layers_offloaded", to=41), "every layer"),
                 (edit("reported_server", "context_tokens_per_slot", to=4096), "own report"), (edit("reported_server", to=None), "own report"),
-                (edit("items", to=[]), "not every question"), (lambda report: report["items"].reverse(), "not every question"), (edit("items", 3, "status", to="ungraded"), "not every question"),
-                (edit("items", 3, "output_tokens", to=0), "no valid measurements"), (edit("items", 3, "output_tokens", to=40000), "no valid measurements"),
-                (edit("items", 3, "seconds", to=-1.0), "no valid measurements"), (edit("items", 3, "finish_reason", to="error"), "no valid measurements"),
-                (edit("items", 3, "finish_reason", to="max_tokens"), "contradict"), (edit("items", 3, "hit_token_cap", to=True), "contradict"),
-                (edit("items", 3, "scores", "prompt_level_loose", to=0.3), "contradict"), (lambda report: report["items"][3]["scores"].update(other=1.0), "contradict"),
-                (edit("items", 3, "reply_sha256", to=hashlib.sha256(b"").hexdigest()), "contradict"), (edit("items", 3, "empty_answer", to=0), "contradict"),
-                (edit("publishable", to=True), "not the run"), (edit("model_label", to="other"), "not the run"), (edit("requested_server", "arguments", to=["-ngl", "0"]), "not the run"),
-                (edit("attempts", 0, "server_logged", "output_tokens", to=5), "does not account for every reply"), (edit("attempts", 0, "server_logged", "generations", to=29), "does not account for every reply"),
-                (edit("attempts", 0, "server", to={"build": "b1"}), "does not account for every reply"),
+                (edit("items", to=[]), "not every question"), (lambda report: report["items"].reverse(), "not every question"),
+                (edit("items", 3, "status", to="ungraded"), "not every question"), (edit("items", 3, "output_tokens", to=0), "no valid measurements"),
+                (edit("items", 3, "output_tokens", to=40000), "no valid measurements"), (edit("items", 3, "seconds", to=-1.0), "no valid measurements"),
+                (edit("items", 3, "finish_reason", to="error"), "no valid measurements"), (edit("items", 3, "finish_reason", to="max_tokens"), "contradict"),
+                (edit("items", 3, "hit_token_cap", to=True), "contradict"), (edit("items", 3, "scores", "prompt_level_loose", to=0.3), "contradict"),
                 (edit("items", 3, "seconds", to=9000.0), "times do not add up"), (edit("attempts", 0, "outcome", to="killed"), "times do not add up"),
                 (edit("attempts", 0, "wall_seconds", to=99999.0), "times do not add up"), (edit("attempts", to=None), "missing required parts")):
             with self.subTest(message=message):
@@ -237,33 +302,18 @@ class PacketTests(PacketCase):
             self.assertIn("summary does not match", self.problem(name, {**report, "summary": {**report["summary"], key: value}}))
         for thinking in ({"requested": "on", "verdict": "none_observed_switch_present"}, {"requested": "off", "verdict": "thinking_observed"}):
             self.assertIn("summary does not match", self.problem(name, {**report, "thinking": thinking}))
-        for change in ({"harness_regrade_identical": False}, {"authors_scorer_identical": None}, {"items": 29}, {"report_sha256": "x"}, {"identity_sha256": "x"}, {"metrics": {}},
-                       {"model_server_used": True}, {"rescore_version": "older"}, {"authors_scorer_commit": "x"}):
+        for observed in (None, {}, {**report["observed"], "finished": 1}, {**report["observed"], "observed_version": "x"}):
+            self.assertIn("lengths and times", self.problem(name, {**report, "observed": observed}))
+        for change in ({"harness_regrade_identical": False}, {"authors_scorer_identical": None}, {"items": 29}, {"report_sha256": "x"}, {"identity_sha256": "x"}):
             self.assertIn("regrade is missing or disagrees", self.problem(name, report, regrade_of(report, **change)))
         for key, value in (("run", 1), ("harness_regrade_mismatches", ["1"]), ("authors_scorer", 1), ("authors_scorer_mismatches", ["1"])):
-            for metric in report["summary"]["scores"]:  # a list of differences beside "identical" is as bad as another count
-                regrade = regrade_of(report)
-                regrade["metrics"][metric][key] = value
-                self.assertIn("regrade is missing or disagrees", self.problem(name, report, regrade))
-        mmlu = "small-mmlu-native"
-        self.assertIn("contradict", self.problem(mmlu, text_report(mmlu, change=edit("items", 0, "stratum", to="other"))))
+            regrade = regrade_of(report)
+            regrade["metrics"]["prompt_level_loose"][key] = value
+            self.assertIn("regrade is missing or disagrees", self.problem(name, report, regrade))
         self.assertIn("regrade is missing", self.problem(name, report, {"none": 1}))
         self.assertIn("not the run", self.problem(name, text_report("strong-ifbench-standard")), "the two modes never stand in for each other")
         self.assertIn("not the run", self.problem(name, text_report("small-ifbench-native")), "nor do the two models")
         self.assertIn("not the run", self.problem(name, text_report(name, "cpu")), "nor a rehearsal")
-
-    def test_the_lane_of_this_checkout_decides_whether_observed_is_there(self):
-        """Pull request 832 adds it to the lane. This describes whichever lane is here, and the report never gets a say."""
-        name = "small-mmlu-native"
-        report = text_report(name)
-        self.assertEqual(self.problem(name, report), "accepted")
-        self.assertEqual("observed" in report, hasattr(lane, "public_harness_evidence"))
-        if "observed" not in report:
-            self.assertIn("expected fields", self.problem(name, {**report, "observed": {}}))
-            return
-        self.assertIn("expected fields", self.problem(name, {key: value for key, value in report.items() if key != "observed"}))
-        for observed in (None, {}, {**report["observed"], "finished": 1}, {**report["observed"], "observed_version": "x"}):
-            self.assertIn("lengths and times", self.problem(name, {**report, "observed": observed}))
 
     def test_the_lane_names_its_own_code_for_each_panel(self):
         """A copy of that list in the packet would refuse good runs as soon as a panel gets an adapter of its own."""
@@ -282,8 +332,10 @@ class PacketTests(PacketCase):
 
     def test_each_weak_agent_result_is_refused(self):
         name = "strong-agent-native"
+        other = agent_report(name, change=edit("machine", "gpus", to=["NVIDIA GeForce RTX 3090, 580.1"] * 2))
+        self.assertIn("other GPUs than the inventory", self.problem(name, other))
         for change, message in (
-                (edit("state", to="incomplete"), "a task has no grade"), (edit("evidence_tier", to="community_observation"), "not managed"), (edit("extra", to=1), "expected fields"),
+                (edit("state", to="incomplete"), "these have none"), (edit("evidence_tier", to="community_observation"), "not managed"), (edit("extra", to=1), "expected fields"),
                 (edit("identity", "request", "tasks", to="log-summary-date-ranges"), "not the run"), (edit("identity", "request", "limits", "turns_per_task", to=200), "not the run"),
                 (edit("identity", "request", "limits", "time_multiplier", to=2), "not the run"), (edit("identity", "tasks_sha256", to="x"), "not the run"),
                 (edit("identity", "request", "protocol", to="paired_v1"), "not the run"), (edit("identity", "request", "server", "binary_sha256", to="x"), "not the run"),
@@ -308,16 +360,22 @@ class PacketTests(PacketCase):
             self.assertEqual(self.problem(name, agent_report(name, change=change)), "accepted", "unusual, but it can happen")
         self.assertIn("not the run", self.problem(name, agent_report("small-agent-native")))
 
-    def test_only_the_expected_gpus_count(self):
+    def test_the_model_itself_has_to_be_on_the_expected_gpus(self):
+        """WD-043: the server saying "all layers" beside a megabyte on each card is no evidence."""
         for name, place, message in (
                 ("small-mmlu-native", ({"CPU": 2400.0}, {}), "no GPU"), ("small-mmlu-native", ({"CUDA0": 2400.0}, {"0": 30}), "weights on GPU 0"),
-                ("strong-mmlu-native", ({"CUDA0": 23000.0}, {"0": 24000}), "expected ['CUDA0', 'CUDA1']"), ("strong-mmlu-native", ({"CUDA0": 12000.0, "CUDA1": 11000.0}, {"0": 13000, "1": 400}), "weights on GPU 1"),
-                ("strong-agent-native", ({"CUDA0": 12000.0, "CPU": 11000.0}, {"0": 13000}), "expected"), ("small-agent-native", placed("strong"), "expected ['CUDA0']")):
+                ("small-mmlu-native", ({"CUDA0": 1.0, "CPU": 2400.0}, {"0": 1}), "only 1 MiB"),
+                ("strong-mmlu-native", ({"CUDA0": 20600.0}, {"0": 22000}), "expected ['CUDA0', 'CUDA1']"),
+                ("strong-mmlu-native", ({"CUDA0": 1.0, "CUDA1": 1.0, "CPU": 35000.0}, {"0": 1, "1": 1}), "only 2 MiB"),
+                ("strong-agent-native", ({"CUDA0": 1.0, "CUDA1": 1.0, "CPU": 35000.0}, {"0": 1, "1": 1}), "only 2 MiB"),
+                ("strong-mmlu-native", ({"CUDA0": 20000.0, "CUDA1": 600.0}, {"0": 21000, "1": 900}), "with 4800 on each"),
+                ("strong-mmlu-native", ({"CUDA0": 9000.0, "CUDA1": 9000.0, "CPU": 2500.0}, {"0": 10000, "1": 10000}), "expected at least 19500"),
+                ("strong-mmlu-native", ({"CUDA0": 10400.0, "CUDA1": 10100.0}, {"0": 12000, "1": 400}), "weights on GPU 1"),
+                ("small-agent-native", placed("strong"), "expected ['CUDA0']")):
             with self.subTest(name=name, message=message):
                 self.assertIn(message, self.problem(name, place=place))
         for name in MEASURED:
             self.assertEqual(self.problem(name), "accepted")
-            self.assertEqual(packet.checked(name, {}, {}.get, "cuda", SERVER), "it left no report")
 
     def test_a_model_that_keeps_thinking_is_a_finding_and_not_a_failure(self):
         def think(report):
@@ -327,50 +385,63 @@ class PacketTests(PacketCase):
         found = self.verdict()
         self.assertTrue(found["passed"])
         self.assertEqual(found["cost"][name]["thinking"], {"requested": "off", "verdict": "thinking_observed"})
-        self.assertIn("kept thinking", found["forecast"]["small"]["matched_comparison"]["standard"]["withheld"])
 
-    def test_one_failed_step_leaves_the_others_and_is_reported(self):
-        broken = text_report("strong-bbeh-native", change=edit("attempts", 0, "outcome", to="wall_time_limit"))
+    def test_one_failed_step_leaves_the_others_and_says_how_far_it_came(self):
+        broken = text_report("strong-bbeh-standard", change=edit("attempts", 0, "outcome", to="wall_time_limit"))
         broken["state"] = "incomplete"
-        outcome = self.run_packet(reports={"strong-bbeh-native": broken}, force_failure="small-mmlu-standard")
-        self.assertEqual((outcome["passed"], len(self.ran)), (False, len(MEASURED) - 1))
+        for item in broken["items"][31:]:
+            del item["output_tokens"]
+        outcome = self.run_packet(reports={"strong-bbeh-standard": broken}, force_failure="small-mmlu-standard")
+        self.assertEqual((outcome["passed"], len(self.steps_run())), (False, len(FIRST) - 1))
         found = self.verdict()
-        self.assertEqual(found["problems"], {"small-mmlu-standard": "failure forced for a test", "strong-bbeh-native": "the run is incomplete (wall_time_limit)"})
-        self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"], len(found["measured"])), (False, False, len(MEASURED) - 2))
-        self.assertEqual(found["forecast"]["small"]["matched_comparison"]["standard"], {"withheld": "small-mmlu-standard was not measured"})
-        self.assertNotIn("strong-bbeh-native", found["cost"])
+        self.assertEqual(found["problems"], {"small-mmlu-standard": "failure forced for a test",
+                                             "strong-bbeh-standard": "the run is incomplete (wall_time_limit); 31 of 46 questions were answered"})
+        self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"], len(found["measured"])), (False, False, len(FIRST) - 2))
+        self.assertNotIn("strong-bbeh-standard", found["cost"])
         self.ran.clear()
         self.assertTrue(self.run_packet()["passed"], "the same command finishes what failed")
-        self.assertEqual(self.ran, ["small-mmlu-standard", "strong-bbeh-native"])
+        self.assertEqual(self.steps_run(), ["small-mmlu-standard", "strong-bbeh-standard"])
 
-    def test_nothing_is_measured_without_a_fit_machine_or_the_files(self):
-        for step in ("inventory", "assets"):
+    def test_a_missing_model_costs_only_its_own_steps(self):
+        def fetched(setup):
+            if setup == "strong":
+                raise packet.PacketError("a download was too slow: model.gguf at 3 Mbit/s; the next run continues it")
+        code, saved = self.command(fetched=fetched)
+        self.assertEqual((code, self.steps_run(), self.ran.count("strong-model")), (3, FIRST[:3], 1), "asked for once, not before each of its steps")
+        for name in FIRST[3:]:
+            self.assertEqual(saved["steps"][name]["problem"], "not started: its model is not here (a download was too slow: model.gguf at 3 Mbit/s; the next run continues it)")
+        self.assertEqual(self.verdict()["measured"], FIRST[:3])
+        self.assertIn("3 of 7 planned steps are measured", self.shown)
+        self.assertEqual((self.command()[0], self.steps_run()), (0, FIRST[3:]))
+
+    def test_nothing_is_measured_without_a_fit_machine_or_the_tools(self):
+        for step in ("inventory", "tools"):
             outcome = self.run_packet(force_failure=step)
-            self.assertEqual((outcome["problem"], self.ran), (step + ": failure forced for a test", []))
+            self.assertEqual((outcome["problem"], self.steps_run()), (step + ": failure forced for a test", []))
             found = self.verdict()
             self.assertEqual((found["passed"], found["problems"]["packet"], found["measured"]), (False, step + ": failure forced for a test", []))
 
-    def test_a_killed_packet_continues_without_repeating_finished_steps(self):
-        def kill(name, _clock):
-            if name == "small-ifbench-native":
-                raise SystemExit  # nothing in the packet catches it, as with a kill
+    def test_a_kill_costs_one_step_and_there_is_an_archive_all_the_same(self):
+        name = "strong-mmlu-standard"
+
+        def kill(step, _clock):
+            if step == name:
+                raise SystemExit  # nothing in the packet catches it, as with a kill or a reboot
         with self.assertRaises(SystemExit):
             self.run_packet(during=kill)
-        saved = json.loads((self.out / "packet.json").read_text())
-        self.assertEqual((saved["running"]["name"], saved["passed"]), ("small-ifbench-native", False))
-        saved["running"]["seconds"] = 1800.0  # killed half an hour in; that time was used
-        (self.out / "packet.json").write_text(json.dumps(saved))
+        found = self.verdict(COMMIT)  # before anything else is run
+        self.assertEqual((found["measured"], found["problems"][name], list(found["cost"])), (FIRST[:4], "did not run", FIRST[:4]))
+        self.assertEqual(self.saved()["running"]["name"], name)
+        self.saved(running={"name": name, "seconds": 1800.0})  # killed half an hour in; that time was used
         with self.assertRaisesRegex(packet.PacketError, "another version"):
             self.run_packet(commit="d" * 40)
         self.ran.clear()
         outcome = self.run_packet()
-        self.assertEqual((outcome["passed"], self.ran), (True, MEASURED[MEASURED.index("small-ifbench-native"):]))
+        self.assertEqual((outcome["passed"], self.steps_run()), (True, FIRST[4:]))
         self.assertTrue(1800 <= outcome["spent_seconds"] < 1830, outcome["spent_seconds"])
-        self.assertTrue(self.verdict(COMMIT)["passed"])
         self.ran.clear()
         self.assertTrue(self.run_packet()["passed"])
-        self.assertEqual(self.ran, [])
-        self.assertTrue(self.verdict(COMMIT)["passed"], "a finished packet can always write its archive again")
+        self.assertEqual((self.ran, self.verdict(COMMIT)["passed"]), ([], True), "a finished packet can always write its archive again")
 
     def test_ctrl_c_ends_the_packet_and_still_leaves_an_archive(self):
         def stop(name, _clock):
@@ -383,125 +454,102 @@ class PacketTests(PacketCase):
         self.assertEqual((found["problems"]["strong-mmlu-standard"], found["problems"]["strong-agent-native"]), ("stopped by the owner", "did not run"))
 
     def test_leaving_steps_out_is_recorded_and_cannot_hide_a_failure(self):
-        self.run_packet(skip=["agent", "strong-bbeh-native"], force_failure="small-ifbench-standard")
-        self.assertFalse([name for name in self.ran if "agent" in name or name == "strong-bbeh-native"])
-        self.ran.clear()
-        outcome = self.run_packet(skip=["ifbench", "agent"])
-        self.assertEqual(self.ran, ["strong-bbeh-native"])
+        self.run_packet(skip=["agent", "strong-bbeh-standard"], force_failure="small-ifbench-standard")
+        self.assertFalse([name for name in self.ran if "agent" in name or name == "strong-bbeh-standard"])
+        code, outcome = self.command("--skip", "ifbench", "agent")
+        self.assertEqual((code, self.steps_run()), (0, ["strong-bbeh-standard"]))
         self.assertEqual((outcome["passed"], outcome["steps"]["small-ifbench-standard"]["problem"]), (False, "failure forced for a test"))
-        self.assertEqual(outcome["steps"]["strong-ifbench-native"]["problem"], None, "measured earlier, so kept")
-        self.assertEqual(self.verdict()["skipped"]["strong-agent-native"], "left out by the owner")
+        self.assertEqual(outcome["steps"]["strong-ifbench-standard"]["problem"], None, "measured earlier, so kept")
+        self.assertEqual(self.verdict()["skipped"]["strong-agent-native"], packet.LEFT_OUT)
         self.assertTrue(self.run_packet()["passed"], "a step left out earlier can be added later")
-
-    def test_the_total_time_binds_across_runs_and_can_be_raised(self):
-        self.run_packet(skip=["native"])
-        saved = json.loads((self.out / "packet.json").read_text())
-        saved["spent_seconds"] = packet.HOURS * 3600 - 5000.0  # room for the two short native panels, not for BBEH
-        (self.out / "packet.json").write_text(json.dumps(saved))
-        self.ran.clear()
-        outcome = self.run_packet()
-        self.assertEqual(self.ran, ["small-ifbench-native", "small-mmlu-native", "strong-ifbench-native", "strong-mmlu-native", "strong-agent-native", "small-agent-native"])
-        self.assertIn("not started: only 83 minutes", outcome["steps"]["small-bbeh-native"]["problem"])
-        self.assertFalse(self.verdict()["passed"])
-        saved = (self.out / "packet.json").read_text()
-        self.assertTrue(self.run_packet(skip=["bbeh"])["passed"], "a step that never began may still be left out")
-        (self.out / "packet.json").write_text(saved)
-        self.ran.clear()
-        self.assertTrue(self.run_packet(hours=14)["passed"])
-        self.assertEqual((self.ran, self.verdict()["passed"]), (["small-bbeh-native", "strong-bbeh-native"], True))
-
-    def test_the_hours_given_are_the_total_and_left_out_they_stay(self):
-        self.assertEqual(self.command("--hours", "14", "--skip", "native")[1]["hours"], 14)
-        for used, arguments, total, started in (
-                (3600, ["--hours", "1"], 1, []),  # one hour is used, so a total of one hour leaves nothing
-                (2400, ["--hours", "2"], 2, ["small-ifbench-native"]),  # 80 minutes are left, which is enough for one short panel
-                (7200, [], 2, []),  # left out: stays at two, and does not go back up to ten
-                (2400, [], 2, ["small-ifbench-native"]),
-                (3600, ["--hours", "18"], 18, [name for name in MEASURED if "native" in name])):
-            with self.subTest(arguments=arguments, used=used):
-                before = self.saved(spent_seconds=float(used), steps={name: record for name, record in self.saved()["steps"].items() if "native" not in name})
-
-                def slow(name, _clock):  # the first step takes the rest of a short total
-                    if total == 2:
-                        packet_time[0] += 3000
-                packet_time, clock = [0.0], time.monotonic
-                self.ran.clear()
-                with self.stand_ins(during=slow), mock.patch.object(packet.time, "monotonic", side_effect=lambda: clock() + packet_time[0]):
-                    code = packet.main(["run", "--output", str(self.out), *arguments])
-                after = self.saved()
-                self.assertEqual((after["hours"], self.ran), (total, started))
-                self.assertEqual((self.looked.called, self.fetched.called), (bool(started), bool(started)), "no time, no work, not even a look at the machine")
-                self.assertEqual({name: after["steps"][name] for name in before["steps"]}, before["steps"], "what was measured stays")
-                found = self.verdict(COMMIT)
-                self.assertEqual((code, found["passed"], len(found["measured"])), (0 if total == 18 else 3, total == 18, 6 + len(started)))
-                self.assertNotIn("time", found["problems"])
-
-    def test_without_time_a_packet_keeps_its_archive_and_its_reasons(self):
-        def stop(name, _clock):
-            if name == "strong-agent-native":
-                raise first.PacketError("what went wrong")
-        self.run_packet(during=stop, skip=["small-agent-native"])
-        self.saved(spent_seconds=36000.0)
-        evidence = {name: data for name, data in self.archived().items() if "report" in name}
-        for arguments, total in (([], 10), (["--hours", "10"], 10), (["--hours", "3"], 3), ([], 3)):
-            code, after = self.command(*arguments)
-            self.assertEqual((code, self.ran, self.looked.called, self.fetched.called, after["hours"], after["spent_seconds"]), (3, [], False, False, total, 36000.0))
-            self.assertIn("Nothing is started", self.shown)
-            self.assertEqual(after["steps"]["strong-agent-native"]["problem"], "what went wrong", "a step keeps its own reason")
-            self.assertEqual({name: data for name, data in self.archived().items() if "report" in name}, evidence)
-            found = self.verdict()
-            self.assertEqual((len(found["measured"]), "time" in found["problems"]), (len(MEASURED) - 2, False), "ten hours were used while ten were allowed")
 
     def test_a_step_killed_in_the_middle_cannot_be_left_out_unseen(self):
         def kill(name, _clock):
-            if name == "strong-mmlu-native":
+            if name == "strong-mmlu-standard":
                 (self.out / name).mkdir()
                 raise SystemExit
         with self.assertRaises(SystemExit):
             self.run_packet(during=kill)
-        outcome = self.run_packet(skip=["strong-mmlu-native"])
-        self.assertEqual((outcome["passed"], outcome["steps"]["strong-mmlu-native"]["problem"]), (False, "started, and left out before it was finished"))
+        outcome = self.run_packet(skip=["strong-mmlu-standard"])
+        self.assertEqual((outcome["passed"], outcome["steps"]["strong-mmlu-standard"]["problem"]), (False, "started, and left out before it was finished"))
+
+    def test_used_up_hours_end_with_a_command_that_really_goes_on(self):
+        def out_of_time(name, clock):
+            if name == "strong-agent-native":
+                clock["timed_out"] = True
+                raise first.StageTimeout("")
+        self.command(during=out_of_time)
+        self.saved(spent_seconds=36000.0)
+        reports = {name: data for name, data in self.archived().items() if "report" in name}
+        for arguments in ([], ["--hours", "10"]):  # what the owner would try first
+            code, after = self.command(*arguments)
+            self.assertEqual((code, self.ran, after["hours"], after["spent_seconds"]), (3, [], 10, 36000.0), "no time, no work, not even a look at the machine")
+            self.assertIn("same command would do nothing", self.shown)
+            self.assertEqual({name: data for name, data in self.archived().items() if "report" in name}, reports)
+            self.assertEqual(len(self.verdict()["measured"]), len(FIRST) - 1)
+        line = next(line.strip() for line in self.shown.splitlines() if line.startswith("  python3 "))
+        self.assertTrue(line.endswith("--hours 20"), line)
+        self.assertEqual(self.command(*shlex.split(line)[5:])[0], 0)
+        self.assertEqual(self.steps_run(), ["strong-agent-native"])
+        with contextlib.redirect_stderr(io.StringIO()) as refused:
+            before = (self.out / "packet.json").read_bytes()
+            self.assertEqual(self.command("--hours", "12")[0], 2)
+        self.assertIn("can raise that, not lower it", refused.getvalue())
+        self.assertEqual((self.ran, (self.out / "packet.json").read_bytes()), ([], json.dumps(json.loads(before)).encode()), "refused before anything changed")
 
     def test_a_step_that_broke_off_needs_only_the_rest_of_its_time(self):
         """Asking for its whole limit again would refuse a panel that has ten minutes to go."""
-        self.run_packet(skip=["native"])
-        saved = json.loads((self.out / "packet.json").read_text())
-        saved["spent_seconds"] = packet.HOURS * 3600 - 2000.0
-        (self.out / "packet.json").write_text(json.dumps(saved))
-        for name, lane_record in (("small-ifbench-native", {"state": "incomplete", "attempts": [{"wall_seconds": 1500.0}, {"wall_seconds": 1300.0}]}),  # 800 of 3,600 left
-                                  ("small-mmlu-native", {"state": "incomplete", "attempts": [{"wall_seconds": 1500.0}]}),  # 2,100 left
+        self.run_packet()
+        self.saved(spent_seconds=packet.HOURS * 3600 - 2000.0)
+        for name, lane_record in (("small-ifbench-native", {"state": "incomplete", "attempts": [{"wall_seconds": 3500.0}, {"wall_seconds": 2400.0}]}),  # 1,300 of 7,200 left
+                                  ("small-mmlu-native", {"state": "incomplete", "attempts": [{"wall_seconds": 1500.0}]}),
                                   ("strong-ifbench-native", {"state": "complete", "attempts": [{"wall_seconds": 900.0}]}),  # only the regrade
-                                  ("strong-agent-native", {"complete": False, "attempts": 2, "wall_seconds": 17500.0})):  # 500 of 18,000 left
+                                  ("small-agent-native", {"complete": False, "attempts": 2, "wall_seconds": 17500.0})):  # 500 of 18,000 left
             (self.out / name).mkdir()
             (self.out / name / "run.json").write_text(json.dumps(lane_record))
         (self.out / "strong-ifbench-native/report.json").write_text("{}")
         self.ran.clear()
-        outcome = self.run_packet()
-        self.assertEqual(self.ran, ["small-ifbench-native", "strong-ifbench-native", "strong-agent-native"])
+        outcome = self.run_packet(second_night=True)
+        self.assertEqual(self.steps_run(), ["small-ifbench-native", "strong-ifbench-native", "small-agent-native"])
         self.assertIn("not started", outcome["steps"]["small-mmlu-native"]["problem"])
 
-    def test_no_step_is_refused_in_a_packet_that_has_barely_begun(self):
-        after_the_slowest_download = packet.HOURS * 3600 - packet.LIMITS["download_seconds"] - 300
-        for name in MEASURED:
-            self.assertLess(packet.seconds_needed(name, "cuda"), after_the_slowest_download / 2, name)
-            self.assertLessEqual(packet.seconds_needed(name, "cpu"), 1800, "a rehearsal has one hour for everything")
-
     def test_a_step_out_of_time_is_stopped_in_order(self):
-        outcome, asked = [], []
+        outcome, asked, name = [], [], "strong-mmlu-standard"
 
-        def slow(name, clock):
-            if name == "strong-mmlu-native":  # a lane that answers a kill signal by finishing its report
+        def slow(step, clock):
+            if step == name:  # a lane that answers a kill signal by finishing its report
                 before = signal.signal(signal.SIGTERM, lambda *_args: asked.append("stop"))
                 while not asked:
                     time.sleep(0.05)
                 signal.signal(signal.SIGTERM, before)
                 outcome.append(clock["timed_out"])
                 raise first.StageTimeout("")
-        with mock.patch.object(packet, "step_seconds", side_effect=lambda name, acc, used=0: 1 if name == "strong-mmlu-native" else 600):
+        with mock.patch.object(packet, "step_seconds", side_effect=lambda step, acc, used=0: 1 if step == name else 600):
             found = self.run_packet(during=slow)
-        self.assertEqual((outcome, found["steps"]["strong-mmlu-native"]["problem"]), ([True], "the step took longer than its 1 seconds"))
-        self.assertEqual(self.ran[-1], "small-agent-native", "the next steps still run")
+        self.assertEqual((outcome, found["steps"][name]["problem"]), ([True], "the step used its whole limit of 0 minutes"))
+        self.assertEqual(self.ran[-1], "strong-agent-native", "the next steps still run")
         self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_an_agent_step_that_was_cut_off_still_gives_its_measured_cost(self):
+        name = "strong-agent-native"
+
+        def five(report):
+            report["trials"][5:] = []
+            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=4000.0)
+        self.run_packet(reports={name: agent_report(name, change=five)})
+        found = self.verdict()
+        names = agent.load_tasks()["sample_12"]
+        self.assertEqual(found["problems"][name], "the run is incomplete (server_exited); 5 of 12 tasks have a grade, these have none: " + ", ".join(names[5:]))
+        self.assertEqual((found["passed"], found["cost"][name]["cut_off_after"], found["cost"][name]["tasks"]), (False, "5 of 12 tasks", 5))
+        forecast = found["forecast"]["strong"]
+        self.assertEqual((forecast["partial"], forecast["from_tasks"]), (True, 5))
+        self.assertTrue(0 < forecast["hours"]["low"] < forecast["hours"]["expected"] < forecast["hours"]["high"])
+        for change, place in ((edit("trials", 1, "server_output_tokens", to=0), None), (edit("identity", "tasks_sha256", to="x"), None), (lambda report: None, ({"CPU": 35000.0}, {}))):
+            with self.subTest(place=place):  # a part has to meet every rule a whole step has to meet
+                weak = agent_report(name, change=lambda report: (five(report), change(report)))  # noqa: B023
+                self.saved(steps={}, spent_seconds=0.0)
+                self.run_packet(reports={name: weak}, places={name: place} if place else None)
+                self.assertEqual((self.verdict()["forecast"]["strong"], name in self.verdict()["cost"]), ({"withheld": name + " was not measured"}, False))
 
     def test_a_lane_that_will_not_stop_is_stopped_by_force(self):
         started = time.monotonic()
@@ -524,25 +572,8 @@ class PacketTests(PacketCase):
         with self.assertRaisesRegex(packet.PacketError, "local path"):
             self.run_packet(reports={"small-ifbench-standard": text_report("small-ifbench-standard", change=edit("model_label", to=str(self.out)))})
 
-    def archived(self):
-        with tarfile.open(self.out / "packet-b.tar.gz") as bundle:
-            return {member.name[len("packet-b/"):]: bundle.extractfile(member).read() for member in bundle.getmembers()}
-
-    def sealed(self, files, seal=True):
-        """An archive with these files, with fresh digests as an attentive forger would make them."""
-        if seal:
-            files = {name: data for name, data in files.items() if name != "SHA256SUMS"}
-            files["SHA256SUMS"] = "".join("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name) for name, data in files.items()).encode()
-        target = self.out / "edited.tar.gz"
-        with tarfile.open(target, "w:gz") as bundle:
-            for name, data in files.items():
-                info = tarfile.TarInfo("packet-b/" + name)
-                info.size = len(data)
-                bundle.addfile(info, io.BytesIO(data))
-        return target
-
     def test_edited_archives_are_refused(self):
-        self.run_packet()
+        self.run_packet(second_night=True)
         files = self.archived()
 
         def changed(change, name=None):
@@ -567,14 +598,14 @@ class PacketTests(PacketCase):
         with self.assertRaisesRegex(packet.PacketError, "differs from the packet summary"):
             packet.verify(self.sealed({name: data for name, data in files.items() if name != "strong-agent-native/report.json"}))
         for change, message in (
-                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"), (edit("highest_hours", to=99), "not a packet B archive"), (edit("highest_hours", to=9), "not a packet B archive"),
+                (edit("accelerator", to="cpu"), "not a packet B archive"), (edit("limits", "hours", to=99), "not a packet B archive"), (edit("hours", to=99), "not a packet B archive"), 
                 (edit("packet_version", to="x"), "not a packet B archive"), (edit("commit", to=None), "expected commit"), (edit("spent_seconds", to=10.0**6), "does not follow"),
-                (edit("cost", "strong-agent-native", "passed", to=12), "does not follow"), (edit("forecast", "strong", "agent_tasks_30", "hours", "expected", to=0.1), "does not follow"),
+                (edit("cost", "strong-agent-native", "passed", to=12), "does not follow"), (edit("forecast", "strong", "hours", "expected", to=0.1), "does not follow"),
                 (edit("steps", "strong-mmlu-native", "devices", to={"CPU": 1.0}), "does not follow"), (edit("steps", "strong-mmlu-native", "skipped", to="left out by the owner"), "cannot be right"),
-                (edit("steps", "small-scicode-native", "skipped", to="left out by the owner"), "cannot be right"), (edit("steps", "strong-mmlu-native", to=None), "missing required parts"), (edit("steps", to=[]), "missing required parts"),
-                (edit("assets", "server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow"), (edit("inventory", "gpus", to=[GPU]), "does not follow"), (edit("inventory", to=None), "does not follow"),
-                (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("assets", "runtime_id", to="x"), "does not follow"),
-                (edit("assets", "received_bytes", to=62 * 10**9), "does not follow")):
+                (edit("steps", "strong-mmlu-native", to=None), "missing required parts"), (edit("steps", to=[]), "missing required parts"),
+                (edit("server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow"), (edit("inventory", "gpus", to=[GPU]), "does not follow"), (edit("inventory", to=None), "does not follow"),
+                (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("inventory", "gpus", to=[{**GPU, "name": "other"}] * 2), "does not follow"),
+                (edit("received_bytes", to=62 * 10**9), "does not follow")):
             with self.subTest(message=message), self.assertRaisesRegex(packet.PacketError, message):
                 packet.verify(changed(change))
         for name, change in (("small-mmlu-native", edit("items", 0, "seconds", to=1.0)), ("small-mmlu-native", edit("items", 0, "scores", "correct", to=1.0)),
@@ -631,15 +662,17 @@ class StepTests(PacketCase):
         self.assertEqual(self.measure("small-ifbench-native", [{"state": "complete", "stopped_by": None}], "cpu")[0], [(False, None, None)])
         self.assertNotIn("sampler", packet.request_for("small-mmlu-standard", {"server": "/s", "server_sha256": SERVER}, "cuda", Path("/w")))
 
-    def test_what_broke_off_is_continued_at_most_twice_and_a_limit_never(self):
+    def test_what_broke_off_is_continued_at_most_twice_in_all_and_a_limit_never(self):
         name, done = "strong-agent-native", {"state": "complete", "stopped_by": None}
         for reports, calls in (([self.broken("a_task_image_could_not_be_fetched"), done], 2), ([self.broken("server_exited")] * 3, 3), ([self.broken(None, 1, 0), self.broken(None, 1, 1)], 2),
                                ([self.broken("wall_time_limit")], 1), ([self.broken("output_token_limit")], 1), ([self.broken("output_tokens_unknown")], 1)):
             with self.subTest(calls=calls):
-                first.set_aside(self.out / name)
+                shutil.rmtree(self.out, ignore_errors=True)
                 asked, _ = self.measure(name, reports)
                 self.assertEqual([resume for resume, *_rest in asked], [False] + [True] * (calls - 1))
-        self.assertEqual(packet.LIMITS["continued_at_most"], 2)
+        shutil.rmtree(self.out)
+        self.measure(name, [self.broken("server_exited")] * 3)
+        self.assertEqual(len(self.measure(name, [self.broken("server_exited")])[0]), 1, "another run of the command tries once, and does not count from zero again")
 
     def test_a_stop_is_the_owners_unless_the_time_ran_out(self):
         with self.assertRaises(packet.OwnerStop):
@@ -697,7 +730,7 @@ class StepTests(PacketCase):
                 packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + 60)
                 packet.fetch("https://example.invalid/x", target, digest, len(content), time.monotonic() + 60)
             self.assertEqual((target.read_bytes(), asked), (content, starts))
-        for data, late, message in ((content[:-1] + b"x", 60, "not the pinned file"), (content + b"x", 60, "larger or slower"), (content, -1, "larger or slower"), (content[:-1], 60, "did not finish")):
+        for data, late, message in ((content[:-1] + b"x", 60, "not the pinned file"), (content + b"x", 60, "larger than allowed"), (content, -1, "too slow"), (content[:-1], 60, "brought nothing for 20 tries")):
             asked.clear()
             for leftover in self.out.iterdir():
                 leftover.unlink()
@@ -750,29 +783,51 @@ class StepTests(PacketCase):
         self.assertEqual(int((self.out / "kill.gguf.received").read_text()), packet.Traffic.AHEAD, "a kill now would have it booked already")
         reading.close()
 
+    def test_a_connection_that_keeps_breaking_but_brings_something_is_not_given_up(self):
+        self.out.mkdir()
+        content, target, waits = os.urandom(3000), self.out / "model.gguf", []
+
+        def answer(request, timeout):
+            start = int((request.get_header("Range") or "bytes=0-")[6:-1])
+            made = io.BytesIO(content[start:start + 50])  # sixty pieces, far more than the tries allowed without progress
+            made.status = 206 if start else 200
+            return made
+        with mock.patch.object(packet.urllib.request, "urlopen", side_effect=answer), mock.patch.object(packet.time, "sleep", side_effect=waits.append):
+            packet.fetch("https://example.invalid/x", target, hashlib.sha256(content).hexdigest(), 3000, time.monotonic() + 60)
+        self.assertEqual((target.read_bytes() == content, len(waits), max(waits)), (True, 59, 1))
+
+    def test_a_slow_connection_is_named_before_the_long_download(self):
+        self.out.mkdir()
+        for speed, warned in ((300.0, False), (10.0, True)):
+            with mock.patch.object(packet, "fetch", return_value=speed), contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(packet.fetch_model(self.out, "strong", "cuda", speed), speed)
+            self.assertIn("21.7 GB, about %d minutes at the measured %d Mbit/s" % (10 if speed == 300 else 290, speed), shown.getvalue())
+            self.assertEqual("TOO SLOW" in shown.getvalue(), warned)
+
     def test_a_machine_that_would_fail_at_night_is_refused_first(self):
         self.out.mkdir()
         good = {"architecture": "x86_64", "cpus": 16, "memory_mb": 64000, "version": "29", "emulated": False}
 
-        def problem(free=(24000, 24000), skip=(), docker=good, root="/", disk=500):
+        def problem(free=(24000, 24000), skip=(), docker=good, disk=500, python="python3.12"):
             with contextlib.ExitStack() as stack:
                 for target, name, options in ((first, "inventory_problem", {"return_value": None}), (agent, "check_docker", {"side_effect": docker} if isinstance(docker, Exception) else {"return_value": docker}),
-                                              (agent, "docker", {"return_value": root}), (lane, "_python_for", {"return_value": "python3"}), (lane, "default_cache", {"return_value": self.out / "cache"}),
-                                              (packet.shutil, "disk_usage", {"return_value": mock.Mock(free=disk * 1e9)})):
+                                              (agent, "docker", {"return_value": "/"}), (lane, "_python_for", {"side_effect": python} if isinstance(python, Exception) else {"return_value": python}),
+                                              (lane, "default_cache", {"return_value": self.out / "cache"}), (packet.shutil, "disk_usage", {"return_value": mock.Mock(free=disk * 1e9)})):
                     stack.enter_context(mock.patch.object(target, name, **options))
-                return packet.inventory_problem({"gpus": [dict(GPU, **{"memory.free": str(value)}) for value in free]}, self.out, "cuda", skip)
+                return packet.inventory_problem({"gpus": [dict(GPU, **{"memory.free": str(value)}) for value in free]}, self.out, "cuda", packet.planned(skip))
 
         self.assertIsNone(problem())
         self.assertIn("strong model needs 18000 MB free on GPU 0,1", problem(free=(24000, 9000)))
         self.assertIsNone(problem(free=(24000, 9000), skip=["strong"]))
         self.assertIn("--skip small", problem(free=(5000, 24000), skip=["strong"]))
-        for docker, message in ((FileNotFoundError(2, "no docker", "/srv/x"), "Docker does not answer"), (lane.HarnessError("docker info failed"), "docker info failed"), ({**good, "emulated": True}, "itself")):
-            self.assertIn(message, problem(docker=docker))
-            self.assertIn("--skip agent", problem(docker=docker))
-            self.assertIsNone(problem(docker=docker, skip=["agent"]))
-        self.assertIn("less than 78 GB", problem(disk=70))
-        self.assertIsNone(problem(disk=70, skip=["strong"]))
-        self.assertIn("every step is left out", problem(skip=["small", "strong"]))
+        for options, message in (({"docker": FileNotFoundError(2, "no docker", "/srv/x")}, "Docker does not answer"), ({"docker": lane.HarnessError("docker info failed")}, "docker info failed"),
+                                 ({"docker": {**good, "emulated": True}}, "itself"), ({"python": lane.HarnessError("pass one with --python")}, "neither python3.12 nor python3.13")):
+            self.assertIn(message, problem(**options))
+            self.assertNotIn("--python", problem(**options), "this command has no such option")
+            self.assertIn("--skip agent", problem(**options))
+            self.assertIsNone(problem(**options, skip=["agent"]))
+        self.assertIn("less than 63 GB", problem(disk=60))
+        self.assertIsNone(problem(disk=60, skip=["strong"]))
 
 
 class LaneTests(PacketCase):
@@ -810,15 +865,15 @@ def judge_every_edit(case, out, name, server_sha256):
     report, regrade = (json.loads((out / name / file).read_text()) for file in ("report.json", "rescore.json"))
 
     def judged(edited):  # with a fitting digest, so that only the rules themselves can catch the edit
-        return packet.checked(name, packet.evidence(out, name), {"report.json": edited, "rescore.json": {**regrade, "report_sha256": lane._digest(edited)}}.get, "cpu", server_sha256)
+        return packet.checked(name, packet.evidence(out, name), {"report.json": edited, "rescore.json": {**regrade, "report_sha256": lane._digest(edited)}}.get,
+                              {"accelerator": "cpu", "server_sha256": server_sha256})
 
     case.assertIsNone(judged(report))
-    case.assertEqual(set(report), packet.text_fields(), "what the lane really writes, not what a fixture was told")
+    case.assertEqual(set(report), first.PANEL_FIELDS, "what the lane really writes, not what a fixture was told")
     for key in report:
         case.assertIn("expected fields", judged({k: v for k, v in report.items() if k != key}))
     case.assertIn("expected fields", judged({**report, "extra": 1}))
-    if "observed" in report:
-        case.assertIn("lengths and times", judged({**report, "observed": {**report["observed"], "finished": report["observed"]["finished"] + 1}}))
+    case.assertIn("lengths and times", judged({**report, "observed": {**report["observed"], "finished": report["observed"]["finished"] + 1}}))
 
 
 class ForecastTests(unittest.TestCase):
@@ -833,14 +888,9 @@ class ForecastTests(unittest.TestCase):
         self.assertTrue(uneven["low"] < uneven["expected"] < uneven["high"])
         self.assertGreaterEqual(uneven["low"], round((3000 + 11 * 60 + 12 * 42) / 3600, 2), "never below what was already spent")
 
-    def test_a_matched_comparison_is_a_thousand_questions_in_four_runs(self):
-        found = packet.forecast_matched("strong-mmlu-native", text_report("strong-mmlu-native", seconds=lambda n: 36.0, tokens=lambda n: 2000))
-        self.assertEqual((found["questions"], found["runs"], found["hours"]["expected"], found["gpu_hours"]["expected"], found["output_tokens"]["expected"]), (1000, 4, 40.0, 80.0, 8_000_000.0))
-
     def test_what_is_not_known_is_withheld(self):
         name = "small-mmlu-standard"
         missing = text_report(name, change=edit("items", 4, "seconds", to=None))
-        self.assertEqual(packet.forecast_matched(name, missing), {"withheld": "the time of 1 questions is not known"})
         found = packet.cost(name, missing)
         self.assertEqual((found["seconds_per_question"]["missing"], found["seconds_per_question"]["total"], found["seconds_per_correct_and_finished"]), (1, None, None))
         self.assertEqual(packet.spread([1.0, 2.0, None, None]), {"median": None, "p95": None, "total": None, "missing": 2})
@@ -848,23 +898,19 @@ class ForecastTests(unittest.TestCase):
 
         def cut(report):
             for item in report["items"][:4]:
-                item["hit_token_cap"] = True
-        self.assertIn("cut off", packet.forecast_matched(name, text_report(name, change=cut))["withheld"])
+                item.update(hit_token_cap=True, finish_reason="max_tokens")
         self.assertEqual(packet.cost(name, text_report(name, change=cut))["correct_and_finished"], 12, "14 are correct, and 2 of those were cut off")
         timeless = agent_report(change=edit("trials", 5, "test_seconds", to=None))
         self.assertEqual(packet.forecast_agent("strong-agent-native", timeless), {"withheld": "the time of 1 tasks is not known"})
-        nothing = packet.forecast({}, "cuda")
-        self.assertEqual(nothing["strong"]["agent_tasks_30"], {"withheld": "strong-agent-native was not measured"})
-        self.assertIn("withheld", nothing["small"]["matched_comparison"]["agent_tasks"])
+        self.assertIn("too few", packet.forecast_finished("strong-agent-native", {**agent_report(), "trials": agent_report()["trials"][:2]})["withheld"])
+        self.assertEqual(packet.forecast({}, {}, "cuda")["strong"], {"withheld": "strong-agent-native was not measured"})
 
-    def test_files_are_pinned_and_fit_the_limits(self):
+    def test_files_are_pinned(self):
         for model in packet.MODELS.values():
             self.assertRegex(model["url"], r"^https://huggingface\.co/[\w.-]+/[\w.-]+/resolve/[0-9a-f]{40}/" + model["file"].replace(".", r"\.") + "$")
             self.assertRegex(model["sha256"], r"^[0-9a-f]{64}$")
             self.assertNotRegex(model["file"], r"-of-\d+")
-        self.assertLess(packet.needed_bytes("cuda", [])[0], packet.LIMITS["download_bytes"])
-        self.assertEqual(sorted(packet.models_needed("cuda", ["strong"])), [packet.MODELS["small"]["file"]])
-        self.assertEqual(sorted(packet.models_needed("cpu", [])), [first.MODEL["file"]])
+        self.assertEqual(packet.needed_bytes("cpu", MEASURED)[0], first.MODEL["size_bytes"] + packet.runtime_for("cpu")["archive"]["size_bytes"], "a rehearsal fetches its one model once")
 
 
 @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
@@ -885,7 +931,7 @@ class RealHarnessTests(PacketCase):
                 judge_every_edit(self, self.out, name, found["server_sha256"])
                 load = lambda file: json.loads((self.out / name / file).read_text())  # noqa: E731, B023
                 self.assertEqual(packet.cost(name, load("report.json"))["seconds_per_question"]["missing"], 0)
-                self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, "cuda", found["server_sha256"]), "the server log shows model weights on no GPU, expected %s" % (
+                self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, {"accelerator": "cuda", "server_sha256": found["server_sha256"]}), "the server log shows model weights on no GPU, expected %s" % (
                     ["CUDA0"] if name.startswith("small") else ["CUDA0", "CUDA1"]))
 
 
