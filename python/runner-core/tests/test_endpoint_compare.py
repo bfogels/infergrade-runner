@@ -188,6 +188,13 @@ class CompareTests(unittest.TestCase):
         self.assertIn("different prompt lengths", found["notes"][1])
         self.assertIn("different cards", found["notes"][2])
 
+    def test_unknown_reuse_is_a_weak_spot_for_every_document_workload(self):
+        for workload in perf.CHATS:
+            side = report(rows(120.0), "vllm")
+            side["request"]["workload"] = workload
+            side["levels"][0]["unexpected_reuse"] = None
+            self.assertIn("nobody knows how much", " ".join(pair.weak_spots(side)), workload)
+
     def test_an_attached_server_proves_nothing_about_its_setup(self):
         attached = report(rows(120.0), None, evidence_tier="community_observation", sampler_confirmed_by_server_log=False, reported_server={})
         attached["request"].update(server={"mode": "attach", "url": "x"}, model={"label": "m"})

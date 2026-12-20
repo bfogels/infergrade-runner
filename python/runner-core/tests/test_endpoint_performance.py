@@ -105,6 +105,15 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 read(*bad)
 
+    def test_a_long_level_shows_a_server_that_slows_down(self):
+        rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "finish_reason": "stop", "first_answer_ms": 500.0 if n < 180 else 3000.0, "total_ms": 4000.0,
+                 "started_ns": 10**18 + n * 10**9, "ended_ns": 10**18 + n * 10**9 + 4 * 10**9} for n in range(270)]
+        rounds = perf.by_round(rows, 2000, False)
+        self.assertEqual([(part["scheduled"], part["on_time"], part["first_answer_ms"]["p95"]) for part in rounds], [(90, 90, 500.0), (90, 90, 500.0), (90, 0, 3000.0)])
+        self.assertEqual((rounds[1]["started_ns"], rounds[1]["ended_ns"]), (rows[90]["started_ns"], rows[179]["ended_ns"]))
+        self.assertIsNone(perf.by_round(rows[:90], 2000, False))
+        self.assertIsNone(perf.by_round([{**row, "kind": None} for row in rows], 2000, False))
+
     def test_each_kind_of_question_is_reported_on_its_own(self):
         rows = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "first_answer_ms": 100.0 * (n % 3 + 1), "total_ms": 1000.0, "tokens": 5, "prompt_tokens": 100,
                  "reused_prompt_tokens": 90 if n % 3 == 1 else 0, "separate_thinking": False, "finish_reason": "stop"} for n in range(6)]

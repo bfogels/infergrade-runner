@@ -28,7 +28,7 @@ NOT_OURS = ("server_not_started_by_runner", "process_list_unreadable", "process_
 _MEMORY = ("used_before_load_mib", "used_after_load_mib", "used_peak_mib", "used_after_stop_mib", "lowest_free_mib", "ours_after_load_mib", "ours_peak_mib", "not_ours_peak_mib")
 _ACTIVITY = ("busy_percent", "power_watts", "temperature_c")
 _CARD = {"card", "name", "memory_total_mib", *_MEMORY, "used_by_this_run", "memory_attributable", "activity_attributable", "not_attributable_because", *_ACTIVITY,
-         "samples", "largest_gap_seconds"}
+         "by_minute", "samples", "largest_gap_seconds"}
 _SECTION = {"source", "state", "because", "every_seconds", "samples", "samples_without_answer", "cards"}
 
 
@@ -118,6 +118,7 @@ class Watch:
         self._lock, self._done = threading.Lock(), threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
         self._began = self._ended = time.monotonic()
+        self._epoch_ns = time.time_ns() - int(self._began * 1e9)  # to give times on the clock of the requests
 
     def __enter__(self) -> "Watch":
         self._began = time.monotonic()
@@ -219,7 +220,7 @@ class Watch:
             because = "nvidia_smi_missing" if self._missing else "nvidia_smi_did_not_answer" if self._silent else "no_card_listed"
         return {"source": "nvidia-smi", "state": "not_measured" if because else "measured", "because": because, "every_seconds": self._every,
                 "samples": len(self._samples), "samples_without_answer": self._failed,
-                "cards": summarize(self._samples, self._marks, self._began, self._ended, self._roots is not None, on_cards)}
+                "cards": summarize(self._samples, self._marks, self._began, self._ended, self._roots is not None, on_cards, self._epoch_ns)}
 
 
 def largest_gap(samples: Sequence[Sample], began: float, ended: float) -> float:
@@ -228,7 +229,7 @@ def largest_gap(samples: Sequence[Sample], began: float, ended: float) -> float:
     return round(max(later[1] - earlier[0] for earlier, later in zip(edges, edges[1:])), 3)
 
 
-def summarize(samples: Sequence[Sample], marks: Mapping[str, Optional[Sample]], began: float, ended: float, followed: bool, on_cards: bool) -> List[Dict[str, Any]]:
+def summarize(samples: Sequence[Sample], marks: Mapping[str, Optional[Sample]], began: float, ended: float, followed: bool, on_cards: bool, epoch_ns: int = 0) -> List[Dict[str, Any]]:
     """One entry per card. Pure arithmetic over the samples, so it can be checked without a card."""
     ids: Dict[str, Card] = {}
     for sample in samples:
@@ -241,12 +242,12 @@ def summarize(samples: Sequence[Sample], marks: Mapping[str, Optional[Sample]], 
     listed = any(share.ours_listed for sample in running for share in sample.shares.values())
     return [_card(card, seen, [sample for sample in samples if card in sample.cards], [sample for sample in running if card in sample.cards],
                   [sample for sample in working if card in sample.cards], before if followed else None, loaded if followed else None, stopped if followed else None,
-                  (began, ended), "server_not_started_by_runner" if not followed else "our_processes_not_listed" if on_cards and not listed else None)
+                  (began, ended), "server_not_started_by_runner" if not followed else "our_processes_not_listed" if on_cards and not listed else None, epoch_ns)
             for card, seen in sorted(ids.items(), key=lambda item: item[1].index)]
 
 
 def _card(card: str, seen: Card, samples: Sequence[Sample], running: Sequence[Sample], working: Sequence[Sample], before: Optional[Sample], loaded: Optional[Sample],
-          stopped: Optional[Sample], span: Tuple[float, float], problem: Optional[str]) -> Dict[str, Any]:
+          stopped: Optional[Sample], span: Tuple[float, float], problem: Optional[str], epoch_ns: int) -> Dict[str, Any]:
     def used(sample: Optional[Sample]) -> Optional[int]:
         return sample.cards[card].used if sample and card in sample.cards else None
 
@@ -261,15 +262,23 @@ def _card(card: str, seen: Card, samples: Sequence[Sample], running: Sequence[Sa
                "used_after_stop_mib": used(stopped), "lowest_free_mib": min((sample.cards[card].free for sample in running), default=None),
                "ours_after_load_mib": loaded.shares[card].ours if known and loaded and card in loaded.cards else None,
                "ours_peak_mib": max(share.ours or 0 for share in shares) if known else None, "not_ours_peak_mib": max(rest) if known else None}
-    activity = {}
-    for place, name in enumerate(_ACTIVITY):
-        values = [value for value in (sample.cards[card].activity[place] for sample in working) if value is not None]
-        activity[name] = {"mean": round(sum(values) / len(values), 1), "peak": max(values)} if values else None
+    minutes: Dict[int, List[Sample]] = {}
+    for sample in working:
+        minutes.setdefault(int((sample.began - working[0].began) // 60), []).append(sample)
+    by_minute = [{"started_ns": epoch_ns + int(part[0].began * 1e9), **{name: figure and figure["mean"] for name, figure in _activity(card, part).items()}} for part in minutes.values()]
     return {"card": seen.index, "name": seen.name, "memory_total_mib": seen.total, **figures,
             "used_by_this_run": any(share.ours_listed for share in shares) or (False if known else None),
             "memory_attributable": known, "activity_attributable": known and not others,
-            "not_attributable_because": sorted(why | ({"another_program_computing"} if others else set()), key=NOT_OURS.index), **activity,
-            "samples": len(samples), "largest_gap_seconds": largest_gap(samples, *span)}
+            "not_attributable_because": sorted(why | ({"another_program_computing"} if others else set()), key=NOT_OURS.index), **_activity(card, working),
+            "by_minute": by_minute, "samples": len(samples), "largest_gap_seconds": largest_gap(samples, *span)}
+
+
+def _activity(card: str, samples: Sequence[Sample]) -> Dict[str, Optional[Dict[str, float]]]:
+    found: Dict[str, Optional[Dict[str, float]]] = {}
+    for place, name in enumerate(_ACTIVITY):
+        values = [value for value in (sample.cards[card].activity[place] for sample in samples) if value is not None]
+        found[name] = {"mean": round(sum(values) / len(values), 1), "peak": max(values)} if values else None
+    return found
 
 
 def section_problem(section: Any) -> Optional[str]:
@@ -299,6 +308,10 @@ def section_problem(section: Any) -> Optional[str]:
         for name, most in zip(_ACTIVITY, (100, 5000, 200)):
             if card[name] is not None and not 0 <= card[name]["mean"] <= card[name]["peak"] + 0.05 <= most + 0.05:
                 return "a card reading does not have the expected values"
+        starts = [minute["started_ns"] for minute in card["by_minute"]]
+        if any(set(minute) != {"started_ns", *_ACTIVITY} for minute in card["by_minute"]) or starts != sorted(set(starts)) or not all(type(start) is int for start in starts) \
+                or any(minute[name] is not None and (card[name] is None or not 0 <= minute[name] <= card[name]["peak"] + 0.05) for minute in card["by_minute"] for name in _ACTIVITY):
+            return "a card's readings by minute do not fit the rest"
     if len({card["card"] for card in section["cards"]}) != len(section["cards"]):
         return "a card is listed twice"
     return None

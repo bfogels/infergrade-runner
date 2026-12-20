@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from infergrade import endpoint_performance as perf, long_documents as long, public_harness as lane
+from infergrade import endpoint_compare, endpoint_performance as perf, long_documents as long, public_harness as lane
 from test_endpoint_performance import performance_request
 from test_managed_vllm import Host, vllm_request
 
@@ -85,6 +85,20 @@ class WorkloadTests(unittest.TestCase):
             self.assertTrue(perf.request_body(request)["cache_prompt"])
             with self.assertRaisesRegex(lane.HarnessError, "contract-chat-30-16k-v1"):
                 perf.validate_request(dict(request, workload="contract-chat-30-64k-v1"))
+
+    def test_a_long_level_asks_everything_again_with_new_marks(self):
+        texts = {title: contract(title, title) for title in map(str, range(30))}
+        workload = {"contracts": [{"title": title, "categories": ["Term", "Date", "Parties"]} for title in texts]}
+        with tempfile.TemporaryDirectory() as temporary:
+            request = long_request(Path(temporary), requests=270)
+            perf.validate_request(request)
+            for requests in (93, 135, 260):
+                with self.assertRaisesRegex(lane.HarnessError, "or a multiple of 90"):
+                    perf.validate_request(dict(request, load={"concurrency": [1], "requests_per_level": requests}))
+            planned = perf.write_conversations(Path(temporary) / "out.json", request, workload, texts)
+        self.assertEqual(len(planned), 270)
+        self.assertEqual([messages[0]["content"][16:] for messages in planned[:90]], [messages[0]["content"][16:] for messages in planned[180:]])
+        self.assertEqual(len({messages[0]["content"][:16] for messages in planned}), 180)  # two per conversation, never one from an earlier round
 
     def test_missing_or_damaged_contracts_name_the_command(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -175,6 +189,19 @@ class RealTests(unittest.TestCase):
                                  sorted(2 * [text for n in range(4) for text in (2 * [chosen[workload["contracts"][n]["title"]]["context"]] + [chosen[workload["contracts"][n + 1]["title"]]["context"]])]))
                 text = (self.work / name / "out/report.json").read_text()
                 self.assertFalse([private for private in (str(self.work), "Highlight the parts", workload["contracts"][0]["title"]) if private in text])
+
+    def test_a_long_level_goes_on_without_a_pause_on_one_server(self):
+        report = perf.run(long_request(self.work, "contract-chat-30-4k-v1", requests=180, levels=(4,)), self.work / "out", lane.default_cache())
+        level, = report["levels"]
+        self.assertEqual((report["state"], level["summary"]["answered"], [part["answered"] for part in level["by_round"]]), ("complete", 180, [90, 90]))
+        self.assertEqual([row["request"] for row in level["requests"]], list(range(180)))
+        first, second = level["by_round"]
+        self.assertLess(first["started_ns"], second["started_ns"])
+        self.assertLess(second["started_ns"] - first["ended_ns"], 10**9)
+        endpoint_compare.check(report)
+        second["on_time"] -= 1
+        with self.assertRaisesRegex(lane.HarnessError, "do not follow from its requests"):
+            endpoint_compare.check(report)
 
     def test_a_request_that_does_not_fit_this_models_count_stops_the_run(self):
         report = perf.run(long_request(self.work, requests=6, levels=(1, 2), rejects="request (8300 tokens) exceeds the available context size (8192 tokens), try increasing it"),

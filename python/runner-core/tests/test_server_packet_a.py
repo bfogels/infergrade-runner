@@ -39,7 +39,7 @@ def card_section(name, accelerator):
         {"card": n, "name": GPU["name"], "memory_total_mib": 24564, "used_before_load_mib": 10, "used_after_load_mib": 1510 if n in used else 10, "used_peak_mib": 1520 if n in used else 10,
          "used_after_stop_mib": 10, "lowest_free_mib": 22500, "ours_after_load_mib": 1500 if n in used else 0, "ours_peak_mib": 1510 if n in used else 0, "not_ours_peak_mib": 10,
          "used_by_this_run": n in used, "memory_attributable": True, "activity_attributable": True, "not_attributable_because": [], "busy_percent": {"mean": 60.0, "peak": 99.0},
-         "power_watts": {"mean": 200.0, "peak": 300.0}, "temperature_c": None, "samples": 9, "largest_gap_seconds": 1.2} for n in (0, 1)]}
+         "power_watts": {"mean": 200.0, "peak": 300.0}, "temperature_c": None, "by_minute": [], "samples": 9, "largest_gap_seconds": 1.2} for n in (0, 1)]}
 
 
 def speed_result(name="gpu0", devices=None, added=None, accelerator="cuda", change=lambda report: None, **report):

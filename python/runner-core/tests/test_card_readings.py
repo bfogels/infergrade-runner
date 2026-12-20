@@ -98,6 +98,14 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((first["busy_percent"], first["power_watts"]), ({"mean": 90.0, "peak": 90.0}, {"mean": 402.0, "peak": 402.0}))  # only while questions were open
         self.assertEqual((first["card"], second["card"], second["name"], second["lowest_free_mib"]), (0, 1, NAME, 24054))
 
+    def test_a_card_that_slows_down_as_it_warms_shows_by_the_minute(self):
+        def at(second):
+            return sample(second, (15400, 10), (15000, 0), busy=95.0 if second < 61 else 70.0)
+
+        first = run_of(*(at(second) for second in range(1, 123)))["cards"][0]
+        self.assertEqual([(minute["started_ns"], minute["busy_percent"], minute["temperature_c"]) for minute in first["by_minute"]], [(2 * 10**9, 94.6, 60.0), (62 * 10**9, 70.0, 60.0)])
+        self.assertEqual(first["by_minute"][1]["power_watts"] - first["by_minute"][0]["power_watts"], 60.0)
+
     def test_another_program_on_one_card_is_told_apart_and_its_activity_is_not_ours(self):
         section = run_of(sample(1, (19400, 10), (15000, 0), (4000, 0)), sample(2, (21400, 10), (15000, 0), (6000, 0)), sample(3, (19400, 10), (15000, 0), (4000, 0)))
         first, second = section["cards"]
@@ -159,7 +167,8 @@ class SummaryTests(unittest.TestCase):
             self.assertIsNotNone(cards.section_problem(section))
         for change in ({"uuid": "GPU-aaaa"}, {"used_peak_mib": 15399}, {"ours_peak_mib": 14999}, {"ours_peak_mib": None}, {"lowest_free_mib": 20000}, {"memory_attributable": False},
                        {"not_attributable_because": ["no reason"]}, {"not_attributable_because": ["another_program_computing"]}, {"busy_percent": {"mean": 99.0, "peak": 12.0}}, {"used_peak_mib": "15400"},
-                       {"largest_gap_seconds": 0}, {"used_by_this_run": False}, {"used_by_this_run": None}, {"used_by_this_run": "yes"}, {"busy_percent": {"mean": 101.0, "peak": 101.0}}):
+                       {"largest_gap_seconds": 0}, {"used_by_this_run": False}, {"used_by_this_run": None}, {"used_by_this_run": "yes"}, {"by_minute": [{"started_ns": 1}]},
+                       {"by_minute": [{**good["cards"][0]["by_minute"][0], "power_watts": 4000.0}]}, {"by_minute": 2 * good["cards"][0]["by_minute"]}, {"busy_percent": {"mean": 101.0, "peak": 101.0}}):
             with self.subTest(change=change):
                 self.assertIsNotNone(cards.section_problem({**good, "cards": [{**good["cards"][0], **change}, good["cards"][1]]}))
 

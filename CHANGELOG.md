@@ -27,7 +27,8 @@ incremental changes only — see the git history.
 - Adds memory, use, power and temperature of each NVIDIA card to `endpoint-performance` reports,
   read with `nvidia-smi` about once per second, and says whose memory it is.
 - Adds four long document workloads to `endpoint-performance`, one each for 4K, 8K, 16K and 32K
-  context, made of whole public contracts. Run `public-benchmark prepare --harness aiperf --data cuad`
+  context, made of whole public contracts, and lets document workloads run for
+  longer on one server start, with figures for every 90 requests. Run `public-benchmark prepare --harness aiperf --data cuad`
   to get them.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs

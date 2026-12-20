@@ -48,8 +48,8 @@ reads the same text up to a few tokens. Each conversation asks:
 
 `context_tokens` must be at least 6,144 plus `max_tokens`.
 
-For every workload that asks in conversations, `requests_per_level` is a multiple of 3, up to 90, and
-`concurrency` is how many conversations run at once. A question waits for the last answer of its own
+For every workload that asks in conversations, `requests_per_level` is a multiple of 3 up to 90, or a
+[multiple of 90](#long-runs), and `concurrency` is how many conversations run at once. A question waits for the last answer of its own
 conversation. Each level reports the three kinds under `by_kind`. If a question and its reply do not
 fit, the run stops with `context_too_small`. Nothing is graded: this says how fast answers come, not
 whether they are right.
@@ -102,6 +102,17 @@ conversations of its own: as `first` in one and as `fresh` in the other, with an
 
 CUAD asks to be cited: Hendrycks et al., *CUAD: An Expert-Annotated NLP Dataset for Legal Contract
 Review*, 2021, [arXiv:2103.06268](https://arxiv.org/abs/2103.06268).
+
+### Long runs
+
+A card can slow down as it warms, which a run of a few minutes does not show. Ask for 180, 270 or more
+requests at one level. Runner then asks all 30 conversations again and again on the same server, without a pause,
+each time with new random marks. To get 20 minutes, divide 1,200 by the seconds that 90 requests took in a
+short run, round up, and multiply by 90. Set `limits.wall_seconds` well above that.
+
+`by_round` has the figures of every 90 requests in order, with the time they began and ended. `requests`
+keeps every single one. `by_minute` of each card has its use, power and temperature on the same clock.
+Judge such a run by its last rounds: an average lets the cool start hide the warm end.
 
 ## vLLM
 
@@ -195,6 +206,7 @@ observations. They do not say why a server is fast or slow.
 | `not_ours_peak_mib` | The most held by everything else: other programs, a desktop, the driver |
 | `used_by_this_run` | Whether one of the server's processes was on this card |
 | `busy_percent`, `power_watts`, `temperature_c` | Mean and peak of the whole card while questions were open |
+| `by_minute` | The mean of those three for each minute, with the time it began |
 | `largest_gap_seconds` | The longest time between two readings. A peak in between would go unseen |
 
 **Whose memory it is.** Runner follows the server's process and everything it starts. If it cannot tell

@@ -39,6 +39,7 @@ DOCUMENTS = "document-chat-30-v1"
 KINDS = ("first", "follow_up", "fresh")
 DOCUMENT_ROOM = 6144  # tokens for the longest request, 2,700 by one tokenizer, with room for wordier ones
 CHATS = {DOCUMENTS: DOCUMENT_ROOM, **long_documents.ROOM}  # every workload that asks in conversations, with the tokens to keep for its longest request
+ROUND = 90  # requests of all 30 conversations. A longer level asks them again without a pause, each time with new marks
 REUSED_TOO_MUCH = 0.25  # of a prompt that shares only the chat template with anything earlier
 LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
 # AIPerf's first-answer time may differ from the raw stream events by at most this much.
@@ -65,9 +66,9 @@ def validate_request(payload: Any) -> Dict[str, Any]:
         raise lane.HarnessError("load.concurrency must be 1 to 8 increasing whole numbers from 1 to 64")
     if not max(levels) <= load["requests_per_level"] <= 10000:
         raise lane.HarnessError("load.requests_per_level must be at least the highest concurrency and at most 10000")
-    if documents and (load["requests_per_level"] % len(KINDS) or not max(levels) * len(KINDS) <= load["requests_per_level"] <= 90):
-        raise lane.HarnessError("%s asks 3 questions per conversation and has 30 conversations: load.requests_per_level must be a multiple of 3, "
-                                "from 3 times the highest concurrency to 90" % request["workload"])
+    if documents and (load["requests_per_level"] % (len(KINDS) if load["requests_per_level"] < ROUND else ROUND) or max(levels) * len(KINDS) > load["requests_per_level"]):
+        raise lane.HarnessError("%s asks 3 questions per conversation and has 30 conversations: load.requests_per_level must be a multiple of 3 up to 90, "
+                                "or a multiple of 90, and at least 3 times the highest concurrency" % request["workload"])
     if documents and request["server"].get("mode") in ("managed", vllm.MODE) and type(request["server"].get("context_tokens")) is int and type(request["reply"].get("max_tokens")) is int \
             and request["server"]["context_tokens"] < CHATS[request["workload"]] + request["reply"]["max_tokens"]:
         raise lane.HarnessError("%s needs server.context_tokens of at least %d plus reply.max_tokens" % (request["workload"], CHATS[request["workload"]]))
@@ -154,7 +155,8 @@ def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: P
 
 def write_conversations(path: Path, request: Mapping[str, Any], spec: Mapping[str, Any], rows: Any) -> List[List[Dict[str, str]]]:
     """Write one level's requests for the client, each complete with its settings. Returns the messages in order."""
-    chats = (long_documents.conversations if request["workload"] in long_documents.WINDOWS else conversations)(spec, rows, request["load"]["requests_per_level"] // len(KINDS), uuid.uuid4().hex)
+    build, size = long_documents.conversations if request["workload"] in long_documents.WINDOWS else conversations, request["load"]["requests_per_level"]
+    chats = [chat for start in range(0, size, ROUND) for chat in build(spec, rows, min(ROUND, size - start) // len(KINDS), uuid.uuid4().hex)]
     fixed = {"model": model_name(request), "stream": True, "stream_options": {"include_usage": True}, **request_body(request)}
     path.write_text(json.dumps({"data": [{"session_id": "chat-%d" % number, "payloads": [{**fixed, "messages": messages} for messages in chat]}
                                          for number, chat in enumerate(chats)]}), encoding="utf-8")
@@ -357,6 +359,19 @@ def by_kind(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: b
             for kind, part in parts.items()} or None
 
 
+def by_round(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: bool) -> Optional[List[Dict[str, Any]]]:
+    """The same figures for each 90 requests of a long level, in the order they were planned, so that a server that slows down shows. None for a short one."""
+    if len(rows) <= ROUND or not rows[0].get("kind"):
+        return None
+    found = []
+    for start in range(0, len(rows), ROUND):
+        part = rows[start:start + ROUND]
+        begun, ended = ([row[key] for row in part if row.get(key)] for key in ("started_ns", "ended_ns"))
+        figures = {key: value for key, value in summarize(part, target_ms, thinking).items() if key not in ("peak_in_flight", "seconds_to_drain", "on_time_per_second")}
+        found.append({"started_ns": min(begun, default=None), "ended_ns": max(ended, default=None), **figures})
+    return found
+
+
 def unexpected_reuse(rows: List[Mapping[str, Any]]) -> Optional[int]:
     """First questions and new documents that the server had partly read before. Their times are then too good. None if the server did not say."""
     new = [row for row in rows if row.get("kind") in ("first", "fresh")]
@@ -464,6 +479,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"], client_seconds(folder))
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary,
                                "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
+                               "by_round": by_round(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
                                "unexpected_reuse": unexpected_reuse(requests) if documents else None, "requests": requests})
                 if container:
                     count, earlier = vllm.metrics(base[:-3]), count

@@ -46,7 +46,7 @@ def check(report: Any) -> None:
             # The client's own duration is not in the requests. A recorded one shorter than them changes the result here.
             again = perf.summarize(rows, target, thinking, level["summary"]["seconds_to_drain"] or 0.0)
             if len(rows) != asked["load"]["requests_per_level"] or again != level["summary"] \
-                    or perf.by_kind(rows, target, thinking) != level["by_kind"]:
+                    or perf.by_kind(rows, target, thinking) != level["by_kind"] or perf.by_round(rows, target, thinking) != level.get("by_round"):
                 raise lane.HarnessError("a run's figures do not follow from its requests")
     except (KeyError, TypeError, AttributeError, ValueError):
         raise lane.HarnessError("a report has an unexpected shape") from None
@@ -162,7 +162,7 @@ def weak_spots(report: Mapping[str, Any]) -> List[str]:
             found.append(where + "%d of %d replies ran into the reply limit" % (summary["hit_token_cap"], summary["scheduled"]))
         if level.get("preemptions"):
             found.append(where + "vLLM started requests over %d times because memory for contexts ran out" % level["preemptions"])
-        if report["request"]["workload"] == perf.DOCUMENTS and level["unexpected_reuse"] != 0:
+        if report["request"]["workload"] in perf.CHATS and level["unexpected_reuse"] != 0:
             found.append(where + ("nobody knows how much of new documents was reused" if level["unexpected_reuse"] is None else
                                   "%d new questions were partly read before" % level["unexpected_reuse"]))
     return found
