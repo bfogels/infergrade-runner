@@ -98,7 +98,7 @@ STEPS = FIRST_NIGHT + SECOND_NIGHT
 HOURS, MOST_HOURS = 10, 48  # for the whole folder, downloads included
 LIMITS = {
     "hours": HOURS, "inventory_seconds": 300, "tools_seconds": 1200, "model_download_seconds": 10800,
-    "received_per_file": 1.5, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
+    "received_per_file": 1.5, "tools_traffic_gb": 8, "agent_step_traffic_gb": 20, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
     "continued_at_most": 2, "seconds_beyond_the_run": 300, "agent_needs_seconds": 3600}
 NEEDED_MBIT = 40  # at this speed or faster, the first night fits even if every step takes its whole limit
 REPLY, CONTEXT = {"standard": 8192, "native": 32768}, {"standard": 24576, "native": 49152}
@@ -110,23 +110,26 @@ SECONDS = {
     "strong-native": {"ifbench": 10800, "mmlu": 10800, "bbeh": 16200}}
 AGENT = {
     "turns_per_task": 100, "output_tokens_per_reply": 16384, "total_output_tokens": 4_000_000,
-    "wall_seconds": 18000, "time_multiplier": 1, "free_disk_gb": LIMITS["free_disk_gb"]["agent_tasks"]}
+    "wall_seconds": 18000, "time_multiplier": 1, "free_disk_gb": LIMITS["free_disk_gb"]["agent_tasks"],
+    "traffic_gb": LIMITS["agent_step_traffic_gb"]}
 # A CPU is far slower. A rehearsal uses one tiny model for both setups, short replies and one agent task.
 REHEARSAL = {
     "model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
     "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000,
-              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5}}
+              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5}}
+TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pip does not say how far it is
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
 _CONTINUE = (None, "a_task_image_could_not_be_fetched", "harness_failed", "server_exited")
 PAUSE, GRACE = 30, 180  # seconds before continuing, and for an orderly stop
+TOOLS_COUNTER = "tools.traffic"
 LEFT_OUT, LATER = "left out by the owner", "belongs to the second night"
 NOT_STARTED = "not started: "
 
 AGENT_FIELDS = {
     "report_version", "experimental", "publishable", "state", "stopped_by", "evidence_tier", "benchmark", "identity",
     "identity_sha256", "reported_server", "machine", "docker", "attempts", "wall_seconds", "machine_before",
-    "machine_after", "summary", "trials", "set_aside"}
+    "machine_after", "summary", "traffic", "trials", "set_aside"}
 
 
 class OwnerStop(BaseException):
@@ -206,15 +209,20 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
             "",
             "* Agent tasks: %d turns per task. The agent asks again for every reply that was cut off, so requests"
             % asked["limits"]["turns_per_task"],
-            "  and tokens in have no limit of their own. Tokens out and time stop the step.",
-            "  NO LIMIT on what is downloaded inside the task containers: every task fetches its test tools,",
-            "  and the model may fetch more. Their disk is watched, their traffic is not."]
+            "  and tokens in have no limit of their own. Tokens out, time and traffic stop the step."]
+    agents = sum("-agent-" in name for name in steps)
+    traffic = [download * LIMITS["received_per_file"] / 1e9, LIMITS["tools_traffic_gb"],
+               agents * settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]]
     lines += [
         "",
         "Everything stops after %d hours in all, downloads included." % hours,
-        "Downloads: %.0f GB of pinned files, at most %.0f GB with every retry. Beside them about 1.5 GB of"
-        % (download / 1e9, download * LIMITS["received_per_file"] / 1e9),
-        "benchmark tools and 2 GB of task images for each agent step. Free disk needed: %.0f GB." % disk,
+        "TRAFFIC: at most %.0f GB in all, every retry counted. %.0f GB for the model and server files (%.0f GB if" % (
+            sum(traffic), traffic[0], download / 1e9),
+        "nothing breaks off), %.0f GB for the benchmark tools (about 1.5 needed), %.0f GB for the agent steps: task" % (
+            traffic[1], traffic[2]),
+        "images, test tools and whatever the model fetches. That is counted on this machine about once a second.",
+        "When it is used up, the running task is cut off within seconds and gets no grade. At 1 Gbit/s that can",
+        "be about half a GB late. Free disk needed: %.0f GB." % disk,
         "YOUR CONNECTION SHOULD MANAGE %d Mbit/s (%.0f GB in %.0f minutes). The speed is measured with the first"
         % (NEEDED_MBIT, download / 1e9, download * 8 / NEEDED_MBIT / 60e6),
         "files, a few minutes after the start, and you are told if it is too slow.",
@@ -240,13 +248,14 @@ def needed_bytes(accelerator: str, steps: Sequence[str]) -> Tuple[int, float]:
     return sum(models.values()) + runtime_for(accelerator)["archive"]["size_bytes"], disk
 
 
+def folder_bytes(folder: Path) -> int:
+    return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file() and not path.is_symlink())
+
+
 def disk_problem(output: Path, accelerator: str, steps: Sequence[str], images: Optional[Path] = None) -> Optional[str]:
     """What earlier attempts already downloaded counts toward the space needed."""
-    def size(folder: Path) -> float:
-        files = (path for path in folder.rglob("*") if path.is_file() and not path.is_symlink())
-        return sum(path.stat().st_size for path in files) / 1e9
-
-    needed = needed_bytes(accelerator, steps)[1] - size(output / "assets") - min(3.0, size(lane.default_cache()))
+    here = folder_bytes(output / "assets") / 1e9 + min(3.0, folder_bytes(lane.default_cache()) / 1e9)
+    needed = needed_bytes(accelerator, steps)[1] - here
     if shutil.disk_usage(output).free / 1e9 < needed:
         return "less than %d GB of disk is free for the packet" % math.ceil(needed)
     least = (AGENT if accelerator == "cuda" else REHEARSAL["agent"])["free_disk_gb"]
@@ -381,10 +390,18 @@ def fetch_tools(work: Path, accelerator: str, steps: Sequence[str]) -> Dict[str,
     """The benchmark tools come first, so that a missing system package shows up within minutes."""
     folder, runtime, deadline = work / "assets", runtime_for(accelerator), time.monotonic() + LIMITS["tools_seconds"]
     folder.mkdir(parents=True, exist_ok=True)
+    counter, before = folder / TOOLS_COUNTER, folder_bytes(lane.default_cache())
+    used = int(counter.read_text()) if counter.is_file() else 0
+    if used + TOOLS_AHEAD > LIMITS["tools_traffic_gb"] * 1e9:
+        raise PacketError("installing the tools was tried too often for this packet's traffic limit; "
+                          "start again in a new folder")
+    counter.write_text(str(used + TOOLS_AHEAD))  # stays booked if this fails or is killed
     for name in ("evalscope", "inspect"):
         lane.prepare(lane.default_cache(), name=name)
     if any("-agent-" in name for name in steps):
         agent.fetch_tasks(lane.prepare(lane.default_cache(), name="harbor"), agent.load_tasks()["source"])
+    # The size as installed, which is more than what was received. Nothing if it was all here.
+    counter.write_text(str(used + max(0, folder_bytes(lane.default_cache()) - before)))
     archive, pin = folder / (runtime["runtime_id"] + ".tar.gz"), runtime["archive"]
     speed = fetch(pin["url"], archive, pin["sha256"], pin["size_bytes"], deadline)
     server = first.unpack_server(archive, folder / runtime["runtime_id"])
@@ -406,8 +423,12 @@ def fetch_model(work: Path, setup: str, accelerator: str, speed: Optional[float]
     return fetch(model["url"], target, model["sha256"], model["size_bytes"], deadline) or speed
 
 
-def received_bytes(work: Path) -> int:
-    return sum(int(path.read_text()) for path in (work / "assets").glob("*.received"))
+def received_bytes(work: Path) -> Dict[str, int]:
+    """What was received for the pinned files and for the tools, over all runs in this folder."""
+    folder = work / "assets"
+    tools = folder / TOOLS_COUNTER
+    return {"files": sum(int(path.read_text()) for path in folder.glob("*.received")),
+            "tools": int(tools.read_text()) if tools.is_file() else 0}
 
 
 class Watch(first.GpuWatch):
@@ -665,6 +686,9 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "the tasks did not run on x86_64 itself"
     if accelerator == "cuda" and report["machine"]["visible_gpus"] != SETUPS[name.split("-")[0]]["gpus"]:
         return "the tasks ran with other GPUs than this step uses"
+    moved = report["traffic"]["bytes"]
+    if not _whole(moved, 1) or (moved > limits["traffic_gb"] * 1e9 and not cut_off):
+        return "its traffic was not counted, or was more than allowed"
     trials, summary = report["trials"], report["summary"]
     graded = [row for row in trials if row["status"] == "graded"]
     scheduled = {(task["name"], 0) for task in agent.chosen_tasks(pins, asked["tasks"])}
@@ -867,7 +891,7 @@ def start_packet(
     fresh: Dict[str, Any] = {
         "packet_version": PACKET_VERSION, "accelerator": accelerator, "rehearsal": accelerator != "cuda",
         "commit": commit, "limits": LIMITS, "hours": hours or HOURS, "second_night": second_night, "inventory": None,
-        "server_sha256": None, "received_bytes": 0, "steps": {}, "running": None, "spent_seconds": 0.0,
+        "server_sha256": None, "received_bytes": {"files": 0, "tools": 0}, "steps": {}, "running": None, "spent_seconds": 0.0,
         "problem": None, "passed": False, "cost": {}, "forecast": None}
     path = output / "packet.json"
     if not path.is_file():
@@ -1124,6 +1148,9 @@ def conclude(packet: Dict[str, Any], load: Callable[[str], Any]) -> None:
         scheduled = part["summary"]["scheduled"]
         packet["cost"][name] = {
             **cost(name, part), "cut_off_after": "%d of %d tasks" % (len(part["trials"]), scheduled)}
+    for name, report in {**whole, **parts}.items():
+        if "-agent-" in name:
+            packet["cost"][name]["traffic_gb"] = round(report["traffic"]["bytes"] / 1e9, 2)
     packet["forecast"] = forecast(whole, parts, packet["accelerator"])
     packet["passed"] = bool(whole) and not packet["problem"] and all(
         name in steps and not steps[name]["problem"] for name in STEPS)
@@ -1230,7 +1257,9 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
     seconds = sum(record["seconds"] for record in packet["steps"].values())
     if not seconds - 1 <= packet["spent_seconds"] <= packet["hours"] * 3600 + GRACE + 60:
         problems["time"] = again["problem"] = "the packet took longer than allowed, or its time does not add up"
-    if packet["received_bytes"] > needed_bytes(accelerator, STEPS)[0] * LIMITS["received_per_file"]:
+    received = packet["received_bytes"]
+    if received["files"] > needed_bytes(accelerator, STEPS)[0] * LIMITS["received_per_file"] \
+            or received["tools"] > LIMITS["tools_traffic_gb"] * 1e9:
         problems["traffic"] = again["problem"] = "more was downloaded than allowed"
     conclude(again, load)
     if packet["passed"] != again["passed"] or not first._same(packet["cost"], again["cost"]) \

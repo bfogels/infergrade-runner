@@ -93,9 +93,25 @@ after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a me
 - **If time runs out,** the last lines say so and give the exact command with more hours. Repeating the old
   command would do nothing. `--hours` is the total for the folder and can only be raised.
 
-`limits` also lists requests, tokens and GPU-hours. Two things have no limit of their own:
-requests in the agent tasks, because the agent asks again for every reply that was cut off, and what the
-task containers download. Tokens, time and free disk stop those steps. No paid service is used.
+`limits` also lists requests, tokens and GPU-hours. Requests in the agent tasks have no limit of their own,
+because the agent asks again for every reply that was cut off. Tokens, time, disk and traffic stop those steps.
+No paid service is used.
+
+**Traffic: at most 66 GB in the first night and 20 GB more in the second,** every retry counted.
+
+| What | Needed | At most |
+|---|---|---|
+| Model and server files | 25 GB | 38 GB |
+| Benchmark tools | about 1.5 GB | 8 GB |
+| Each agent step: task images, test tools, and whatever the model fetches | about 3 GB | 20 GB |
+
+- The 12 images are 2 GB to download. They are counted at their unpacked size, which is more. In a first pass over 28 tasks
+  with the reference solutions, a task fetched 60 MB on average and 500 MB at most. The rest is room for a model that installs
+  large packages.
+- Agent traffic is read about once a second from this machine's own network counters. Nothing inside the task is
+  touched. When it is used up, the running task is cut off within a few seconds. At 1 Gbit/s about half a GB can pass in
+  that time, so the limit can be exceeded by that much. The report shows the longest gap between two readings.
+- A task cut off this way gets no grade. It never counts as failed. Finished tasks stay, with their cost.
 
 ## The second night
 

@@ -423,6 +423,47 @@ class AccountingTests(unittest.TestCase):
         with mock.patch.object(agents, "docker", return_value=str(self.work / "not/here/docker")):
             self.assertEqual(agents.image_disk(), self.work)
 
+    def test_traffic_is_counted_from_outside_over_all_tries(self):
+        record, bridge = {}, self.work / "br-0123456789ab/statistics"
+
+        def moved(sent, received):
+            bridge.mkdir(parents=True, exist_ok=True)
+            (bridge / "tx_bytes").write_text("%d\n" % sent)
+            (bridge / "rx_bytes").write_text("%d\n" % received)
+
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="") as listed:
+            traffic = agents.Traffic(record, "run", 1)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 0), "no network yet")
+            listed.return_value = "0123456789abcdef\n"
+            moved(300_000_000, 1_000_000)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 301_000_000), "also what was moved before the first look")
+            moved(600_000_000, 2_000_000)
+            traffic.look()
+            shutil.rmtree(bridge)
+            self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 602_000_000), "the bridge went away with its task")
+            again = agents.Traffic(record, "run", 1)  # another try, or Runner started again
+            moved(500_000_000, 0)
+            self.assertEqual((again.look(), record["traffic"]["bytes"]), ("traffic_limit", 1_102_000_000))
+            shutil.rmtree(bridge)
+            self.assertEqual(agents.Traffic({}, "run", 1).look(), "traffic_cannot_be_counted", "a network without a counter must not pass for no traffic")
+            free: dict = {}
+            self.assertEqual((agents.Traffic(free, "run", None).look(), free), (None, {"traffic": None}))
+
+    def test_used_up_traffic_stops_the_run_and_costs_no_task_its_grade(self):
+        request = {**self.attached(), "tasks": "sample_12"}
+        request["limits"] = {**request["limits"], "traffic_gb": 10}
+
+        def seen(traffic):
+            traffic.bridge, traffic.counted, traffic.looked = self.work, 0, 0.0
+        with mock.patch.object(agents, "image_bytes", return_value=6 * 10**9), mock.patch.object(agents.Traffic, "new_task", seen):
+            first_task = agents.chosen_tasks(PINS, "sample_12")[0]
+            ran, reports = self.whole_runs(request, [{"rewards": {"reward": 0.0}, "digest": first_task["digest"]}], 2)
+        for report in reports:  # the second one only resumes, and may not go on either
+            self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]), ("incomplete", "traffic_limit", 12 * 10**9))
+            self.assertEqual([(row["status"], row["passed"]) for row in report["trials"]], [("graded", False)])
+            self.assertEqual((report["summary"]["not_run"], report["summary"]["passed"]), (11, None))
+        self.assertEqual(len(ran), 1, "the second task's image used up the rest, so the task never started")
+
     def test_an_attached_server_must_say_how_big_its_context_is(self):
         for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):
             with mock.patch.object(lane, "_http_json", return_value=listing):
@@ -509,6 +550,17 @@ class RealHarborTests(unittest.TestCase):
             result = [lane._load(path) for path in (jobs / "job").glob("*/result.json")]
             self.assertEqual([row["verifier_result"] for row in result], [{"rewards": {"reward": 1.0}}], (done.stdout + done.stderr)[-3000:])
             self.assertEqual(lane._load(next((jobs / "job").glob("*/lock.json")))["task"]["digest"], task["digest"])
+
+    def test_a_task_over_its_traffic_is_cut_off_at_once_and_stays_ungraded(self):
+        """Real containers and the real counter. The task's own test tools are already more than a megabyte."""
+        request = agent_request(self.work, limits={"traffic_gb": 1})
+        with mock.patch.object(agents.Traffic, "over", lambda traffic: "traffic_limit" if traffic.kept["bytes"] > 10**6 else None), \
+                mock.patch.object(agents, "PULL_AHEAD", 0), mock.patch.object(agents, "image_bytes", return_value=0):
+            report = agents.run(request, self.work / "out", self.cache, say=lambda line: print(line, file=sys.stderr))
+        self.assertEqual((report["state"], report["stopped_by"], report["trials"]), ("incomplete", "traffic_limit", []), report)
+        self.assertGreater(report["traffic"]["bytes"], 10**6)
+        self.assertLess(report["traffic"]["longest_gap_seconds"], 10)
+        self.assertEqual(self.left(), ["", ""])
 
     def test_interrupt_resume_and_one_graded_outcome(self):
         request, out = agent_request(self.work, delay=3), self.work / "out"

@@ -91,7 +91,7 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0,
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
-            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "trials": trials, "experimental": True, "publishable": False,
+            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "traffic": {"bytes": 3 * 10**9, "longest_gap_seconds": 1.2}, "trials": trials, "experimental": True, "publishable": False,
             "benchmark": pins["benchmark"], "machine": {"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
             "set_aside": list(set_aside), "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
@@ -263,8 +263,8 @@ class PacketTests(PacketCase):
     def test_the_limits_are_shown_before_anything_starts(self):
         self.run_packet(skip=["bbeh"])
         before = self.shown.split("inventory ...")[0]
-        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "25 GB of pinned files", "Free disk needed: 62 GB", "40 Mbit/s (25 GB in 84 minutes)",
-                     "NO LIMIT on what is downloaded inside the task containers", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
+        for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "(25 GB if", "Free disk needed: 62 GB", "40 Mbit/s (25 GB in 84 minutes)",
+                     "TRAFFIC: at most 66 GB in all", "20 GB for the agent steps", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
             self.assertIn(text, before)
 
     def test_a_cpu_rehearsal_never_counts_as_cuda_evidence(self):
@@ -399,7 +399,8 @@ class PacketTests(PacketCase):
                 (edit("identity", "request", "protocol", to="paired_v1"), "not the run"), (edit("identity", "request", "server", "binary_sha256", to="x"), "not the run"),
                 (edit("identity", "guard_sha256", to="x"), "another version"), (edit("identity", "runner", "code_sha256", to=["x", "y"]), "another version"),
                 (edit("identity", "harness", "lock_sha256", to="x"), "another version"), (edit("reported_server", "gpu_layers_offloaded", to=3), "every layer"),
-                (edit("docker", "emulated", to=True), "x86_64"), (edit("docker", "architecture", to="aarch64"), "x86_64"), (edit("machine", "visible_gpus", to="0"), "other GPUs"),
+                (edit("docker", "emulated", to=True), "x86_64"), (edit("traffic", to=None), "missing required parts"), (edit("traffic", "bytes", to=0), "traffic was not counted"),
+                (edit("traffic", "bytes", to=21 * 10**9), "more than allowed"), (edit("docker", "architecture", to="aarch64"), "x86_64"), (edit("machine", "visible_gpus", to="0"), "other GPUs"),
                 (edit("trials", 0, "server_output_tokens", to=0), "contradict"), (edit("trials", 0, "server_output_tokens", to=4999), "contradict"),
                 (edit("trials", 0, "output_tokens", to=6001), "contradict"), (edit("trials", 0, "unreadable_replies", to=-1), "contradict"), (edit("stopped_by", to="wall_time_limit"), "not the run"),
                 (edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "graded", "passed": False, "agent_seconds": 1.0}]), "should have counted"),
@@ -588,6 +589,18 @@ class PacketTests(PacketCase):
         self.assertEqual(self.ran[-1], "strong-agent-native", "the next steps still run")
         self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
 
+    def test_a_step_stopped_for_its_traffic_keeps_its_finished_tasks_and_fails_none(self):
+        name = "strong-agent-native"
+
+        def stopped(report):
+            report["trials"][4:] = []
+            report.update(state="incomplete", stopped_by="traffic_limit", wall_seconds=3000.0, traffic={"bytes": 20_300_000_000, "longest_gap_seconds": 1.4})
+        outcome = self.run_packet(reports={name: agent_report(name, change=stopped)})
+        self.assertTrue(outcome["steps"][name]["problem"].startswith("the run is incomplete (traffic_limit); 4 of 12 tasks have a grade"))
+        row = self.verdict()["cost"][name]
+        self.assertEqual((row["tasks"], row["cut_off_after"], row["traffic_gb"], row["passed"]), (4, "4 of 12 tasks", 20.3, None))
+        self.assertFalse(packet.may_continue(agent_report(name, change=stopped)), "a limit is never continued by itself")
+
     def test_an_agent_step_that_was_cut_off_still_gives_its_measured_cost(self):
         name = "strong-agent-native"
 
@@ -687,7 +700,7 @@ class PacketTests(PacketCase):
                 (edit("steps", "strong-mmlu-native", to=None), "missing required parts"), (edit("steps", to=[]), "missing required parts"),
                 (edit("server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow"), (edit("inventory", "gpus", to=[GPU]), "does not follow"), (edit("inventory", to=None), "does not follow"),
                 (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("inventory", "gpus", to=[{**GPU, "name": "other"}] * 2), "does not follow"),
-                (edit("received_bytes", to=62 * 10**9), "does not follow")):
+                (edit("received_bytes", "files", to=62 * 10**9), "does not follow"), (edit("received_bytes", "tools", to=9 * 10**9), "does not follow")):
             with self.subTest(message=message), self.assertRaisesRegex(packet.PacketError, message):
                 packet.verify(changed(change))
         for name, change in (("small-mmlu-native", edit("items", 0, "seconds", to=1.0)), ("small-mmlu-native", edit("items", 0, "scores", "correct", to=1.0)),
@@ -877,6 +890,29 @@ class StepTests(PacketCase):
         with mock.patch.object(packet.urllib.request, "urlopen", side_effect=answer), mock.patch.object(packet.time, "sleep", side_effect=waits.append):
             packet.fetch("https://example.invalid/x", target, hashlib.sha256(content).hexdigest(), 3000, time.monotonic() + 60)
         self.assertEqual((target.read_bytes() == content, len(waits), max(waits)), (True, 59, 1))
+
+    def test_installing_the_tools_again_and_again_has_a_limit_too(self):
+        self.out.mkdir()
+        cache = self.out / "cache"
+
+        def install(*_args, **_options):
+            cache.mkdir(exist_ok=True)
+            (cache / "tool").write_bytes(b"x" * 1000)
+            return cache
+        with mock.patch.object(lane, "default_cache", return_value=cache), mock.patch.object(lane, "prepare", side_effect=install), \
+                mock.patch.object(packet, "fetch", return_value=None), mock.patch.object(first, "unpack_server", side_effect=lambda archive, _folder: archive):
+            (self.out / "assets").mkdir()
+            (self.out / "assets" / (packet.runtime_for("cuda")["runtime_id"] + ".tar.gz")).write_text("x")
+            for _ in range(2):  # the second time everything is here
+                packet.fetch_tools(self.out, "cuda", ["small-mmlu-standard"])
+                self.assertEqual(packet.received_bytes(self.out)["tools"], 1000)
+            with mock.patch.object(lane, "prepare", side_effect=lane.HarnessError("installing the locked harness failed")):
+                for _ in range(5):
+                    with self.assertRaises(lane.HarnessError):
+                        packet.fetch_tools(self.out, "cuda", ["small-mmlu-standard"])
+                with self.assertRaisesRegex(packet.PacketError, "tried too often"):
+                    packet.fetch_tools(self.out, "cuda", ["small-mmlu-standard"])
+            self.assertLessEqual(packet.received_bytes(self.out)["tools"], packet.LIMITS["tools_traffic_gb"] * 10**9)
 
     def test_a_slow_connection_is_named_before_the_long_download(self):
         self.out.mkdir()

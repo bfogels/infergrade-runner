@@ -65,6 +65,7 @@ jobs:
           test "$(grep -c 'done earlier' continued.txt)" = 1
           test "$(jq '.attempts | length' "$RUNNER_TEMP/packet/strong-mmlu-standard/report.json")" = 2
           grep -q -- '--second-night --hours 11' continued.txt
+          jq -e '.traffic.bytes > 1000000 and .traffic.longest_gap_seconds < 30' "$RUNNER_TEMP/packet/strong-agent-native/report.json"
           test -z "$(docker ps -aq --filter label=infergrade.agent-run)"
       - name: The archive verifies offline, holds no path, and is not GPU evidence
         run: |
