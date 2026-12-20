@@ -677,7 +677,7 @@ class SpeedTests(unittest.TestCase):
 
 class GradedTests(unittest.TestCase):
     made, seal = compare_tests.CompareTests.made, compare_tests.CompareTests.seal
-    BUILDS = {"in_use": {"binary_sha256": "1", "libraries_sha256": "2"}, "candidate": {"binary_sha256": "3", "libraries_sha256": "4"}}
+    BUILDS = {role: {"binary_sha256": first * 64, "libraries_sha256": second * 64} for role, first, second in (("in_use", "1", "2"), ("candidate", "3", "4"))}
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -703,7 +703,7 @@ class GradedTests(unittest.TestCase):
 
     def test_only_the_build_may_differ(self):
         with self.assertRaisesRegex(lane.HarnessError, "another build"):
-            self.compare(range(100), identity={"server": {"binary_sha256": "9", "beside_binary_sha256": "4", "context_tokens": 8192}})
+            self.compare(range(100), identity={"server": {"binary_sha256": "9" * 64, "beside_binary_sha256": "4" * 64, "context_tokens": 8192}})
         with self.assertRaisesRegex(lane.HarnessError, "gpu_layers"):
             self.compare(range(100), server={"build": "b2", "gpu_layers_offloaded": 4})
         with self.assertRaisesRegex(lane.HarnessError, "different model files"):
