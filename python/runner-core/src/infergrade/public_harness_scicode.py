@@ -356,7 +356,7 @@ def _saved_replies(logs: Path) -> Dict[str, Dict[str, Any]]:
 def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str, identity: Mapping[str, Any], cache: Path) -> List[Dict[str, Any]]:
     """The whole upstream task again on the saved replies. No model, but the tests need the container."""
     cap, logs = identity["limits"]["output_tokens_per_item"], scratch / "harness"
-    request = {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
+    request = {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"]}
     (scratch / ".env").write_text("")
     before = ingest(private / "harness", panel, cap)
     allowed = sum(len(item["steps"]) for item in before) * (TASK_ARGS["timeout"] + 60) + 900 * len(before)
