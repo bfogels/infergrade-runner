@@ -296,6 +296,40 @@ class CompareTests(unittest.TestCase):
                             with self.assertRaises(lane.HarnessError):
                                 pair.check(made)
 
+    def test_unanchored_replies_still_occupy_a_slot(self):
+        requests = rows()
+        for row in requests[:-1]:
+            row.pop("started_ns")
+            row.pop("ended_ns")
+        for sessions, seconds in ((1, 6), (2, 3)):
+            for wall in ({}, {"wall_seconds": 10}):
+                for drain in (seconds, seconds - 1):
+                    with self.subTest(sessions=sessions, wall=wall, drain=drain):
+                        made = report(requests, **wall)
+                        made["request"]["load"]["concurrency"] = [sessions]
+                        made["reported_server"]["slots"] = sessions
+                        made["levels"][0].update(concurrency=sessions, summary=perf.summarize(requests, 2000, False, drain))
+                        if drain == seconds:
+                            pair.check(made)
+                        else:
+                            with self.assertRaises(lane.HarnessError):
+                                pair.check(made)
+
+    def test_different_chats_can_overlap_but_their_own_turns_cannot(self):
+        requests = rows()
+        for i, row in enumerate(requests):
+            row.pop("started_ns")
+            row.pop("ended_ns")
+            if i < 3:
+                row["total_ms"] = 2004
+        made = report(requests, wall_seconds=6)
+        made["request"]["load"]["concurrency"] = [2]
+        made["reported_server"]["slots"] = 2
+        made["levels"][0]["concurrency"] = 2
+        pair.check(made)
+        with self.assertRaises(lane.HarnessError):
+            pair.check(dict(made, wall_seconds=5))
+
     def test_without_client_clocks_a_single_reply_still_has_to_fit(self):
         requests = rows()
         for row in requests:
