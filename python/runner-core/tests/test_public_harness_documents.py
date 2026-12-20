@@ -152,7 +152,7 @@ class LoadCheckTests(unittest.TestCase):
     setUp, made, seal = finished.CompareTests.setUp, finished.CompareTests.made, finished.CompareTests.seal
 
     def run_at(self, name, concurrency, wrong=(), cached=False, panel=WHOLE, identity=(), **options):
-        body = {"temperature": 0.0, "extra_body": {"cache_prompt": cached, "samplers": ["temperature"]}}
+        body = {"seed": 1, "temperature": 0.0, "max_tokens": 4096, "extra_body": {"cache_prompt": cached, "samplers": ["temperature"]}}
         known = {"concurrency": concurrency, "prompt_cache": cached, "generation": body, "server": {"context_tokens": 32768}, **dict(identity)}
         size = len(lane.load_panel(panel)["item_ids"])
         load = {"concurrency": concurrency, "prompt_cache": cached, "same_letter_passes": lane.load_panel(panel)["same_letter_passes"]}
