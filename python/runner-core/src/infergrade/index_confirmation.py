@@ -212,6 +212,10 @@ def record(spec: Mapping[str, Any], registry: Any, plan: Any, now: Optional[floa
         panels = _panel_digests(spec, checked)
         needed = _needs(spec, checked)
         seen = sorted({line["name"] for line in lines if line["kind"] != "record" and (line["kind"], line["name"]) in needed})
+        # A new name for a family does not make its models unseen.
+        models = {(setup["checkpoint"].casefold(), setup["model_sha256"]) for setup in checked["setups"].values()}
+        seen += sorted({line["name"] for line in lines if line["kind"] == "family" for setup in models
+                        if setup[0] in line.get("checkpoints", []) or setup[1] in line.get("model_sha256", [])} - set(seen))
         if seen:
             raise index.RuleError("ALREADY SEEN, NOT FRESH: %s was opened under an earlier record. A new record does not make it unseen; keep back something else" % ", ".join(seen))
         return _append(path, lines, {"kind": "record", "spec_sha256": spec["spec_sha256"], "registry_sha256": lane._digest(registry), "plan_sha256": lane._digest(plan),
@@ -244,7 +248,11 @@ def open_evidence(spec: Mapping[str, Any], registry: Any, plan: Any, kind: str, 
             raise index.RuleError("the recorded plan does not need %s %s to be opened" % (kind, name))
         if (kind, name) in opened:
             raise index.RuleError("%s is already open" % name)
-        return _append(log_path(), read_log(log_path()), {"kind": kind, "name": name, "why": why.strip()}, now)
+        entry = {"kind": kind, "name": name, "why": why.strip()}
+        if kind == "family":  # so that the same models under another name are still seen
+            setups = [setup for setup in check_plan(plan, spec, check_registry(registry))["setups"].values() if setup["family"] == name]
+            entry.update(checkpoints=sorted({setup["checkpoint"].casefold() for setup in setups}), model_sha256=sorted({setup["model_sha256"] for setup in setups}))
+        return _append(log_path(), read_log(log_path()), entry, now)
 
 
 def too_early(spec: Mapping[str, Any], opened: Mapping[Tuple[str, str], float], runs: Sequence[index.Run]) -> Dict[str, str]:

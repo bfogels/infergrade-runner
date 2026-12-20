@@ -156,6 +156,16 @@ class ConfirmationTests(unittest.TestCase):
             with self.assertRaisesRegex(index.RuleError, "ALREADY SEEN, NOT FRESH: Cedar was opened under an earlier record"):
                 self.record(plan=plan, now=30)
 
+    def test_a_new_family_name_does_not_make_its_models_fresh(self):
+        self.record()
+        self.open()
+        renamed = {**self.plan, "setups": [{**setup, "family": "Cedar-v2"} if setup["family"] == "Cedar" else setup for setup in self.plan["setups"]]}
+        registry = {**self.registry, "families": [{**entry, "family": "Cedar-v2"} if entry["family"] == "Cedar" else entry for entry in self.registry["families"]]}
+        with self.assertRaisesRegex(index.RuleError, "ALREADY SEEN, NOT FRESH: Cedar was opened"):
+            self.record(plan=renamed, registry=registry, now=30)
+        opened = confirm.read_log(confirm.log_path())[-1]
+        self.assertEqual((opened["checkpoints"], len(opened["model_sha256"])), (["cedar-30b", "cedar-4b"], 4))
+
     def test_openings_cannot_predate_the_record(self):
         self.record(now=150)
         for value in (20, float("nan"), float("inf"), 10 ** 400):

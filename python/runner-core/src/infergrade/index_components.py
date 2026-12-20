@@ -87,6 +87,8 @@ def check_spec(spec: Mapping[str, Any]) -> None:
     for part in spec["components"]:
         if part["status"] not in (*JUDGED, "diagnostic") or (part["status"] in JUDGED) != (part["weight_percent"] > 0) or not part["reason"]:
             raise RuleError("%s needs a status that fits its weight, and a reason" % part["id"])
+        if part["benchmark"] in lane.DIAGNOSTIC and part["status"] != "diagnostic":
+            raise RuleError("%s is a diagnostic of the benchmark lane, so it cannot be judged here: %s" % (part["id"], lane.DIAGNOSTIC[part["benchmark"]]))
     for category in spec["categories"]:
         members = [part["weight_percent"] for part in judged_parts(spec) if part["category"] == category["id"]]
         if members and not math.isclose(sum(members), category["weight_percent"]):
@@ -274,12 +276,17 @@ def _read_run(folder: Path, name: str, files: Mapping[str, Mapping[str, Any]]) -
 
 
 def _cost(report: Mapping[str, Any], gpus: int) -> Dict[str, Any]:
-    """A time or count that was not measured stays missing. It never becomes zero."""
+    """A time or count that was not measured stays missing. It never becomes zero. One that cannot be true is refused."""
     def total(values: Sequence[Any]) -> Optional[float]:
+        if any(type(value) in (int, float) and not 0 <= value <= _MOST for value in values):  # also NaN and infinity
+            raise RuleError("a run reports a time or token count that cannot be true")
         return math.fsum(values) if values and all(type(value) in (int, float) and value > 0 for value in values) else None
     wall = total(pair._attempt_times(report, allow_missing=True))
     return {"machine_hours": wall and wall / 3600, "gpu_hours": wall and wall * gpus / 3600, "input_tokens": total([item["input_tokens"] for item in report["items"]]),
             "output_tokens": total([item["output_tokens"] for item in report["items"]]), "answer_seconds": total([item["seconds"] for item in report["items"]])}
+
+
+_MOST = 10 ** 9  # tokens in one reply, or seconds: far beyond any real run, and small enough to add up safely
 
 
 def _fixed(report: Mapping[str, Any]) -> Dict[str, Any]:
@@ -428,7 +435,9 @@ class Field:
         """Planned runs that are not there. Without a plan, every listed setup is expected to have one."""
         key, runs, _ = self.lane(part, mode)
         if self.plan is None:
-            return [{"setup": setup, "because": "%s has no run" % setup} for setup in self.setups if key and setup not in runs]
+            elsewhere = {run.setup for found in self.lanes(part["benchmark"], mode).values() for tries in found.values() for run in tries}
+            return [{"setup": setup, "because": "%s has no run of %s at %s tokens%s" % (setup, key[0], format(key[1], ","), " (its other runs are under \"not shown\")" if setup in elsewhere else "")}
+                    for setup in self.setups if key and setup not in runs]
         found = []
         for entry in (entry for entry in self.plan if entry["benchmark"] == part["benchmark"]):
             for place, seed in enumerate(entry["seeds"]):
@@ -622,7 +631,7 @@ def headroom_and_separation(field: Field, part: Mapping[str, Any], mode: str) ->
         if answer and answer["call"] in ("candidate", "reference") and max(answer["interval"][0], -answer["interval"][1]) > (noise or 0):
             separated.append([decision.reference, decision.candidate])
     if noise is None:
-        missing.append("no repeat of any setup, so the run-to-run noise is unknown")
+        missing.append("no repeat of any setup on this panel at this reply limit, so the run-to-run noise is unknown")
     if len(separated) < wanted:
         (missing if answered < len(pairs) or not pairs else problems).append("%d of %d listed cross-family pairs told apart" % (len(separated), len(pairs)))
     return {**_decided(problems, missing, {"scores": scores, "at_floor": sorted(floor), "chance": part["chance"], "repeat_noise": noise, "separated": separated, "pairs_answered": answered}), "flags": flags}
@@ -675,7 +684,9 @@ def _component(field: Field, part: Mapping[str, Any], mode: str) -> Dict[str, An
              for name in ("machine_hours", "gpu_hours", "input_tokens", "output_tokens", "answer_seconds")}
     right = sum(tally["changed_right"] for tally in changed.values())
     results = gates(field, part, mode) if part["status"] in JUDGED else {}
-    return {"label": label(field.spec, part, mode, key), "planned_panel": planned, "missing_for_every_gate": field.short_of_field(part, mode) if key else ["no run"], "setups": {
+    shown = {run.folder for tries in runs.values() for run in tries}
+    elsewhere = sorted(run.folder for found in field.lanes(part["benchmark"], mode).values() for tries in found.values() for run in tries if run.folder not in shown)
+    return {"label": label(field.spec, part, mode, key), "planned_panel": planned, "not_shown": elsewhere, "missing_for_every_gate": field.short_of_field(part, mode) if key else ["no run"], "setups": {
                 setup: {"score": mean_score(found), "interval": score_interval(found, field.alpha), "items": len(found[0].items), "seeds": [run.seed for run in found], "runs": len(runs[setup]),
                         "cut_off": sum(run.cut_off for run in found), "weak_spots": sorted({spot for run in found for spot in run.weak})} for setup, found in used.items()},
             "decisions": rows, "how_often_it_changes_a_decision": changed, "overlap": overlap,
@@ -719,6 +730,7 @@ def overview(result: Mapping[str, Any]) -> List[str]:
             lines.append("    cost: %s" % ", ".join("%s %s" % ("unknown" if found["cost"][name] is None else format(found["cost"][name], style), words) for name, style, words in (
                 ("gpu_hours", ".2f", "GPU-hours"), ("output_tokens", ",.0f", "output tokens"))))
             lines += ["    still needed: " + "; ".join(shared)] if shared and found["gates"] else []
+            lines += ["    not shown: another panel or reply limit: " + name for name in found["not_shown"]]
             for gate, entry in found["gates"].items():
                 own = [reason for reason in entry["because"] if reason not in shared]
                 lines.append("    %s: %s%s" % (gate, entry["result"].replace("_", " "), " (%s)" % "; ".join(own) if own else ""))
