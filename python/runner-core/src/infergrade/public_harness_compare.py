@@ -118,7 +118,7 @@ def compare(reference: Mapping[str, Any], candidate: Mapping[str, Any], margin: 
                                                                      for name, values in (("reference", before), ("candidate", after))}
         results[metric] = answer
     replies = [[item["reply_sha256"] for item in report["items"]] for report in (reference, candidate)]
-    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "panel_id": reference["identity"]["panel_id"],
+    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "diagnostic": lane.DIAGNOSTIC.get(lane.load_panel(reference["identity"]["panel_id"])["benchmark"]), "panel_id": reference["identity"]["panel_id"],
             "protocol": reference["identity"]["protocol"], "reference": models[0], "candidate": models[1], "same_model_file": models[0].get("sha256") is not None
             and models[0].get("sha256") == models[1].get("sha256"), "identity_sha256": [reference["identity_sha256"], candidate["identity_sha256"]],
             "margin": margin, "alpha": alpha, "weak_spots": weak, "replies_that_differ": sum(a != b for a, b in zip(*replies)), "items": len(replies[0]), "metrics": results}

@@ -41,6 +41,7 @@ import urllib.request
 import zipfile
 
 from infergrade import __version__
+from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_inspect as inspect_log
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -66,7 +67,11 @@ SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
 SEED = 1
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
-           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
+           "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",)}
+_OWN = {bfcl.BENCHMARK: bfcl}  # Inspect tasks that are more than one question and one reply
+# Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
+DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
+              "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
 _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend"}
 _ROW_SUBSET = {"super_gpqa": "field"}
@@ -236,6 +241,15 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
+
+
+def headline_reports(reports: List[Mapping[str, Any]], allow_diagnostic: bool = False) -> List[Mapping[str, Any]]:
+    """Whatever combines results of several benchmarks has to pass them through here. Diagnostics are refused unless asked for."""
+    for report in reports:
+        benchmark = load_panel(report["identity"]["panel_id"])["benchmark"]  # not the report's own word
+        if benchmark in DIAGNOSTIC and not allow_diagnostic:
+            raise HarnessError("%s is a diagnostic with weight 0 and cannot be combined with other results: %s" % (benchmark, DIAGNOSTIC[benchmark]))
+    return list(reports)
 
 
 def list_panels() -> Dict[str, Dict[str, Any]]:
@@ -694,7 +708,7 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     """The harness's own command line. Only public options; nothing is patched."""
     name = request["server"].get("model_name") or request["model"]["label"]
     if panel["harness"] == "inspect":
-        return inspect_log.command(home / "venv/bin/python", panel, name, generation_config(request), work)
+        return _OWN.get(panel["benchmark"], inspect_log).command(home / "venv/bin/python", panel, name, generation_config(request), work)
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
@@ -719,6 +733,11 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
         "http_proxy": dead, "https_proxy": dead, "all_proxy": dead,
         "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
+
+
+def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path) -> Dict[str, str]:
+    own = _OWN.get(panel["benchmark"])
+    return {**inspect_log.environment(base, home), **(own.environment(home, folder) if own else {})}
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -801,6 +820,8 @@ def ingest(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[
     if panel["harness"] == "evalscope":
         return _ingest_evalscope(work, label, panel, rows, token_cap, metrics)
     try:
+        if panel["benchmark"] in _OWN:
+            return _OWN[panel["benchmark"]].ingest(work, panel, token_cap)
         found = inspect_log.entries(inspect_log.latest_log(work), panel)
     except ValueError as error:
         raise HarnessError(str(error)) from None
@@ -820,7 +841,7 @@ def ingest(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[
 def progress(work: Path, label: str, panel: Mapping[str, Any]) -> Tuple[int, int]:
     """(answered items, output tokens) saved so far."""
     if panel["harness"] == "inspect":
-        return inspect_log.progress(work)
+        return _OWN.get(panel["benchmark"], inspect_log).progress(work)
     rows = [row for path in _native_files(work, "predictions", label, panel["benchmark"]) for row in _jsonl(path)]
     return len(rows), sum(((row.get("model_output") or {}).get("usage") or {}).get("output_tokens") or 0 for row in rows)
 
@@ -898,6 +919,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "input_tokens": sum(item["input_tokens"] or 0 for item in answered),
         "output_tokens": sum(item["output_tokens"] or 0 for item in answered),
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
+    if any("reply_tokens" in item for item in items):
+        result["conversations"] = bfcl.totals(items)
     if counts["graded"] == len(items):
         result["scores"] = {}
         for name in metrics:
@@ -975,7 +998,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__)])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__, bfcl.__file__)])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1009,7 +1032,7 @@ def _active_samplers(settings: Mapping[str, float]) -> Set[str]:
 
 def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
     """Every saved reply needs its own logged generation of the same length, under the requested sampler."""
-    if Counter(item["output_tokens"] for item in items if item.get("model_reply")) - Counter(evidence["lengths"]):
+    if Counter(length for item in items if item.get("model_reply") for length in item.get("reply_tokens", [item["output_tokens"]])) - Counter(evidence["lengths"]):
         return "server_log_does_not_account_for_every_reply"
     wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
     if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
@@ -1100,6 +1123,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     problem = readiness_problem(before, competing_benchmark(servers=managed))
     if problem:
         raise HarnessError("not started: %s" % problem)
+    own = _OWN.get(panel["benchmark"])
     # Read before any folder is made, so a missing dataset leaves nothing behind. Inspect loads its own pinned dataset.
     rows: List[Dict[str, Any]] = read_rows(home, panel) if panel["harness"] == "evalscope" else []
     private = output / "private"
@@ -1148,7 +1172,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             seen = observe_server(base, request, server_log if managed else None, log_start)
-            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before)
+            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before) or (own and own.server_problem(panel, seen))
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
@@ -1158,7 +1182,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             write_json_atomic(str(record_path), record)
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
-                harness_env(home, private / "home", inspect_log.environment(base, home) if panel["harness"] == "inspect" else {}),
+                harness_env(home, private / "home", _inspect_env(home, panel, base, private) if panel["harness"] == "inspect" else {}),
                 private / "harness.log", private))
             shown, carried, checked = -1, progress(work, label, panel)[0], not managed
             while child.poll() is None and reason is None:
@@ -1209,6 +1233,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
+    if own and reason in ("finished", "harness_failed"):
+        reason = own.log_problem(work, items, reason == "finished") or reason
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
@@ -1216,7 +1242,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
         "evidence_tier": "managed_local_run" if managed else "community_observation",
-        "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
+        "publishable": False, "diagnostic": {"headline_weight": 0, "why": DIAGNOSTIC[panel["benchmark"]]} if panel["benchmark"] in DIAGNOSTIC else None, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port)},
@@ -1339,9 +1365,9 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
     logs, request = scratch / "harness", {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
     (scratch / ".env").write_text("")
-    with _replay(inspect_log.saved_replies(saved)) as base:
-        _offline(inspect_log.command(home / "venv/bin/python", panel, label, generation_config(request), logs),
-                 harness_env(home, scratch, inspect_log.environment(base, home)), scratch, "the harness could not regrade the saved replies")
+    with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
+        _offline(harness_command(home, request, panel, base, scratch, logs),
+                 harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies")
     items, before = ingest(logs, label, panel, [], cap), ingest(private / "harness", label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
         raise HarnessError("regrading did not see the saved replies")

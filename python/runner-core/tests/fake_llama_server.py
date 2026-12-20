@@ -46,6 +46,24 @@ def reply_to(prompt):
     return " ".join((words[start:] + words[:start])[:60]) + "."
 
 
+def played(messages):
+    """For tool conversations: the next scripted reply. "plays" maps a first question to the calls of each user turn.
+
+    A call is [name, arguments], with arguments as an object or as raw text. [null, text] is a reply without a call.
+    """
+    calls = BEHAVIOR["plays"].get(messages[0]["content"])
+    roles = [message["role"] for message in messages]
+    turn = sum(role == "user" and before != "user" for before, role in zip(["", *roles], roles)) - 1
+    step = roles[len(roles) - roles[::-1].index("user"):].count("assistant")
+    due = calls[turn] if calls and turn < len(calls) else []
+    due = due[step:step + 1] if not BEHAVIOR.get("at_once") else [] if step else due
+    if not due or due[0][0] is None:
+        return {"role": "assistant", "content": due[0][1] if due else "Turn %d is done." % (turn + 1)}
+    return {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "call-%d-%d-%d" % (turn, step, n), "type": "function", "function": {"name": name, "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments)}}
+        for n, (name, arguments) in enumerate(due)]}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_generation(self, body, tokens):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
@@ -116,21 +134,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/apply-template":
             on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
             return self.answer({"prompt": "<think>" if on else ""})
+        BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
+        if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
+            return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
         time.sleep(BEHAVIOR.get("delay", 0))
+        size = len(json.dumps(body["messages"]))
+        if size > BEHAVIOR.get("fits", size):  # llama-server's own words
+            return self.answer({"error": {"code": 400, "message": "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (size, BEHAVIOR["fits"]),
+                                          "type": "exceed_context_size_error", "n_prompt_tokens": size, "n_ctx": BEHAVIOR["fits"]}}, 400)
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
             return self.stream(body)
         prompt = body["messages"][-1]["content"]
-        message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
+        message = played(body["messages"]) if "plays" in BEHAVIOR else \
+            {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         if BEHAVIOR.get("thinks"):
             message["reasoning_content"] = "hidden"
         self.log_generation(body, tokens or 60)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
-            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
+            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
 
     def log_message(self, *_args):

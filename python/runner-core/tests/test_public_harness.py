@@ -178,11 +178,11 @@ class PinTests(unittest.TestCase):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
-                          "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000})
+                          "bfcl-multi-turn-40-v1": 40, "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
-            if panel["harness"] != "inspect":
+            if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
                 continue
             if "compare" not in name:
                 self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
@@ -210,9 +210,10 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_inspect"})
-        adapter = ast.parse(Path(lane.inspect_log.__file__).read_text(encoding="utf-8"))
-        self.assertFalse([node for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")])
+                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl"})
+        for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"})):
+            adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
         command = lane.harness_command(Path("/h"), {"server": {}, "model": {"label": "m"}, "protocol": "paired_v1", "limits": {
             "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench", "harness": "evalscope"}, "u", Path("/d"), Path("/w"))

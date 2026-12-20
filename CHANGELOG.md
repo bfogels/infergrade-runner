@@ -17,6 +17,9 @@ incremental changes only — see the git history.
   panels) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
+- Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
+  tool conversations, graded by the unmodified harness, with a tool for auditing how often its
+  checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
   token, and counts every request that failed or never answered. Besides short prompts it
