@@ -621,7 +621,7 @@ def compare_graded(folders: Mapping[str, Path], builds: Mapping[str, Mapping[str
         # What the build itself decides. With the same model file these are the difference under test.
         report["reported_server"].update(build=None, chat_template_sha256=None)
         reports.append(report)
-    found = graded_runs.compare(reports[0], reports[1], RULES["graded_margin"])
+    found = graded_runs.compare([reports[0]], [reports[1]], RULES["graded_margin"])
     if not found["same_model_file"]:
         raise lane.HarnessError("the graded runs used different model files")
     answer = next(iter(found["metrics"].values()))
@@ -639,7 +639,7 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
         return {**check, "status": "unproven", "why": "%s, and the graded panel did not finish: %s" % (check["why"], graded["problem"])}
     if graded["verdict"] == "damage_beyond_margin":
         return {**check, "status": "fail", "why": "%s, and it gets fewer graded questions right" % check["why"]}
-    low = wilson_score_interval(int(graded["passed"]["reference"]), graded["items"], 0.95)[0]
+    low = wilson_score_interval(int(graded["passed"]["comparator"]), graded["items"], 0.95)[0]
     if low <= RULES["graded_floor"]:
         return {**check, "status": "unproven", "why": "%s, and this model answers too few graded questions to show a loss" % check["why"]}
     if graded["verdict"] != "no_damage_beyond_margin" or graded["change_detected"] == "loss":
