@@ -58,6 +58,10 @@ STATES = ("meets_target", "too_slow", "memory_limit", "quality_loss", "unresolve
 OUTCOMES = ("ran", "out_of_memory", "server_died", "did_not_start", "unusable")
 FAILED_STARTS = {"did_not_start": "never came up", "server_died": "died under load"}
 QUALITY = ("no_loss", "loss", "unresolved")
+# An honest run keeps all sessions busy except while the last conversations drain: four sessions average about 3.75 open
+# requests (94%) when 30 conversations of similar length share them, and fewer only when one conversation runs much longer
+# than the rest. Below 75% the run was not the planned load.
+BUSY = 0.75
 REQUESTS = 90  # per run: 30 conversations of 3 questions, repeated without a pause in a long run
 
 # The decision rules. docs/endpoint_tuner.md explains them and reports how often they are wrong.
@@ -440,13 +444,14 @@ def _check_request(expected: Mapping[str, Any], seen: Mapping[str, Any], session
 
 
 def sessions_kept_busy(rows: Sequence[Mapping[str, Any]]) -> int:
-    """How many requests were open at once, in the weakest 90 of them. One short overlap does not count if the rest was asked one by one."""
+    """How many sessions were kept busy, in the weakest 90 requests: the most for which the time-weighted number of open
+    requests reached BUSY of it. A short overlap does not count if the rest was asked fewer at a time."""
     weakest = []
     for start in range(0, len(rows), REQUESTS):
         part = [row for row in rows[start:start + REQUESTS] if row.get("started_ns") and row.get("ended_ns")]
         peak, took = perf.peak_in_flight(part), max((row["ended_ns"] for row in part), default=0) - min((row["started_ns"] for row in part), default=0)
         average = sum(row["ended_ns"] - row["started_ns"] for row in part) / took if took else 0.0
-        weakest.append(peak if 2 * average >= peak else round(average))
+        weakest.append(min(peak, math.floor(average / BUSY + 1e-9)))
     return min(weakest, default=0)
 
 
@@ -463,8 +468,6 @@ def trial_from_report(spec: Mapping[str, Any], proposal: Proposal, report: Any, 
     _check_request(expected, report["request"], proposal.sessions)
     _check_machine(spec, report, environment["CUDA_VISIBLE_DEVICES"])
     levels, stopped = report["levels"], report["stopped_by"]
-    if (report["state"] == "complete") != (stopped is None):
-        raise lane.HarnessError("the report does not say clearly whether the run was complete")
     times = [(row["started_ns"], row["ended_ns"]) for level in levels for row in level["requests"] if row.get("started_ns") and row.get("ended_ns")]
     order = [row.get("started_ns") for level in levels[:1] for row in level["requests"][-END_ROUNDS * REQUESTS:]] if proposal.rounds > 1 else []
     common = {"evidence": "measured", "gpu_seconds": report["wall_seconds"] * len(spec["cards"]), "source_sha256": endpoint_compare.observed_sha256(report),
@@ -477,20 +480,20 @@ def trial_from_report(spec: Mapping[str, Any], proposal: Proposal, report: Any, 
     level, server = levels[0], report["reported_server"]
     planned = REQUESTS * proposal.rounds
     rows, target, thinking = level["requests"], spec["target"]["first_answer_ms"], spec["requests"]["thinking"]
-    if len(levels) != 1 or level["concurrency"] != proposal.sessions or [row["request"] for row in rows] != list(range(planned)) \
+    if len(levels) != 1 or type(level["concurrency"]) is not int or level["concurrency"] != proposal.sessions or [row["request"] for row in rows] != list(range(planned)) \
             or [row["kind"] for row in rows] != [perf.KINDS[n % len(perf.KINDS)] for n in range(planned)]:
         raise lane.HarnessError("the report does not hold every scheduled request once")
     if (level["summary"]["seconds_to_drain"] or 0) > report["wall_seconds"]:
         raise lane.HarnessError("the report's requests took longer than the whole run")
     reason, requests, sent = None, [], [row for row in rows if row["outcome"] != "missing"]
-    if not server["gpu_layers_total"] or server["gpu_layers_offloaded"] != server["gpu_layers_total"]:
+    if type(server["gpu_layers_total"]) is not int or server["gpu_layers_total"] < 1 or server["gpu_layers_offloaded"] != server["gpu_layers_total"]:
         reason = "part of the model did not run on a GPU"
     elif stopped is None and report["sampler_confirmed_by_server_log"] is not True:
         reason = "the server's log does not confirm the sampler"
     elif not sent or (stopped is None and len(sent) < planned):
         reason = "the client's records are incomplete"
-    elif level.get("shortened_prompts") != 0:
-        reason = "the server may have cut %d prompts short" % level["shortened_prompts"] if level.get("shortened_prompts") else \
+    elif type(level.get("shortened_prompts")) is not int or level["shortened_prompts"] != 0:
+        reason = "the server may have cut %d prompts short" % level["shortened_prompts"] if type(level.get("shortened_prompts")) is int else \
             "nothing shows that the server read every prompt whole"
     else:  # the lane's own rules for when a first answer cannot be timed
         reason = perf.summarize(sent, target, thinking)["withheld"]
@@ -998,7 +1001,8 @@ def _not_covered(spec: Mapping[str, Any], trials: Sequence[Trial]) -> List[str]:
     """What no run of this search can show. Always part of the answer."""
     seconds = [trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose != "long"]
     longest_run = max((trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose == "long"), default=0)
-    found = [("Only setups with a long run were tested for slowdown from heat or long use, and only for %d minutes.%s" % (longest_run / 60, "%s") if longest_run
+    found = [("Only setups with a long run were tested for slowdown from heat or long use, and only for %d minutes. A slowdown that settles more"
+              " slowly is missed: on invented servers that settle over 30 minutes, a 20-minute run gave 69%%%% false answers.%s" % (longest_run / 60, "%s") if longest_run
               else "Slowdown from heat or long use was not tested.%s") % (" Each short test kept the server under load for about %d seconds (the longest for %d)." % (median(seconds), max(seconds)) if seconds else ""),
              "Requests that arrive on their own schedule or in bursts were not tested. Each person waited for an answer before asking again.",
              "Setups were ranked by %s. Ranking by %s does not exist yet." % (spec["objective"].replace("_", " "), " or ".join(name.replace("_", " ") for name in OBJECTIVES_MISSING))]

@@ -178,7 +178,9 @@ refused, and so is one whose figures do not follow from its requests or whose re
 start. The same requests under other notes are one run, not two. Each run must have begun after the one
 before it ended. A report from a Mac is refused. A run counts for nothing if the server's log does not
 confirm the sampler, or if nothing shows that every prompt was read whole (`shortened_prompts` must be 0).
-It cannot pass if fewer requests were open at once than planned, in any 90 of them, and a long run
+It cannot pass if, in any 90 of its requests, fewer than 75% of the planned sessions were busy on average
+over time. An honest run of four sessions averages about 3.75, because only the last conversations
+drain alone; two at a time with one burst of four averages about 2. A long run
 cannot pass if its last round was clearly slower than its first (`slower_at_the_end`).
 
 ## The answer

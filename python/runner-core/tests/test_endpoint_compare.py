@@ -33,7 +33,8 @@ def report(requests, engine="llama.cpp", target=2000, **changes):
                "model": {"label": "m", "sha256": "3" * 64} if engine == "llama.cpp" else {"label": "m", "repository": "org/m", "revision": "a" * 40, "files": files},
                "server": {"mode": "managed", "binary_sha256": "4" * 64, "context_tokens": 16384, "gpu_layers": 99} if engine == "llama.cpp" else
                {"mode": vllm.MODE, "cards": [0], "format": "awq", "context_tokens": 16384, "max_sessions": 1, "memory_share": 0.9, "prefix_caching": True}}
-    made = {"report_version": perf.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "engine": engine, "request": request, "sampler_confirmed_by_server_log": True,
+    request["slots"] = 1 if engine == "llama.cpp" else None
+    made = {"report_version": perf.REPORT_VERSION, "state": "complete", "stopped_by": None, "model_label": "m", "wall_seconds": 30.0, "evidence_tier": "managed_local_run", "engine": engine, "request": request, "sampler_confirmed_by_server_log": True,
             "workload_sha256": "5" * 64, "client": {"version": "0.15.0"}, "reported_server": {"build": "b1", "chat_template_sha256": "6" * 64, "slots": 1, "context_tokens_per_slot": 16384}, "hardware": dict(HARDWARE),
             "levels": [{"concurrency": 1, "summary": perf.summarize(requests, target), "by_kind": perf.by_kind(requests, target, False), "unexpected_reuse": 0, "requests": requests}]}
     made.update(changes)
@@ -188,6 +189,7 @@ class CompareTests(unittest.TestCase):
             for row in requests[180:]:
                 row["first_answer_ms"] = late_ms if row["request"] % 6 == 0 else 30.0
                 row["total_ms"] = late_ms + 400.0 if row["request"] % 6 == 0 else 400.0
+                row["ended_ns"] = row["started_ns"] + int(row["total_ms"] * 10 ** 6)  # an answer comes within its own request
             made = report(requests)
             made["request"]["load"]["requests_per_level"] = 270
             made["levels"][0]["by_round"] = perf.by_round(requests, 2000, False)
@@ -241,7 +243,7 @@ class CompareTests(unittest.TestCase):
         for row in requests:
             row["prompt_tokens"] = 2900
         for row in requests[:2]:
-            row["finish_reason"] = "length"
+            row.update(finish_reason="length", tokens=64)  # at the reply limit, as the lane counts it
         weak = report(requests, "vllm", sampler_confirmed_by_server_log=False)
         weak["levels"][0].update(unexpected_reuse=None, preemptions=3)
         weak["request"]["server"]["cards"] = [1]
@@ -259,7 +261,7 @@ class CompareTests(unittest.TestCase):
                 requests[0]["reused_prompt_tokens"] = 2600
                 side = report(requests)
                 side["request"]["workload"] = workload
-                side["request"]["server"]["context_tokens"] = perf.CHATS[workload] + 64
+                side["request"]["server"]["context_tokens"] = side["reported_server"]["context_tokens_per_slot"] = perf.CHATS[workload] + 64
                 level = side["levels"][0]
                 level["by_round"] = perf.by_round(requests, 2000, False)
                 with self.assertRaisesRegex(lane.HarnessError, "do not follow"):

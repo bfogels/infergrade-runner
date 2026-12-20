@@ -587,7 +587,7 @@ def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens="known", stopped=No
         if n >= len(planned) - missing:
             requests.append({"request": n, "outcome": "missing", "first_answer_ms": None, "kind": row.kind})
             continue
-        requests.append({"request": n, "outcome": "answered", "first_answer_ms": row.first_answer_ms, "kind": row.kind, 
+        requests.append({"request": n, "outcome": "answered", "first_answer_ms": row.first_answer_ms, "kind": row.kind,
                          "finish_reason": "stop", "separate_thinking": False, "inline_thinking": False, "tokens": 100, "thinking_tokens": 0,
                          "prompt_tokens": round(1.05 * lengths[n % len(lengths)]) if prompt_tokens == "known" else prompt_tokens, "reused_prompt_tokens": 2400 if row.kind == "follow_up" else 10, "total_ms": row.first_answer_ms + 1000})
     # Every run at its own time, with all sessions busy: each takes the next conversation as soon as it is free, and asks its questions one after another.
@@ -608,7 +608,8 @@ def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens="known", stopped=No
                           "server": {key: value for key, value in request["server"].items() if key != "binary"}, "model_name_sha256": None, "slots": proposal.sessions},
               "sampler_confirmed_by_server_log": stopped is None, "workload_sha256": DIGEST, "client": {"version": "0.15.0"},
               "engine": "llama.cpp", "hardware": {"system": "Linux", "gpus": ["Test card, 595.58.03"] * len(spec["cards"]), "visible_gpus": ",".join(map(str, tuner.cards_for(spec, proposal.setup)))},
-              "machine_before": {"system": "Linux"}, "machine_after": {"system": "Linux"}, "reported_server": {"gpu_layers_offloaded": 33, "gpu_layers_total": 33}, "runner": {"version": "0"}, "wall_seconds": 40.0 + level["summary"]["seconds_to_drain"], "levels": [level]}
+              "machine_before": {"system": "Linux"}, "machine_after": {"system": "Linux"}, "reported_server": {"build": "b1", "served_model_sha256": DIGEST, "context_tokens_per_slot": proposal.context_tokens, "slots": proposal.sessions,
+                                                                                                        "chat_template_sha256": DIGEST, "gpu_layers_offloaded": 33, "gpu_layers_total": 33, "thinking_switch": True}, "runner": {"version": "0"}, "wall_seconds": 40.0 + level["summary"]["seconds_to_drain"], "levels": [level]}
     return {**report, **changes}
 
 
@@ -726,7 +727,7 @@ class AdapterTests(unittest.TestCase):
                            ("body", {}), ("reply", {"max_tokens": 64, "thinking": False})):
             report = report_for(self.spec, self.proposal)
             report["request"][key] = value
-            with self.subTest(key=key), self.assertRaisesRegex(lane.HarnessError, "another run: %s|do not follow from its requests" % key):
+            with self.subTest(key=key), self.assertRaisesRegex(lane.HarnessError, "another run: %s|do not follow from its requests|number of slots" % key):
                 self.trial(report)
         report = report_for(self.spec, self.proposal)
         report["levels"][0]["requests"][5]["request"] = 4
@@ -774,7 +775,7 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(trial.cannot_pass)
         level = report["levels"][0]
         for row in level["requests"][-90:]:
-            row.update(first_answer_ms=1600.0, total_ms=2600.0)
+            row.update(first_answer_ms=1600.0, total_ms=2600.0, ended_ns=row["started_ns"] + 2600 * 10 ** 6)
         level.update(summary=perf.summarize(level["requests"], 2000), by_kind=perf.by_kind(level["requests"], 2000, False), by_round=perf.by_round(level["requests"], 2000, False))
         trial = tuner.trial_from_report(self.spec, proposal, report)
         self.assertIn("the last round was clearly slower than the first", trial.cannot_pass)
@@ -900,6 +901,86 @@ class AdapterTests(unittest.TestCase):
             row.update(started_ns=row["started_ns"] + 1, ended_ns=row["ended_ns"] + 1)
         with self.assertRaisesRegex(lane.HarnessError, "began before an earlier run had ended"):
             tuner.Book(self.spec, [trial, replace(self.trial(moved), proposal=replace(self.proposal, number=2))])
+
+
+def recount(report):
+    """Rebuild the figures of a changed report, as a forger would."""
+    level = report["levels"][0]
+    level.update(summary=perf.summarize(level["requests"], 2000), by_kind=perf.by_kind(level["requests"], 2000, False),
+                 by_round=perf.by_round(level["requests"], 2000, False), shortened_prompts=perf.shortened_prompts(level["requests"], report["request"]["workload"]))
+    return report
+
+
+class ContradictionTests(unittest.TestCase):
+    """Reports whose own fields contradict what was asked or each other. Each of these once gave a four-session "met"."""
+
+    def setUp(self):
+        self.spec = tuner.validate_spec(measured_spec())
+        self.proposal = tuner.Proposal(1, "layout", tuner.Setup("m-q4", "llama_cpp", "one_card"), 8192, 4)
+
+    def outcome(self, change):
+        report = report_for(self.spec, self.proposal)
+        change(report)
+        try:
+            trial = tuner.trial_from_report(self.spec, self.proposal, report, cards(self.spec))
+        except lane.HarnessError as error:
+            return "refused: %s" % error
+        return tuner.judge(self.spec, [trial]).state
+
+    def test_none_of_them_passes(self):
+        def rows_(report):
+            return report["levels"][0]["requests"]
+
+        def each(name, value):
+            return lambda report: [row.update({name: value}) for row in rows_(report)] and recount(report)
+        cases = {
+            "server failure on a complete run": lambda report: report.update(server_failure="server_exited"),
+            "layers of -1": lambda report: report["reported_server"].update(gpu_layers_total=-1, gpu_layers_offloaded=-1),
+            "layers of true": lambda report: report["reported_server"].update(gpu_layers_total=True, gpu_layers_offloaded=True),
+            "more tokens than allowed": each("tokens", 513),
+            "an ending the lane calls failed": each("finish_reason", "error"),
+            "shortened prompts false": lambda report: report["levels"][0].update(shortened_prompts=False),
+            "concurrency 4.0": lambda report: report["levels"][0].update(concurrency=4.0),
+            "an answer after its request ended": lambda report: rows_(report)[0].update(ended_ns=rows_(report)[0]["started_ns"] + 1),
+            "a run far over its time limit": lambda report: report.update(wall_seconds=report["request"]["limits"]["wall_seconds"] + 10000),
+            "a negative run time": lambda report: report.update(wall_seconds=-1),
+            "no stopped_by": lambda report: report.pop("stopped_by"),
+            "a cached reply": lambda report: rows_(report)[0].update(response_cached=True),
+            "a cached source": lambda report: report.update(source="cached"),
+            "a padded replayed source": lambda report: report.update(source=" replayed "),
+            "99 slots": lambda report: report["reported_server"].update(slots=99),
+            "16 tokens per slot": lambda report: report["reported_server"].update(context_tokens_per_slot=16),
+            "another model label": lambda report: report.update(model_label="other"),
+        }
+        self.assertEqual(self.outcome(lambda report: None), "meets_target")
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(self.outcome(change), "meets_target")
+
+    def test_a_reused_prompt_prefix_is_not_a_cached_reply(self):
+        self.assertEqual(self.outcome(lambda report: report["levels"][0]["requests"][1].update(cached_tokens=2400)), "meets_target")
+
+    def test_two_at_a_time_with_one_burst_of_four_is_not_four_sessions(self):
+        report = report_for(self.spec, self.proposal, open_at_once=2)
+        rows_ = report["levels"][0]["requests"]
+        for row in rows_[1:4]:  # four open together once, at the start
+            length = row["ended_ns"] - row["started_ns"]
+            row.update(started_ns=rows_[0]["started_ns"], ended_ns=rows_[0]["started_ns"] + length)
+        recount(report)
+        self.assertEqual(perf.peak_in_flight(rows_), 4)
+        self.assertLess(tuner.sessions_kept_busy(rows_), 4)
+        self.assertNotEqual(tuner.judge(self.spec, [tuner.trial_from_report(self.spec, self.proposal, report, cards(self.spec))]).state, "meets_target")
+        honest = report_for(self.spec, self.proposal)["levels"][0]["requests"]
+        took = max(row["ended_ns"] for row in honest) - min(row["started_ns"] for row in honest)
+        average = sum(row["ended_ns"] - row["started_ns"] for row in honest) / took
+        self.assertGreater(average, 3.7)  # an honest four-session run
+        self.assertEqual(tuner.sessions_kept_busy(honest), 4)
+
+    def test_genuine_stops_still_count(self):
+        died = report_for(self.spec, self.proposal, stopped="server_exited", server_failure="server_exited")
+        self.assertEqual(tuner.trial_from_report(self.spec, self.proposal, died, cards(self.spec)).outcome, "server_died")
+        slow = report_for(self.spec, self.proposal, (20, 0, 20), stopped="wall_time_limit", missing=9)
+        self.assertEqual(tuner.judge(self.spec, [tuner.trial_from_report(self.spec, self.proposal, slow, cards(self.spec))]).state, "too_slow")
 
 
 class CommandTests(unittest.TestCase):
