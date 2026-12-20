@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, endpoint_performance, experimental_jobs, public_harness
+from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, experimental_jobs, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -69,6 +69,7 @@ ADVANCED_COMMANDS = {
     "agent-tasks",
     "experimental-worker",
     "endpoint-performance",
+    "endpoint-tune",
     "public-benchmark",
     "run",
     "private-history",
@@ -488,6 +489,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     endpoint_performance.add_arguments(performance_parser)
 
+    tuner_parser = subparsers.add_parser(
+        "endpoint-tune",
+        help=_command_help("endpoint-tune", "Experimental: plan performance runs that find a setup for your traffic.", show_advanced),
+    )
+    endpoint_tuner.add_arguments(tuner_parser)
+
     agent_parser = subparsers.add_parser(
         "agent-tasks",
         help=_command_help("agent-tasks", "Experimental: run pinned Terminal-Bench tasks against a local model.", show_advanced),
@@ -782,6 +789,8 @@ def main(argv: Optional[list] = None) -> int:
         return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":
         return endpoint_performance.command(args)
+    if args.command == "endpoint-tune":
+        return endpoint_tuner.command(args)
 
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
