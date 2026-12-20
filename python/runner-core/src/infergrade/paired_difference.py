@@ -189,9 +189,11 @@ def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, al
     except TooFewChanges as error:
         interval, reason = None, str(error)
     answer = _answer(interval, math.fsum(values) / len(values), margin, alpha / 2)
-    if answer["verdict"] == "no_damage_beyond_margin" and any(value not in (-1, 0, 1) for value in values) \
-            and len(differences) < fewest_items(margin, alpha):
-        # Continuous scores can collapse completely on a few items that a small panel never samples.
+    # Repeated binary draws can give a fractional change per question. Extra draws
+    # cannot reveal rare failures on questions missing from the panel.
+    fractional = any(value not in (-1, 0, 1) for value in values) or any(
+        math.fsum(group) / len(group) not in (-1, 0, 1) for group in differences.values())
+    if answer["verdict"] == "no_damage_beyond_margin" and fractional and len(differences) < fewest_items(margin, alpha):
         # The interval and any detected change still stand.
         answer["verdict"], reason = "unresolved", "fewer than %d groups cannot rule out a rare collapse" % fewest_items(margin, alpha)
     return {"groups": len(differences), "items": len(values), **answer, "withheld_because": reason}

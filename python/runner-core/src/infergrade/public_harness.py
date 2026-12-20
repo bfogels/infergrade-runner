@@ -42,6 +42,7 @@ import zipfile
 
 from infergrade import __version__
 from infergrade import public_harness_documents as documents
+from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -65,7 +66,8 @@ PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **
              "reference_v1": {"thinking": True, "sampler": None}}
 SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
-SEED = 1
+SEED = 1  # for paired_v1, and for reference_v1 when the request names none
+MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",)}
@@ -139,7 +141,7 @@ def _exact(value: Any, where: str, required: Mapping[str, type], optional: Mappi
 def validate_request(payload: Any) -> Dict[str, Any]:
     """Return a checked copy. Unknown fields are refused, never ignored."""
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "concurrency": int, "prompt_cache": bool})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
     if request["protocol"] not in PROTOCOLS:
@@ -150,6 +152,11 @@ def validate_request(payload: Any) -> Dict[str, Any]:
         _check_sampler(request["sampler"])
     if not 1 <= request.get("concurrency", 1) <= documents.MAX_CONCURRENCY:
         raise HarnessError("concurrency must be between 1 and %d" % documents.MAX_CONCURRENCY)
+    if "seed" in request:
+        if request["protocol"] != "reference_v1" or request["sampler"]["settings"]["temperature"] == 0:
+            raise HarnessError("seed is only for reference_v1 with a temperature above 0; otherwise nothing is drawn at random")
+        if not 1 <= request["seed"] <= MAX_SEED:
+            raise HarnessError("seed must be between 1 and %d" % MAX_SEED)
     if not _LABEL.fullmatch(request["panel"]):
         raise HarnessError("panel is not a valid panel id")
     limits = _exact(request["limits"], "limits", {name: int for name in LIMITS})
@@ -685,7 +692,7 @@ def sampler(request: Mapping[str, Any]) -> Dict[str, Any]:
 def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     limits, chosen = request["limits"], sampler(request)
     greedy, temperature = chosen["temperature"] == 0, chosen.pop("temperature")
-    return {"temperature": temperature, "seed": SEED, "max_tokens": limits["output_tokens_per_item"],
+    return {"temperature": temperature, "seed": request.get("seed", SEED), "max_tokens": limits["output_tokens_per_item"],
             "timeout": limits["request_timeout_seconds"],
             "extra_body": {"chat_template_kwargs": {"enable_thinking": PROTOCOLS[request["protocol"]]["thinking"]}, **chosen,
                            **({"cache_prompt": request["prompt_cache"]} if "prompt_cache" in request else {}),
@@ -1164,6 +1171,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             seen = observe_server(base, request, server_log if managed else None, log_start)
+            if documents.load_of(request) and not managed:
+                with contextlib.suppress(Exception):
+                    seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
             problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before)
             if problem:
                 raise HarnessError(problem)
@@ -1224,10 +1234,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
     load = None
     if panel["benchmark"] == documents.BENCHMARK:
-        at_once = documents.most_at_once(server_log.read_bytes(), [one["server_log_start"] for one in record["attempts"] if one.get("asked")]) if managed else None
-        load = documents.load_seen(request, panel, items, at_once)
+        load = documents.load_seen(request, panel, items, server_log if managed else None, record["attempts"])
         if reason == "finished":
-            reason = documents.run_problem(request, panel, items, at_once) or reason
+            reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
@@ -1244,6 +1253,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
         "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": record["attempts"],
+        # Worked out from the items alone, and only when every one of them was graded.
+        "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _CONTINUOUS, request["limits"]["output_tokens_per_item"]) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
@@ -1275,6 +1286,12 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     if verify_prepared(home, spec) != identity["harness"]:
         raise HarnessError("the prepared harness is not the one that produced this run")
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
+    # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
+    logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
+    if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
+            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _CONTINUOUS)) \
+            or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
+        raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)
@@ -1352,6 +1369,11 @@ def _replay(replies: Mapping[str, Mapping[str, Any]]):
         thread.join()
 
 
+def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
+    """The finished run's request, as far as its settings depend on it."""
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity)}
+
+
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
                      identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Run the whole upstream task again on the saved replies, so its own parser reads them again.
@@ -1359,7 +1381,7 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
     `inspect score` would not do: for multiple choice it trusts marks made during the run.
     """
     cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
-    logs, request = scratch / "harness", {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
+    logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
     with _replay(inspect_log.saved_replies(saved)) as base:
         _offline(inspect_log.command(home / "venv/bin/python", panel, label, generation_config(request), logs),
@@ -1374,7 +1396,7 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
                        identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
     work = scratch / "harness"
     shutil.copytree(private / "harness", work)
-    request = {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, **documents.load_of(identity)}
+    request = _asked(identity)
     _offline(harness_command(home, request, panel, _closed_base(), private / "dataset", work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
@@ -1425,10 +1447,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     load.add_argument("--margin", type=float, required=True, help="The loss you accept, as a fraction, chosen before the runs.")
     load.add_argument("--alpha", type=float, default=0.05, help="Error rate. Divide 0.05 by the number of planned claims.")
     pair = actions.add_parser("compare", help="Compare two finished and regraded runs question by question. Asks no model.")
-    pair.add_argument("--reference", required=True, help="Folder of the run to compare against, such as Q8.")
-    pair.add_argument("--candidate", required=True, help="Folder of the other run, such as Q4.")
+    pair.add_argument("--comparator", "--reference", nargs="+", required=True, metavar="RUN", help="Folder of the run to compare against, such as Q8. With several seeds, one folder for each.")
+    pair.add_argument("--candidate", nargs="+", required=True, metavar="RUN", help="Folder of the other run, such as Q4, with the same seeds.")
+    pair.add_argument("--repeat", metavar="RUN", help="A second run of one side's setup. Shows how much changes when nothing was changed.")
     pair.add_argument("--margin", type=float, required=True, help="The loss you accept, as a fraction, chosen before the runs. 0.03 is 3 points.")
     pair.add_argument("--alpha", type=float, default=0.05, help="Error rate. Divide 0.05 by the number of planned claims.")
+    curve = actions.add_parser("check-curve", help="Check a run's completion curve against a real run of the same setup at a smaller limit. Asks no model.")
+    curve.add_argument("--longer", required=True, metavar="RUN", help="Folder of the run with the larger limit.")
+    curve.add_argument("--shorter", required=True, metavar="RUN", help="Folder of the run with the smaller limit.")
 
 
 def command(args: argparse.Namespace) -> int:
@@ -1452,9 +1478,11 @@ def command(args: argparse.Namespace) -> int:
             from . import public_harness_load  # here, because it builds on this module
             print(json.dumps(public_harness_load.run(Path(args.alone), Path(args.loaded), args.margin, args.alpha), indent=2, sort_keys=True))
             return 0
-        if args.harness_action == "compare":
+        if args.harness_action in ("compare", "check-curve"):
             from . import public_harness_compare  # here, because it builds on this module
-            print(json.dumps(public_harness_compare.run(Path(args.reference), Path(args.candidate), args.margin, args.alpha), indent=2, sort_keys=True))
+            found = (public_harness_compare.run(args.comparator, args.candidate, args.margin, args.alpha, args.repeat) if args.harness_action == "compare"
+                     else public_harness_compare.check_curve(args.longer, args.shorter))
+            print(json.dumps(found, indent=2, sort_keys=True))
             return 0
         try:
             payload = _load(Path(args.request_file))
@@ -1467,5 +1495,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "thinking", "summary", "load") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "thinking", "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]
