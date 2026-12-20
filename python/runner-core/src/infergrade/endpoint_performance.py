@@ -263,6 +263,15 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
     return rows
 
 
+def _client_time(value: str) -> datetime:
+    # Python 3.8–3.10 require three or six fractional digits. Match newer
+    # fromisoformat's microsecond precision for AIPerf's local timestamps.
+    match = re.fullmatch(r"(.+[T ]\d{2}:\d{2}:\d{2})\.([0-9]+)", value)
+    if match:
+        value = match[1] + "." + match[2][:6].ljust(6, "0")
+    return datetime.fromisoformat(value)
+
+
 def client_seconds(output: Path) -> float:
     """How long the client worked on the level. A failed request's own record ends at its last event, which can be much earlier.
 
@@ -270,7 +279,7 @@ def client_seconds(output: Path) -> float:
     """
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         totals = json.loads((output / "profile_export_aiperf.json").read_text(encoding="utf-8"))
-        return (datetime.fromisoformat(totals["end_time"]) - datetime.fromisoformat(totals["start_time"])).total_seconds()
+        return (_client_time(totals["end_time"]) - _client_time(totals["start_time"])).total_seconds()
     return 0.0
 
 

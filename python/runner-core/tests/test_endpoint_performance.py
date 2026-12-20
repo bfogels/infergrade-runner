@@ -231,6 +231,16 @@ class AccountingTests(unittest.TestCase):
             {"start_time": "2026-12-19T12:53:13.25", "end_time": "2026-12-19T12:53:18.25"}))
         self.assertEqual(perf.summarize(rows, 2000, client_took=perf.client_seconds(self.folder))["seconds_to_drain"], 5.0)
 
+    def test_client_time_accepts_mixed_fractional_precision_across_midnight(self):
+        path = self.folder / "profile_export_aiperf.json"
+        for start, end, seconds in ((".1", ".25", 1.15), (".1234", ".12345", 1.00005), (".123456789", ".123456", 1.0),
+                                    ("", ".250", 1.25), (".123456", "", 0.876544), (".25x", ".25", 0.0), (".", ".25", 0.0)):
+            with self.subTest(start=start, end=end):
+                path.write_text(json.dumps({"start_time": "2026-12-19T23:59:59" + start, "end_time": "2026-12-20T00:00:00" + end}))
+                self.assertEqual(perf.client_seconds(self.folder), seconds)
+        path.write_text(json.dumps({"start_time": 1, "end_time": "2026-12-20T00:00:00"}))
+        self.assertEqual(perf.client_seconds(self.folder), 0.0)
+
     def test_load_and_tokens_are_reported_only_if_known(self):
         rows = self.rows((self.ANSWER, {"seconds": 3}), (self.ANSWER, {"seconds": 3}), (self.ANSWER, {"usage": {}}))
         summary = perf.summarize(rows, None)
