@@ -60,12 +60,13 @@ A step that failed stays on record as failed, also if you leave it out later.
 |---|---|---|---|---|
 | 1 | `small-…-standard`, then `strong-…-standard` | IFBench 30, MMLU-Pro 28, BBEH mini 46. Thinking off, greedy | 8,192 tokens | 20, 20 and 60 minutes |
 | 2 | `small-…-native`, then `strong-…-native` | The same questions with thinking on and the sampler its makers recommend | 32,768 tokens | 60, 60 and 120 minutes |
-| 3 | `small-scicode-native`, `strong-scicode-native` | Six SciCode problems. **Skipped: this version has no SciCode test yet** | | |
+| 3 | `small-scicode-native`, `strong-scicode-native` | Six SciCode problems. **Skipped: not part of this packet yet** | | |
 | 4 | `strong-agent-native`, `small-agent-native` | 12 Terminal-Bench 2.1 tasks with Harbor and Terminus 2, as in [agent tasks](agent_tasks.md) | 16,384 tokens, 100 turns per task | 5 hours |
 
 Every step also has 15 minutes for checking files and grading again. Before that it downloads 41 GB
-(at most 2 hours). `limits` also lists tokens, replies and GPU-hours for each step. No paid
-service is used.
+(at most 2 hours). `limits` also lists requests, tokens and GPU-hours for each step. Agent tasks
+have no limit on requests: the agent asks again for every reply that was cut off, until the
+step's output tokens (4 million) or time run out. No paid service is used.
 
 - **The total wins.** The limits of the steps add up to more than 10 hours, because most
   steps need far less. A panel starts only if its whole limit still fits, an agent step if

@@ -62,10 +62,11 @@ MODELS: Dict[str, Dict[str, Any]] = {
     "strong": {"label": "qwen4-35b-a3b-q4", "file": "Qwen4-35B-A3B-Q4_K_M.gguf", "size_bytes": 37308182816,
                "sha256": "e460b427a02773d2efb8f7c267460763333991ef46fb7e6db632894f7a2da3e7",
                "url": "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/beca70cfdea28322e3ed11e224848936fb0ccfc6/Qwen4-35B-A3B-Q4_K_M.gguf"}}
-# SciCode plugs in here, and only here: give its panel a name once the benchmark lane has one.
-# Until then both of its steps are skipped with the reason below.
+# SciCode plugs in here: name its six-problem panel and both of its steps run. It asks several
+# times per problem, so it also needs its own limits in settings(), its container in assets(),
+# and a check per reply in text_problem(). Until then both steps are skipped with the reason below.
 PANELS: Dict[str, Optional[str]] = {"ifbench": "ifbench-30-v1", "mmlu": "mmlu-pro-28-v1", "bbeh": "bbeh-mini-46-v1", "scicode": None}
-UNAVAILABLE, LEFT_OUT = "this Runner version has no SciCode panel yet", "left out by the owner"
+UNAVAILABLE, LEFT_OUT = "SciCode is not part of this packet yet", "left out by the owner"
 NO_TIME = "not started: only"
 # Standard: thinking off and greedy, the same for every model. Native: thinking on, as its makers recommend.
 PROTOCOLS = {"standard": "paired_v1", "native": "reference_v1"}
@@ -113,7 +114,7 @@ def settings(name: str, accelerator: str) -> Dict[str, Any]:
         tasks = "sample_12" if real else REHEARSAL["task"]
         count = len(agent.chosen_tasks(agent.load_tasks(), tasks))
         return {"gpus": gpus, "tasks": tasks, "items": count, "protocol": PROTOCOLS[mode], "context_tokens": 65536 if real else 20480, "limits": limits,
-                "replies": count * limits["turns_per_task"] * agent.MAX_TRIES}
+                "replies": None}  # Terminus 2 asks again for every reply that was cut off, so only tokens, turns and time are limited
     panel = lane.load_panel(PANELS[suite])
     reply, count = REPLY[mode] if real else REHEARSAL["reply"], len(panel["item_ids"])
     return {"gpus": gpus, "panel": PANELS[suite], "items": count, "protocol": PROTOCOLS[mode], "context_tokens": CONTEXT[mode] if real else REHEARSAL["context"],
@@ -148,21 +149,25 @@ def planned(skip: Sequence[str]) -> List[str]:
 
 def describe_limits(accelerator: str, skip: Sequence[str], hours: int) -> str:
     """The table shown before anything starts. Every number is a maximum, not an estimate."""
-    lines = ["%-24s %-12s %8s %9s %9s %7s %10s" % ("At most", "asks", "replies", "tokens in", "out", "hours", "GPU-hours")]
-    totals = [0, 0, 0, 0.0, 0.0]
+    row_format = "%-24s %-12s %8s %9s %9s %7s %10s"
+    lines = [row_format % ("At most", "asks", "requests", "tokens in", "out", "hours", "GPU-hours")]
+    steps, hours_in_all, gpu_hours, tokens_out = planned(skip), 0.0, 0.0, 0
     for name in STEPS:
-        if name not in planned(skip):
+        if name not in steps:
             lines.append("%-24s skipped: %s" % (name, reason_to_skip(name, skip)))
             continue
         asked = settings(name, accelerator)
-        limits = asked["limits"]
-        reply = limits.get("output_tokens_per_item") or limits["output_tokens_per_reply"]
-        row = [asked["replies"], asked["replies"] * (asked["context_tokens"] - reply), limits["total_output_tokens"],
-               step_seconds(name, accelerator) / 3600, step_seconds(name, accelerator) / 3600 * asked["gpus"]]
-        totals = [a + b for a, b in zip(totals, row)]
-        lines.append("%-24s %-12s %8d %8.1fM %8.2fM %7.1f %10.1f" % (
-            name, "%d %s" % (asked["items"], "task(s)" if "tasks" in asked else "questions"), row[0], row[1] / 1e6, row[2] / 1e6, row[3], row[4]))
-    lines.append("%-24s %-12s %8d %8.1fM %8.2fM %7.1f %10.1f" % ("whole packet", "", totals[0], totals[1] / 1e6, totals[2] / 1e6, min(hours, totals[3] + 2), min(2 * hours, totals[4])))
+        limits, requests, taken = asked["limits"], asked["replies"], step_seconds(name, accelerator) / 3600
+        lines.append(row_format % (
+            name, "%d %s" % (asked["items"], "task(s)" if "tasks" in asked else "questions"), requests or "*",
+            "%.1fM" % (requests * (asked["context_tokens"] - limits["output_tokens_per_item"]) / 1e6) if requests else "*",
+            "%.2fM" % (limits["total_output_tokens"] / 1e6), "%.1f" % taken, "%.1f" % (taken * asked["gpus"])))
+        hours_in_all, gpu_hours, tokens_out = hours_in_all + taken, gpu_hours + taken * asked["gpus"], tokens_out + limits["total_output_tokens"]
+    lines.append(row_format % ("whole packet", "", "", "", "%.2fM" % (tokens_out / 1e6), "%.1f" % min(hours, hours_in_all + LIMITS["download_seconds"] / 3600), "%.1f" % min(2 * hours, gpu_hours)))
+    if any("-agent-" in name for name in steps):
+        asked = settings("strong-agent-native", accelerator)
+        lines += ["", "* Agent tasks: %d turns per task. The agent asks again for every reply that was cut off, so requests and tokens in have no limit" % asked["limits"]["turns_per_task"],
+                  "  of their own. Tokens out and time stop the step. One request reads at most %d tokens." % (asked["context_tokens"] - asked["limits"]["output_tokens_per_reply"])]
     download, disk = needed_bytes(accelerator, skip)
     lines += ["", "The packet stops after %d hours in all, downloads included, whatever the steps add up to." % hours,
               "Downloads: %.0f GB plus benchmark tools and one task image at a time, at most %d hours. Free disk needed: %.0f GB." % (
@@ -403,6 +408,17 @@ def placement_problem(name: str, record: Mapping[str, Any], accelerator: str) ->
     return None
 
 
+def text_fields() -> Set[str]:
+    """Exactly what the benchmark lane of this checkout writes. The lane's own code decides whether `observed` has to be there, never the report."""
+    return first.PANEL_FIELDS | ({"observed"} if hasattr(lane, "public_harness_evidence") else set())
+
+
+def lane_code() -> str:
+    """The digest the benchmark lane records of its own files. It counts the SciCode module too, once there is one."""
+    modules = [lane, lane.inspect_log] + [getattr(lane, name) for name in ("scicode",) if hasattr(lane, name)]
+    return lane._digest([lane._sha256_file(Path(str(module.__file__))) for module in modules])
+
+
 def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     setup, _, mode = name.split("-")
     asked, model, panel = settings(name, accelerator), model_for(setup, accelerator), lane.load_panel(PANELS[name.split("-")[1]])
@@ -415,8 +431,7 @@ def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any
     if (report["report_version"] != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted or identity["panel_id"] != panel["panel_id"]
             or server != first._asked_server(accelerator, server_sha256, asked["context_tokens"]) or report["identity_sha256"] != lane._digest(identity)):
         return "this is not the run the packet asks for"
-    code = lane._digest([lane._sha256_file(Path(module)) for module in (lane.__file__, lane.inspect_log.__file__)])
-    if identity["runner"]["lane_sha256"] != code or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]:
+    if identity["runner"]["lane_sha256"] != lane_code() or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]:
         return "another version of the code or the harness wrote this report"
     problem = first._server_problem(report["reported_server"], accelerator, asked["context_tokens"], 1)
     if problem:
@@ -430,6 +445,9 @@ def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any
         return "a question has no valid measurements"
     if not first._same(lane.summarize(items, metrics), report["summary"]) or lane.reasoning_verdict(report["reported_server"], report["summary"]) != report["thinking"]["verdict"]:
         return "the summary does not match its questions"
+    if "observed" in text_fields() and not first._same(
+            lane.public_harness_evidence.observed(items, metrics, lane._CONTINUOUS, limits["output_tokens_per_item"]), report["observed"]):
+        return "its lengths and times do not match its questions"
     wall = sum(attempt["wall_seconds"] for attempt in report["attempts"])
     if report["attempts"][-1]["outcome"] != "finished" or not 0 < wall <= limits["wall_seconds"] + 5 or sum(item["seconds"] or 0 for item in items) > wall + 5:
         return "its times do not add up"
@@ -479,7 +497,7 @@ def step_problem(name: str, record: Mapping[str, Any], report: Optional[Mapping[
     if report is None:
         return "it left no report"
     is_agent = "-agent-" in name
-    if set(report) != (AGENT_FIELDS if is_agent else first.PANEL_FIELDS):
+    if set(report) != (AGENT_FIELDS if is_agent else text_fields()):
         return "its report does not have the expected fields"
     if report["state"] != "complete":
         return "the run is incomplete (%s)" % (ended(report) or "a task has no grade")
@@ -498,10 +516,11 @@ def task_seconds(row: Mapping[str, Any]) -> Optional[float]:
 
 
 def spread(values: Sequence[Optional[float]]) -> Dict[str, Any]:
-    """A missing value is counted as missing, and then there is no total."""
+    """A missing value ranks as the largest, so it can only make a step look more expensive, and it leaves no total."""
     known = sorted(value for value in values if value is not None)
-    return {"median": round(statistics.median(known), 1) if known else None, "p95": round(known[math.ceil(0.95 * len(known)) - 1], 1) if known else None,
-            "total": round(sum(known), 1) if known and len(known) == len(values) else None, "missing": len(values) - len(known)}
+    ranked = known + [math.inf] * (len(values) - len(known))
+    found = {"median": statistics.median(ranked), "p95": ranked[math.ceil(0.95 * len(ranked)) - 1], "total": sum(ranked)}
+    return {**{key: round(value, 1) if value < math.inf else None for key, value in found.items()}, "missing": len(values) - len(known)}
 
 
 def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:

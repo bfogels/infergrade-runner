@@ -52,14 +52,16 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
     identity = {"request_version": lane.REQUEST_VERSION, "protocol": asked["protocol"], "sampler": request.get("sampler"), "generation": lane.generation_config(request),
                 "limits": asked["limits"], "model": request["model"], "server": {**request["server"], "beside_binary_sha256": "b"}, "port": 5000,
                 "harness": {"lock_sha256": lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]}, "panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel),
-                "runner": {"lane_sha256": lane._digest([lane._sha256_file(Path(m.__file__)) for m in (lane, lane.inspect_log)])}}
+                "runner": {"lane_sha256": packet.lane_code()}}
     content = [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": "reply"}] if on else "reply"
     items = [lane._item(item, content, "stop", 100, tokens(n), seconds(n), None, dict.fromkeys(metrics, float(n % 2)), metrics, 10**6) for n, item in enumerate(panel["item_ids"])]
-    made = {**dict.fromkeys(first.PANEL_FIELDS), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
+    made = {**dict.fromkeys(packet.text_fields()), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
             "reported_server": seen(accelerator, asked["context_tokens"]), "items": items, "attempts": [{"outcome": "finished", "wall_seconds": 1100.0}], "thinking": {"requested": "on" if on else "off"}}
     change(made)
     made["summary"] = lane.summarize(items, metrics) if made["items"] == [] else lane.summarize(made["items"], metrics)
     made["thinking"]["verdict"] = lane.reasoning_verdict(made["reported_server"], made["summary"])
+    if "observed" in made and made["items"]:
+        made["observed"] = lane.public_harness_evidence.observed(made["items"], metrics, lane._CONTINUOUS, asked["limits"]["output_tokens_per_item"])
     made["identity_sha256"] = lane._digest(made["identity"])
     return made
 
@@ -207,6 +209,21 @@ class PacketTests(PacketCase):
         self.assertIn("not the run", self.problem(name, text_report("strong-ifbench-standard")), "the two modes never stand in for each other")
         self.assertIn("not the run", self.problem(name, text_report("small-ifbench-native")), "nor do the two models")
         self.assertIn("not the run", self.problem(name, text_report(name, "cpu")), "nor a rehearsal")
+
+    def test_the_lane_of_this_checkout_decides_whether_observed_is_there(self):
+        """Pull request 832 adds it. The report itself never gets a say, and an edited one is refused."""
+        name = "small-mmlu-native"
+        stand_in = mock.Mock(observed=lambda items, metrics, continuous, limit: {"cut_off": sum(item["hit_token_cap"] for item in items), "limit": limit, "scheduled": len(items)})
+        with mock.patch.object(lane, "public_harness_evidence", stand_in, create=True):
+            report = text_report(name)
+            self.assertEqual((report["observed"]["limit"], self.problem(name, report)), (32768, "accepted"))
+            self.assertIn("expected fields", self.problem(name, {key: value for key, value in report.items() if key != "observed"}))
+            for observed in (None, {}, {**report["observed"], "cut_off": 1}):
+                self.assertIn("lengths and times do not match", self.problem(name, {**report, "observed": observed}))
+        with mock.patch.dict(vars(lane)):
+            vars(lane).pop("public_harness_evidence", None)
+            self.assertEqual(self.problem(name, text_report(name)), "accepted")
+            self.assertIn("expected fields", self.problem(name, {**text_report(name), "observed": report["observed"]}))
 
     def test_each_weak_agent_result_is_refused(self):
         name = "strong-agent-native"
@@ -573,6 +590,10 @@ class StepTests(PacketCase):
 
 
 class ForecastTests(unittest.TestCase):
+    def test_the_code_digest_is_the_one_the_lane_records(self):
+        request = lane.validate_request(packet.request_for("small-mmlu-standard", {"server": "/s", "server_sha256": SERVER}, "cuda", Path("/w")))
+        self.assertEqual(lane._identity(request, lane.load_panel("mmlu-pro-28-v1"), {}, 1)["runner"]["lane_sha256"], packet.lane_code())
+
     def test_the_thirty_tasks_are_the_measured_twelve_and_eighteen_like_them(self):
         pins = agent.load_tasks()
         self.assertLessEqual(set(pins["sample_12"]), set(pins["sample_30"]))
@@ -592,7 +613,10 @@ class ForecastTests(unittest.TestCase):
         name = "small-mmlu-standard"
         missing = text_report(name, change=edit("items", 4, "seconds", to=None))
         self.assertEqual(packet.forecast_matched(name, missing), {"withheld": "the time of 1 questions is not known"})
-        self.assertEqual((packet.cost(name, missing)["seconds_per_question"]["missing"], packet.cost(name, missing)["seconds_per_question"]["total"], packet.cost(name, missing)["seconds_per_correct_and_finished"]), (1, None, None))
+        found = packet.cost(name, missing)
+        self.assertEqual((found["seconds_per_question"]["missing"], found["seconds_per_question"]["total"], found["seconds_per_correct_and_finished"]), (1, None, None))
+        self.assertEqual(packet.spread([1.0, 2.0, None, None]), {"median": None, "p95": None, "total": None, "missing": 2})
+        self.assertEqual(packet.spread([3.0, None, 1.0]), {"median": 3.0, "p95": None, "total": None, "missing": 1}, "a lost time never makes the rest look faster")
 
         def cut(report):
             for item in report["items"][:4]:
@@ -632,7 +656,17 @@ class RealHarnessTests(PacketCase):
                 packet.measure(self.out, name, found, "cpu", {"timed_out": False})
                 load = lambda file: json.loads((self.out / name / file).read_text())  # noqa: E731, B023
                 self.assertIsNone(packet.checked(name, packet.evidence(self.out, name), load, "cpu", found["server_sha256"]), name)
-                self.assertEqual(packet.cost(name, load("report.json"))["seconds_per_question"]["missing"], 0)
+                report, regrade, evidence = load("report.json"), load("rescore.json"), packet.evidence(self.out, name)
+                self.assertEqual(set(report), packet.text_fields(), "what the lane really writes, not what a fixture was told")
+                for key in report:  # every field is needed, and none may be added
+                    self.assertIsNotNone(packet.checked(name, evidence, {"report.json": {k: v for k, v in report.items() if k != key}, "rescore.json": regrade}.get, "cpu", found["server_sha256"]))  # noqa: B023
+                self.assertIsNotNone(packet.checked(name, evidence, {"report.json": {**report, "extra": 1}, "rescore.json": regrade}.get, "cpu", found["server_sha256"]))
+                if "observed" in report:  # an edit with a fitting regrade digest, so that only the recomputation can catch it
+                    forged = copy.deepcopy(report)
+                    forged["observed"]["finished"] += 1
+                    fitting = {**regrade, "report_sha256": lane._digest(forged)}
+                    self.assertIn("lengths and times", packet.checked(name, evidence, {"report.json": forged, "rescore.json": fitting}.get, "cpu", found["server_sha256"]))
+                self.assertEqual(packet.cost(name, report)["seconds_per_question"]["missing"], 0)
                 self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, "cuda", found["server_sha256"]), "the server log shows model weights on no GPU, expected %s" % (
                     ["CUDA0"] if name.startswith("small") else ["CUDA0", "CUDA1"]))
 
