@@ -66,6 +66,7 @@ MODELS: Dict[str, Dict[str, Any]] = {
 # Until then both of its steps are skipped with the reason below.
 PANELS: Dict[str, Optional[str]] = {"ifbench": "ifbench-30-v1", "mmlu": "mmlu-pro-28-v1", "bbeh": "bbeh-mini-46-v1", "scicode": None}
 UNAVAILABLE, LEFT_OUT = "this Runner version has no SciCode panel yet", "left out by the owner"
+NO_TIME = "not started: only"
 # Standard: thinking off and greedy, the same for every model. Native: thinking on, as its makers recommend.
 PROTOCOLS = {"standard": "paired_v1", "native": "reference_v1"}
 TEXT = ("ifbench", "mmlu", "bbeh")
@@ -284,7 +285,7 @@ def assets(work: Path, accelerator: str, skip: Sequence[str]) -> Dict[str, Any]:
 
 
 class Watch(first.GpuWatch):
-    """Packet A's memory watch, made for hours: it looks every 10 seconds and keeps its result on disk, so a kill cannot lose it."""
+    """Packet A's memory watch, made for hours: it looks every 5 seconds and keeps its result on disk, so a kill cannot lose it."""
 
     def __init__(self, path: Path, fresh: bool) -> None:
         super().__init__()
@@ -293,7 +294,7 @@ class Watch(first.GpuWatch):
             self.added_mb = json.loads(path.read_text())
 
     def _watch(self) -> None:
-        while not self._done.wait(10):
+        while not self._done.wait(5):
             self._sample()
 
     def _sample(self) -> None:
@@ -696,13 +697,13 @@ def run_steps(output: Path, packet: Dict[str, Any], skip: Sequence[str], force_f
         if measured(record):
             print("%s ... done earlier" % name, flush=True)
         elif name not in remaining:
-            if not (record and record["problem"]):  # a step that was tried and failed stays on record as failed
+            if not (record and record["problem"]) or (record["problem"].startswith(NO_TIME) and not record["seconds"]):  # what was tried and failed stays on record as failed
                 packet["steps"][name] = {"skipped": reason_to_skip(name, skip), "problem": None, "seconds": 0.0}
             print("%s ... skipped: %s" % (name, reason_to_skip(name, skip)), flush=True)
         else:
             before = record["seconds"] if record else 0.0
             if left() < seconds_needed(name, accelerator):
-                problem, seconds, stopped = "not started: only %d minutes of the packet's time were left" % max(0, left() // 60), 0.0, False
+                problem, seconds, stopped = NO_TIME + " %d minutes of the packet's time were left" % max(0, left() // 60), 0.0, False
             else:
                 problem, seconds, stopped = timed(name, step_seconds(name, accelerator), lambda clock: measure(output, name, found, accelerator, clock))  # noqa: B023
             record = {**evidence(output, name), "skipped": None, "seconds": round(before + seconds, 1)}
