@@ -443,6 +443,81 @@ def _check_request(expected: Mapping[str, Any], seen: Mapping[str, Any], session
         raise lane.HarnessError("the report is of another run: %s differ" % ", ".join(different))
 
 
+# These checks belong in a shared module that the integration engineer is writing for every reader of speed reports.
+# Until it exists they live here, and reuse the comparison's rules where it has them.
+CACHED = ("cached", "response_cached", "cached_response")  # a reply that the server did not make now; a reused prompt prefix (`cached_tokens`) is not one
+OVERRUN_SECONDS = 300  # past the time limit, while the client and server are shut down
+_COUNTS = ("slots", "context_tokens_per_slot", "gpu_layers_offloaded", "gpu_layers_total")
+
+
+def _not_measured(value: Any) -> bool:
+    """The comparison's provenance rule, and also cached replies and words with spaces around them."""
+    if isinstance(value, list):
+        return any(map(_not_measured, value))
+    if not isinstance(value, dict):
+        return False
+    tidy = {str(key).strip().lower(): item.strip().lower() if isinstance(item, str) else item for key, item in value.items()}
+    return endpoint_compare._nonmeasurement(tidy) or any(key in CACHED and item is not False for key, item in tidy.items()) \
+        or any(key in ("source", "evidence_source", "evidence") and item in CACHED for key, item in tidy.items()) or any(map(_not_measured, value.values()))
+
+
+def _answered(row: Mapping[str, Any], most_tokens: int) -> bool:
+    """What `endpoint_performance.account` requires of an answered request: a normal ending, no more tokens than allowed,
+    no early cut-off, and a first answer inside its own time."""
+    tokens, first, began, ended = row.get("tokens"), row.get("first_answer_ms"), row.get("started_ns"), row.get("ended_ns")
+    if row.get("finish_reason") not in ("stop", "length") or (tokens is not None and (type(tokens) is not int or tokens < 0)):
+        return False
+    if (tokens or 0) > most_tokens or row["finish_reason"] == "length" and (tokens or 0) < most_tokens:
+        return False
+    if type(first) not in (int, float) or first < 0 or type(began) is not int or type(ended) is not int:
+        return False
+    return first <= (ended - began) / 1e6 + perf.CLOCK_TOLERANCE_MS
+
+
+def check_report(report: Mapping[str, Any]) -> None:
+    """A report, finished or not, must be a measurement whose fields agree with what was asked and with each other,
+    and whose figures follow from its requests by the lane's own functions."""
+    if report.get("publishable", False) is not False or _not_measured(report):
+        raise lane.HarnessError("a report is not a measurement")
+    try:
+        asked, levels, seen = report["request"], report["levels"], report.get("reported_server") or {}
+        if not report.get("hardware") or "stopped_by" not in report or (report["state"] == "complete") != (report["stopped_by"] is None) \
+                or report.get("server_failure") and report["stopped_by"] != "server_exited":
+            raise lane.HarnessError("a report contradicts itself about how the run ended")
+        if report["model_label"] != asked["model"]["label"]:
+            raise lane.HarnessError("a report names another model than its request")
+        wall = report["wall_seconds"]
+        if type(wall) not in (int, float) or not 0 <= wall <= asked["limits"]["wall_seconds"] + OVERRUN_SECONDS:
+            raise lane.HarnessError("a run took longer than its time limit allows")
+        if any(seen.get(name) is not None and (type(seen[name]) is not int or seen[name] < 0) for name in _COUNTS):
+            raise lane.HarnessError("a report's server figures are not counts")
+        # The lane refuses to start the load when these differ (`setting_problem`), so a report that has both cannot be from it.
+        if any(seen.get(name) is not None and seen[name] != wanted for name, wanted in (("context_tokens_per_slot", asked["server"]["context_tokens"]), ("slots", asked["slots"]))):
+            raise lane.HarnessError("the server reported another context size or number of slots than the run asked for")
+        for level in levels:
+            rows, target, thinking = level["requests"], asked["first_answer_target_ms"], asked["reply"]["thinking"]
+            again = perf.summarize(rows, target, thinking, level["summary"]["seconds_to_drain"] or 0.0)
+            shortened = perf.shortened_prompts(rows, asked["workload"])
+            # Compared as JSON, so that false is not 0 and 4.0 is not 4.
+            if type(level["concurrency"]) is not int or level["concurrency"] not in asked["load"]["concurrency"] or len(rows) != asked["load"]["requests_per_level"] \
+                    or lane._digest([again, perf.by_kind(rows, target, thinking), perf.by_round(rows, target, thinking), level.get("shortened_prompts", shortened)]) \
+                    != lane._digest([level["summary"], level["by_kind"], level.get("by_round"), shortened]) \
+                    or not endpoint_compare._consistent(rows, level, asked["workload"] in perf.CHATS) \
+                    or any(type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"] for row in rows) \
+                    or not all(_answered(row, asked["reply"]["max_tokens"]) for row in rows if row["outcome"] == "answered"):
+                raise lane.HarnessError("a run's figures do not follow from its requests")
+        problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
+        if problem:
+            raise lane.HarnessError(problem)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise lane.HarnessError("a report has an unexpected shape") from None
+
+
+def observed_sha256(report: Mapping[str, Any]) -> str:
+    """The requests are what was observed. The same requests under other notes are one run (the comparison's copy rule)."""
+    return lane._digest([level["requests"] for level in report["levels"]])
+
+
 def sessions_kept_busy(rows: Sequence[Mapping[str, Any]]) -> int:
     """How many sessions were kept busy, in the weakest 90 requests: the most for which the time-weighted number of open
     requests reached BUSY of it. A short overlap does not count if the rest was asked fewer at a time."""
@@ -464,13 +539,13 @@ def trial_from_report(spec: Mapping[str, Any], proposal: Proposal, report: Any, 
     if not isinstance(report, dict) or report.get("report_version") != perf.REPORT_VERSION or report.get("evidence_tier") != "managed_local_run" \
             or report.get("engine", "llama.cpp") != "llama.cpp":
         raise lane.HarnessError("this is not a report of a managed endpoint-performance run with llama.cpp")
-    endpoint_compare.check_measurement(report)
+    check_report(report)
     _check_request(expected, report["request"], proposal.sessions)
     _check_machine(spec, report, environment["CUDA_VISIBLE_DEVICES"])
     levels, stopped = report["levels"], report["stopped_by"]
     times = [(row["started_ns"], row["ended_ns"]) for level in levels for row in level["requests"] if row.get("started_ns") and row.get("ended_ns")]
     order = [row.get("started_ns") for level in levels[:1] for row in level["requests"][-END_ROUNDS * REQUESTS:]] if proposal.rounds > 1 else []
-    common = {"evidence": "measured", "gpu_seconds": report["wall_seconds"] * len(spec["cards"]), "source_sha256": endpoint_compare.observed_sha256(report),
+    common = {"evidence": "measured", "gpu_seconds": report["wall_seconds"] * len(spec["cards"]), "source_sha256": observed_sha256(report),
               "cards": cards_in_report(report, min(filter(None, order), default=None)) if "card_readings" in report else cards,
               "span": (min(start for start, _ in times), max(end for _, end in times)) if times else None}
     if stopped in ("server_exited", "server_gone"):

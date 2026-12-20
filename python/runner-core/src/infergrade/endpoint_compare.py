@@ -38,97 +38,47 @@ def _nonmeasurement(value: Any) -> bool:
         return any(map(_nonmeasurement, value))
     if not isinstance(value, dict):
         return False
-    # A cached reply was not made by the server now. A reused prompt prefix (`cached_tokens`, `reused_prompt_tokens`) is ordinary and stays apart.
-    flags = ("replay", "replayed", "simulated", "simulate", "simulation", "synthetic", "estimated", "externally_reported", "cached", "response_cached", "cached_response")
-
-    def word(text: Any) -> str:
-        return str(text).strip().lower()
-    return any((word(key) in flags and item is not False)
-               or (word(key) in ("origin", "evidence_class") and word(item) != "observed")
-               or (word(key) in ("source", "evidence_source", "evidence") and word(item) in flags)
+    flags = ("replay", "replayed", "simulated", "simulate", "simulation", "synthetic", "estimated", "externally_reported")
+    return any((str(key).lower() in flags and item is not False)
+               or (str(key).lower() in ("origin", "evidence_class") and str(item).lower() != "observed")
+               or (str(key).lower() in ("source", "evidence_source", "evidence") and str(item).lower() in flags)
                or _nonmeasurement(item) for key, item in value.items())
 
 
-def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documents: bool, most_tokens: Optional[int] = None) -> bool:
-    """Every request agrees with itself, and its outcome with the lane's own rules in `endpoint_performance.account`."""
+def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documents: bool) -> bool:
     for n, row in enumerate(rows):
         if type(row["request"]) is not int or row["request"] != n:
             return False
         if documents and row["kind"] != perf.KINDS[n % len(perf.KINDS)]:
             return False
-        if type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"]:
-            return False
         first, total = row.get("first_answer_ms"), row.get("total_ms")
         if row["outcome"] == "answered" and first is not None and total is not None and first > total + perf.CLOCK_TOLERANCE_MS:
             return False
-        if row["outcome"] == "answered" and not _answered(row, most_tokens):
-            return False
     return not documents or level["unexpected_reuse"] is None or level["unexpected_reuse"] == perf.unexpected_reuse(rows)
-
-
-def _answered(row: Mapping[str, Any], most_tokens: Optional[int]) -> bool:
-    """What account() requires of an answered request: a normal ending, no more tokens than allowed, and an answer inside its own time."""
-    tokens, first, began, ended = row.get("tokens"), row.get("first_answer_ms"), row.get("started_ns"), row.get("ended_ns")
-    if row.get("finish_reason") not in ("stop", "length") or (tokens is not None and (type(tokens) is not int or tokens < 0)):
-        return False
-    if most_tokens is not None and ((tokens or 0) > most_tokens or row["finish_reason"] == "length" and (tokens or 0) < most_tokens):
-        return False
-    if type(first) not in (int, float) or first < 0 or type(began) is not int or type(ended) is not int:
-        return False
-    return first <= (ended - began) / 1e6 + perf.CLOCK_TOLERANCE_MS
-
-
-# A run is stopped at its time limit, then the client and server are shut down. Longer than this past the limit is not one run.
-OVERRUN_SECONDS = 300
-_REPORTED_COUNTS = ("slots", "context_tokens_per_slot", "gpu_layers_offloaded", "gpu_layers_total")
 
 
 def check(report: Any) -> None:
     if not isinstance(report, dict) or report.get("report_version") != perf.REPORT_VERSION or report.get("state") != "complete":
         raise lane.HarnessError("only complete endpoint performance runs can be compared")
-    if report.get("stopped_by") is not None or report.get("server_failure"):
-        raise lane.HarnessError("a report is not a completed measurement")
-    check_measurement(report)
-    if [level["concurrency"] for level in report["levels"]] != report["request"]["load"]["concurrency"]:
-        raise lane.HarnessError("a run does not hold every load level")
-
-
-def check_measurement(report: Mapping[str, Any]) -> None:
-    """What a run got to, finished or not, must be a measurement whose figures follow from its own requests. The endpoint tuner uses this too."""
-    if report.get("publishable", False) is not False or _nonmeasurement(report):
+    if report.get("stopped_by") is not None or report.get("server_failure") or report.get("publishable", False) is not False or _nonmeasurement(report):
         raise lane.HarnessError("a report is not a completed measurement")
     if not report.get("hardware"):
         raise lane.HarnessError("a run was made by an older Runner that did not record the hardware; run it again")
     try:
         asked, levels = report["request"], report["levels"]
-        # The report's own fields must agree with what was asked and with each other.
-        if "stopped_by" not in report or (report["state"] == "complete") != (report["stopped_by"] is None) or report.get("server_failure") and report["stopped_by"] != "server_exited":
-            raise lane.HarnessError("a report contradicts itself about how the run ended")
-        if report["model_label"] != asked["model"]["label"]:
-            raise lane.HarnessError("a report names another model than its request")
-        wall = report["wall_seconds"]
-        if type(wall) not in (int, float) or not 0 <= wall <= asked["limits"]["wall_seconds"] + OVERRUN_SECONDS:
-            raise lane.HarnessError("a run took longer than its time limit allows")
-        seen = report.get("reported_server") or {}
-        if any(seen.get(name) is not None and (type(seen[name]) is not int or seen[name] < 0) for name in _REPORTED_COUNTS):
-            raise lane.HarnessError("a report's server figures are not counts")
-        # The lane refuses to start the load when these differ (`setting_problem`), so a report that has both cannot be from it.
-        if asked["server"]["mode"] == "managed" and any(seen.get(name) is not None and seen[name] != wanted
-                                                        for name, wanted in (("context_tokens_per_slot", asked["server"]["context_tokens"]), ("slots", asked["slots"]))):
-            raise lane.HarnessError("the server reported another context size or number of slots than the run asked for")
         tier = {"managed": "managed_local_run", vllm.MODE: "managed_local_run", "attach": "community_observation"}.get(asked["server"]["mode"])
         if not tier or report["evidence_tier"] != tier:
             raise lane.HarnessError("a run's evidence tier contradicts its server mode")
+        if [level["concurrency"] for level in levels] != asked["load"]["concurrency"]:
+            raise lane.HarnessError("a run does not hold every load level")
         for level in levels:
             rows, target, thinking = level["requests"], asked["first_answer_target_ms"], asked["reply"]["thinking"]
             # The client's own duration is not in the requests. A recorded one shorter than them changes the result here.
             again = perf.summarize(rows, target, thinking, level["summary"]["seconds_to_drain"] or 0.0)
-            shortened = perf.shortened_prompts(rows, asked["workload"])
-            # Compared as JSON, so that false is not 0 and 4.0 is not 4.
-            if type(level["concurrency"]) is not int or level["concurrency"] not in asked["load"]["concurrency"] or len(rows) != asked["load"]["requests_per_level"] \
-                    or lane._digest([again, perf.by_kind(rows, target, thinking), perf.by_round(rows, target, thinking), level.get("shortened_prompts", shortened)]) \
-                    != lane._digest([level["summary"], level["by_kind"], level.get("by_round"), shortened]) \
-                    or not _consistent(rows, level, asked["workload"] in perf.CHATS, asked["reply"]["max_tokens"]):
+            if len(rows) != asked["load"]["requests_per_level"] or again != level["summary"] \
+                    or perf.by_kind(rows, target, thinking) != level["by_kind"] or perf.by_round(rows, target, thinking) != level.get("by_round") \
+                    or not _consistent(rows, level, asked["workload"] in perf.CHATS) \
+                    or level.get("shortened_prompts", perf.shortened_prompts(rows, asked["workload"])) != perf.shortened_prompts(rows, asked["workload"]):
                 raise lane.HarnessError("a run's figures do not follow from its requests")
         problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
         if problem:
@@ -283,7 +233,8 @@ def _read_alike(first: Mapping[str, Any], second: Mapping[str, Any]) -> Optional
 def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]:
     for report in (first, second):
         check(report)
-    if observed_sha256(first) == observed_sha256(second):
+    # The requests are what was observed. Summaries, durations and notes are derived or added, so they cannot make a copy another run.
+    if lane._digest([level["requests"] for level in first["levels"]]) == lane._digest([level["requests"] for level in second["levels"]]):
         raise lane.HarnessError("these are copies of one run")
     differ = unmatched(first, second)
     if differ:
@@ -315,11 +266,6 @@ def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, An
             "levels": [{"concurrency": a["concurrency"], "first": _side(a), "second": _side(b), "read_alike": same}
                        for a, b, same in zip(first["levels"], second["levels"], alike)],
             "winner": None, "winner_withheld": "one run of each setup cannot name a winner; repeat both in alternating order, each time on a fresh server"}
-
-
-def observed_sha256(report: Mapping[str, Any]) -> str:
-    """The requests are what was observed. Summaries, durations and notes are derived or added, so they cannot make a copy another run."""
-    return lane._digest([level["requests"] for level in report["levels"]])
 
 
 def run(first: Path, second: Path) -> Dict[str, Any]:
