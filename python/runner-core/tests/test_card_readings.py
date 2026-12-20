@@ -113,6 +113,10 @@ class SummaryTests(unittest.TestCase):
         section = run_of(sample(1, (1300, 10), (9000, 0)), sample(2, (9300, 10), (15000, 0)), sample(3, (15300, 10), (2000, 0)), sample(4, (2300, 10), (2000, 0)))
         self.assertEqual(section["cards"][0]["not_ours_peak_mib"], 300)
 
+    def test_what_was_there_before_or_after_the_server_is_not_its_peak(self):
+        first = run_of(sample(1, (15400, 10), (15000, 0)), sample(2, (15400, 10), (15000, 0)), before=(20000, 10), after=(21000, 10))["cards"][0]
+        self.assertEqual([first[key] for key in ("used_before_load_mib", "used_peak_mib", "lowest_free_mib", "not_ours_peak_mib", "used_after_stop_mib")], [20000, 15400, 8664, 400, 21000])
+
     def test_memory_that_cannot_be_told_apart_is_marked_and_gives_the_tuner_nothing(self):
         steady = sample(1, (15400, 10), (15000, 0))
         for why, section in (("process_memory_not_reported", run_of(steady, sample(2, (15400, 10), (15000, 0), why="process_memory_not_reported"))),
