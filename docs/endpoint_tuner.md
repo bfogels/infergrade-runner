@@ -183,7 +183,14 @@ over time. An honest run of four sessions averages about 3.75, because only the 
 drain alone; two at a time with one burst of four averages about 2. When request times vary widely the
 rule can also block an honest run: with eight sessions and a log spread of 1.0, 42% of schedules fell
 below it. That costs an answer, never gives a false one. A long run
-cannot pass if its last round was clearly slower than its first (`slower_at_the_end`).
+cannot pass if its last round was clearly slower than its first (`slower_at_the_end`). Its length is the time with
+requests open, from the requests' own clocks: idle client time and the client's drain do not count,
+and a run with no request open for more than 10 seconds cannot pass, because the cards could rest.
+What it is charged is still the whole time it took.
+
+Requests must also agree with themselves: an answer has at least one token, a reused prompt part fits
+in its prompt, flags are true or false, and in a conversation each question starts after the answer
+before it.
 
 ## The answer
 

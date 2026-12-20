@@ -52,7 +52,7 @@ SPEC = tuner.validate_spec(invented.make_spec())
 
 def run_of(setup=ONE, cell=HERE, purpose="layout", number=1, spec=SPEC, seconds=100.0, used=None, free=9000, rounds=1, **options):
     """One simulated run. The target is 95% within 1,500 ms. A long run repeats the same requests."""
-    settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 280 * rounds, "requests": options.pop("requests", rows()) * rounds, "seconds": seconds * rounds,
+    settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 280 * rounds, "requests": options.pop("requests", rows()) * rounds, "seconds": seconds * rounds, "loaded_seconds": seconds * rounds,
                 "longest_request_tokens": cell[0] - 512, "unexpected_reuse": 0, "sessions_busy": cell[1], "cards": cards(spec, used or tuner.cards_for(spec, setup), free=free)}
     return tuner.make_trial(spec, tuner.Proposal(number, purpose, setup, *cell, rounds=rounds), **{**settings, **options})
 
@@ -478,7 +478,7 @@ class LongRunTests(unittest.TestCase):
 
     def long(self, late_in_each_round, rounds=12, seconds=110.0, **options):
         requests = [row for number in range(rounds) for row in rows(late_in_each_round(number))]
-        settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 1.0, "requests": requests, "seconds": seconds * rounds, "longest_request_tokens": 15872, "unexpected_reuse": 0, "sessions_busy": 4, "cards": cards(SPEC)}
+        settings = {"evidence": "simulated", "outcome": "ran", "gpu_seconds": 1.0, "requests": requests, "seconds": seconds * rounds, "loaded_seconds": seconds * rounds, "longest_request_tokens": 15872, "unexpected_reuse": 0, "sessions_busy": 4, "cards": cards(SPEC)}
         return tuner.make_trial(SPEC, tuner.Proposal(9, "long", ONE, *HERE, rounds=rounds), **{**settings, **options})
 
     def state(self, trial):
@@ -516,7 +516,7 @@ class LongRunTests(unittest.TestCase):
         def execute(step):
             rate = {"two_copies": 90.0, "split": 100.0, "one_card": 110.0}[step.setup.layout]
             requests = [row for number in range(step.rounds) for row in rows((9, 0, 9) if step.purpose == "long" and step.setup.layout in warm_late and number >= step.rounds - 4 else (0, 0, 0))]
-            return tuner.make_trial(spec, step, evidence="simulated", outcome="ran", gpu_seconds=2 * rate * step.rounds, requests=requests, seconds=rate * step.rounds,
+            return tuner.make_trial(spec, step, evidence="simulated", outcome="ran", gpu_seconds=2 * rate * step.rounds, requests=requests, seconds=rate * step.rounds, loaded_seconds=rate * step.rounds,
                                     longest_request_tokens=step.context_tokens - 512, unexpected_reuse=0, sessions_busy=step.sessions, cards=cards(spec, tuner.cards_for(spec, step.setup)))
         return invented.tune(spec, execute)
 
@@ -600,8 +600,11 @@ def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens="known", stopped=No
             continue
         requests.append({"request": n, "outcome": "answered", "first_answer_ms": row.first_answer_ms, "kind": row.kind,
                          "finish_reason": "stop", "separate_thinking": False, "inline_thinking": False, "tokens": 100, "thinking_tokens": 0,
-                         "prompt_tokens": round(1.05 * lengths[n % len(lengths)]) if prompt_tokens == "known" else prompt_tokens, "reused_prompt_tokens": 2400 if row.kind == "follow_up" else 10, "total_ms": row.first_answer_ms + 1000})
+                         "prompt_tokens": round(1.05 * lengths[n % len(lengths)]) if prompt_tokens == "known" else prompt_tokens, "reused_prompt_tokens": None, "total_ms": row.first_answer_ms + 1000})
     # Every run at its own time, with all sessions busy: each takes the next conversation as soon as it is free, and asks its questions one after another.
+    for row in requests:  # a follow-up reuses most of its prompt, never more than all of it
+        if "prompt_tokens" in row:
+            row["reused_prompt_tokens"] = min(2400, row["prompt_tokens"] or 0) if row["kind"] == "follow_up" else min(10, row["prompt_tokens"] or 0)
     schedule(requests, open_at_once or proposal.sessions, (1_766_000_000 + 10000 * proposal.number) * 10 ** 9)
     target = request["first_answer_target_ms"]
     level = {"concurrency": proposal.sessions, "peak_pressure_level": None, "summary": perf.summarize(requests, target), "by_kind": perf.by_kind(requests, target, False), "by_round": perf.by_round(requests, target, False),
@@ -763,7 +766,7 @@ class AdapterTests(unittest.TestCase):
             report = report_for(self.spec, self.proposal)
             level = report["levels"][0]
             for row in level["requests"][:3]:
-                row["prompt_tokens"] = 100  # as if the start of the document had been dropped
+                row.update(prompt_tokens=100, reused_prompt_tokens=min(100, row["reused_prompt_tokens"]))  # as if the start of the document had been dropped
             level.update(summary=perf.summarize(level["requests"], 2000), by_kind=perf.by_kind(level["requests"], 2000, False),
                          shortened_prompts=perf.shortened_prompts(level["requests"], "document-chat-30-v1"))
             self.assertEqual(level["shortened_prompts"], 3)
@@ -909,6 +912,12 @@ class AdapterTests(unittest.TestCase):
             tuner.Book(self.spec, [trial, replace(self.trial(moved), proposal=replace(self.proposal, number=2))])
 
 
+def swap(rows_, one, other):
+    """Exchange the times of two requests."""
+    for key in ("started_ns", "ended_ns"):
+        rows_[one][key], rows_[other][key] = rows_[other][key], rows_[one][key]
+
+
 def recount(report):
     """Rebuild the figures of a changed report, as a forger would."""
     level = report["levels"][0]
@@ -966,12 +975,58 @@ class ContradictionTests(unittest.TestCase):
             "more requests open than the client had sessions": lambda report: [row.update(started_ns=rows_(report)[0]["started_ns"] + n // 8 * 1500 * 10 ** 6,
                                                                                              ended_ns=rows_(report)[0]["started_ns"] + (n // 8 + 1) * 1500 * 10 ** 6)
                                                                                   for n, row in enumerate(rows_(report))] and recount(report),
+            "an answer of zero tokens": lambda report: rows_(report)[0].update(tokens=0) or recount(report),
+            "more reused than read": lambda report: rows_(report)[1].update(reused_prompt_tokens=rows_(report)[1]["prompt_tokens"] + 1) or recount(report),
+            "a follow-up before its question's answer": lambda report: swap(rows_(report), 0, 1) or recount(report),
+            "a follow-up beside another conversation's question": lambda report: swap(rows_(report), 1, 3) or recount(report),
+            "a string for a flag": lambda report: rows_(report)[0].update(separate_thinking="false"),
             "more thinking than the whole reply": lambda report: [row.update(thinking_tokens=9999) for row in rows_(report)] and recount(report),
         }
         self.assertEqual(self.outcome(lambda report: None), "meets_target")
         for name, change in cases.items():
             with self.subTest(name=name):
                 self.assertNotEqual(self.outcome(change), "meets_target")
+
+    def test_missing_usage_and_handoffs_are_fine(self):
+        def handoff(report):  # the next question starts the moment the last answer ends
+            rows_ = report["levels"][0]["requests"]
+            rows_[1].update(started_ns=rows_[0]["ended_ns"])
+        self.assertEqual(self.outcome(handoff), "meets_target")
+        self.assertEqual(self.outcome(lambda report: [row.update(tokens=None) for row in report["levels"][0]["requests"]] and recount(report)), "meets_target")
+
+    def test_idle_time_is_not_time_under_load(self):
+        """Four rounds take about two minutes. Spreading them out or naming a long drain once passed for 20 minutes."""
+        spec, proposal = self.spec, replace(self.proposal, purpose="long", rounds=4)
+
+        def warm(change, rounds=4):
+            asked = replace(proposal, rounds=rounds)
+            report = report_for(spec, asked)
+            change(report)
+            level = report["levels"][0]
+            report["wall_seconds"] = 40 + level["summary"]["seconds_to_drain"]
+            trial = tuner.trial_from_report(spec, asked, report, cards(spec))
+            return trial, tuner.judge_long(spec, trial)
+
+        def drain(report):
+            level = report["levels"][0]
+            level["summary"] = perf.summarize(level["requests"], 2000, False, 1200.0)
+
+        def gap(seconds):
+            def move(report):
+                for row in report["levels"][0]["requests"][180:]:
+                    row.update(started_ns=row["started_ns"] + seconds * 10 ** 9, ended_ns=row["ended_ns"] + seconds * 10 ** 9)
+                recount(report)
+            return move
+        trial, verdict = warm(drain)
+        self.assertLess(trial.loaded_seconds, 200)
+        self.assertIn("the long run lasted only 2 minutes", verdict.reason)
+        for seconds in (1100, 650, 11):
+            trial, verdict = warm(gap(seconds))
+            self.assertIn("no request was open for %d seconds" % seconds, verdict.reason)
+        self.assertEqual(warm(gap(9))[1].reason, "the long run lasted only 2 minutes")  # a short pause is no rest, but still short
+        trial, verdict = warm(lambda report: None, rounds=36)  # 20 minutes without a pause
+        self.assertGreater(trial.loaded_seconds, 1200)
+        self.assertIsNone(verdict)
 
     def test_missing_optional_clock_readings_are_fine(self):
         def drop(report):
@@ -988,7 +1043,7 @@ class ContradictionTests(unittest.TestCase):
     def test_two_at_a_time_with_one_burst_of_four_is_not_four_sessions(self):
         report = report_for(self.spec, self.proposal, open_at_once=2)
         rows_ = report["levels"][0]["requests"]
-        for row in rows_[1:4]:  # four open together once, at the start
+        for row in (rows_[3], rows_[6], rows_[9]):  # four conversations open together once, at the start
             length = row["ended_ns"] - row["started_ns"]
             row.update(started_ns=rows_[0]["started_ns"], ended_ns=rows_[0]["started_ns"] + length)
         recount(report)

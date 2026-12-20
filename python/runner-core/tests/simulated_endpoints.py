@@ -144,7 +144,7 @@ class Server:
                 continue
             requests.append(tuner.Request(kind, time, time is not None and time <= self.spec["target"]["first_answer_ms"], time is not None))
         seconds, cut = min(busy / step.sessions, limit), any(request.on_time is None for request in requests)
-        return tuner.make_trial(self.spec, step, evidence="simulated", outcome="ran", gpu_seconds=min(40 + seconds, limit) * both, requests=requests, seconds=seconds,
+        return tuner.make_trial(self.spec, step, evidence="simulated", outcome="ran", gpu_seconds=min(40 + seconds, limit) * both, requests=requests, seconds=seconds, loaded_seconds=seconds,
                                 longest_request_tokens=step.context_tokens - self.spec["requests"]["reply_tokens"], unexpected_reuse=0, sessions_busy=step.sessions, cards=cards,
                                 cannot_pass=tuner.TIME_LIMIT if cut else None)
 

@@ -136,6 +136,7 @@ class Trial:
     cannot_pass: Optional[str] = None  # why it can show a miss but not a pass
     source_sha256: Optional[str] = None
     span: Optional[Tuple[int, int]] = None  # when its first request began and its last one ended, by the machine's clock
+    loaded_seconds: Optional[float] = None  # time with requests open, from their own clocks; idle client time and drain do not count
 
     @property
     def rate(self) -> float:
@@ -355,7 +356,7 @@ MOST_GAP_SECONDS = 10.0  # between two readings of a card; a longer one may hide
 def make_trial(spec: Mapping[str, Any], proposal: Proposal, *, evidence: str, outcome: str, gpu_seconds: float, requests: Sequence[Request] = (),
                seconds: Optional[float] = None, longest_request_tokens: Optional[int] = None, unexpected_reuse: Optional[int] = None, sessions_busy: Optional[int] = None,
                cards: Optional[Sequence[Mapping[str, Any]]] = None, reason: Optional[str] = None, cannot_pass: Optional[str] = None,
-               source_sha256: Optional[str] = None, span: Optional[Tuple[int, int]] = None) -> Trial:
+               source_sha256: Optional[str] = None, span: Optional[Tuple[int, int]] = None, loaded_seconds: Optional[float] = None) -> Trial:
     """Check one run's evidence. Simulated and real runs go through the same checks."""
     _choice(outcome, OUTCOMES, "outcome")
     if evidence != spec["evidence"]:
@@ -379,7 +380,7 @@ def make_trial(spec: Mapping[str, Any], proposal: Proposal, *, evidence: str, ou
         elif unexpected_reuse:
             cannot_pass = "the server reused text in %d requests that should have been new" % unexpected_reuse
     return Trial(evidence, lane._digest(spec), proposal, outcome, float(gpu_seconds), tuple(requests), seconds, tuple(cards or ()),
-                 reason, cannot_pass, source_sha256, span)
+                 reason, cannot_pass, source_sha256, span, loaded_seconds)
 
 
 def _placement_problem(spec: Mapping[str, Any], setup: Setup, cards: Optional[Sequence[Mapping[str, Any]]]) -> Optional[str]:
@@ -458,7 +459,7 @@ def _answered(row: Mapping[str, Any], most_tokens: int) -> bool:
         return False
     if any(row.get(name) is not None and (type(row[name]) is not int or row[name] < 0) for name in ("tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")):
         return False
-    if (row.get("thinking_tokens") or 0) > (tokens or 0) and row.get("thinking_tokens"):
+    if (row.get("thinking_tokens") or 0) > (tokens or 0) and row.get("thinking_tokens") or tokens == 0:  # an answer has at least one token
         return False
     if (tokens or 0) > most_tokens or row["finish_reason"] == "length" and (tokens or 0) < most_tokens:
         return False
@@ -471,6 +472,29 @@ def _answered(row: Mapping[str, Any], most_tokens: int) -> bool:
         return False
     first_token, total = times[0], times[2]
     return first_token is None or first_token <= first + perf.CLOCK_TOLERANCE_MS and (total is None or first_token <= total + perf.CLOCK_TOLERANCE_MS)
+
+
+_FLAGS = ("separate_thinking", "inline_thinking", "cut_off_early", "context_too_small")
+_COUNTS_PER_REQUEST = ("tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")
+
+
+def _well_typed(row: Mapping[str, Any]) -> bool:
+    """The fields this module reads have the types the lane writes, and a reuse count fits in its prompt."""
+    if row.get("outcome") not in perf.OUTCOMES or any(row.get(name) is not None and type(row[name]) is not bool for name in _FLAGS):
+        return False
+    if any(row.get(name) is not None and (type(row[name]) is not int or row[name] < 0) for name in _COUNTS_PER_REQUEST):
+        return False
+    if row.get("finish_reason") is not None and type(row["finish_reason"]) is not str:
+        return False
+    return row.get("reused_prompt_tokens") is None or row.get("prompt_tokens") is None or row["reused_prompt_tokens"] <= row["prompt_tokens"]
+
+
+def _in_turn(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """In a conversation each question waits for the last answer: request n is conversation n // 3, question n % 3."""
+    for before, after in zip(rows, rows[1:]):
+        if after["request"] % 3 and type(before.get("ended_ns")) is int and type(after.get("started_ns")) is int and after["started_ns"] < before["ended_ns"]:
+            return False
+    return True
 
 
 def check_report(report: Mapping[str, Any]) -> None:
@@ -506,7 +530,9 @@ def check_report(report: Mapping[str, Any]) -> None:
                     or any(row.get("cut_off_early") for row in rows if row["outcome"] != "failed") \
                     or perf.peak_in_flight(rows) > level["concurrency"] \
                     or any(type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"] for row in rows) \
-                    or not all(_answered(row, asked["reply"]["max_tokens"]) for row in rows if row["outcome"] == "answered"):
+                    or not all(_answered(row, asked["reply"]["max_tokens"]) for row in rows if row["outcome"] == "answered") \
+                    or not all(map(_well_typed, rows)) \
+                    or asked["workload"] in perf.CHATS and not _in_turn(rows):
                 raise lane.HarnessError("a run's figures do not follow from its requests")
         problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
         if problem:
@@ -520,6 +546,24 @@ def observed_sha256(report: Mapping[str, Any]) -> str:
     return lane._digest([level["requests"] for level in report["levels"]])
 
 
+# Within one client run a session asks its next question milliseconds after the last answer, so the cards never rest.
+# Ten seconds allows a slow client, and is far too short for a warm card to cool noticeably.
+MOST_PAUSE_SECONDS = 10.0
+
+
+def under_load(rows: Sequence[Mapping[str, Any]]) -> Tuple[float, float]:
+    """Seconds with at least one request open, from the requests' own clocks, and the longest time with none open."""
+    spans = sorted((row["started_ns"], row["ended_ns"]) for row in rows if type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int)
+    loaded, pause, until = 0, 0, None
+    for start, end in spans:
+        if until is not None and start > until:
+            pause = max(pause, start - until)
+        begin = start if until is None else max(start, until)
+        loaded += max(0, end - begin)
+        until = end if until is None else max(until, end)
+    return loaded / 1e9, pause / 1e9
+
+
 def sessions_kept_busy(rows: Sequence[Mapping[str, Any]]) -> int:
     """How many sessions were kept busy, in the weakest 90 requests: the most for which the time-weighted number of open
     requests reached BUSY of it. A short overlap does not count if the rest was asked fewer at a time."""
@@ -529,6 +573,10 @@ def sessions_kept_busy(rows: Sequence[Mapping[str, Any]]) -> int:
         peak, took = perf.peak_in_flight(part), max((row["ended_ns"] for row in part), default=0) - min((row["started_ns"] for row in part), default=0)
         average = sum(row["ended_ns"] - row["started_ns"] for row in part) / took if took else 0.0
         weakest.append(min(peak, math.floor(average / BUSY + 1e-9)))
+    whole = [row for row in rows if row.get("started_ns") and row.get("ended_ns")]
+    took = max((row["ended_ns"] for row in whole), default=0) - min((row["started_ns"] for row in whole), default=0)
+    if took:  # over the whole run as well, so that rounds cannot be spread out with idle time between them
+        weakest.append(math.floor(sum(row["ended_ns"] - row["started_ns"] for row in whole) / took / BUSY + 1e-9))
     return min(weakest, default=0)
 
 
@@ -579,10 +627,14 @@ def trial_from_report(spec: Mapping[str, Any], proposal: Proposal, report: Any, 
         on_time = None if row["outcome"] == "missing" else answered and row["first_answer_ms"] <= target
         requests.append(Request(row["kind"], row["first_answer_ms"] if answered else None, on_time, answered and row.get("finish_reason") == "stop"))
     lengths = [row.get("prompt_tokens") for row in rows if row["outcome"] == "answered"]
+    loaded, pause = under_load(rows)
+    if pause > MOST_PAUSE_SECONDS:
+        stopped = stopped or "paused"
     return make_trial(spec, proposal, outcome="ran", reason=reason, requests=requests, seconds=level["summary"]["seconds_to_drain"],
                       longest_request_tokens=max(lengths) if lengths and None not in lengths else None,
-                      unexpected_reuse=level["unexpected_reuse"], sessions_busy=sessions_kept_busy(rows),
-                      cannot_pass=TIME_LIMIT if stopped else _slower(level.get("by_round")) if proposal.purpose == "long" else None, **common)
+                      unexpected_reuse=level["unexpected_reuse"], sessions_busy=sessions_kept_busy(rows), loaded_seconds=loaded,
+                      cannot_pass=TIME_LIMIT if stopped == "wall_time_limit" else "no request was open for %d seconds in the middle of the run" % pause
+                      if stopped else _slower(level.get("by_round")) if proposal.purpose == "long" else None, **common)
 
 
 def _slower(rounds: Optional[Sequence[Mapping[str, Any]]]) -> Optional[str]:
@@ -634,7 +686,7 @@ def long_parts(trial: Trial) -> Dict[str, Tuple[Request, ...]]:
 
 def judge_long(spec: Mapping[str, Any], trial: Trial) -> Optional[Verdict]:
     """None if the setup still meets the target at the end. An average would let the cool start hide a warm end."""
-    minutes, allowed, parts = (trial.seconds or 0) / 60, round(1 - spec["target"]["share"], 9), long_parts(trial)
+    minutes, allowed, parts = (trial.loaded_seconds or 0) / 60, round(1 - spec["target"]["share"], 9), long_parts(trial)
     weak = None
     for part in ("end", "whole run"):  # the whole run as well, because it has the most requests to show a rare problem
         for kind in dict.fromkeys(row.kind for row in parts[part]):
