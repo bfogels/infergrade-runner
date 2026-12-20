@@ -167,7 +167,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None, stopping=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -186,6 +186,8 @@ class AccountingTests(unittest.TestCase):
         def server(*_args):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
+            if stopping:
+                stopping()  # what the server writes as it shuts down
 
         patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": cleaned, "fetch_guard": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
@@ -924,6 +926,56 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(agents.fetch_guard(traffic, lambda: None, 59), "wall_time_limit")
         self.assertEqual((called.call_count, record["traffic"]["bytes"], record["traffic"].get("pulling")), (0, 0, None))
         self.assertIsNone(agents.Traffic(record, "run", 20, 1000).over())
+
+    def test_a_grade_that_cannot_be_read_after_a_kill_blocks_until_it_can(self):
+        """Killed after the grade was read but before it was saved; then one read of the result fails at resume."""
+        for won in (False, True):
+            with self.subTest(won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed before the grade was saved")))
+                failed, real = [], lane._load
+
+                def flaky(path):
+                    if path.name == "result.json" and not failed:
+                        failed.append(1)
+                        raise OSError("could not be read this once")
+                    return real(path)
+                with mock.patch.object(lane, "_load", side_effect=flaky):
+                    ran, (blocked,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), blocked["state"], blocked["stopped_by"]), (0, "incomplete", "a_trial_could_not_be_read"))
+                ran, (after,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), after["state"]), (0, "incomplete"))
+                self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [won], "the first grade, read again")
+
+    def test_replies_logged_after_a_grade_belong_to_that_try(self):
+        request = agent_request(self.work, trials=2, limits={"total_output_tokens": 400})
+        said = []
+
+        def say(line):
+            if "passed," in line and not said:
+                said.append(line)
+                self.generate(request, 19)
+        real = agents.run
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                mock.patch.object(agents, "run", side_effect=lambda *args, **kwargs: real(*args, **{**kwargs, "say": say})), \
+                mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
+            _ran, (report,) = self.whole_runs(request, [{"rewards": {"reward": 1}}] * 2, 1)
+        self.assertEqual([row["server_output_tokens"] for row in report["trials"]], [24, 5])
+        self.assertEqual(report["summary"]["server_output_tokens"], lane._load(self.work / "out/run.json")["output_tokens"])
+
+    def test_replies_logged_as_the_server_stops_are_counted_before_the_run_is_complete(self):
+        for limit, state in ((5000, "complete"), (6, "incomplete")):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work, limits={"total_output_tokens": limit})
+                with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                        mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):  # noqa: B023
+                    _ran, (report,) = self.whole_runs(request, [{}], 1, stopping=lambda: self.generate(request, 19))  # noqa: B023
+                self.assertEqual((report["state"], report["summary"]["server_output_tokens"]), (state, 24))
+                self.assertEqual(lane._load(self.work / "out/run.json")["output_tokens"], 24)
+                if state == "incomplete":
+                    self.assertEqual(report["stopped_by"], "output_token_limit")
 
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}

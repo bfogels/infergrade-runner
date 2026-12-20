@@ -118,8 +118,12 @@ AGENT = {
 # A CPU is far slower. A rehearsal uses one tiny model for both setups, short replies and one agent task.
 REHEARSAL = {
     "model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
-    "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000,
-              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5,
+    # Rehearsal settings only, never the real night's: the step's limit must exceed the task's own (900 s for the
+    # agent, 900 s for its tests, and its setup), so that a slow machine ends with a graded "out of time" task
+    # instead of a step cut off in the middle. Replies of 64 tokens make the agent ask again and again: GitHub's
+    # machines have used 1,150 to 6,406 server tokens on this one task.
+    "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 40000,
+              "wall_seconds": 2100, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5,
               # GitHub's runners state no card speed. The rehearsal says what it assumes instead of the 10 Gbit/s.
               "assumed_mbit": 100}}
 TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pip does not say how far it is
@@ -716,10 +720,26 @@ def request_for(name: str, found: Mapping[str, str], accelerator: str, work: Pat
 
 
 def saved_state(folder: Path) -> Optional[str]:
-    """None, "incomplete" or "complete", as the lane itself recorded it."""
+    """None, "incomplete" or "complete", as the lane itself recorded it.
+
+    The lane writes its checkpoint before it starts a server or a task. Without one, a fresh start is right only
+    while nothing else of the step is there: beside a report, a regrade, a server log or a trial folder, a missing
+    checkpoint would let answered work be asked again, so it is refused, as packet A does.
+    """
     if not (folder / "run.json").is_file():
+        private = folder / "private"
+        receipts = [folder / "report.json", folder / "rescore.json", private / "server.log"]
+        if any(path.exists() for path in receipts) or (private.is_dir() and any(private.glob("*/job"))):
+            raise PacketError("%s/run.json is missing beside the step's evidence. Preserve this folder and check the "
+                              "original checkpoint" % folder.name)
         return None
-    saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    try:
+        saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise PacketError("cannot read %s/run.json" % folder.name) from error
+    known = saved.get("state") in ("incomplete", "complete") if "state" in saved else type(saved.get("complete")) is bool
+    if not isinstance(saved, dict) or not known:
+        raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
     done = saved.get("state") == "complete" or saved.get("complete") is True
     return "complete" if done and (folder / "report.json").is_file() else "incomplete"
 
@@ -922,6 +942,11 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
             and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")))
 
 
+def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
+    """Its grade stands unproven, and the server's count may be short of the agent's: that is why it is unproven."""
+    return retry_is_sound({**row, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
+
+
 def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """A failed try can be missing Harbor metrics. The managed server still counted its tokens."""
     return (row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
@@ -986,13 +1011,29 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or type(summary["interrupted_tries"]) is not int \
             or summary["interrupted_tries"] < sum(row.get("interrupted", False) for row in report["set_aside"]):
         return "the tries are not recorded as whole numbers and booleans"
+    # Each kind of row in the one shape the lane writes. An unproven grade: in `set_aside` only, graded, never
+    # interrupted, with one of the lane's reasons, which also stopped this cut-off run; at most one, for a try
+    # without a counted grade. An interrupted try: without a grade, ended "interrupted:<reason>". A first try
+    # without a grade: neither.
+    unproven = [row for row in report["set_aside"] if "unproven" in row]
+    interrupted = [row for row in report["set_aside"] if row.get("interrupted")]
+    if any("unproven" in row or (row["status"] == "graded" and row.get("interrupted")) for row in trials) \
+            or len(unproven) > 1 or any(not cut_off or row["unproven"] not in agent.UNPROVEN or row["status"] != "graded"
+                                        or type(row["passed"]) is not bool or row.get("interrupted") or row["unproven"] != report["stopped_by"]
+                                        or (row["task"], row["trial"]) in seen for row in unproven) \
+            or any("unproven" in row or row["status"] != "ungraded" or not str(row["ending"]).startswith("interrupted:") for row in interrupted) \
+            or (report["attempts"] == 1 and {(row["task"], row["trial"]) for row in interrupted} & {(row["task"], row["trial"]) for row in graded}):
+        return "a try is recorded in a shape the lane does not write"
     # First tries that ended without a grade, once per task, and interrupted tries, as many as there were.
-    again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted")]
+    again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row]
     every = {(row["task"], row["trial"]) for row in report["set_aside"]}
-    if any(row["status"] == "graded" for row in report["set_aside"]) or not every <= scheduled or len(set(again)) != len(again):
+    if any(row["status"] == "graded" and "unproven" not in row for row in report["set_aside"]) or not every <= scheduled \
+            or len(set(again)) != len(again):
         return "a try was set aside that should have counted"
     ungraded = [row for row in trials if row["status"] != "graded"]
-    if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded]):
+    if not all(unproven_is_sound(row, limits["turns_per_task"]) for row in unproven):
+        return "an unproven try has no valid measurements"
+    if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded] if "unproven" not in row):
         return "an ungraded try has no valid measurements, or they contradict each other"
     if not all(task_is_sound(row, limits["turns_per_task"]) for row in graded):
         return "a task has no valid measurements, or they contradict each other"

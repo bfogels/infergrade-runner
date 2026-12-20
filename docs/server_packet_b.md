@@ -52,6 +52,16 @@ PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade.cli ag
 
 If you forget, the run stops within seconds and prints these two commands with your paths.
 
+**Before you leave it alone**, four things worth knowing:
+
+- Run the two commands above, then `limits`. Read its agent-traffic lines: they are worked out for your machine.
+- A connected Wi-Fi card, or a management port that states no speed, counts as 10 Gbit/s. That leaves the agent
+  steps out, and `limits` says so. Unplug or disable what you do not use, or accept the text panels alone.
+- A kill in the few seconds between Harbor writing a task's grade and the Runner saving it ends that agent step
+  for good: the grade is kept, never asked again, and the step cannot be completed in this folder.
+- If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
+  task counts as unknown and the step stops. It does not fail anything; it ends the step early.
+
 Show every step and its limits without starting any work.
 
 ```bash
@@ -289,7 +299,9 @@ so it cannot prove which machine wrote them.
 ## Rehearsal
 
 `--rehearse-cpu` runs the same steps with a 1.1 GB stand-in model, very short replies and
-one agent task. Its agent step may use 5 GB, about twice what the task's images and tools need. Because
+one agent task. Its agent step may take 2,100 s and 40,000 tokens, more than the task's own limits (900 s for
+the agent, 900 s for its tests, and setup), so that a slow machine ends with a task graded "out of time" rather
+than a step cut off; these are rehearsal settings only and do not change the real night's limits. It may use 5 GB, about twice what the task's images and tools need. Because
 GitHub's machines state no network card speed, the rehearsal assumes 100 Mbit/s instead of 10 Gbit/s, which
 sets its stop at 4.85 GB; a real night never assumes a slower card than its own. CI runs three of them from a clean checkout (one panel of each harness, one agent
 task), kills the packet in the middle, checks the archive it left, continues, and then forces a failure. A

@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -159,13 +160,22 @@ class PacketCase(unittest.TestCase):
         self.out = Path(temporary.name).resolve() / "packet"
         self.ran, self.shown = [], ""
 
-    def leave(self, name, accelerator, report, regrade=None, place=None):
+    def leave(self, name, accelerator, report, regrade=None, place=None, checkpoint=False):
         """What a finished or broken-off step leaves on disk."""
         devices, added = place or placed(name, accelerator)
         (self.out / name / "private").mkdir(parents=True, exist_ok=True)
         (self.out / name / "private/server.log").write_text("llama_model_loader: loaded meta data\n" + "".join("load_tensors: %12s model buffer size = %.2f MiB\n" % entry for entry in devices.items()))
         (self.out / (name + ".gpu.json")).write_text(json.dumps(added))
         (self.out / name / "report.json").write_text(json.dumps(report))
+        # The lane's own checkpoint, as it writes it beside every report. A test that plants files by hand leaves it out.
+        if not checkpoint:
+            pass
+        elif "-agent-" in name:
+            saved = {"complete": report["state"] == "complete", "attempts": report.get("attempts") or 1, "wall_seconds": report["wall_seconds"]}
+        else:
+            saved = {"state": report["state"], "attempts": report["attempts"]}
+        if checkpoint:
+            (self.out / name / "run.json").write_text(json.dumps(saved))
         if "-agent-" not in name and report["state"] == "complete":
             (self.out / name / "rescore.json").write_text(json.dumps(regrade or regrade_of(report)))
 
@@ -182,10 +192,13 @@ class PacketCase(unittest.TestCase):
             self.ran.append(name)
             during(name, clock)
             report = (reports or {}).get(name) or report_for(name, acc)
-            self.leave(name, acc, report, place=(places or {}).get(name))
+            used = packet.used_seconds(work / name)  # what the step had used before this attempt
+            if used == math.inf:
+                return  # the lane had finished: the real step only regrades, in moments
+            self.leave(name, acc, report, place=(places or {}).get(name), checkpoint=True)
             # Simulate time passing while the real packet clock wraps the stand-in.
             # CPU rehearsals have one task and a 900s lane limit.
-            elapsed += max(0.0, (5000 if acc == "cuda" and "-agent-" in name else 900) - packet.used_seconds(work / name))
+            elapsed += max(0.0, (5000 if acc == "cuda" and "-agent-" in name else 900) - (0.0 if used == math.inf else used))
 
         def look(_accelerator):
             self.ran.append("inventory")
@@ -326,7 +339,11 @@ class PacketTests(PacketCase):
         self.assertLessEqual(whole, packet.HOURS * 3600)
         for name in MEASURED:
             self.assertLess(packet.seconds_needed(name, "cuda"), packet.HOURS * 3600 / 2)
-            self.assertLessEqual(packet.seconds_needed(name, "cpu"), 1200, "a rehearsal has one hour for everything")
+            # A rehearsal has one hour for everything. Its agent step needs more than the task's own limits, so that a
+            # slow machine grades the task "out of time" instead of cutting the step off.
+            self.assertLessEqual(packet.seconds_needed(name, "cpu"), 2400 if "-agent-" in name else 1200)
+            if "-agent-" in name:
+                self.assertGreater(packet.settings(name, "cpu")["limits"]["wall_seconds"], 900 + 900 + 120)
             if name.endswith("native") and "-agent-" not in name:  # thinking replies can all be as long as allowed and still end in time
                 asked = packet.settings(name, "cuda")["limits"]
                 items = packet.settings(name, "cuda")["items"]
@@ -1651,6 +1668,8 @@ class PacketTests(PacketCase):
         reports = {panel: text_report(panel, change=edit("identity", "server", "beside_binary_sha256", to=different)),
                    task: agent_report(task, change=edit("identity", "beside_binary_sha256", to=different))}
         for name in reports:
+            # Each in its own folder: a lane that finished is never asked again in the same one.
+            self.out = Path(tempfile.mkdtemp(dir=self.out.parent))
             self.ran.clear()
             saved = self.run_packet(reports={name: reports[name]})
             self.assertFalse(saved["passed"])
@@ -1658,6 +1677,7 @@ class PacketTests(PacketCase):
             verdict = self.verdict()
             self.assertIn("libraries", verdict["problems"][name])
             self.assertNotIn(name, verdict["cost"])
+        self.out = Path(tempfile.mkdtemp(dir=self.out.parent))
         self.assertTrue(self.run_packet()["passed"])
         # Only the original writers know this digest. A consistent archive
         # without a packet-level copy still verifies. Reseal every dependent
@@ -2277,11 +2297,14 @@ class InterruptionTests(PacketCase):
     def test_an_interruption_in_a_task_that_later_passed_is_charged_to_it(self):
         name, task = "strong-agent-native", agent.chosen_tasks(agent.load_tasks(), "sample_12")[2]["name"]
         report = interrupted(agent_report(name), task, 600.0, 7000, reason="killed")
+        self.assertIn("shape the lane does not write", self.problem(name, report), "an interruption ends its attempt")
+        report["attempts"] = 2  # the later grade came from the next attempt
         self.assertEqual(self.problem(name, report), "accepted")
         times, tokens = packet.task_costs(report)
         self.assertEqual((times[2], tokens[2]), (round(320.0 + 30.0 + 600.0, 1), 13000))
         self.assertIn("hours", packet.forecast_agent(name, report))
         twice = interrupted(interrupted(agent_report(name), task, 60.0, 0), task, 60.0, 0)
+        twice["attempts"] = 3
         self.assertEqual(self.problem(name, twice), "accepted", "a task may be interrupted more than once")
 
     def test_every_server_start_must_put_the_model_on_both_cards(self):
@@ -2542,6 +2565,94 @@ class RecordTypeTests(PacketCase):
         for trial in (False, 0.0):
             report = agent_report(name, change=lambda made: made["trials"][0].update(trial=trial))  # noqa: B023
             self.assertIn("whole numbers", self.problem(name, report))
+
+
+class UnprovenShapeTests(PacketCase):
+    def report(self, shape, cut=True):
+        name = "strong-agent-native"
+
+        def change(report):
+            if cut:
+                report["trials"][5:] = []
+                report.update(state="incomplete", stopped_by="server_log_does_not_account_for_every_reply")
+            row = report["trials"][0]
+            if shape == "lane":  # as the lane writes it: the sixth try, kept aside with its grade
+                sixth = dict(agent_report(name)["trials"][5], output_tokens=7000)
+                report["set_aside"].append(agent.unproven_row(sixth, sixth["task"], 0, 6000, "server_log_does_not_account_for_every_reply"))
+            if shape == "on_trial":
+                row["unproven"] = "server_log_does_not_account_for_every_reply"
+            if shape == "interrupted_graded":
+                row["interrupted"] = True
+            if shape == "on_retry":
+                old = agent.interrupted_row(row["task"], 0, 1.0, 10, "stop")
+                old["unproven"] = "a_graded_try_was_not_proven"
+                report["set_aside"].append(old)
+                report["attempts"] = 2
+            if shape == "finished_interruption":
+                old = agent.interrupted_row(row["task"], 0, 1.0, 10, "stop")
+                old["ending"] = "finished"
+                report["set_aside"].append(old)
+                report["attempts"] = 2
+            if shape == "same_attempt":
+                report["set_aside"].append(agent.interrupted_row(row["task"], 0, 1.0, 10, "stop"))
+            if shape == "unknown_reason":
+                sixth = agent_report(name)["trials"][5]
+                report["set_aside"].append({**sixth, "unproven": "made_up"})
+        made = agent_report(name, change=change)
+        made["summary"] = {**made["summary"], "interrupted_tries": sum(bool(row.get("interrupted")) for row in made["set_aside"]),
+                           **{key: value for key, value in agent.summarize(
+                               [{**row, "passed": bool(row["passed"])} if row["status"] == "graded" else row for row in made["trials"]],
+                               12, made["set_aside"]).items() if key in ("run_again", "server_output_tokens", "output_tokens", "input_tokens", "turns")}}
+        made["summary"]["unlogged_tokens_at_most"] = sum(row.get("ending") != "finished" for row in [*made["trials"], *made["set_aside"]]) * 16384
+        return name, made
+
+    def test_the_lanes_unproven_row_keeps_the_proven_tasks_cost(self):
+        name, report = self.report("lane")
+        self.assertIsNone(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True))
+        part = packet.finished_tasks(name, {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}, report, "cuda", SERVER)
+        self.assertEqual(len(part["trials"]), 5)
+        found = packet.forecast_finished(name, part)
+        self.assertEqual(found["from_tasks"], 5)
+        name, whole = self.report("lane", cut=False)
+        self.assertIsNotNone(packet.agent_problem(name, whole, "cuda", SERVER), "only a cut-off step can hold one")
+
+    def test_every_other_shape_of_an_unproven_or_interrupted_try_is_refused(self):
+        for shape in ("on_trial", "interrupted_graded", "on_retry", "finished_interruption", "same_attempt", "unknown_reason"):
+            for cut in (False, True):
+                with self.subTest(shape=shape, cut=cut):
+                    name, report = self.report(shape, cut)
+                    self.assertIsNotNone(packet.agent_problem(name, report, "cuda", SERVER, cut_off=cut))
+        name, retried = self.report("finished_interruption")
+        retried["set_aside"][-1]["ending"] = "interrupted:stop"
+        retried["summary"]["unlogged_tokens_at_most"] += 16384
+        self.assertIsNone(packet.agent_problem(name, retried, "cuda", SERVER, cut_off=True), "a real interruption in an earlier attempt")
+
+
+class LostCheckpointTests(PacketCase):
+    def test_a_step_whose_checkpoint_is_lost_beside_its_evidence_is_never_started_afresh(self):
+        for name in ("strong-agent-native", "small-ifbench-standard"):
+            for left, refused in (("nothing", False), ("leftover", False), ("report", True), ("server_log", True), ("trial", True)):
+                with self.subTest(name=name, left=left):
+                    folder = Path(tempfile.mkdtemp(dir=self.out.parent)) / name
+                    (folder / "private").mkdir(parents=True)
+                    if left == "leftover":
+                        (folder / "leftover").write_text("no trial")
+                    if left == "report":
+                        (folder / "report.json").write_text(json.dumps(report_for(name)))
+                    if left == "server_log":
+                        (folder / "private/server.log").write_text("llama_model_loader: loaded meta data\n")
+                    if left == "trial":
+                        (folder / "private/task-0/job").mkdir(parents=True)
+                    if refused:
+                        with self.assertRaisesRegex(packet.PacketError, "run.json is missing beside"):
+                            packet.saved_state(folder)
+                    else:
+                        self.assertIsNone(packet.saved_state(folder))
+        folder = Path(tempfile.mkdtemp(dir=self.out.parent))
+        for saved in ({"state": "running"}, {"complete": "yes"}, {}):
+            (folder / "run.json").write_text(json.dumps(saved))
+            with self.assertRaisesRegex(packet.PacketError, "no checkpoint state"):
+                packet.saved_state(folder)
 
 
 class ForecastTests(unittest.TestCase):

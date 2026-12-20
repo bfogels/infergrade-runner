@@ -28,6 +28,7 @@ jobs:
   rehearse:
     name: Packet B on a CPU
     runs-on: ubuntu-latest
+    # The rehearsal's agent step may take 2,100 s (rehearsal settings only, see REHEARSAL in the script).
     timeout-minutes: 45
     defaults:
       run:
