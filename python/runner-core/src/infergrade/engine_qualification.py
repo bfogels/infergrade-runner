@@ -49,6 +49,7 @@ RULES: Dict[str, Any] = {
     "speed_pairs": 6, "speed_tolerance": 0.05, "timed_share": 0.75,
     "speed_short": {"requests": 15, "tokens": 128}, "speed_long": {"requests": 6, "tokens": 32},
     "graded_panel": "mmlu-pro-compare-350-v1", "graded_margin": 0.05, "graded_tokens": 4096,
+    "graded_comparison": graded_runs.COMPARE_VERSION,
     "graded_floor": 0.2,    # guessing gets about 0.1, and a build that can only guess has nothing left to lose
 }
 NOTE = "The limits for what counts as noise are reasoned, not calibrated on real builds."
@@ -626,7 +627,8 @@ def compare_graded(folders: Mapping[str, Path], builds: Mapping[str, Mapping[str
         raise lane.HarnessError("the graded runs used different model files")
     answer = next(iter(found["metrics"].values()))
     return {"panel": found["panel_id"], "margin": found["margin"], "weak_spots": found["weak_spots"], "replies_that_differ": found["replies_that_differ"],
-            **{key: answer[key] for key in ("items", "passed", "gains", "losses", "interval", "verdict", "change_detected", "items_to_clear")}}
+            **{key: answer[key] for key in ("items", "passed", "gains", "losses", "interval", "verdict", "change_detected", "items_to_clear",
+                                              "budget_specific", "budget_label", "cut_off_check")}}
 
 
 def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -639,6 +641,8 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
         return {**check, "status": "unproven", "why": "%s, and the graded panel did not finish: %s" % (check["why"], graded["problem"])}
     if graded["verdict"] == "damage_beyond_margin":
         return {**check, "status": "fail", "why": "%s, and it gets fewer graded questions right" % check["why"]}
+    if graded.get("budget_specific") is not False:
+        return {**check, "status": "unproven", "why": "%s, and the graded panel does not establish a result independent of the token limit" % check["why"]}
     low = wilson_score_interval(int(graded["passed"]["comparator"]), graded["items"], 0.95)[0]
     if low <= RULES["graded_floor"]:
         return {**check, "status": "unproven", "why": "%s, and this model answers too few graded questions to show a loss" % check["why"]}

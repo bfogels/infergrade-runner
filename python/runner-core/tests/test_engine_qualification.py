@@ -32,7 +32,7 @@ GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU, "gpu": "MTL
 QUESTIONS = {"short-%d" % n: [{"role": "user", "content": "question %d about one two three four five" % n}] for n in range(6)}
 QUESTIONS.update({"long-%d" % n: [{"role": "user", "content": "passage %d" % n}, {"role": "assistant", "content": "yes"}, {"role": "user", "content": "question %d about six seven eight nine ten" % n}]
                   for n in range(2)})
-NO_LOSS = {"problem": None, "items": 350, "passed": {"reference": 200.0, "candidate": 200.0}, "verdict": "no_damage_beyond_margin", "change_detected": None}
+NO_LOSS = {"problem": None, "budget_specific": False, "items": 350, "passed": {"comparator": 200.0, "candidate": 200.0}, "verdict": "no_damage_beyond_margin", "change_detected": None}
 STEADY = (1.0, 1.004, 0.998, 1.002, 0.996, 1.001)
 REQUESTS = gate.load_data()["requests"]
 
@@ -136,7 +136,7 @@ class BuildTests(GateCase):
         record = self.qualify(new)
         self.assertEqual((record["outcome"], len(record["checks"]["answers"]["candidate_against_in_use"]["short"]["parted_clearly"])), ("not_proven", 6))
         self.assertIn("--graded", record["checks"]["answers"]["why"])
-        worse = {**NO_LOSS, "passed": {"reference": 200.0, "candidate": 120.0}, "verdict": "damage_beyond_margin", "change_detected": "loss"}
+        worse = {**NO_LOSS, "passed": {"comparator": 200.0, "candidate": 120.0}, "verdict": "damage_beyond_margin", "change_detected": "loss"}
         with mock.patch.object(gate, "_grade", return_value=worse) as graded:
             record = self.qualify(new, graded=True, resume=True)
         self.assertEqual((graded.call_count, len(self.timed)), (1, 12), "a later --graded must not repeat what is done")
@@ -578,6 +578,22 @@ class GradedTests(unittest.TestCase):
             self.compare(range(100), server={"build": "b2", "gpu_layers_offloaded": 4})
         with self.assertRaisesRegex(lane.HarnessError, "different model files"):
             self.compare(range(100), model="b")
+
+    def test_a_pass_that_depends_on_cut_off_answers_cannot_qualify_a_build(self):
+        cut = [{"hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}] * 35
+        same = self.compare(range(100), items=cut)
+        self.assertEqual(same["verdict"], "no_damage_beyond_margin")
+        self.assertEqual(self.settled(same), "unproven")
+        self.assertTrue(same["budget_specific"])
+        check = same["cut_off_check"]
+        self.assertEqual(check["cut_off_in_either"], 35)
+        self.assertEqual(check["cut_off_counted_as_lost"]["verdict"], "damage_beyond_margin")
+        self.assertEqual(check["cut_off_counted_as_won"]["change_detected"], "gain")
+        control = self.compare(range(100))
+        self.assertFalse(control["budget_specific"])
+        self.assertEqual(self.settled(control), "pass")
+        del control["budget_specific"]
+        self.assertEqual(self.settled(control), "unproven")
 
     def test_a_weak_run_settles_nothing(self):
         cut = [{"hit_token_cap": True}] * 60

@@ -99,6 +99,9 @@ fault, so it rejects nothing. With `--graded`, both builds get 350 MMLU-Pro ques
 - It passes if a loss of 5 points is ruled out, no smaller loss is certain, and the build in
   use scores clearly above guessing. The record keeps a note of what it cleared. A loss
   beyond 5 points rejects.
+- The record keeps the official grades and both bounds from counting cut-off answers
+  as lost and as won. A budget-specific result cannot qualify a build. A measured loss
+  beyond the margin still rejects at the tested limit.
 - It rules out a 5-point loss in about 4 of 5 cases if up to 11% of the grades change and the
   builds are equally good.
 - It runs only if nothing else is open, because it takes hours.
