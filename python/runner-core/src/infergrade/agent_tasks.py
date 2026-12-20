@@ -32,7 +32,8 @@ REQUEST_VERSION = "infergrade.agent_task_request.experimental_v1"
 REPORT_VERSION = "infergrade.agent_task_report.experimental_v1"
 LIMITS = {"turns_per_task": (1, 1000), "output_tokens_per_reply": (16, 65536), "total_output_tokens": (1, 50_000_000),
           "wall_seconds": (60, 14 * 24 * 3600), "time_multiplier": (1, 10), "free_disk_gb": (5, 1000)}
-OPTIONAL_LIMITS = {"traffic_gb": (1, 1000)}  # image downloads, and everything the task containers send and receive
+# assumed_mbit: for a rehearsal on a machine whose cards state no speed; it replaces the card's rated speed.
+OPTIONAL_LIMITS = {"traffic_gb": (1, 1000), "assumed_mbit": (1, 100000)}  # image downloads, and everything the task containers send and receive
 PULL_AHEAD = 2 * 10**9  # booked while an image is fetched, because Docker does not say how far it is
 # How a trial can end and still be a result of this setup. The task's tests ran in each case.
 _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
@@ -196,11 +197,11 @@ class Traffic:
 
     COUNTERS = Path("/sys/class/net")
 
-    def __init__(self, record: Dict[str, Any], run_id: str, limit_gb: Optional[int]) -> None:
+    def __init__(self, record: Dict[str, Any], run_id: str, limit_gb: Optional[int], assumed_mbit: Optional[int] = None) -> None:
         self.limit, self.run_id = limit_gb, run_id
         self.kept = record.get("traffic") or {"bytes": 0, "longest_gap_seconds": 0.0}
-        if limit_gb and "stop_at_bytes" not in self.kept:  # fixed once, so that a resume on another link changes nothing
-            rated = rated_mbit()
+        if limit_gb:  # worked out again at every start: a resume may run on a faster link
+            rated = assumed_mbit or rated_mbit()
             self.kept.update(rated_mbit=rated, stop_at_bytes=limit_gb * 10**9 - overshoot_bytes(rated))
         if limit_gb and (record.get("trying") or self.kept.get("pulling") or (record.get("attempts", 1) > 1 and not record.get("traffic"))):
             self.unknown()
@@ -209,8 +210,8 @@ class Traffic:
 
     def new_task(self) -> None:
         self.bridge: Optional[Path] = None
-        self.counted = (0, 0)
-        self.looked = self.started = time.monotonic()
+        self.counted, self.reads = (0, 0), 0
+        self.looked = self.started = self.read_at = time.monotonic()
 
     def book(self, count: int) -> None:
         self.kept["bytes"] += count
@@ -237,24 +238,27 @@ class Traffic:
                     return self.unknown()
                 self.bridge = self.COUNTERS / ("br-" + found[0][:12]) / "statistics"
             elif not self.bridge.parent.exists() and not self._networks():
-                # Docker removed the network during normal teardown. Never suppress a missing
-                # counter on a live bridge, or wait indefinitely for Harbor to exit.
-                return None if time.monotonic() - self.looked < 15 else self.unknown()
+                # Docker removed the network at the end of the task. What it moved after the last reading is
+                # within the gap only if that reading was recent.
+                return None if time.monotonic() - self.read_at <= MAX_GAP else self.unknown()
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
             return self.unknown()
         if sent < self.counted[0] or received < self.counted[1]:
             return self.unknown()
-        first = self.counted == (0, 0)
-        self.book(sent + received - sum(self.counted))
+        self.book(sent + received - sum(self.counted))  # booked before anything is judged
         self.counted = sent, received
         now = time.monotonic()
-        gap, self.looked = now - self.looked, now
-        if not first:  # the first reading counts everything since the network appeared
+        gap, self.read_at, self.looked = now - self.read_at, now, now
+        # The counters count from the network's creation, so the first reading misses nothing. Every later one,
+        # also after a reading of zero, must come within the gap.
+        if self.reads:
             self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(gap, 2))
             if gap > MAX_GAP:
+                self.reads += 1
                 return self.unknown()  # between readings this far apart, the limit could have been passed unseen
+        self.reads += 1
         return self.over()
 
     def over(self) -> Optional[str]:
@@ -572,7 +576,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
-    disks, traffic = (output, image_disk()), Traffic(record, record["run_id"], limits.get("traffic_gb"))
+    disks, traffic = (output, image_disk()), Traffic(record, record["run_id"], limits.get("traffic_gb"), limits.get("assumed_mbit"))
     deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]

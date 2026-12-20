@@ -576,6 +576,60 @@ class AccountingTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_a_late_reading_after_a_zero_one_is_still_a_gap(self):
+        """18 GB booked, a first reading of zero, then 12 s at 800 Mbit/s each way."""
+        record, bridge = {"traffic": {"bytes": 18 * 10**9, "longest_gap_seconds": 0.8}}, self.work / "br-x/statistics"
+        bridge.mkdir(parents=True)
+        clock = [0.0]
+
+        def counted(each):
+            for name in ("tx_bytes", "rx_bytes"):
+                (bridge / name).write_text("%d\n" % each)
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="x\n"), \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
+            traffic = agents.Traffic(record, "run", 20)
+            counted(0)
+            self.assertIsNone(traffic.look())
+            clock[0], _ = 12.0, counted(1_200_000_000)
+            self.assertEqual(traffic.look(), "traffic_cannot_be_counted")
+        self.assertEqual((record["traffic"]["bytes"], record["traffic"]["longest_gap_seconds"], record["traffic"]["unknown"]), (20_400_000_000, 12.0, True),
+                         "booked, then given up: the spending was not prevented, and the record says so")
+
+    def test_a_counter_lost_long_after_its_last_reading_is_unknown(self):
+        record, bridge = {}, self.work / "br-x/statistics"
+        bridge.mkdir(parents=True)
+        for name in ("tx_bytes", "rx_bytes"):
+            (bridge / name).write_text("5\n")
+        clock = [0.0]
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="x\n") as listed, \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
+            traffic = agents.Traffic(record, "run", 20)
+            self.assertIsNone(traffic.look())
+            shutil.rmtree(bridge.parent)
+            listed.return_value = ""
+            clock[0] = 0.5
+            self.assertIsNone(traffic.look(), "removed right after a reading: nothing could pass unseen")
+            traffic.new_task()
+            (bridge).mkdir(parents=True)
+            for name in ("tx_bytes", "rx_bytes"):
+                (bridge / name).write_text("5\n")
+            listed.return_value = "x\n"
+            self.assertIsNone(traffic.look())
+            shutil.rmtree(bridge.parent)
+            listed.return_value = ""
+            clock[0] = 5.0
+            self.assertEqual(traffic.look(), "traffic_cannot_be_counted")
+
+    def test_a_resume_on_a_faster_link_stops_earlier(self):
+        record = {}
+        agents.Traffic(record, "run", 20)  # rated 0 in these tests: the stop is the allowance
+        self.assertEqual(record["traffic"]["stop_at_bytes"], 20 * 10**9)
+        with mock.patch.object(agents, "rated_mbit", return_value=5000):
+            agents.Traffic(record, "run", 20)
+        self.assertEqual((record["traffic"]["rated_mbit"], record["traffic"]["stop_at_bytes"]), (5000, 20 * 10**9 - 7_500_000_000))
+        agents.Traffic(record, "run", 5, assumed_mbit=100)
+        self.assertEqual(record["traffic"]["stop_at_bytes"], 5 * 10**9 - 150_000_000)
+
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}
         traffic = agents.Traffic(record, "run", 1)
@@ -587,7 +641,7 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((watch.reason, record["traffic"]["unknown"]), ("traffic_cannot_be_counted", True))
 
     def test_the_watch_cuts_the_task_off_at_once(self):
-        removed, traffic = [], mock.Mock(limit=1)
+        removed, traffic = [], mock.Mock(limit=1, kept={})
         traffic.look.side_effect = [None, None, "traffic_limit"]
         with mock.patch.object(agents, "clean_up", side_effect=removed.append):
             with agents.TrafficWatch(traffic, "run") as watch:
@@ -720,7 +774,7 @@ class RealHarborTests(unittest.TestCase):
 
     def test_a_task_over_its_traffic_is_cut_off_at_once_and_stays_ungraded(self):
         """Real containers and the real counter. The task's own test tools are already more than a megabyte."""
-        request = agent_request(self.work, limits={"traffic_gb": 1})
+        request = agent_request(self.work, limits={"traffic_gb": 1, "assumed_mbit": 100})
         with mock.patch.object(agents.Traffic, "over", lambda traffic: "traffic_limit" if traffic.kept["bytes"] > 10**6 else None), \
                 mock.patch.object(agents, "PULL_AHEAD", 0), mock.patch.object(agents, "image_bytes", return_value=0):
             report = agents.run(request, self.work / "out", self.cache, say=lambda line: print(line, file=sys.stderr))

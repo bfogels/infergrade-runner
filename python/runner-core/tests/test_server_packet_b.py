@@ -89,8 +89,9 @@ GOOD_CHECK = {"passed": True, "problem": None, "prompt_tokens": 60012,
               "replies": [{"tokens": 40, "finish": "stop", "one_character": False, "empty": False}] * 3}
 
 
-def traffic_record(name, accelerator, moved=3 * 10**9, rated=1000):
-    """As the lane writes it, on a card rated 1 Gbit/s."""
+def traffic_record(name, accelerator, moved=3 * 10**9, rated=None):
+    """As the lane writes it, on a card rated 1 Gbit/s, or at the rehearsal's stated speed."""
+    rated = rated or packet.settings(name, accelerator)["limits"].get("assumed_mbit") or 1000
     allowance = packet.settings(name, accelerator)["limits"]["traffic_gb"] * 10**9
     return {"bytes": moved, "longest_gap_seconds": 0.8, "rated_mbit": rated, "stop_at_bytes": allowance - agent.overshoot_bytes(rated)}
 
@@ -352,7 +353,7 @@ class PacketTests(PacketCase):
         self.run_packet(skip=["bbeh"])
         before = self.shown.split("inventory ...")[0]
         for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "(25 GB if", "Free disk needed: 63 GB", "45 Mbit/s (25 GB in 74 minutes)",
-                     "at most 20 GB of task traffic per agent step", "stops at 18.5 GB", "installed before the night", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
+                     "at most 20 GB of task traffic per agent step", "stops at 18.50 GB", "installed before the night", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
             self.assertIn(text, before)
 
     def test_a_cpu_rehearsal_never_counts_as_cuda_evidence(self):
@@ -2384,12 +2385,24 @@ class HonestLimitTests(PacketCase):
         good = traffic_record(name, "cuda")
         self.assertEqual(self.problem(name, agent_report(name)), "accepted")
         for change in ({"longest_gap_seconds": 1.5}, {"longest_cut_seconds": 6.0}, {"stop_at_bytes": 20 * 10**9}, {"rated_mbit": 100},
-                       {"bytes": good["stop_at_bytes"]}, {"rated_mbit": 0}, {"extra": 1}):
+                       {"bytes": good["stop_at_bytes"]}, {"rated_mbit": 0}, {"extra": 1}, {"rated_mbit": 25000, "stop_at_bytes": 20 * 10**9 - 37_500_000_000}):
             with self.subTest(change=change):
                 report = agent_report(name, change=lambda made: made.update(traffic={**good, **change}))  # noqa: B023
                 self.assertIn("traffic was not counted", self.problem(name, report))
         report = agent_report(name, change=lambda made: made.update(traffic={k: v for k, v in good.items() if k != "stop_at_bytes"}))
         self.assertNotEqual(self.problem(name, report), "accepted")
+
+    def test_a_cut_off_step_whose_traffic_contradicts_its_bound_gives_no_forecast(self):
+        name = "strong-agent-native"
+        for moved, accepted in ((18_600_000_000, True), (20_000_000_001, False), (10**15, False)):
+            with self.subTest(moved=moved):
+                def nine(report):
+                    report["trials"][9:] = []
+                    report.update(state="incomplete", stopped_by="traffic_limit", traffic=traffic_record(name, "cuda", moved=moved))  # noqa: B023
+                part = packet.finished_tasks(name, dict(devices=placed(name)[0], gpu_memory_added_mb=placed(name)[1]), agent_report(name, change=nine), "cuda", SERVER)
+                self.assertEqual(bool(part), accepted)
+        self.assertEqual((packet.settings(name, "cpu")["limits"]["traffic_gb"], packet.agent_stop(name, "cpu")), (5, (4_850_000_000, 150_000_000)),
+                         "the rehearsal keeps 5 GB, at the speed it states")
 
     def test_too_fast_a_network_card_leaves_the_agent_steps_out_with_the_reason(self):
         with mock.patch.object(agent, "rated_mbit", return_value=10000):

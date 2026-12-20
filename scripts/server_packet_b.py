@@ -119,7 +119,9 @@ AGENT = {
 REHEARSAL = {
     "model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
     "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000,
-              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 100}}
+              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5,
+              # GitHub's runners state no card speed. The rehearsal says what it assumes instead of the 10 Gbit/s.
+              "assumed_mbit": 100}}
 TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pip does not say how far it is
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
@@ -238,7 +240,8 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
             % allowance,
             "at least every %.0f s and removing a task takes up to %.0f s, so up to %.1f GB can pass after the stop;"
             % (agent.MAX_GAP, agent.CUT_SECONDS, math.ceil(beyond / 1e8) / 10),
-            "  each step therefore stops at %.1f GB: %s." % (max(0, stop) / 1e9, overshoot_text(agent.rated_mbit()))]
+            "  each step therefore stops at %.2f GB: %s." % (max(0, stop) / 1e9, overshoot_text(
+                settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()))]
     lines.append("The benchmark tools must be installed before the night (see the guide); their installers retry on their own.")
     lines += [
         "Free disk needed: %d GB." % math.ceil(disk),
@@ -260,9 +263,9 @@ def overshoot_text(mbit: int) -> str:
 
 def agent_stop(name: str, accelerator: str) -> Tuple[int, int]:
     """(bytes at which the agent step stops, bytes that can pass beyond that). The two add up to the allowance."""
-    allowance = settings(name, accelerator)["limits"]["traffic_gb"] * 10**9
-    beyond = agent.overshoot_bytes(agent.rated_mbit())
-    return allowance - beyond, beyond
+    limits = settings(name, accelerator)["limits"]
+    beyond = agent.overshoot_bytes(limits.get("assumed_mbit") or agent.rated_mbit())
+    return limits["traffic_gb"] * 10**9 - beyond, beyond
 
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
@@ -947,8 +950,9 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or report["stopped_by"] == "traffic_cannot_be_counted" \
             or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut)) \
             or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
-            or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) \
-            or not _whole(moved, 1) or (moved >= stop and not cut_off):
+            or rated != limits.get("assumed_mbit", rated) \
+            or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) or stop < agent.overshoot_bytes(rated) \
+            or not _whole(moved, 1) or moved >= (limits["traffic_gb"] * 10**9 if cut_off else stop):
         return "its traffic was not counted, or was more than allowed"
     trials, summary = report["trials"], report["summary"]
     graded = [row for row in trials if row["status"] == "graded"]
@@ -1592,7 +1596,8 @@ class Night:
         self.packet["server_sha256"] = self.found["server_sha256"]
         print("   tools are ready after %.0f minutes" % ((time.monotonic() - started) / 60), flush=True)
         if any("-agent-" in name for name in self.open_steps()):
-            print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(agent.rated_mbit()), flush=True)
+            rated = settings("strong-agent-native", self.accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()
+            print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(rated), flush=True)
 
     def model(self, setup: str) -> Optional[str]:
         """Fetch a model before the first step that needs it. Without it, only that model's steps are lost."""

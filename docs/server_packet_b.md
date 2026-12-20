@@ -157,12 +157,16 @@ a longer removal also makes the traffic unknown. Up to 6 seconds of traffic can 
 stop, in both directions at the full rated speed of your fastest network card. So the step stops earlier,
 by exactly that much, and the 20 GB hold even in that worst case: on a 1 Gbit/s card it stops at 18.5 GB,
 on 2.5 Gbit/s at 16.25 GB. On a 10 Gbit/s card, or one that states no speed (then 10 Gbit/s is assumed), less
-would be left than could pass, so the agent steps do not start and the reason says so. `limits` and the
-start of the run print the figures for your machine.
+would be left than could pass, so the agent steps do not start and the reason says so. The speed and the stop
+are worked out again whenever a step starts or continues, so a resume on a faster card stops earlier. `limits`
+and the start of the run print the figures for your machine.
 
-**What this limit cannot bound:** it is sampled, not a quota in the network. It does not see retries inside
-Docker's own image download (counted at the unpacked size, once), traffic over another network than the task's
-own (Docker's own work, other programs on the machine), or traffic between containers on this machine.
+**What this limit cannot bound:** it is sampled, not a quota in the network. Docker's own image downloads are
+estimated, not counted: each is booked at the image's unpacked size, once, with 2 GB set aside before it starts,
+and Docker's own retries are not seen. Traffic over another network than the task's own (Docker's own work,
+other programs on the machine) and traffic between containers on this machine are not counted. And when a
+reading comes late or a removal takes too long, the traffic is marked unknown and the step stops, but that
+mark cannot undo what already passed: it says the limit may have been passed, it does not prevent it.
 
 A task stopped this way gets no grade and never counts as failed. If the network cannot be counted (no
 counter, a counter that goes backwards, a gap or a removal that is too long), traffic is unknown for the rest
@@ -273,7 +277,9 @@ so it cannot prove which machine wrote them.
 ## Rehearsal
 
 `--rehearse-cpu` runs the same steps with a 1.1 GB stand-in model, very short replies and
-one agent task. CI runs three of them from a clean checkout (one panel of each harness, one agent
+one agent task. Its agent step may use 5 GB, about twice what the task's images and tools need. Because
+GitHub's machines state no network card speed, the rehearsal assumes 100 Mbit/s instead of 10 Gbit/s, which
+sets its stop at 4.85 GB; a real night never assumes a slower card than its own. CI runs three of them from a clean checkout (one panel of each harness, one agent
 task), kills the packet in the middle, checks the archive it left, continues, and then forces a failure. A
 rehearsal is marked as one, forecasts nothing and never counts as GPU evidence.
 
