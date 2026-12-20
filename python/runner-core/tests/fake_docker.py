@@ -108,9 +108,11 @@ def real_containers():
 
 def nvidia_smi():
     if ARGS and ARGS[0].startswith("--query-gpu="):
-        rows = {"index": 0, "uuid": 1, "name": 2}
-        for card in CARDS[:WORLD.get("cards", 2)]:
-            print(", ".join(card[rows[field]] if field in rows else WORLD.get("driver", "595.71.05") if field == "driver_version" else "24564" for field in ARGS[0].split("=")[1].split(",")))
+        for index, uuid, name in CARDS[:WORLD.get("cards", 2)]:
+            used = 300 + (int(WORLD.get("memory_mib", "21800")) if any(uuid in WORLD.get("really_on", thing["cards"]) for thing in things("container").values()) else 0)
+            cells = {"index": index, "uuid": uuid, "name": name, "driver_version": WORLD.get("driver", "595.71.05"), "memory.total": "24564", "memory.used": str(used),
+                     "memory.free": str(24564 - 464 - used), "utilization.gpu": "97", "temperature.gpu": "61", "power.draw": "410.50"}
+            print(", ".join(cells[field] for field in ARGS[0].split("=")[1].split(",")))
     elif ARGS and ARGS[0].startswith("--query-compute-apps="):
         for row in WORLD.get("other_programs", []):
             print(", ".join(row))

@@ -56,7 +56,7 @@ first-answer time for that load level.
 ## What is sent back
 
 Reports, digests, and a hardware summary: GPU names, memory, driver, topology, OS,
-processor model and CPU count. Questions, replies, server logs, local paths, the host name and GPU
+processor model and CPU count, and each card's memory, use, power and temperature during the timed stages. Questions, replies, server logs, local paths, the host name and GPU
 serial numbers stay in the output folder. If another program's error explains a
 failure, its text also stays there, in `problem.txt`, and the archive holds only a
 short reason. The archive is not written if a report contains a local path.

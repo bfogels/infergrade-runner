@@ -11,6 +11,7 @@ on:
       - "scripts/server_packet_a.py"
       - "python/runner-core/src/infergrade/public_harness.py"
       - "python/runner-core/src/infergrade/endpoint_performance.py"
+      - "python/runner-core/src/infergrade/card_readings.py"
 
 permissions:
   contents: read

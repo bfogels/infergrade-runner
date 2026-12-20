@@ -1390,7 +1390,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
-    ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr",), help="Also fetch this large dataset (MRCR: 191 MB).")
+    ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", "cuad"), help="Also fetch this large dataset (MRCR: 191 MB, CUAD contracts: 40 MB).")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)
     execute.add_argument("--output", required=True, help="A new folder, or the folder of the run to resume.")
@@ -1409,12 +1409,14 @@ def command(args: argparse.Namespace) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
         if args.harness_action == "prepare":
-            if args.data and args.harness not in ("evalscope", "all"):
-                raise HarnessError("--data belongs to the evalscope harness")
+            owner = {item: load_pins()["scorers"][item]["harness"] for item in args.data}
+            for item in args.data:
+                if args.harness not in (owner[item], "all"):
+                    raise HarnessError("--data %s belongs to the %s harness" % (item, owner[item]))
             names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
-                prepare(cache, args.python, name, tuple(args.data) if name == "evalscope" else ())
+                prepare(cache, args.python, name, tuple(item for item in args.data if owner[item] == name))
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":
