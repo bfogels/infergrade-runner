@@ -37,6 +37,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
+from infergrade import card_readings  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import measurement_provenance as provenance  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
@@ -58,7 +59,7 @@ SHARED_FIELDS = {"report_version", "state", "experimental", "evidence_tier", "pu
 PANEL_FIELDS = SHARED_FIELDS | {"identity", "identity_sha256", "requested_server", "thinking", "summary", "items", "observed", "attempts", "native_logs"}
 SPEED_FIELDS = SHARED_FIELDS | {"stopped_by", "wall_seconds", "request", "sampler_confirmed_by_server_log", "workload_sha256", "client", "runner",
                                 "levels", "machine_before", "machine_after", "client_errors",
-                                "engine", "hardware"}
+                                "engine", "hardware", "card_readings"}
 HARDWARE_FIELDS = {"system", "architecture", "cpus", "gpus", "chip", "visible_gpus"}
 # A CPU is far slower, so a rehearsal shortens the replies. Every step is still real.
 REHEARSAL = {"panel_tokens": 96, "requests": 6, "tokens": 32}
@@ -488,6 +489,21 @@ def _hardware_problem(name: str, report: Mapping[str, Any], accelerator: str) ->
     return None
 
 
+def _cards_problem(name: str, report: Mapping[str, Any], accelerator: str) -> Optional[str]:
+    """What nvidia-smi said during the run has to be well-formed, and must not speak against the stage."""
+    found = report["card_readings"]
+    problem = card_readings.section_problem(found)
+    if problem or accelerator != "cuda":
+        return problem
+    if [card["name"] for card in found["cards"]] != [card.split(",")[0].strip() for card in report["hardware"]["gpus"]]:
+        return "the card readings do not cover the cards of this machine"
+    wanted, used = {"gpu1": {1}, "split": {0, 1}}.get(name, {0}), {card["card"] for card in found["cards"] if card["used_by_this_run"]}
+    unused = {card["card"] for card in found["cards"] if card["used_by_this_run"] is False}
+    if used - wanted or unused & wanted:
+        return "nvidia-smi showed the server on cards %s, expected %s" % (sorted(used), sorted(wanted))
+    return None
+
+
 def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     if report["experimental"] is not True or report["publishable"] is not False:
         return "the speed result is not a private experimental report"
@@ -507,11 +523,12 @@ def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, serve
     if report.get("report_version") != perf.REPORT_VERSION or lane._digest({key: asked.get(key) for key in wanted}) != lane._digest(wanted):
         return "this is not the run the packet asks for"
     pin = lane.load_pins()["harnesses"]["aiperf"]
-    if (report["client"] or {}).get("lock_sha256") != pin["lock_sha256"] or (report["runner"] or {}).get("performance_sha256") != lane._sha256_file(Path(perf.__file__)):
+    if (report["client"] or {}).get("lock_sha256") != pin["lock_sha256"] or any((report["runner"] or {}).get(key) != lane._sha256_file(Path(module.__file__))
+                                                                                  for key, module in (("performance_sha256", perf), ("card_readings_sha256", card_readings))):
         return "another version of the code or the load generator wrote this report"
     if report["workload_sha256"] != lane.load_panel(perf.WORKLOADS["short-chat-30-v1"])["rows_sha256"] or report["sampler_confirmed_by_server_log"] is not True:
         return "the workload or the sampler is not the expected one"
-    problem = _hardware_problem(name, report, accelerator) or _server_problem(report["reported_server"], accelerator, 4096, max(load["levels"]))
+    problem = _hardware_problem(name, report, accelerator) or _cards_problem(name, report, accelerator) or _server_problem(report["reported_server"], accelerator, 4096, max(load["levels"]))
     if problem:
         return problem
     if not _same(load["levels"], [level["concurrency"] for level in report["levels"]]):

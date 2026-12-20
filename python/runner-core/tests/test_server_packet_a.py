@@ -32,6 +32,19 @@ def shared(fields, version, accelerator, context, slots, **values):
             "experimental": True, "publishable": False, "reported_server": seen, **values}
 
 
+def card_section(name, accelerator):
+    """What card_readings writes for a stage: the server on the stage's cards, or no nvidia-smi at all."""
+    nothing = {"source": "nvidia-smi", "state": "not_measured", "because": "nvidia_smi_missing", "every_seconds": 1.0, "samples": 0, "samples_without_answer": 0, "cards": []}
+    if accelerator != "cuda":
+        return nothing
+    used = {"gpu1": (1,), "split": (0, 1)}.get(name, (0,))
+    return {**nothing, "state": "measured", "because": None, "samples": 9, "cards": [
+        {"card": n, "name": GPU["name"], "memory_total_mib": 24564, "used_before_load_mib": 10, "used_after_load_mib": 1510 if n in used else 10, "used_peak_mib": 1520 if n in used else 10,
+         "used_after_stop_mib": 10, "lowest_free_mib": 22500, "ours_after_load_mib": 1500 if n in used else 0, "ours_peak_mib": 1510 if n in used else 0, "not_ours_peak_mib": 10,
+         "used_by_this_run": n in used, "memory_attributable": True, "activity_attributable": True, "not_attributable_because": [], "busy_percent": {"mean": 60.0, "peak": 99.0},
+         "power_watts": {"mean": 200.0, "peak": 300.0}, "temperature_c": None, "by_minute": [], "samples": 9, "largest_gap_seconds": 1.2} for n in (0, 1)]}
+
+
 def speed_result(name="gpu0", devices=None, added=None, accelerator="cuda", change=lambda report: None, **report):
     load, start = packet.check_load(accelerator, name), 10**18 + packet.STAGES.index(name) * 10**12
     reply = {"max_tokens": load["tokens"], "thinking": False}
@@ -44,8 +57,9 @@ def speed_result(name="gpu0", devices=None, added=None, accelerator="cuda", chan
     made = shared(packet.SPEED_FIELDS, perf.REPORT_VERSION, accelerator, 4096, max(load["levels"]), client_errors=[], engine="llama.cpp",
                   hardware={"system": "Linux", "architecture": "x86_64", "cpus": 32, "chip": "x", "gpus": ["NVIDIA GeForce RTX 4090, 595.71.05"] * 2 if accelerator == "cuda" else [],
                             "visible_gpus": {"gpu1": "1", "split": "0,1"}.get(name, "0") if accelerator == "cuda" else None}, sampler_confirmed_by_server_log=True,
-                  workload_sha256=lane.load_panel("ifbench-30-v1")["rows_sha256"], wall_seconds=90.0, levels=levels,
-                  client={"lock_sha256": lane.load_pins()["harnesses"]["aiperf"]["lock_sha256"]}, runner={"performance_sha256": lane._sha256_file(Path(perf.__file__))},
+                  workload_sha256=lane.load_panel("ifbench-30-v1")["rows_sha256"], wall_seconds=90.0, levels=levels, card_readings=card_section(name, accelerator),
+                  client={"lock_sha256": lane.load_pins()["harnesses"]["aiperf"]["lock_sha256"]},
+                  runner={"performance_sha256": lane._sha256_file(Path(perf.__file__)), "card_readings_sha256": lane._sha256_file(Path(packet.card_readings.__file__))},
                   request={"workload": "short-chat-30-v1", "load": {"concurrency": load["levels"], "requests_per_level": load["requests"]}, "first_answer_target_ms": 2000,
                            "reply": reply, "limits": {"wall_seconds": load["wall"], "request_timeout_seconds": 60},
                            "model": {"label": packet.MODEL["label"], "sha256": packet.MODEL["sha256"]}, "slots": max(load["levels"]),
@@ -461,6 +475,9 @@ class PacketTests(unittest.TestCase):
                 ("speed", speed("hardware", "host", to="alice"), "hardware is not described"), ("speed", speed("hardware", "system", to="Darwin"), "hardware is not described"),
                 ("speed", speed("hardware", "cpus", to=None), "hardware is not described"), ("speed", speed("hardware", "gpus", to=["one"]), "cards of this stage"),
                 ("gpu1", speed_result("gpu1", change=edit("hardware", "visible_gpus", to="0")), "cards of this stage"), ("speed", speed("hardware", "visible_gpus", to=None), "cards of this stage"),
+                ("gpu1", speed_result("gpu1", card_readings=card_section("gpu0", "cuda")), "on cards [0], expected [1]"), ("split", speed_result("split", card_readings=card_section("gpu0", "cuda")), "expected [0, 1]"),
+                ("speed", speed("card_readings", "cards", 0, "uuid", to="GPU-aaaa"), "card reading does not have"), ("speed", speed("card_readings", "cards", 0, "used_peak_mib", to=10), "contradict each other"),
+                ("speed", speed_result("speed", card_readings=card_section("speed", "cpu")), "do not cover"), ("speed", speed("runner", "card_readings_sha256", to="0"), "another version"),
                 ("speed", speed(*row, "tokens", to=None), "no valid measurements"), ("speed", speed(*row, "tokens", to=999), "no valid measurements"),
                 ("speed", speed(*row, "first_answer_ms", to=1.0), "no valid measurements"), ("speed", speed("wall_seconds", to=None), "does not match its requests"),
                 ("speed", speed("levels", 0, "summary", "failed", to=5), "does not match its requests"),
