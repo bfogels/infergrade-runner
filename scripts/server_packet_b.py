@@ -1065,8 +1065,8 @@ def checked(
         problem = step_problem(
             name, record, report, load("rescore.json"), packet["accelerator"], packet["server_sha256"])
         if not problem and "-agent-" in name and packet["accelerator"] == "cuda":
-            names = ["%s, %s" % (gpu["name"], gpu["driver_version"]) for gpu in packet["inventory"]["gpus"]]
-            if report["machine"]["gpus"] != names:
+            names = [gpu["name"] for gpu in packet["inventory"]["gpus"]]  # the driver may be updated between two nights
+            if [line.split(", ")[0] for line in report["machine"]["gpus"]] != names:
                 return "the tasks ran on other GPUs than the inventory lists"
         return problem
     except (KeyError, TypeError, IndexError, AttributeError, ValueError):

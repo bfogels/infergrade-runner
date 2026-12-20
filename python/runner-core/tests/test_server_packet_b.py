@@ -334,6 +334,8 @@ class PacketTests(PacketCase):
         name = "strong-agent-native"
         other = agent_report(name, change=edit("machine", "gpus", to=["NVIDIA GeForce RTX 3090, 580.1"] * 2))
         self.assertIn("other GPUs than the inventory", self.problem(name, other))
+        updated = agent_report(name, change=edit("machine", "gpus", to=["NVIDIA GeForce RTX 4090, 590.2"] * 2))
+        self.assertEqual(self.problem(name, updated), "accepted", "a new driver between two nights is no other machine")
         for change, message in (
                 (edit("state", to="incomplete"), "these have none"), (edit("evidence_tier", to="community_observation"), "not managed"), (edit("extra", to=1), "expected fields"),
                 (edit("identity", "request", "tasks", to="log-summary-date-ranges"), "not the run"), (edit("identity", "request", "limits", "turns_per_task", to=200), "not the run"),
