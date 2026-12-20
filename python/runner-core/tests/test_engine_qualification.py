@@ -28,14 +28,27 @@ import test_public_harness_compare as compare_tests
 from test_public_harness import FAKE_SERVER
 
 ON_GPU = ["CPU_Mapped model 20", "MTL0_Mapped model 1000", "MTL0 KV 100", "MTL0 compute 80", "CPU compute 10"]
-GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU}
+GOOD = {"thinks": "if_asked", "renders": "whole", "buffers": ON_GPU, "gpu": "MTL0 (Test GPU)"}
 QUESTIONS = {"short-%d" % n: [{"role": "user", "content": "question %d about one two three four five" % n}] for n in range(6)}
+QUESTIONS.update({"long-%d" % n: [{"role": "user", "content": "passage %d" % n}, {"role": "assistant", "content": "yes"}, {"role": "user", "content": "question %d about six seven eight nine ten" % n}]
+                  for n in range(2)})
+NO_LOSS = {"problem": None, "items": 350, "passed": {"reference": 200.0, "candidate": 200.0}, "verdict": "no_damage_beyond_margin", "change_detected": None}
 STEADY = (1.0, 1.004, 0.998, 1.002, 0.996, 1.001)
 REQUESTS = gate.load_data()["requests"]
 
 
 def timed_rows(pace, count=15):
     return [{"request": n, "outcome": "answered", "first_token_ms": 100.0 * pace, "total_ms": (100.0 + 20 * 100 + n) * pace, "tokens": 101, "prompt_tokens": 40 + n} for n in range(count)]
+
+
+def long_rows(pace, extra=0):
+    """Two conversations of three questions. The follow-ups reuse their prompt and tell nothing about reading."""
+    return [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "first_token_ms": (100.0 if n % 3 == 1 else 6000.0 + n) * pace, "total_ms": 7000.0 * pace, "tokens": 32,
+             "prompt_tokens": 2700 + n + extra, "reused_prompt_tokens": 2500 if n % 3 == 1 else 0} for n in range(6)]
+
+
+def reports(short=None, long=None, pace=1.0):
+    return {name: {"levels": [{"requests": rows}]} for name, rows in (("short", short or timed_rows(pace)), ("long", long or long_rows(pace)))}
 
 
 class GateCase(unittest.TestCase):
@@ -62,11 +75,16 @@ class GateCase(unittest.TestCase):
         (self.work / "cache").mkdir()
 
     def fake_speed(self, request, output, cache):
-        """A finished AIPerf report. A build's "pace" makes every request that much longer."""
-        self.timed.append(output.name)
+        """A finished AIPerf report. A build's "pace" makes every request that much longer, and "reads" only its long prompts."""
+        length, role = output.name, output.parent.name
+        self.timed += [role] if length == "short" else []
         behavior = json.loads((Path(request["server"]["binary"]).parent / "build.json").read_text())
         pace = behavior.get("pace", 1.0) * STEADY[len(self.timed) // 2 % len(STEADY)] ** (len(self.timed) % 2)
-        return {"state": "complete", "stopped_by": None, "levels": [{"peak_pressure_level": 1, "requests": timed_rows(pace)}]}
+        rows = timed_rows(pace) if length == "short" else long_rows(pace * behavior.get("reads", 1.0), extra=len(self.timed) % 2)
+        for row in rows[:behavior.get("drops", 0)]:
+            row["outcome"] = "failed"
+        self.assertEqual((request["workload"] == perf.DOCUMENTS, request["load"]["requests_per_level"]), (length == "long", len(rows)))
+        return {"state": "complete", "stopped_by": None, "levels": [{"peak_pressure_level": 1, "requests": rows}]}
 
     def build(self, name, **behavior):
         folder = self.work / name
@@ -94,7 +112,8 @@ class BuildTests(GateCase):
         new = self.build("new")
         record = self.qualify(new)
         self.assertEqual((record["outcome"], record["why"], {found["status"] for found in record["checks"].values()}), ("qualified", [], {"pass"}))
-        self.assertEqual(record["checks"]["answers"]["in_use_against_itself"]["same"], len(QUESTIONS))
+        self.assertEqual({length: found["same"] for length, found in record["checks"]["answers"]["in_use_against_itself"].items()}, {"short": 6, "long": 2})
+        self.assertEqual(record["notes"], [gate.NOTE], "a reader of the record alone must learn how far to trust it")
         self.assertEqual(self.timed, ["in_use", "candidate", "candidate", "in_use"] * 3, "the order must alternate")
         text = (self.work / "out/metal-stand-in/record.json").read_text()
         for private in (str(self.work), "question 1", "Istanbul"):
@@ -109,28 +128,46 @@ class BuildTests(GateCase):
 
     def test_a_slower_build_is_rejected(self):
         self.assertRejected(self.qualify(self.build("new", pace=1.12)), "speed", "more than 5% slower")
+        self.assertRejected(self.qualify(self.build("reader", reads=1.12), output="reader"), "speed", "more than 5% slower at reading long prompts")
 
-    def test_wrong_answers_never_pass_and_a_graded_loss_rejects(self):
-        new = self.build("new", wrong=True)
+    def test_wrong_short_answers_are_settled_by_grades_and_a_loss_rejects(self):
+        new = self.build("new", wrong="short")
         record = self.qualify(new)
-        self.assertEqual((record["outcome"], len(record["checks"]["answers"]["candidate_against_in_use"]["parted_clearly"])), ("not_proven", len(QUESTIONS)))
+        self.assertEqual((record["outcome"], len(record["checks"]["answers"]["candidate_against_in_use"]["short"]["parted_clearly"])), ("not_proven", 6))
         self.assertIn("--graded", record["checks"]["answers"]["why"])
-        worse = {"problem": None, "items": 350, "passed": {"reference": 200.0, "candidate": 120.0}, "verdict": "damage_beyond_margin", "change_detected": "loss"}
+        worse = {**NO_LOSS, "passed": {"reference": 200.0, "candidate": 120.0}, "verdict": "damage_beyond_margin", "change_detected": "loss"}
         with mock.patch.object(gate, "_grade", return_value=worse) as graded:
             record = self.qualify(new, graded=True, resume=True)
         self.assertEqual((graded.call_count, len(self.timed)), (1, 12), "a later --graded must not repeat what is done")
         self.assertRejected(record, "answers", "fewer graded questions")
+        with mock.patch.object(gate, "_grade", return_value=NO_LOSS):
+            record = self.qualify(new, graded=True, output="fine")
+        self.assertEqual((record["outcome"], len(record["notes"])), ("qualified", 2), "a difference that grades cleared stays visible")
+
+    def test_grades_never_clear_what_they_do_not_cover(self):
+        """The graded panel sends one short message, without tools, history or thinking."""
+        for name, behavior, check in (("long-answers", {"wrong": "long"}, "answers"), ("long-drift", {"long_drift": 0.012}, "answers"), ("thinking-answers", {"wrong": "thinking"}, "thinking"),
+                                      ("other-prompt", {"ending": "<|reply|>"}, "template"), ("other-arguments", {"argument": "####"}, "tools"), ("everything", {"wrong": True}, "answers")):
+            with self.subTest(name), mock.patch.object(gate, "_grade", return_value=NO_LOSS) as graded:
+                record = self.qualify(self.build(name, **behavior), graded=True, output=name)
+                self.assertEqual((record["outcome"], record["checks"][check]["status"], graded.call_count), ("not_proven", "unproven", 0), record["why"])
+                self.assertIn("no graded panel covers", record["checks"][check]["why"])
 
     def test_a_flip_at_a_near_tie_is_noise_but_a_general_drift_is_not(self):
-        record = self.qualify(self.build("new", flips=True))
-        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["parted_at_a_near_tie"]), ("qualified", len(QUESTIONS)))
+        record = self.qualify(self.build("new", flips="late"))
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["short"]["parted_at_a_near_tie"]), ("qualified", 6), record["why"])
         record = self.qualify(self.build("drifting", drift=0.05), output="drift")
-        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["same"]), ("not_proven", len(QUESTIONS)), "equal words do not hide moved probabilities")
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["candidate_against_in_use"]["short"]["same"]), ("not_proven", 6), "equal words do not hide moved probabilities")
+        record = self.qualify(self.build("early", flips="early"), output="early")
+        self.assertEqual(record["outcome"], "not_proven", "answers that part at once were hardly compared")
+        self.assertLess(record["checks"]["answers"]["candidate_against_in_use"]["long"]["compared_share"], 0.5)
 
-    def test_a_broken_template_is_rejected_and_a_changed_one_needs_grades(self):
-        self.assertRejected(self.qualify(self.build("new", renders="broken")), "template", "part of a conversation")
-        record = self.qualify(self.build("changed", ending="<|reply|>"), output="changed")
-        self.assertEqual((record["outcome"], record["checks"]["template"]["status"], len(record["checks"]["template"]["changed"])), ("not_proven", "unproven", 8))
+    def test_a_template_that_drops_anything_is_rejected(self):
+        for how, where in (("broken", "system_and_history"), ("no_calls", "tool_answered"), ("no_parameters", "tools_offered")):
+            with self.subTest(how):
+                record = self.qualify(self.build(how, renders=how), output=how)
+                self.assertRejected(record, "template", "part of a conversation")
+                self.assertIn(where + ", thinking off", record["checks"]["template"]["lost"])
 
     def test_broken_tool_calls_are_rejected(self):
         for how, seen in (("text", "call left in the text"), ("cut", "unusable call")):
@@ -142,17 +179,39 @@ class BuildTests(GateCase):
 
     def test_a_quiet_fallback_to_the_cpu_is_rejected(self):
         on_cpu = ["CPU_Mapped model 1020", "CPU KV 100", "CPU compute 90"]
-        for name, behavior in (("no-gpu", {"no_gpu": True, "buffers": on_cpu}), ("claims-gpu", {"buffers": on_cpu}), ("partly", {"offloaded": 6})):
+        for name, behavior in (("no-gpu", {"no_gpu": True, "buffers": on_cpu, "gpu": None}), ("claims-gpu", {"buffers": on_cpu}), ("partly", {"offloaded": 6}),
+                               ("cells", {"buffers": ON_GPU[:2] + ["CPU KV 100"] + ON_GPU[3:]}), ("compute", {"buffers": ON_GPU[:3] + ["CPU compute 90"]})):
             with self.subTest(name):
                 self.assertRejected(self.qualify(self.build(name, **behavior), output=name), "device", "on the CPU")
-        record = self.qualify(self.build("silent", no_gpu=True, buffers=[]), output="silent")
-        self.assertEqual((record["outcome"], record["checks"]["device"]["status"]), ("not_proven", "unproven"), "no evidence is not proof either way")
+
+    def test_what_the_new_build_does_not_say_is_not_proven(self):
+        for name, behavior, check, words in (("silent", {"no_gpu": True, "buffers": []}, "device", "where the model's weights are"), ("no-cache-line", {"buffers": ON_GPU[:2] + ON_GPU[3:]}, "memory", "does not report its KV memory"),
+                                             ("no-gpu-compute", {"buffers": ON_GPU[:3] + ON_GPU[4:]}, "device", "where its compute memory is"), ("no-gpu-name", {"gpu": None}, "device", "does not name its GPU"),
+                                             ("other-gpu", {"gpu": "MTL0 (Other GPU)"}, "device", "not run on the same GPU"), ("same-name", {"build": "b1-old"}, "load", "both builds call themselves b1-old")):
+            with self.subTest(name):
+                record = self.qualify(self.build(name, **behavior), output=name)
+                self.assertEqual((record["outcome"], record["checks"][check]["status"]), ("not_proven", "unproven"), record["why"])
+                self.assertIn(words, record["checks"][check]["why"])
+
+    def test_requests_that_fail_at_first_are_never_unseen(self):
+        record = self.qualify(self.build("new", fails_first=True))
+        self.assertEqual((record["outcome"], record["checks"]["answers"]["failed_first"], record["checks"]["tools"]["failed_first"]), ("not_proven", [0, 8], [0, 3]))
+        self.assertIn("8 requests failed and worked only on the second try", record["checks"]["answers"]["why"])
+        both = self.qualify(self.build("also", fails_first=True), in_use=self.build("shaky", fails_first=True), output="both")
+        self.assertEqual((both["outcome"], both["checks"]["answers"]["failed_first"]), ("qualified", [8, 8]), "what the build in use does too is not held against the new one")
+
+    def test_a_timed_request_that_fails_is_not_left_out_quietly(self):
+        record = self.qualify(self.build("new", drops=1))
+        self.assertEqual((record["outcome"], record["checks"]["speed"]["why"]), ("not_proven", "the new build failed 2 timed requests that the build in use answered"))
+        self.assertEqual(self.timed, ["in_use", "candidate"], "measuring again would hide it")
 
     def test_metal_never_passes_as_cuda_and_a_gpu_build_never_as_cpu(self):
-        for platform, words in (("cuda", "does not run fully on cuda"), ("cpu", "not a CPU result")):
+        for platform, words in (("cuda", "not a cuda result"), ("cpu", "not a cpu result")):
             record = self.qualify(self.build("new-" + platform), platform, output=platform)
             self.assertEqual((record["outcome"], record["checks"]["device"]["status"]), ("not_proven", "unproven"))
             self.assertIn(words, record["checks"]["device"]["why"])
+        record = self.qualify(self.build("vulkan", buffers=["Vulkan0" + line[4:] if line.startswith("MTL0 ") else line.replace("MTL0_Mapped", "Vulkan0") for line in ON_GPU]), output="vulkan")
+        self.assertEqual((record["outcome"], record["checks"]["device"]["why"]), ("not_proven", "a build uses Vulkan0, so this is not a metal result; use metal builds"))
 
     def test_a_crash_on_load_is_tried_twice_then_rejected(self):
         record = self.qualify(self.build("new", crash=True))
@@ -175,7 +234,7 @@ class BuildTests(GateCase):
         self.assertRejected(self.qualify(self.build("stuck", switch=False), output="stuck"), "thinking", "no longer changes the prompt")
         record = self.qualify(self.build("always", thinks=True), output="always")
         self.assertRejected(record, "thinking", "although thinking is off")
-        self.assertEqual(record["checks"]["thinking"]["off_with_thinking"], [0, 6])
+        self.assertEqual(record["checks"]["thinking"]["off_with_thinking"], [0, 8])
 
     def test_a_server_without_probabilities_proves_nothing(self):
         record = self.qualify(self.build("new", no_logprobs=True))
@@ -218,12 +277,15 @@ class RunTests(GateCase):
             self.assertFalse((self.work / "out/metal-stand-in/record.json").exists())
             self.assertEqual(self.command(*run)[0], 2, "an earlier run must not be overwritten")
             code, out, err = self.command(*run, "--resume")
-        self.assertEqual((code, json.loads(out)["stand-in"]["outcome"]), (0, "qualified"), err)
+        self.assertEqual((code, json.loads(out)["families"]["stand-in"]["outcome"], json.loads(out)["note"]), (0, "qualified", gate.NOTE), err)
         self.assertEqual(held, ["in_use", "candidate", "candidate", "in_use_again"])
-        shown = json.loads(self.command(*self.arguments("show", "--records", self.work / "out"))[1])
-        self.assertEqual((shown["stand-in"]["outcome"], shown["other"]["why"]), ("qualified", ["no valid record"]))
+        show = self.arguments("show", "--records", self.work / "out")
+        code, out, _ = self.command(*show)
+        shown = json.loads(out)
+        self.assertEqual((code, shown["note"], shown["families"]["stand-in"]["outcome"], shown["families"]["other"]["why"]), (5, gate.NOTE, "qualified", ["no valid record"]))
+        self.assertEqual([self.command(*show, "--family", family)[0] for family in ("stand-in", "other", "nobody")], [0, 5, 2], "0 only if everything shown is qualified")
         (self.work / "new/libllama.so").write_text("other")
-        self.assertIn("other files", json.loads(self.command(*run, "--resume")[1])["stand-in"]["why"][0])
+        self.assertIn("other files", json.loads(self.command(*run, "--resume")[1])["families"]["stand-in"]["why"][0])
 
     def test_ctrl_c_ends_a_waiting_request_and_its_server(self):
         new, started = self.build("new", delay=30), time.monotonic()
@@ -240,7 +302,7 @@ class RunTests(GateCase):
 
         def stopped(request, output, cache):
             report = real(request, output, cache)
-            return dict(report, stopped_by="interrupted", state="incomplete") if len(self.timed) == 4 else report
+            return dict(report, stopped_by="interrupted", state="incomplete") if len(self.timed) == 4 and output.name == "long" else report
         with mock.patch.object(perf, "run", stopped), self.assertRaises(gate.Stopped):
             self.qualify(new)
         record = self.qualify(new, resume=True)
@@ -265,7 +327,7 @@ class RunTests(GateCase):
     def test_a_missing_file_is_not_proven_and_the_other_families_still_run(self):
         self.build("old"), self.build("new")
         code, out, _ = self.command(*self.arguments("run", "--model", "other=%s" % (self.work / "gone.gguf"), "--model", "stand-in=%s" % self.model, "--output", self.work / "out"))
-        found = json.loads(out)
+        found = json.loads(out)["families"]
         self.assertEqual((code, found["other"]["outcome"], found["stand-in"]["outcome"]), (2, "not_proven", "qualified"))
         self.assertIn("missing or is not the pinned", found["other"]["why"][0])
 
@@ -279,8 +341,25 @@ class RunTests(GateCase):
         for models in (["nobody=x"], ["stand-in"], ["stand-in=a", "stand-in=b"]):
             with self.subTest(models), self.assertRaises(lane.HarnessError):
                 gate._chosen(models)
+        with mock.patch.dict(os.environ, LD_LIBRARY_PATH="/old/build"), self.assertRaisesRegex(lane.HarnessError, "LD_LIBRARY_PATH"):
+            self.qualify(new)
         with mock.patch("infergrade.runtimes.managed_llama_cpp_binary_path", return_value=None), self.assertRaisesRegex(lane.HarnessError, "--in-use"):
             gate._in_use(None)
+
+    def test_only_the_build_in_use_gets_a_second_try_at_a_pair(self):
+        real = perf.run
+        for role, tries in (("in_use", 2), ("candidate", 1)):
+            new = self.build("new-" + role)
+
+            def broken(request, output, cache, role=role, failed=[]):  # noqa: B006 - remembers within one subtest
+                if output.parent.name == role and role not in failed:
+                    failed.append(role)
+                    raise lane.HarnessError("the server exited while loading the model")
+                return real(request, output, cache)
+            with self.subTest(role), mock.patch.object(perf, "run", broken):
+                record = self.qualify(new, output=role)
+                self.assertEqual(record["outcome"], "qualified" if tries == 2 else "not_proven")
+                self.assertEqual(len(list((self.work / role / "metal-stand-in/private/speed/pair-1").iterdir())), tries)
 
     def test_files_that_change_during_the_run_leave_no_record(self):
         new, real = self.build("new"), gate._measure_pair
@@ -320,19 +399,38 @@ class RuleTests(unittest.TestCase):
                 self.assertEqual(gate.is_noise(gate.compare_answers(one, {"q": other})), noise)
         self.assertFalse(gate.is_noise(gate.compare_answers(one, {})))
 
-    def test_a_build_in_use_that_does_not_repeat_itself_cannot_excuse_the_new_one(self):
-        one, other = {"q": self.reply([1, 2])}, {"q": self.reply([3, 4])}
+    def test_many_good_answers_cannot_hide_a_few_bad_ones(self):
+        plain = {"short-%d" % n: self.reply([1] * 256) for n in range(30)}
+        asked = {**plain, **{"long-%d" % n: self.reply([2] * 256) for n in range(4)}}
         step = lambda answers: {"state": "finished", "answers": answers}  # noqa: E731
-        self.assertEqual(gate.check_answers(step(one), step(one), step(other))["status"], "graded")
+        self.assertEqual(gate.check_answers(step(asked), step(asked), step(asked))["status"], "pass")
+        moved = {**asked, **{"long-%d" % n: self.reply([2] * 256, [-0.18] * 256) for n in range(4)}}  # 0.08 each, 0.0094 over all tokens
+        self.assertEqual(gate.check_answers(step(asked), step(moved), step(asked))["status"], "unproven")
+        reworded = {**asked, "short-7": self.reply([1] * 256, content="y")}
+        self.assertEqual(gate.check_answers(step(asked), step(reworded), step(asked))["status"], "unproven", "grades cannot clear text that differs for the same tokens")
+        one_moved = {**asked, "short-7": self.reply([1] * 256, [-0.18] * 256)}
+        self.assertEqual(gate.check_answers(step(asked), step(one_moved), step(asked))["status"], "graded")
+        tie = [{"1": -0.7, "2": -0.7, "9": -0.7}] * 256
+        early = [{name: self.reply([start, *reply["ids"][1:]], [-0.7] * 256, tie) for name, reply in asked.items()} for start in (1, 9)]
+        early = [{name: {**reply, "ids": [2 if start == 1 and name.startswith("long") else start, *reply["ids"][1:]]} for name, reply in answers.items()} for start, answers in zip((1, 9), early)]
+        self.assertEqual(gate.compare_answers(*early)["parted_at_a_near_tie"], 34)
+        self.assertEqual(gate.check_answers(step(early[0]), step(early[1]), step(early[0]))["status"], "unproven", "nothing was compared after the first token")
+        self.assertEqual(gate.check_answers(step(plain), step(plain), step(plain))["status"], "unproven", "no long question was asked")
+
+    def test_a_build_in_use_that_does_not_repeat_itself_cannot_excuse_the_new_one(self):
+        one, other = ({"%s-0" % length: self.reply(ids) for length in ("short", "long")} for ids in ([1, 2], [3, 4]))
+        half = {**one, "short-0": other["short-0"]}
+        step = lambda answers: {"state": "finished", "answers": answers}  # noqa: E731
+        self.assertEqual([gate.check_answers(step(one), step(one), step(again))["status"] for again in (one, half, other)], ["pass", "graded", "unproven"])
         self.assertEqual(gate.check_answers(step(one), step(one), None)["status"], "not_run")
         silent = {"q": self.reply([1, 2], content="")}
         self.assertEqual(gate.check_answers(step(silent), step(silent), step(silent))["status"], "unproven")
-        failed = gate.check_answers(step(one), step({"q": {"error": "HTTP 500"}}), step(one))
-        self.assertEqual((failed["status"], failed["why"]), ("fail", "it fails on 1 of 1 questions that the build in use answers"))
+        failed = gate.check_answers(step(one), step({**one, "long-0": {"error": "HTTP 500"}}), step(one))
+        self.assertEqual((failed["status"], failed["why"]), ("fail", "it fails on 1 of 2 questions that the build in use answers"))
 
     def test_tool_calls(self):
         weather, _, required = REQUESTS["tools"]
-        call = lambda name, given: {"error": None, "content": "", "calls": [{"function": {"name": name, "arguments": given}}]}  # noqa: E731
+        call = lambda name, given, **more: {"error": None, "content": "", "reasoning": "", "finish": "tool_calls", **more, "calls": [{"function": {"name": name, "arguments": given}}]}  # noqa: E731
         right = call("get_current_weather", '{"location": "Istanbul"}')
         words, text = {"error": None, "content": "Sunny.", "calls": []}, {"error": None, "content": 'get_current_weather("Istanbul")', "calls": []}
         for reply, expected in ((right, "call"), (call("get_current_weather", {"location": "x"}), "call"), (call("get_current_weather", "{}"), "unusable call"), (call("other", "{}"), "unusable call"),
@@ -341,7 +439,9 @@ class RuleTests(unittest.TestCase):
         python = call("python", '{"code": "1"}')
         step = lambda one, two: {"tools": {"weather": one, "hello_world": python, "required": two}}  # noqa: E731
         good = step(right, python)
-        for after, status in ((good, "pass"), (step(words, python), "unproven"), (step(text, python), "fail"), (step(right, words), "fail")):
+        for after, status in ((good, "pass"), (step(words, python), "unproven"), (step(text, python), "fail"), (step(right, words), "fail"),
+                              (step(call("get_current_weather", {"location": "Istanbul"}), python), "pass"), (step(call("get_current_weather", '{"location": "Ankara"}'), python), "unproven"),
+                              (step(call("get_current_weather", '{"location": "Istanbul"}', finish="stop"), python), "unproven")):
             self.assertEqual(gate.check_tools(good, after, REQUESTS)["status"], status)
         self.assertEqual(gate.check_tools(step(words, words), good, REQUESTS)["status"], "pass")
         broken = {"tools": dict.fromkeys(("weather", "hello_world", "required"), words)}
@@ -354,10 +454,19 @@ class RuleTests(unittest.TestCase):
                "0.00.130.526 I sched_reserve:       MTL0 compute buffer size =    90.50 MiB\n0.00.130.6 I sched_reserve:       MTL0 compute buffer size =    70.50 MiB\n"
                "0.00.130.7 I llama_context: n_ctx         = 768\n")
         self.assertEqual(gate.memory_by_kind(log), {"model": {"CPU": 35.16, "MTL0": 636.18}, "KV": {"MTL0": 12.0}, "compute": {"MTL0": 70.5}})
-        self.assertEqual([platform for platform, named in gate.PLATFORMS.items() if named.match("CUDA_Host")], [], "pinned host memory is not a GPU")
+        self.assertEqual([platform for platform, named in gate.PLATFORMS.items() if named.match("CUDA_Host")], ["cpu"], "pinned host memory is not a GPU")
+
+    def test_equal_cards_with_other_addresses_are_not_the_same_gpu(self):
+        step = lambda address: {"memory": {"model": {"CUDA0": 9.0}}, "server": {"gpu_layers_offloaded": 9, "gpu_layers_total": 9}, "gpu": ["CUDA0 (RTX) (0000:%s)" % address]}  # noqa: E731
+        self.assertEqual([gate.check_device(step("01"), step(other), "cuda")["status"] for other in ("01", "02")], ["pass", "unproven"])
+        self.assertEqual(gate.check_device(step("01"), step("02"), "cuda")["gpu"], [["RTX"], ["RTX"]], "a record names the card, not its address")
+
+    def test_memory_that_shrinks_is_not_memory_that_moved(self):
+        step = lambda **sizes: {"memory": {"model": {"MTL0": 1000.0}, "compute": {"MTL0": 80.0, "CPU": 10.0, **sizes}}, "server": {"gpu_layers_offloaded": 9, "gpu_layers_total": 9}, "gpu": ["MTL0 (M)"]}  # noqa: E731
+        self.assertEqual([gate.check_device(step(), step(MTL0=size, CPU=rest), "metal")["status"] for size, rest in ((40.0, 10.0), (40.0, 50.0), (80.0, 30.0))], ["pass", "fail", "pass"])
 
     def test_losing_the_thinking_switch_is_a_fault(self):
-        thought = {"error": None, "content": "109", "reasoning": "hm", "finish": "stop", "ids": [1]}
+        thought = self.reply([1], content="109", reasoning="hm")
         step = lambda switch: {"server": {"thinking_switch": switch}, "thinking": {"sum": thought}, "answers": {"q": dict(thought, reasoning="")}}  # noqa: E731
         self.assertEqual([gate.check_thinking(step(True), step(now))["status"] for now in (True, False, None)], ["pass", "fail", "unproven"])
         cut = step(True)
@@ -369,35 +478,44 @@ class RuleTests(unittest.TestCase):
         self.assertEqual([gate.check_thinking(*both)["status"] for both in ((step(True), leaky), (leaky, step(True)), (leaky, leaky))], ["fail", "pass", "pass"],
                          "the same tokens with thinking now in the answer is a fault; a leak the build in use has too is not new")
 
+    def test_every_question_with_thinking_on_counts(self):
+        def step(one, two):
+            replies = {"separate": self.reply([1], content="109", reasoning="hm"), "mixed in": self.reply([1], content="<think>hm</think>109"), "none": self.reply([1], content="109")}
+            return {"server": {"thinking_switch": True}, "thinking": {"a": replies[one], "b": replies[two]}, "answers": {"q": replies["none"]}}
+        for before, after, status in ((("separate", "none"), ("separate", "mixed in"), "fail"), (("separate", "separate"), ("separate", "none"), "fail"), (("separate", "mixed in"), ("separate", "none"), "unproven"),
+                                      (("separate", "none"), ("separate", "none"), "pass")):
+            self.assertEqual(gate.check_thinking(step(*before), step(*after))["status"], status, (before, after))
+
 
 class SpeedTests(unittest.TestCase):
-    def pairs(self, *slowdowns, first=None):
-        return [{"problem": None, "tries": 1, "per_token": value, "first_token": first or value} for value in slowdowns]
+    def pairs(self, *slowdowns, **other):
+        return [{"problem": None, "tries": 1, "left_out": 0, "failed": [0, 0], **dict.fromkeys(gate.MEASURES, value), **other} for value in slowdowns]
 
     def test_the_whole_interval_decides(self):
         for label, slowdowns, status in (("equal", (1.0, 1.01, 0.99, 1.0, 1.01, 0.99), "pass"), ("faster", (0.5, 0.51, 0.49, 0.5, 0.5, 0.5), "pass"), ("slower", (1.1, 1.11, 1.09, 1.1, 1.12, 1.1), "fail"),
                                          ("at the limit", (1.05, 1.06, 1.04, 1.05, 1.05, 1.05), "unproven"), ("too noisy", (0.8, 1.3, 0.9, 1.2, 1.0, 0.9), "unproven"), ("too few", (1.0, 1.0, 1.0), "unproven"), ("none", (), "not_run")):
             with self.subTest(label):
                 self.assertEqual(gate.check_speed(self.pairs(*slowdowns))["status"], status)
-        self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 6, first=1.2))["why"], "it is more than 5% slower at the first token")
+        self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 6, first_token=1.2))["why"], "it is more than 5% slower at the first token")
         self.assertEqual(gate.check_speed(self.pairs(*[1.0] * 5) + [{"problem": "client_failed", "tries": 2}])["status"], "unproven")
 
     def test_questions_that_were_not_timed_twice_do_not_count(self):
-        report = lambda rows: {"levels": [{"requests": rows}]}  # noqa: E731
-        good = report(timed_rows(1.0))
-        self.assertAlmostEqual(gate.pair_slowdown(good, report(timed_rows(1.1)))["per_token"], 1.1)
-        short = timed_rows(1.0)
-        for row in short[:4]:
-            row["tokens"] = 3
-        self.assertIn("11 of 15", gate.pair_slowdown(good, report(short))["problem"])
-        missing = timed_rows(1.0)
-        for row in missing[:4]:
-            row["outcome"] = "failed"
-        self.assertIn("11 of 15", gate.pair_slowdown(good, report(missing))["problem"])
-        other = timed_rows(1.0)
-        for row in other:
-            row["prompt_tokens"] += 1  # another prompt is another task
-        self.assertIsNotNone(gate.pair_slowdown(good, report(other))["problem"])
+        good = reports()
+        found = gate.pair_slowdown(good, reports(pace=1.1))
+        self.assertEqual((found["problem"], found["asked"], found["left_out"], [round(found[name], 6) for name in gate.MEASURES]), (None, 19, 0, [1.1, 1.1, 1.1]))
+
+        def changed(rows, count, **change):
+            return [{**row, **change} if n < count else row for n, row in enumerate(rows)]
+        short = gate.pair_slowdown(good, reports(short=changed(timed_rows(1.0), 3, tokens=3)))
+        self.assertEqual((short["problem"], short["left_out"]), (None, 3), "what was left out is always shown")
+        self.assertIn("6 of 19", gate.pair_slowdown(good, reports(short=changed(timed_rows(1.0), 6, tokens=3)))["problem"])
+        for failing in (reports(short=changed(timed_rows(1.0), 1, outcome="failed")), reports(long=changed(long_rows(1.0), 2, outcome="no_answer"))):
+            self.assertIn("the new build failed", gate.pair_slowdown(good, failing)["problem"])
+        self.assertIsNone(gate.pair_slowdown(reports(short=changed(timed_rows(1.0), 1, outcome="failed")), good)["problem"], "a failure of the build in use is not held against the new one")
+        crossed = gate.pair_slowdown(reports(short=changed(timed_rows(1.0), 1, outcome="failed")), reports(long=changed(long_rows(1.0), 1, outcome="failed")))
+        self.assertEqual((crossed["failed"], "failed 1 timed" in crossed["problem"]), ([1, 1], True), "equal counts are not the same questions")
+        for other in (reports(short=changed(timed_rows(1.0), 15, prompt_tokens=99)), reports(long=long_rows(1.0, extra=300)), reports(long=changed(long_rows(1.0), 6, reused_prompt_tokens=2690))):
+            self.assertIsNotNone(gate.pair_slowdown(good, other)["problem"], "another prompt is another task")
 
     def test_the_stated_power_is_what_simulated_pairs_show(self):
         rng, count, spread, limit = random.Random(1), gate.RULES["speed_pairs"], 0.02, 1 + gate.RULES["speed_tolerance"]
@@ -406,6 +524,7 @@ class SpeedTests(unittest.TestCase):
             found = [gate.check_speed(self.pairs(*(slowdown * math.exp(rng.gauss(0, spread)) for _ in range(count)))) for _ in range(runs)]
             return sum(one["status"] == status for one in found) / runs
         stated = gate.rejected_from(spread, count)
+        self.assertAlmostEqual(gate.chance_above(gate.T95, count, 0), 0.05, delta=0.0005)
         with mock.patch.object(gate, "rejected_from", return_value=None):  # slow, and not what is simulated
             self.assertGreater(share(1.0, "pass"), 0.97)
             self.assertLess(share(limit, "pass"), 0.07, "a build at the limit must rarely pass")
@@ -415,8 +534,9 @@ class SpeedTests(unittest.TestCase):
         table = (Path(gate.__file__).resolve().parents[4] / "docs/engine_qualification.md").read_text()
         limit, pairs = math.log(1 + gate.RULES["speed_tolerance"]), gate.RULES["speed_pairs"]
         for spread in (0.01, 0.02, 0.03, 0.05):
-            passes = gate.chance_above(gate._T95[pairs - 2], pairs, limit * math.sqrt(pairs) / spread)
-            self.assertIn("| %d%% | %.0f%% | %.1f%% |" % (100 * spread, 100 * passes, 100 * (gate.rejected_from(spread, pairs) - 1)), table)
+            passes = gate.chance_above(gate.T95, pairs, limit * math.sqrt(pairs) / spread)
+            row = "| %d%% | %.0f%% | %.0f%% | %.1f%% |" % (100 * spread, 100 * passes, 100 * passes ** len(gate.MEASURES), 100 * (gate.rejected_from(spread, pairs) - 1))
+            self.assertTrue(row in table, row)
 
 
 class GradedTests(unittest.TestCase):
@@ -466,8 +586,11 @@ class RecordTests(unittest.TestCase):
         checks = {name: {"status": status, "why": None} for name in gate.CHECKS}
         return {"record_version": gate.RECORD_VERSION, "identity": known, "identity_sha256": lane._digest(known), "checks": checks, "outcome": gate.outcome(checks), "why": []}
 
+    def stand(self, *records):
+        return gate.standing([json.loads(json.dumps(record)) for record in records], {"a": 2}, {"a": 1}, "metal")[gate.load_data()["sentinels"][0]["family"]]
+
     def stands(self, *records):
-        return gate.standing([json.loads(json.dumps(record)) for record in records], {"a": 2}, {"a": 1}, "metal")[gate.load_data()["sentinels"][0]["family"]]["outcome"]
+        return self.stand(*records)["outcome"]
 
     def test_a_record_counts_only_for_what_it_tested(self):
         self.assertEqual((self.stands(self.record()), self.stands(self.record("fail")), self.stands()), ("qualified", "rejected", "not_proven"))
@@ -481,7 +604,16 @@ class RecordTests(unittest.TestCase):
             record = self.record("unproven")
             edit(record)
             self.assertEqual(self.stands(record), "not_proven")
-        self.assertEqual(self.stands(self.record(), self.record("fail")), "not_proven")
+
+    def test_trying_again_never_undoes_a_run(self):
+        crashed = {**self.record("unproven"), "why": ["load: it worked only on the second try: it exited"]}
+        for earlier in (self.record("fail"), crashed):
+            found = self.stand(earlier, *[self.record()] * 5)
+            self.assertEqual((found["outcome"], found["records"], [one["why"] for one in found["against"]]), ("not_proven", 6, [earlier["why"]]))
+            self.assertIn("does not undo", found["why"][0])
+        self.assertEqual((self.stands(crashed, self.record("fail")), self.stands(self.record(), self.record())), ("rejected", "qualified"))
+        old = {**self.record("fail"), "record_version": "infergrade.engine_qualification_record.experimental_v1"}
+        self.assertEqual((self.stands(old), self.stand(old, self.record())["set_aside"]), ("not_proven", 1), "a record under other rules counts for nothing, but shows")
 
 
 class SentinelTests(unittest.TestCase):
@@ -522,10 +654,11 @@ class RealHarnessTests(GateCase):
 
     def test_a_slower_stream_shows_in_a_real_pair(self):
         requests, _ = self.requests(stream=[[round(1.5 * when, 3), kind, text] for when, kind, text in self.BUSY])
-        with mock.patch.object(perf, "run", self.real_run), mock.patch.dict(gate.RULES, speed_requests=4):
+        with mock.patch.object(perf, "run", self.real_run), mock.patch.dict(gate.RULES, speed_short={"requests": 4, "tokens": 64}, speed_long={"requests": 3, "tokens": 32}):
             pair = gate._measure_pair(1, requests, self.work, self.cache, lambda line: None)
-        self.assertEqual((pair["problem"], pair["questions"], pair["order"]), (None, 4, ["in_use", "candidate"]), pair)
+        self.assertEqual((pair["problem"], pair["asked"], pair["left_out"], pair["order"]), (None, 6, 0, ["in_use", "candidate"]), pair)
         self.assertAlmostEqual(pair["per_token"], 1.5, delta=0.12)
+        self.assertGreater(pair["reading"], 1.1)
 
     def test_the_public_questions_are_there(self):
         asked = self.real_questions(self.cache)

@@ -1,5 +1,5 @@
 {
- "data_version": "infergrade.engine_qualification_data.experimental_v1",
+ "data_version": "infergrade.engine_qualification_data.experimental_v2",
  "checked": "2026-12-19",
  "how_chosen": "One file per architecture: released or still among the most downloaded in December 2026, from the maker or a digest-pinned public copy, a single GGUF file, as small as the architecture allows. Downloads are Hugging Face's own 30-day counts over its 300 most downloaded GGUF repositories in each of three chat categories. Nothing here says how good a model is.",
  "sentinels": [
@@ -14,8 +14,6 @@
    "released": "2026-10",
    "license": "apache-2.0",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "Over a million downloads a month of its maker's files, on an architecture of its own."
   },
   {
@@ -29,8 +27,6 @@
    "released": "2026-09",
    "license": "apache-2.0",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "The newest widely used model on the plain llama architecture, which many fine-tunes share."
   },
   {
@@ -44,8 +40,6 @@
    "released": "2026-10",
    "license": "LFM licence",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "A hybrid: part of its memory is not an attention cache, so it takes another path through the engine. Builds up to b11429 cannot open it."
   },
   {
@@ -59,8 +53,6 @@
    "released": "2026-08",
    "license": "mit",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "The most downloaded repository of 10B or less on the second most downloaded architecture."
   },
   {
@@ -74,8 +66,6 @@
    "released": "2026-05",
    "license": "apache-2.0",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "Third most downloaded architecture, with per-layer embeddings and a sliding window. The maker's own Q4_0 file, the one the runtime policy already pins."
   },
   {
@@ -89,8 +79,6 @@
    "released": "2026-11",
    "license": "apache-2.0",
    "fits_memory_gb": 16,
-   "tools": true,
-   "thinking": true,
    "reason": "A mixture of experts that still fits 16 GB, so expert routing is covered on small machines. Builds up to b11429 cannot open it."
   },
   {
@@ -104,8 +92,6 @@
    "released": "2026-08",
    "license": "mit",
    "fits_memory_gb": 48,
-   "tools": true,
-   "thinking": true,
    "reason": "Fourth most downloaded architecture. Too large for a 16 GB machine."
   },
   {
@@ -119,16 +105,15 @@
    "released": "2026-12",
    "license": "apache-2.0",
    "fits_memory_gb": 48,
-   "tools": true,
-   "thinking": true,
    "reason": "The most downloaded architecture. The usual downloads are split into two files, which this lane cannot verify, so this is a single-file copy."
   }
  ],
- "not_covered": "Current architectures without a sentinel yet include inkling2_loop, nemotron_h_moe, lfm2moe, muse-glimmer, k2-horizon, bailingmoe3, glm5-next, deepseek41 and hy_v4_flash. Pictures, sound, embeddings, speculative decoding, several users at once and contexts over 8,192 tokens are not covered for any family. A build qualified for one family says nothing about another.",
+ "not_covered": "Current architectures without a sentinel yet include inkling2_loop, nemotron_h_moe, lfm2moe, muse-glimmer, k2-horizon, bailingmoe3, glm5-next, deepseek41 and hy_v4_flash. Not covered for any family: loading time, pictures, sound, embeddings, speculative decoding, several users at once and contexts over 8,192 tokens. A build qualified for one family says nothing about another.",
  "requests": {
   "source": "https://github.com/ggml-org/llama.cpp/blob/b13368/tools/server/tests/unit/test_tool_call.py",
-  "license": "MIT, The ggml authors",
-  "why": "llama.cpp's own server test requests, so that both builds answer questions their makers chose. Nothing is graded.",
+  "license": "MIT",
+  "notice": "MIT License\n\nCopyright (c) 2023-2026 The ggml authors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "why": "Text from llama.cpp's server tests, so that both builds answer questions their makers chose. Two conversations, system_and_history and tools_offered, are put together from several of those tests. Nothing is graded.",
   "tools": [
    {
     "name": "weather",

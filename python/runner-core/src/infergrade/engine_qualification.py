@@ -36,26 +36,30 @@ from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
 from infergrade.statistical_bounds import wilson_score_interval
 
-RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v1"
+RECORD_VERSION = "infergrade.engine_qualification_record.experimental_v2"
 # Fixed before any build is tried, and part of every record. docs/engine_qualification.md gives the reasons.
 RULES: Dict[str, Any] = {
     "context_tokens": 8192, "load_tries": 2,
     "short_questions": 30, "long_questions": 4, "answer_tokens": 256, "alternatives": 10,
-    "near_tie": 0.5,       # where two answers part, each build gives the other's token at least this share of its own choice's probability
-    "mean_drift": 0.01,    # nats, over all tokens both builds wrote alike
+    "near_tie": 0.5,        # where two answers part, each build gives the other's token at least this share of its own choice's probability
+    "mean_drift": 0.01,     # nats, over the tokens both builds wrote alike, for every question by itself
+    "compared_share": 0.5,  # of the old build's tokens, for short and for long questions. After two answers part, nothing can be compared
     "tool_tokens": 512, "thinking_tokens": 2048,
-    "memory_growth": 0.05,
-    "speed_pairs": 6, "speed_requests": 15, "speed_tokens": 128, "speed_tolerance": 0.05,
+    "memory_growth": 0.05, "moved_to_cpu": 0.05,
+    "speed_pairs": 6, "speed_tolerance": 0.05, "timed_share": 0.75,
+    "speed_short": {"requests": 15, "tokens": 128}, "speed_long": {"requests": 6, "tokens": 32},
     "graded_panel": "mmlu-pro-compare-350-v1", "graded_margin": 0.05, "graded_tokens": 4096,
-    "graded_floor": 0.2,   # guessing gets about 0.1, and a build that can only guess has nothing left to lose
+    "graded_floor": 0.2,    # guessing gets about 0.1, and a build that can only guess has nothing left to lose
 }
+NOTE = "The limits for what counts as noise are reasoned, not calibrated on real builds."
 CHECKS = ("load", "device", "settings", "memory", "template", "tools", "thinking", "answers", "speed")
 # How llama.cpp names this platform's own memory. CUDA_Host is ordinary memory, so it is not a GPU.
-PLATFORMS = {"metal": re.compile(r"(?i)(mtl|metal)"), "cuda": re.compile(r"(?i)cuda\d"), "cpu": re.compile(r"(?i)(cpu|amx|blas)")}
+HOST = re.compile(r"(?i)(cpu|amx|blas|\w+_host)")
+PLATFORMS = {"metal": re.compile(r"(?i)(mtl|metal)"), "cuda": re.compile(r"(?i)cuda\d"), "cpu": HOST}
 EXIT_CODES = {"qualified": 0, "rejected": 4, "not_proven": 5}
 LOAD_SECONDS, REQUEST_SECONDS, SETTLE_SECONDS = 600, 900, 120
-# One-sided 95% points of Student's t for 1 to 11 degrees of freedom.
-_T95 = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796)
+T95 = 2.015  # one-sided 95% point of Student's t for six pairs
+MEASURES = {"per_token": "writing", "first_token": "the first token", "reading": "reading long prompts"}
 _BUFFER = re.compile(r"\w:\s+(\S+)\s+([\w ]+?)\s+buffer size\s*=\s*([\d.]+) MiB")
 _HOST_REASONS = {"interrupted", "memory_pressure_critical"}
 
@@ -183,6 +187,11 @@ def _reply(body: Any, error: Optional[str]) -> Dict[str, Any]:
         return {"error": "an unexpected answer"}
 
 
+def _prompt(body: Any, error: Optional[str]) -> Dict[str, Any]:
+    prompt = body.get("prompt") if isinstance(body, dict) else None
+    return {"error": error or (None if isinstance(prompt, str) else "an unexpected answer"), "prompt": prompt}
+
+
 def memory_by_kind(log: str) -> Dict[str, Dict[str, float]]:
     """MiB the server reports at load: {kind: {device: size}}. A compute buffer that is made again replaces the earlier one."""
     found: Dict[str, Dict[str, float]] = {}
@@ -207,33 +216,39 @@ def session(request: Mapping[str, Any], folder: Path, asked: Mapping[str, Any], 
                 raise Stopped("interrupted") from None
             return {"state": "did not load", "why": "it exited while loading the model" if process.poll() is not None else "it was not ready in %d seconds" % LOAD_SECONDS}
         seen, text = lane.observe_server(root + "/v1", request, log), log.read_text(encoding="utf-8", errors="replace")
+        # Device, name and, where there is one, its address, so that two equal cards are told apart. Records keep the names only.
+        gpus = sorted(set(re.findall(r"using device (\S+ \([^)\n]{1,80}\) \([^)\n]{1,80}\))", text)))
         found: Dict[str, Any] = {"state": "finished", "server": seen, "setting_problem": lane.setting_problem(request, seen), "memory": memory_by_kind(text),
-                                 "gpu": sorted(set(re.findall(r"using device \S+ \(([^)\n]{1,80})\)", text))), "renders": {}, "tools": {}, "thinking": {}, "answers": {}}
+                                 "gpu": gpus, "failed_first": {}, "template": {}, "tools": {}, "thinking": {}, "answers": {}}
         sent = []
 
-        def chat(messages: Any, tokens: int, thinking: bool, **more: Any) -> Dict[str, Any]:
-            body = {"model": request["model"]["label"], "messages": messages, **perf.request_body({"reply": {"max_tokens": tokens, "thinking": thinking}}), **more}
-            for _ in range(2):  # one dropped request is not a finding
-                reply = _reply(*_ask(root + "/v1/chat/completions", body, process, stop))
-                if not reply["error"]:
-                    sent.append({"model_reply": True, "output_tokens": reply["tokens"]})
-                    break
+        def ask(kind: str, name: str, path: str, body: Any, read: Callable[[Any, Optional[str]], Dict[str, Any]]) -> Dict[str, Any]:
+            """Tried twice, so that one dropped request does not reject a build. It is remembered, so that it cannot pass unseen either."""
+            reply = read(*_ask(root + path, body, process, stop))
+            if reply["error"]:
+                found["failed_first"].setdefault(kind, []).append(name)
+                reply = read(*_ask(root + path, body, process, stop))
+            found[kind][name] = reply
             return reply
 
+        def chat(kind: str, name: str, messages: Any, tokens: int, thinking: bool, **more: Any) -> None:
+            reply = ask(kind, name, "/v1/chat/completions", {"model": request["model"]["label"], "messages": messages,
+                                                            **perf.request_body({"reply": {"max_tokens": tokens, "thinking": thinking}}), **more}, _reply)
+            if not reply["error"]:
+                sent.append({"model_reply": True, "output_tokens": reply["tokens"]})
+
+        listed = {"logprobs": True, "top_logprobs": RULES["alternatives"]}
         try:
-            if requests:
-                for case in requests["conversations"]:
-                    for on in (False, True):
-                        body, error = _ask(root + "/apply-template", {"messages": case["messages"], **({"tools": case["tools"]} if "tools" in case else {}),
-                                                                      "chat_template_kwargs": {"enable_thinking": on}}, process, stop)
-                        prompt = body.get("prompt") if isinstance(body, dict) else None
-                        found["renders"]["%s, thinking %s" % (case["name"], "on" if on else "off")] = prompt if isinstance(prompt, str) and not error else None
-                for case in requests["tools"]:
-                    found["tools"][case["name"]] = chat(case["messages"], RULES["tool_tokens"], False, **{key: case[key] for key in ("tools", "tool_choice") if key in case})
-                for case in requests["thinking"]:
-                    found["thinking"][case["name"]] = chat(case["messages"], RULES["thinking_tokens"], True)
+            for case in requests["conversations"] if requests else ():
+                for on in (False, True):
+                    ask("template", "%s, thinking %s" % (case["name"], "on" if on else "off"), "/apply-template",
+                        {"messages": case["messages"], **({"tools": case["tools"]} if "tools" in case else {}), "chat_template_kwargs": {"enable_thinking": on}}, _prompt)
+            for case in requests["tools"] if requests else ():
+                chat("tools", case["name"], case["messages"], RULES["tool_tokens"], False, **{key: case[key] for key in ("tools", "tool_choice") if key in case})
+            for case in requests["thinking"] if requests else ():
+                chat("thinking", case["name"], case["messages"], RULES["thinking_tokens"], True, **listed)
             for name, messages in asked.items():
-                found["answers"][name] = chat(messages, RULES["answer_tokens"], False, logprobs=True, top_logprobs=RULES["alternatives"])
+                chat("answers", name, messages, RULES["answer_tokens"], False, **listed)
         except _Died:
             return {"state": "died", "why": "it stopped while answering"}
         found["sampler_problem"] = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(log), sent) if sent else "it answered nothing"
@@ -246,33 +261,44 @@ def _verdict(status: str, why: Optional[str] = None, **figures: Any) -> Dict[str
     return {"status": status, "why": why, **figures}
 
 
-def _on_device(step: Mapping[str, Any], platform: str) -> Tuple[Optional[float], float]:
-    """(share of the model's weights on this platform's device, all weights in MiB), or None without a report."""
-    sizes = step["memory"].get("model") or {}
-    total = sum(sizes.values())
-    return (sum(size for name, size in sizes.items() if PLATFORMS[platform].match(name)) / total if total else None), total
+def _split(step: Mapping[str, Any], kind: str, platform: str) -> Tuple[float, float]:
+    """(MiB on this platform's device, MiB elsewhere) of one kind of buffer."""
+    sizes = step["memory"].get(kind) or {}
+    device = sum(size for name, size in sizes.items() if PLATFORMS[platform].match(name))
+    return device, sum(sizes.values()) - device
 
 
 def check_device(before: Mapping[str, Any], after: Mapping[str, Any], platform: str) -> Dict[str, Any]:
-    shares = [_on_device(step, platform)[0] for step in (before, after)]
+    weights = [_split(step, "model", platform) for step in (before, after)]
     layers = [[step["server"]["gpu_layers_offloaded"], step["server"]["gpu_layers_total"]] for step in (before, after)]
-    figures = {"share_of_weights": shares, "layers": layers, "gpu": sorted({name for step in (before, after) for name in step["gpu"]})}
-    if None in shares:
+    figures = {"share_of_weights": [on / (on + off) if on + off else None for on, off in weights], "layers": layers,
+               "gpu": [[re.sub(r"^\S+ \(([^)]*)\).*", r"\1", name) for name in step["gpu"]] for step in (before, after)]}
+    if None in figures["share_of_weights"]:
         return _verdict("unproven", "the server does not say where the model's weights are", **figures)
+    names = [sorted({name for sizes in step["memory"].values() for name in sizes if not HOST.match(name)}) for step in (before, after)]
+    foreign = [name for both in names for name in both if platform == "cpu" or not PLATFORMS[platform].match(name)]
+    if foreign:
+        return _verdict("unproven", "a build uses %s, so this is not a %s result; use %s builds" % (foreign[0], platform, platform), **figures)
     if platform == "cpu":
-        away = [any(not PLATFORMS["cpu"].match(name) for sizes in step["memory"].values() for name in sizes) for step in (before, after)]
-        if any(away):
-            return _verdict("unproven", "a build also uses a GPU, so this is not a CPU result; use CPU builds", **figures)
         return _verdict("pass", **figures)
-    short = [not share or done == 0 or (done is not None and done < total) for share, (done, total) in zip(shares, layers)]
+    short = [not on or done == 0 or (done is not None and done < total) for (on, _), (done, total) in zip(weights, layers)]
     if short[0]:
         return _verdict("unproven", "the build in use does not run fully on %s here, so there is nothing to compare with" % platform, **figures)
     if short[1]:
         return _verdict("fail", "it runs the model on the CPU, at least in part", **figures)
+    unseen = []
+    for kind in before["memory"]:  # weights, cache, compute and whatever else the build in use reports
+        (old, old_rest), (new, new_rest) = (_split(step, kind, platform) for step in (before, after))
+        if old - new > RULES["moved_to_cpu"] * old and new_rest - old_rest >= (old - new) / 2:
+            return _verdict("fail", "it keeps %s memory on the CPU that the build in use keeps on the GPU" % kind, **figures)
+        if old and not new:
+            unseen.append(kind)
+    if unseen:
+        return _verdict("unproven", "it does not say where its %s memory is" % unseen[0], **figures)
     if layers[0][0] is None or layers[1][0] is None:
         return _verdict("unproven", "the server does not say how many layers run on the GPU", **figures)
-    if shares[1] < shares[0] * (1 - RULES["memory_growth"]):
-        return _verdict("fail", "it leaves more of the model's weights on the CPU", **figures)
+    if not before["gpu"] or before["gpu"] != after["gpu"]:
+        return _verdict("unproven", "the builds did not run on the same GPU" if before["gpu"] and after["gpu"] else "the server does not name its GPU", **figures)
     return _verdict("pass", **figures)
 
 
@@ -288,8 +314,11 @@ def check_settings(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[
 def check_memory(before: Mapping[str, Any], after: Mapping[str, Any], platform: str) -> Dict[str, Any]:
     if any(not step["memory"].get(kind) for step in (before, after) for kind in ("model", "compute")):
         return _verdict("unproven", "the server does not report its memory buffers")
+    unseen = sorted(kind for kind, sizes in before["memory"].items() if any(sizes.values()) and not any(after["memory"].get(kind, {}).values()))
+    if unseen:  # a missing line is not zero memory
+        return _verdict("unproven", "it does not report its %s memory, which the build in use does" % " and ".join(unseen), by_kind=[step["memory"] for step in (before, after)])
     totals = [sum(size for sizes in step["memory"].values() for size in sizes.values()) for step in (before, after)]
-    device = [sum(size for sizes in step["memory"].values() for name, size in sizes.items() if PLATFORMS[platform].match(name)) for step in (before, after)]
+    device = [sum(_split(step, kind, platform)[0] for kind in step["memory"]) for step in (before, after)]
     growth = max(new / old - 1 for old, new in (totals, device) if old)
     figures = {"total_mib": [round(size, 1) for size in totals], "on_device_mib": [round(size, 1) for size in device], "growth": round(growth, 4),
                "by_kind": [step["memory"] for step in (before, after)]}
@@ -298,9 +327,23 @@ def check_memory(before: Mapping[str, Any], after: Mapping[str, Any], platform: 
     return _verdict("pass", **figures)
 
 
+def _plain(text: str) -> str:
+    """Undo JSON escapes, so that two ways of writing the same text are equal."""
+    return re.sub(r'\\u([0-9a-fA-F]{4})|\\(["/])', lambda found: chr(int(found[1], 16)) if found[1] else found[2], text)
+
+
 def _parts(case: Mapping[str, Any]) -> List[str]:
-    """Text that has to be in any rendering of this conversation."""
-    return [message["content"] for message in case["messages"] if message.get("content")] + [tool["function"]["name"] for tool in case.get("tools", [])]
+    """Text that has to be in any rendering of this conversation: messages, earlier calls with their arguments, and tools with their parameters."""
+    parts = [message["content"] for message in case["messages"] if message.get("content")]
+    for call in (call["function"] for message in case["messages"] for call in message.get("tool_calls", [])):
+        parts += [call["name"], *map(str, json.loads(call["arguments"]).values())]
+    for tool in (tool["function"] for tool in case.get("tools", [])):
+        parts += [tool["name"], tool["description"]]
+        parts += [text for name, about in tool["parameters"]["properties"].items() for text in (name, about["description"])]
+    return parts
+
+
+PLAIN = "one_question, thinking off"  # the only prompt that the graded panel uses as well
 
 
 def check_template(before: Mapping[str, Any], after: Mapping[str, Any], requests: Mapping[str, Any]) -> Dict[str, Any]:
@@ -308,19 +351,21 @@ def check_template(before: Mapping[str, Any], after: Mapping[str, Any], requests
     for case in requests["conversations"]:
         for switch in ("off", "on"):
             name = "%s, thinking %s" % (case["name"], switch)
-            old, new = before["renders"].get(name), after["renders"].get(name)
-            if old is None:
+            old, new = before["template"][name], after["template"][name]
+            if old["error"]:
                 continue  # the template refuses this conversation, in both builds or only in the old one
             shown += 1
-            if new is None or any(part in old and part not in new for part in _parts(case)):
+            if new["error"] or any(part in _plain(old["prompt"]) and part not in _plain(new["prompt"]) for part in _parts(case)):
                 lost.append(name)
-            elif new != old:
+            elif new["prompt"] != old["prompt"]:
                 changed.append(name)
     figures = {"conversations": shown, "changed": changed, "lost": lost}
     if lost:
         return _verdict("fail", "it fails to put part of a conversation into the prompt", **figures)
-    if not any(name.startswith("one_question") for name in before["renders"] if before["renders"][name]):
+    if before["template"][PLAIN]["error"]:
         return _verdict("unproven", "the build in use cannot render a plain question", **figures)
+    if set(changed) - {PLAIN}:
+        return _verdict("unproven", "it writes prompts with history, tools or thinking differently, and no graded panel covers those", **figures)
     return _verdict("graded" if changed else "pass", "it writes the prompt differently" if changed else None, **figures)
 
 
@@ -343,6 +388,12 @@ def tool_outcome(case: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
     return "call"
 
 
+def _called(reply: Mapping[str, Any]) -> List[Any]:
+    """All that came back, with the arguments read, so that spacing inside them does not matter."""
+    given = [(call["function"]["name"], call["function"]["arguments"]) for call in reply["calls"]]
+    return [reply["content"].strip(), reply["reasoning"].strip(), reply["finish"], [(name, json.loads(text) if isinstance(text, str) else text) for name, text in given]]
+
+
 def check_tools(before: Mapping[str, Any], after: Mapping[str, Any], requests: Mapping[str, Any]) -> Dict[str, Any]:
     cases = requests["tools"]
     old, new = ({case["name"]: tool_outcome(case, step["tools"][case["name"]]) for case in cases} for step in (before, after))
@@ -355,6 +406,8 @@ def check_tools(before: Mapping[str, Any], after: Mapping[str, Any], requests: M
         return _verdict("fail", "it breaks tool calls that work in the build in use", **figures)
     if worse:
         return _verdict("unproven", "it answers in words where the build in use calls a tool", **figures)
+    if any(_called(before["tools"][case["name"]]) != _called(after["tools"][case["name"]]) for case in cases if old[case["name"]] == "call"):
+        return _verdict("unproven", "its tool calls come back differently, and no graded panel covers that", **figures)
     return _verdict("pass", **figures)
 
 
@@ -368,18 +421,20 @@ def _thinks(reply: Mapping[str, Any]) -> str:
 def check_thinking(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[str, Any]:
     switches = [step["server"]["thinking_switch"] for step in (before, after)]
     on = {name: [_thinks(step["thinking"][name]) if not step["thinking"][name]["error"] else "error" for step in (before, after)] for name in before["thinking"]}
+    replies = compare_answers(before["thinking"], after["thinking"])
     complete = [all(step["thinking"][name].get("finish") == "stop" and step["thinking"][name]["content"].strip() for step in (before, after))
                 for name in on if on[name] == ["separate", "separate"]]
     off = [(old, after["answers"][name]) for name, old in before["answers"].items() if not old["error"] and not after["answers"].get(name, {"error": 1})["error"]]
     shown = [[_thinks(reply) != "none" for reply in both] for both in off]
     # The same tokens split differently between thinking and answer: only the server's reading of them changed.
     leaked = sum(old["ids"] == new["ids"] and bool(old["ids"]) and _thinks(new) == "mixed in" and _thinks(old) != "mixed in" for old, new in off)
-    figures = {"switch": switches, "on": on, "off_replies": len(off), "off_with_thinking": [sum(column) for column in zip(*shown)] if shown else None, "newly_leaked": leaked}
+    figures = {"switch": switches, "on": on, "off_replies": len(off), "off_with_thinking": [sum(column) for column in zip(*shown)] if shown else None, "newly_leaked": leaked,
+               "replies": replies}
     if switches[0] is True and switches[1] is False:
         return _verdict("fail", "switching thinking on or off no longer changes the prompt", **figures)
     if any(old != "error" and new == "error" for old, new in on.values()):
         return _verdict("fail", "it fails on a question with thinking on", **figures)
-    if any(old == "separate" and new != "separate" for old, new in on.values()) or leaked:
+    if any((old == "separate" and new != "separate") or (old == "none" and new == "mixed in") for old, new in on.values()) or leaked:
         return _verdict("fail", "it no longer keeps thinking apart from the answer", **figures)
     if shown:
         more, fewer = sum(new and not old for old, new in shown), sum(old and not new for old, new in shown)
@@ -387,8 +442,10 @@ def check_thinking(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[
             return _verdict("fail", "it thinks more often although thinking is off", **figures)
     if None in switches or not shown:
         return _verdict("unproven", "the server does not show whether thinking can be switched", **figures)
-    if not any(complete):
-        return _verdict("unproven", "no question was thought about and then answered by both builds", **figures)
+    if not any(complete) or ["mixed in", "none"] in on.values():
+        return _verdict("unproven", "no question was thought about and then answered by both builds" if not any(complete) else "it shows no thinking where the build in use does", **figures)
+    if not is_noise(replies):
+        return _verdict("unproven", "with thinking on it answers differently by more than rounding explains, and no graded panel covers that", **figures)
     return _verdict("pass", **figures)
 
 
@@ -401,16 +458,17 @@ def _near_tie(one: Mapping[str, Any], other: Mapping[str, Any], at: int) -> bool
 
 
 def compare_answers(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[str, Any]:
-    """Where two sets of answers part ways, and how far the probabilities of the tokens before that moved."""
-    same, near, apart, returned, unreadable, tokens, moved = 0, 0, [], [], [], 0, []
+    """Where two sets of answers part ways, and how far the probabilities of the tokens before that moved, question by question."""
+    same, near, apart, returned, unreadable, shared, written, moved = 0, 0, [], [], [], 0, 0, {}
     for name, one in before.items():
         two = after.get(name) or {"error": "missing"}
         if one["error"] or two["error"] or not one["ids"] or not two["ids"]:
             unreadable.append(name)
             continue
         at = next((n for n, (a, b) in enumerate(zip(one["ids"], two["ids"])) if a != b), min(len(one["ids"]), len(two["ids"])))
-        moved += [abs(a - b) for a, b in zip(one["logprobs"][:at], two["logprobs"][:at])]
-        tokens += at
+        shared, written = shared + at, written + len(one["ids"])
+        if at:
+            moved[name] = math.fsum(abs(a - b) for a, b in zip(one["logprobs"][:at], two["logprobs"][:at])) / at
         if one["ids"] == two["ids"]:
             same += 1
             if any(one[key] != two[key] for key in ("content", "reasoning", "finish")):
@@ -419,18 +477,23 @@ def compare_answers(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict
             near += 1
         else:
             apart.append(name)
-    return {"questions": len(before), "same": same, "parted_at_a_near_tie": near, "parted_clearly": apart, "same_tokens_returned_differently": returned,
-            "unreadable": unreadable, "shared_tokens": tokens, "mean_drift": math.fsum(moved) / tokens if tokens else None, "largest_drift": max(moved, default=None)}
+    return {"questions": len(before), "same": same, "parted_at_a_near_tie": near, "parted_clearly": apart, "same_tokens_returned_differently": returned, "unreadable": unreadable,
+            "compared_tokens": shared, "compared_share": shared / written if written else 0.0, "worst_mean_drift": max(moved.values(), default=None)}
 
 
 def is_noise(found: Mapping[str, Any]) -> bool:
-    return not (found["parted_clearly"] or found["same_tokens_returned_differently"] or found["unreadable"]) \
-        and found["mean_drift"] is not None and found["mean_drift"] <= RULES["mean_drift"]
+    return not (found["parted_clearly"] or found["same_tokens_returned_differently"] or found["unreadable"]) and found["worst_mean_drift"] is not None \
+        and found["worst_mean_drift"] <= RULES["mean_drift"] and found["compared_share"] >= RULES["compared_share"]
+
+
+def _by_length(before: Mapping[str, Any], after: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Short and long questions apart, so that thirty short ones cannot hide four long ones."""
+    return {length: compare_answers({name: reply for name, reply in before.items() if name.startswith(length)}, after) for length in ("short", "long")}
 
 
 def check_answers(before: Mapping[str, Any], after: Mapping[str, Any], again: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     old, new = before["answers"], after["answers"]
-    difference = compare_answers(old, new)
+    difference = _by_length(old, new)
     figures: Dict[str, Any] = {"candidate_against_in_use": difference}
     failed = [name for name in old if not old[name]["error"] and (new.get(name) or {"error": 1})["error"]]
     if failed:
@@ -442,34 +505,60 @@ def check_answers(before: Mapping[str, Any], after: Mapping[str, Any], again: Op
         return _verdict("not_run", "the build in use was not repeated", **figures)
     if again["state"] != "finished":
         return _verdict("unproven", "the build in use failed when it was repeated", **figures)
-    figures["in_use_against_itself"] = floor = compare_answers(old, again["answers"])
-    if not difference["shared_tokens"] and len(difference["unreadable"]) == len(old):
+    figures["in_use_against_itself"] = floor = _by_length(old, again["answers"])
+    if not any(found["compared_tokens"] for found in difference.values()) and not any(reply.get("ids") for reply in new.values()):
         return _verdict("unproven", "the server returns no token probabilities", **figures)
-    if not is_noise(floor):
-        return _verdict("graded", "the build in use does not repeat its own answers closely enough to compare", **figures)
-    if not is_noise(difference):
-        return _verdict("graded", "its answers differ by more than rounding explains", **figures)
+    if any(found["same_tokens_returned_differently"] for found in difference.values()):
+        return _verdict("unproven", "it returns other text for the same tokens, and no graded panel covers that", **figures)
+    for length, status, after_all in (("long", "unproven", ", and no graded panel covers long conversations"), ("short", "graded", "")):
+        if not is_noise(floor[length]):
+            return _verdict(status, "the build in use does not repeat its own %s answers closely enough to compare%s" % (length, after_all), **figures)
+        if not is_noise(difference[length]):
+            return _verdict(status, "its %s answers differ by more than rounding explains%s" % (length, after_all), **figures)
     return _verdict("pass", **figures)
 
 
 # Speed ------------------------------------------------------------------------------
 
 def pair_slowdown(in_use: Mapping[str, Any], candidate: Mapping[str, Any]) -> Dict[str, Any]:
-    """The new build's time over the old one's, as the middle value over the same questions. Above 1 is slower."""
-    ratios: Dict[str, List[float]] = {"per_token": [], "first_token": []}
-    rows = [report["levels"][0]["requests"] for report in (in_use, candidate)]
-    for both in zip(*rows):
-        if any(row["outcome"] != "answered" or not row.get("first_token_ms") or not row.get("total_ms") or (row.get("tokens") or 0) < 16 for row in both) \
-                or both[0]["prompt_tokens"] != both[1]["prompt_tokens"]:
-            continue
-        paces = [(row["total_ms"] - row["first_token_ms"]) / (row["tokens"] - 1) for row in both]
-        if min(paces) > 0:
+    """The new build's time over the old one's, as the middle value over the same questions. Above 1 is slower.
+
+    Each argument holds a "short" and a "long" report. The long one times reading: the first token after about 2,700 new ones.
+    """
+    ratios: Dict[str, List[float]] = {name: [] for name in MEASURES}
+    failed, lost, left_out, asked = [0, 0], 0, 0, 0
+    for length in ("short", "long"):
+        rows = [run[length]["levels"][0]["requests"] for run in (in_use, candidate)]
+        if len(rows[0]) != len(rows[1]):
+            return {"problem": "the two builds were not asked the same number of questions"}
+        for both in zip(*rows):
+            answered = [row["outcome"] == "answered" for row in both]
+            failed, lost = [count + (not fine) for count, fine in zip(failed, answered)], lost + (answered == [True, False])
+            if length == "long" and both[0].get("kind") == "follow_up":
+                continue  # the server may reuse most of that prompt
+            asked += 1
+            if not all(answered) or any(not row.get("first_token_ms") or not row.get("total_ms") or not row.get("tokens") for row in both):
+                left_out += 1
+                continue
+            prompts = [(row.get("prompt_tokens") or 0) - (row.get("reused_prompt_tokens") or 0) for row in both]
+            if length == "long":
+                if min(prompts) > 0 and abs(prompts[1] / prompts[0] - 1) < 0.02:  # a short random mark is all that differs
+                    ratios["reading"].append((both[1]["first_token_ms"] / prompts[1]) / (both[0]["first_token_ms"] / prompts[0]))
+                else:
+                    left_out += 1
+                continue
+            paces = [(row["total_ms"] - row["first_token_ms"]) / max(row["tokens"] - 1, 1) for row in both]
+            if min(row["tokens"] for row in both) < 16 or prompts[0] != prompts[1] or min(paces) <= 0:
+                left_out += 1
+                continue
             ratios["per_token"].append(paces[1] / paces[0])
             ratios["first_token"].append(both[1]["first_token_ms"] / both[0]["first_token_ms"])
-    used = len(ratios["per_token"])
-    if len(rows[0]) != len(rows[1]) or used < 0.8 * len(rows[0]) or not used:
-        return {"problem": "only %d of %d questions could be timed on both builds" % (used, len(rows[0]))}
-    return {"problem": None, "questions": used, **{name: median(values) for name, values in ratios.items()}}
+    found = {"problem": None, "asked": asked, "left_out": left_out, "failed": failed}
+    if lost:
+        return {**found, "problem": "the new build failed %d timed requests that the build in use answered" % lost}
+    if left_out > (1 - RULES["timed_share"]) * asked or not all(ratios.values()):
+        return {**found, "problem": "%d of %d questions could not be timed on both builds" % (left_out, asked)}
+    return {**found, **{name: median(values) for name, values in ratios.items()}}
 
 
 def chance_above(threshold: float, pairs: int, shift: float) -> float:
@@ -490,7 +579,7 @@ def rejected_from(spread: float, pairs: int) -> float:
     low, high = 0.0, 10.0
     for _ in range(40):
         middle = (low + high) / 2
-        low, high = (middle, high) if chance_above(_T95[pairs - 2], pairs, middle * math.sqrt(pairs)) < 0.8 else (low, middle)
+        low, high = (middle, high) if chance_above(T95, pairs, middle * math.sqrt(pairs)) < 0.8 else (low, middle)
     return (1 + RULES["speed_tolerance"]) * math.exp(high * spread)
 
 
@@ -502,16 +591,16 @@ def check_speed(pairs: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         return _verdict("unproven", problem)
     if len(pairs) != RULES["speed_pairs"]:
         return _verdict("unproven", "only %d of %d pairs were measured" % (len(pairs), RULES["speed_pairs"]))
-    figures: Dict[str, Any] = {"pairs": len(pairs), "tries_thrown_away": sum(pair["tries"] - 1 for pair in pairs)}
+    figures: Dict[str, Any] = {"pairs": len(pairs), "tries_thrown_away": sum(pair["tries"] - 1 for pair in pairs),
+                               "questions_left_out": sum(pair["left_out"] for pair in pairs), "failed_requests": [sum(column) for column in zip(*(pair["failed"] for pair in pairs))]}
     limit = 1 + RULES["speed_tolerance"]
-    for name in ("per_token", "first_token"):
+    for name in MEASURES:
         logs = [math.log(pair[name]) for pair in pairs]
-        reach = _T95[len(logs) - 2] * stdev(logs) / math.sqrt(len(logs))
+        reach = T95 * stdev(logs) / math.sqrt(len(logs))
         figures[name] = {"slowdown": math.exp(mean(logs)), "interval_90": [math.exp(mean(logs) - reach), math.exp(mean(logs) + reach)],
                          "each_pair": [pair[name] for pair in pairs], "spread": stdev(logs), "would_reject_from": rejected_from(stdev(logs), len(logs))}
-    words = {"per_token": "writing", "first_token": "the first token"}
-    slower = [words[name] for name in words if figures[name]["interval_90"][0] > limit]
-    unsure = [words[name] for name in words if figures[name]["interval_90"][1] >= limit]
+    slower = [words for name, words in MEASURES.items() if figures[name]["interval_90"][0] > limit]
+    unsure = [words for name, words in MEASURES.items() if figures[name]["interval_90"][1] >= limit]
     if slower:
         return _verdict("fail", "it is more than %d%% slower at %s" % (100 * RULES["speed_tolerance"], " and ".join(slower)), **figures)
     if unsure:
@@ -545,7 +634,7 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
     if check["status"] != "graded":
         return check
     if not graded:
-        return {**check, "status": "unproven", "why": check["why"] + ", and the graded panel has not been run (--graded)"}
+        return {**check, "status": "unproven", "why": check["why"] + ", and the graded panel has not been run (--graded, once nothing else is open)"}
     if graded.get("problem"):
         return {**check, "status": "unproven", "why": "%s, and the graded panel did not finish: %s" % (check["why"], graded["problem"])}
     if graded["verdict"] == "damage_beyond_margin":
@@ -558,8 +647,8 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
     return {**check, "status": "pass", "why": "%s, but the graded panel shows no loss" % check["why"]}
 
 
-def judge(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Every check, in order. Whatever could not be looked at is "not_run", never a pass."""
+def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Every check, in order. Whatever could not be looked at is "not_run", never a pass. "graded" needs the graded panel to decide."""
     before, after = steps.get("in_use"), steps.get("candidate")
     checks = {name: _verdict("not_run", "an earlier check ended the run") for name in CHECKS}
     if not before or not after:
@@ -572,13 +661,23 @@ def judge(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) 
         checks["load"] = _verdict("fail", "%s, %d times" % (after["why"], after["tries"]))
         return checks
     shy = [which for which, step in (("the build in use", before), ("the new build", after)) if not all(step["server"][key] for key in ("build", "chat_template_sha256", "served_model_sha256"))]
-    checks["load"] = _verdict("unproven", "%s does not identify itself" % shy[0]) if shy else \
-        _verdict("unproven", "it worked only on the second try: %s" % after["earlier_failures"][0]) if after["earlier_failures"] else _verdict("pass", tries=[before["tries"], after["tries"]])
-    graded = steps.get("graded")
+    problem = "%s does not identify itself" % shy[0] if shy else \
+        "both builds call themselves %s, so it is not shown that two different ones ran" % after["server"]["build"] if before["server"]["build"] == after["server"]["build"] else \
+        "it worked only on the second try: %s" % after["earlier_failures"][0] if after["earlier_failures"] else None
+    checks["load"] = _verdict("unproven" if problem else "pass", problem, tries=[before["tries"], after["tries"]])
     checks.update(device=check_device(before, after, platform), settings=check_settings(before, after), memory=check_memory(before, after, platform),
-                  template=settle(check_template(before, after, requests), graded), tools=check_tools(before, after, requests), thinking=check_thinking(before, after),
-                  answers=settle(check_answers(before, after, steps.get("in_use_again")), graded), speed=check_speed(steps.get("pairs") or []))
+                  template=check_template(before, after, requests), tools=check_tools(before, after, requests), thinking=check_thinking(before, after),
+                  answers=check_answers(before, after, steps.get("in_use_again")), speed=check_speed(steps.get("pairs") or []))
+    for name in ("template", "tools", "thinking", "answers"):
+        first = [step["failed_first"].get(name, []) for step in (before, after)]
+        checks[name]["failed_first"] = [len(names) for names in first]
+        if set(first[1]) - set(first[0]) and checks[name]["status"] in ("pass", "graded"):
+            checks[name].update(status="unproven", why="%d requests failed and worked only on the second try, which the build in use did not need" % len(set(first[1]) - set(first[0])))
     return checks
+
+
+def judge(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+    return {name: settle(check, steps.get("graded")) for name, check in _look(steps, platform, requests).items()}
 
 
 def outcome(checks: Mapping[str, Mapping[str, Any]]) -> str:
@@ -612,22 +711,26 @@ def _hold(role: str, request: Mapping[str, Any], private: Path, asked: Mapping[s
 
 
 def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], private: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
-    """Both builds one after the other, the new one first in every second pair. A pair is measured whole or not at all."""
+    """Both builds one after the other, the new one first in every second pair. A pair is measured whole or not at all.
+
+    It is tried again only if the build in use failed. What the new build fails at stays.
+    """
     folder, order = private / "speed" / ("pair-%d" % number), ("in_use", "candidate") if number % 2 else ("candidate", "in_use")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     problem = None
     for _ in range(RULES["load_tries"]):
         attempt, reports = _free(folder), {}
         attempt.mkdir(mode=0o700)
-        for role in order:
+        for role, length in [(role, length) for role in order for length in ("short", "long")]:
             _calm(say)
-            say("speed, pair %d of %d, %s" % (number, RULES["speed_pairs"], role))
-            wanted = {"request_version": perf.REQUEST_VERSION, "workload": "short-chat-30-v1", **requests[role],
-                      "load": {"concurrency": [1], "requests_per_level": RULES["speed_requests"]}, "reply": {"max_tokens": RULES["speed_tokens"], "thinking": False},
+            say("speed, pair %d of %d, %s, %s prompts" % (number, RULES["speed_pairs"], role, length))
+            load = RULES["speed_" + length]
+            wanted = {"request_version": perf.REQUEST_VERSION, "workload": "short-chat-30-v1" if length == "short" else perf.DOCUMENTS, **requests[role],
+                      "load": {"concurrency": [1], "requests_per_level": load["requests"]}, "reply": {"max_tokens": load["tokens"], "thinking": False},
                       "limits": {"wall_seconds": 3600, "request_timeout_seconds": 300}}
             try:
                 with _host_trouble():
-                    report = perf.run(wanted, attempt / role, cache)
+                    report = perf.run(wanted, attempt / role / length, cache)
             except lane.HarnessError as error:
                 problem = "%s could not be timed: %s" % (role, error)
                 break
@@ -638,12 +741,11 @@ def _measure_pair(number: int, requests: Mapping[str, Mapping[str, Any]], privat
             if report["state"] != "complete":
                 problem = "%s could not be timed: %s" % (role, report["stopped_by"])
                 break
-            reports[role] = report
+            reports.setdefault(role, {})[length] = report
         else:
-            found = pair_slowdown(reports["in_use"], reports["candidate"])
-            problem = found["problem"]
-            if not problem:
-                return {**found, "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
+            return {**pair_slowdown(reports["in_use"], reports["candidate"]), "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
+        if role == "candidate":
+            break  # trying again would hide that the new build failed
     return {"problem": problem, "order": list(order), "tries": sum(1 for _ in folder.glob("try-*"))}
 
 
@@ -688,6 +790,8 @@ def _pinned(build: Optional[str]) -> Optional[bool]:
 def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Path], platform: str, output: Path, cache: Path, *, graded: bool = False,
             resume: bool = False, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
     """One family on one platform. Finished steps are on disk, so a stopped run goes on where it was."""
+    if os.environ.get("LD_LIBRARY_PATH"):
+        raise lane.HarnessError("LD_LIBRARY_PATH is set, so both builds could load the same other libraries; unset it and start again")
     data = load_data()
     if not model.is_file() or model.stat().st_size != sentinel["size_bytes"] or lane._sha256_file(model) != sentinel["sha256"]:
         raise lane.HarnessError("the model file for %s is missing or is not the pinned %s" % (sentinel["family"], sentinel["file"]))
@@ -696,7 +800,7 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
         raise lane.HarnessError("both paths hold the same build")
     identity = {"platform": platform, "family": sentinel["family"], "model": {key: sentinel[key] for key in ("architecture", "repository", "revision", "file", "sha256", "size_bytes")},
                 "in_use": builds["in_use"], "candidate": builds["candidate"], "rules": RULES, "requests_sha256": lane._digest(data["requests"]),
-                "machine": {"system": host.system(), "arch": host.machine()},
+                "machine": {"system": host.system(), "arch": host.machine(), "visible_gpus": os.environ.get("CUDA_VISIBLE_DEVICES")},
                 "runner": {"version": __version__, "gate_sha256": lane._digest([lane._sha256_file(Path(module)) for module in (__file__, perf.__file__, lane.__file__)])}}
     folder, private = output / ("%s-%s" % (platform, sentinel["family"])), output / ("%s-%s" % (platform, sentinel["family"])) / "private"
     if (folder / "identity.json").is_file():
@@ -731,9 +835,8 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
         while outcome(verdicts()) != "rejected" and len(steps["pairs"]) < RULES["speed_pairs"] and not any(pair["problem"] for pair in steps["pairs"]):
             number = len(steps["pairs"]) + 1
             steps["pairs"].append(step("pair-%d" % number, lambda: _measure_pair(number, requests, private, cache, say)))
-        needs = [check["why"] for check in (check_template(steps["in_use"], steps["candidate"], data["requests"]),
-                                           check_answers(steps["in_use"], steps["candidate"], steps["in_use_again"])) if check["status"] == "graded"]
-        if needs and graded and outcome(verdicts()) != "rejected":
+        raw = {check["status"] for check in _look(steps, platform, data["requests"]).values()}
+        if raw == {"pass", "graded"} and graded:  # with anything else open, hours of grading could not change the outcome
             steps["graded"] = step("graded", lambda: _grade(requests, builds, private, cache, say))
     if {role: build_files(path, role) for role, path in binaries.items()} != builds:
         raise lane.HarnessError("a build's files changed during the run; nothing was recorded")
@@ -741,6 +844,7 @@ def qualify(sentinel: Mapping[str, Any], model: Path, binaries: Mapping[str, Pat
     named = {role: (steps[role].get("server") or {}).get("build") for role in ("in_use", "candidate")}
     record = {"record_version": RECORD_VERSION, "experimental": True, "publishable": False, "outcome": outcome(checks),
               "why": ["%s: %s" % (name, checks[name]["why"]) for name in CHECKS if checks[name]["status"] != "pass"],
+              "notes": [NOTE, *("%s: %s" % (name, checks[name]["why"]) for name in CHECKS if checks[name]["status"] == "pass" and checks[name]["why"])],
               "valid_for": "exactly these two builds, this model file and this platform", "identity": identity, "identity_sha256": lane._digest(identity),
               "reported_builds": named, "in_use_is_the_pinned_release": _pinned(named["in_use"]), "checks": checks, "graded": steps.get("graded"), "not_covered": data["not_covered"],
               "memory_pressure_watched": lane.machine_sample()["pressure_level"] is not None, "finished_unix": int(time.time())}
@@ -760,17 +864,25 @@ def readable(record: Any) -> bool:
 
 
 def standing(records: Sequence[Mapping[str, Any]], candidate: Mapping[str, str], in_use: Mapping[str, str], platform: str) -> Dict[str, Dict[str, Any]]:
-    """What these records say about exactly this build, per sentinel family. Silence is "not_proven"."""
+    """What these records say about exactly this build, per sentinel family. Silence is "not_proven".
+
+    Every run counts. If one pass were enough, trying again would let a build exactly at the speed limit through
+    10% of the time in two runs and 23% in five, instead of 5%. So one run against a build outweighs any number for it.
+    """
     found = {}
     for sentinel in load_data()["sentinels"]:
-        mine = [record for record in records if readable(record) and record["identity"]["candidate"] == candidate and record["identity"]["in_use"] == in_use
-                and record["identity"]["platform"] == platform and record["identity"]["family"] == sentinel["family"] and record["identity"]["model"]["sha256"] == sentinel["sha256"]]
-        outcomes = {record["outcome"] for record in mine} - {"not_proven"}
-        if len(outcomes) == 1:
-            result, why = outcomes.pop(), []
+        wanted = {"candidate": candidate, "in_use": in_use, "platform": platform, "family": sentinel["family"]}
+        about = [record for record in records if isinstance(record, dict) and isinstance(record.get("identity"), dict) and all(record["identity"].get(key) == value for key, value in wanted.items())]
+        mine = [record for record in about if readable(record) and record["identity"]["model"]["sha256"] == sentinel["sha256"]]
+        against = [{"outcome": record["outcome"], "why": record.get("why"), "finished_unix": record.get("finished_unix")} for record in mine if record["outcome"] != "qualified"]
+        outcomes = {record["outcome"] for record in mine}
+        if outcomes == {"qualified"}:
+            result, why = "qualified", []
+        elif "rejected" in outcomes and "qualified" not in outcomes:
+            result, why = "rejected", []
         else:
-            result, why = "not_proven", ["the records disagree"] if outcomes else [] if mine else ["no valid record"]
-        found[sentinel["family"]] = {"outcome": result, "records": len(mine), "not_proven_records": sum(record["outcome"] == "not_proven" for record in mine), "why": why or [line for record in mine if record["outcome"] == result for line in record["why"]]}
+            result, why = "not_proven", ["the records disagree, and a later run does not undo an earlier one"] if "qualified" in outcomes else [] if mine else ["no valid record"]
+        found[sentinel["family"]] = {"outcome": result, "why": why, "records": len(mine), "against": against, "set_aside": len(about) - len(mine)}
     return found
 
 
@@ -789,6 +901,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--graded", action="store_true", help="If answers or prompts changed, also run a graded panel on both builds. This can take hours.")
     run.add_argument("--resume", action="store_true", help="Continue a stopped run with the same files.")
     show.add_argument("--records", required=True, help="A folder that holds records, at any depth.")
+    show.add_argument("--family", action="append", help="Only this sentinel family. Repeat for more. Default: all of them.")
 
 
 def _in_use(given: Optional[str]) -> Path:
@@ -809,6 +922,11 @@ def _chosen(models: Sequence[str]) -> List[Tuple[Dict[str, Any], Path]]:
     return [(known[family], Path(path)) for family, _, path in pairs]
 
 
+def _code(codes: Sequence[int]) -> int:
+    """0 only if every family qualified."""
+    return next((code for code in (2, 4, 5) if code in codes), 0)
+
+
 def command(args: argparse.Namespace) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
@@ -819,15 +937,19 @@ def command(args: argparse.Namespace) -> int:
                 with contextlib.suppress(OSError, ValueError):
                     records.append(lane._load(path))
             files = {role: build_files(path, role.replace("_", " ")) for role, path in binaries.items()}
-            print(json.dumps(standing(records, files["candidate"], files["in_use"], args.platform), indent=2))
-            return 0
+            stands = standing(records, files["candidate"], files["in_use"], args.platform)
+            if set(args.family or []) - set(stands):
+                raise lane.HarnessError("--family takes: %s" % ", ".join(stands))
+            stands = {family: stands[family] for family in args.family or stands}
+            print(json.dumps({"platform": args.platform, "note": NOTE, "families": stands}, indent=2))
+            return _code([EXIT_CODES[one["outcome"]] for one in stands.values()])
         if os.name != "posix":
             raise lane.HarnessError("this experimental command supports macOS and Linux only")
-        results, codes = {}, [0]
+        results, codes = {}, []
         for sentinel, model in _chosen(args.model):
             try:
                 record = qualify(sentinel, model, binaries, args.platform, Path(args.output).resolve(), lane.default_cache(), graded=args.graded, resume=args.resume, say=say)
-                results[sentinel["family"]] = {"outcome": record["outcome"], "why": record["why"], "in_use_is_the_pinned_release": record["in_use_is_the_pinned_release"]}
+                results[sentinel["family"]] = {"outcome": record["outcome"], "why": record["why"], "notes": record["notes"][1:], "in_use_is_the_pinned_release": record["in_use_is_the_pinned_release"]}
                 codes.append(EXIT_CODES[record["outcome"]])
             except (lane.HarnessError, OSError) as error:  # such as a missing file; the other families can still run
                 results[sentinel["family"]] = {"outcome": "not_proven", "why": ["not tested: %s" % error]}
@@ -839,6 +961,6 @@ def command(args: argparse.Namespace) -> int:
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
-    print(json.dumps(results, indent=2))
+    print(json.dumps({"platform": args.platform, "note": NOTE, "families": results}, indent=2))
     say("Nothing was installed, selected or offered. Promotion is a separate, reviewed step.")
-    return next((code for code in (2, 4, 5) if code in codes), 0)
+    return _code(codes)

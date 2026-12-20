@@ -7,6 +7,7 @@ appended to <model>.requests so a test can compare what the harness really sent.
 import hashlib
 import http.server
 import json
+import math
 import os
 import sys
 import time
@@ -50,33 +51,39 @@ def reply_to(prompt):
 
 
 def rendered(body):
-    """A whole prompt: every message, the offered tools and the thinking switch. "broken" drops the system message."""
-    kept = body["messages"][1:] if BEHAVIOR["renders"] == "broken" and len(body["messages"]) > 1 else body["messages"]
+    """A whole prompt: every message, the offered tools and the thinking switch. Each way of breaking it drops one part."""
+    how, tools = BEHAVIOR["renders"], body.get("tools", [])
+    kept = [m for m in (body["messages"][1:] if how == "broken" and len(body["messages"]) > 1 else body["messages"]) if how != "no_calls" or not m.get("tool_calls")]
+    if how == "no_parameters":
+        tools = [{"function": {key: tool["function"][key] for key in ("name", "description")}} for tool in tools]
     on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
     return "".join("<|%s|>%s" % (m["role"], m.get("content") or json.dumps(m.get("tool_calls"))) for m in kept) \
-        + json.dumps(body.get("tools", [])) + BEHAVIOR.get("ending", "<|assistant|>") + ("<think>" if on else "")
+        + json.dumps(tools) + BEHAVIOR.get("ending", "<|assistant|>") + ("<think>" if on else "")
 
 
 def tool_reply(body):
     """A call of the first offered tool, or one of the ways builds get it wrong."""
     function = body["tools"][0]["function"]
-    given = json.dumps({name: "Istanbul" for name in function["parameters"]["required"]})
+    given = json.dumps({name: BEHAVIOR.get("argument", "Istanbul") for name in function["parameters"]["required"]})
     how = BEHAVIOR.get("calls", "right")
     if how in ("text", "words"):
         return {"content": "<tool_call>%s(%s)" % (function["name"], given) if how == "text" else "It is sunny."}
     return {"content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": function["name"], "arguments": given[:-2] if how == "cut" else given}}]}
 
 
-def token_probabilities(text):
-    """The reply's words as tokens. The third is nearly a tie with another word, and "flips" takes that one."""
+FAILED_ONCE = set()
+
+
+def token_probabilities(text, drift):
+    """The reply's words as tokens. The second and the seventh are nearly a tie with another word. "flips" takes that one, "early" or late."""
     def number(word):
         return int(hashlib.sha256(word.encode()).hexdigest()[:6], 16)
-    rows, drift = [], BEHAVIOR.get("drift", 0)
+    rows, flips = [], {"early": 1, "late": 6}.get(BEHAVIOR.get("flips"), math.inf)
     for place, word in enumerate(text.split()):
         odds = [(word, -0.1), ("other", -4.0)]
-        if place == 2:
-            odds = [("either", -0.70), (word, -0.71)] if BEHAVIOR.get("flips") else [(word, -0.69), ("either", -0.72)]
-        elif place > 2 and BEHAVIOR.get("flips"):
+        if place in (1, 6) and place <= flips:
+            odds = [("either", -0.70), (word, -0.71)] if place == flips else [(word, -0.69), ("either", -0.72)]
+        elif place > flips:
             odds[0] = (word + "!", -0.1)
         top = [{"id": number(name), "token": name, "bytes": [], "logprob": odd - drift} for name, odd in odds]
         rows.append({**top[0], "top_logprobs": top})
@@ -162,16 +169,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
             return self.stream(body)
+        once = json.dumps(body, sort_keys=True)
+        if BEHAVIOR.get("fails_first") and once not in FAILED_ONCE:
+            FAILED_ONCE.add(once)
+            return self.answer({"error": {"message": "busy"}}, 500)
         if BEHAVIOR.get("dies_on_answer"):
             os._exit(1)
         prompt = body["messages"][-1]["content"]
         message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
-        if BEHAVIOR.get("wrong"):
-            message["content"] = "Nonsense " + message["content"]
+        asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking"), len(body["messages"]) > 2
+        wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
+        if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
+            message["content"] = "####"
         if body.get("tools"):
             message.update(tool_reply(body))
-        asked = body.get("chat_template_kwargs", {}).get("enable_thinking")
         if BEHAVIOR.get("leaks") and (asked or BEHAVIOR["leaks"] == "always"):
             message["content"] = "<think>hidden</think>" + (message["content"] or "")
         elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
@@ -179,13 +191,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.log_generation(body, tokens or 60)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message,
-             **({"logprobs": {"content": token_probabilities(message["content"] or "")}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
+             **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
             **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
 
     def log_message(self, *_args):
         pass
 
 
+if BEHAVIOR.get("gpu"):  # such as "MTL0 (Test GPU)"
+    print("0.00.081.826 I llama_prepare_model_devices: using device %s (unknown id) - 12123 MiB free" % BEHAVIOR["gpu"], flush=True)
 if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line without a device
     if not BEHAVIOR.get("no_gpu"):
         print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
