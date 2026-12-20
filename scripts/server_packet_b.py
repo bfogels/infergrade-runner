@@ -28,6 +28,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -726,22 +727,47 @@ def saved_state(folder: Path) -> Optional[str]:
     while nothing else of the step is there: beside a report, a regrade, a server log or a trial folder, a missing
     checkpoint would let answered work be asked again, so it is refused, as packet A does.
     """
-    if not (folder / "run.json").is_file():
-        private = folder / "private"
-        receipts = [folder / "report.json", folder / "rescore.json", private / "server.log"]
-        if any(path.exists() for path in receipts) or (private.is_dir() and any(private.glob("*/job"))):
+    listed = _listing(folder)
+    if "run.json" not in listed:
+        if listed and _has_evidence(folder, listed):
             raise PacketError("%s/run.json is missing beside the step's evidence. Preserve this folder and check the "
                               "original checkpoint" % folder.name)
         return None
     try:
         saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         raise PacketError("cannot read %s/run.json" % folder.name) from error
+    if not isinstance(saved, dict):
+        raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
     known = saved.get("state") in ("incomplete", "complete") if "state" in saved else type(saved.get("complete")) is bool
-    if not isinstance(saved, dict) or not known:
+    if not known:
         raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
     done = saved.get("state") == "complete" or saved.get("complete") is True
     return "complete" if done and (folder / "report.json").is_file() else "incomplete"
+
+
+def _listing(folder: Path) -> Dict[str, os.stat_result]:
+    """A folder's entries, from a listing that raises on failure. A folder that is not there has none."""
+    try:
+        with os.scandir(folder) as entries:
+            return {entry.name: entry.stat(follow_symlinks=False) for entry in entries}
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise PacketError("cannot list %s; preserve the folder and check it" % folder.name) from error
+
+
+def _has_evidence(folder: Path, listed: Mapping[str, os.stat_result]) -> bool:
+    """A report, a regrade, a server log or any trial folder: work that a fresh start would lose or repeat."""
+    if "report.json" in listed or "rescore.json" in listed:
+        return True
+    if "private" not in listed:
+        return False
+    private = _listing(folder / "private")
+    if "server.log" in private:
+        return True
+    return any(stat.S_ISDIR(info.st_mode) and "job" in _listing(folder / "private" / name)
+               for name, info in private.items())
 
 
 def used_seconds(folder: Path) -> float:
@@ -1039,7 +1065,10 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
     expected = agent.summarize(trials, asked["items"], report["set_aside"], interrupted_tries=extra["interrupted_tries"])
-    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra}, summary):
+    log_total = {key: summary[key] for key in ("server_log_output_tokens",) if key in summary}
+    if any(value is not None and (type(value) is not int or value < 0) for value in log_total.values()):
+        return "the summary does not match its tasks"
+    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, summary):
         return "the summary does not match its tasks"
     attempts = [*trials, *report["set_aside"]]
     if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
@@ -1100,6 +1129,11 @@ def tails_problem(report: Mapping[str, Any], tails: float, moved: int, rated: in
     return report["attempts"] == 1 and moved < math.floor((tails - 0.005 * tries) * rated * 1e6 / 8 * 2)
 
 
+# Stops after which a step's spend or the state of a try is not known.
+UNKNOWN_SPEND = ("server_log_could_not_be_read", "output_tokens_unknown", "a_trial_could_not_be_read",
+                 "a_graded_try_cannot_be_found", "traffic_cannot_be_counted")
+
+
 def finished_tasks(
         name: str, record: Mapping[str, Any], report: Optional[Mapping[str, Any]], accelerator: str,
         server_sha256: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1108,6 +1142,8 @@ def finished_tasks(
             or report["evidence_tier"] != "managed_local_run" or placement_problem(name, record, accelerator) \
             or agent_problem(name, report, accelerator, server_sha256, cut_off=True):
         return None
+    if report["stopped_by"] in UNKNOWN_SPEND or not tokens_agree(report):  # the step's spend is not known
+        return None
     trials = [row for row in report["trials"] if row["status"] == "graded"]
     # Tries without a grade are not lost: their spend is charged once, beside the graded tasks.
     others = [row for row in report["trials"] if row["status"] != "graded"]
@@ -1115,6 +1151,12 @@ def finished_tasks(
 
 
 # Cost and forecast ---------------------------------------------------------------------------------
+
+def tokens_agree(report: Mapping[str, Any]) -> bool:
+    """The rows' token total equals the server log's own, where the report carries it. Else no cost figure."""
+    summary = report["summary"]
+    return "server_log_output_tokens" not in summary or summary["server_log_output_tokens"] == summary["server_output_tokens"]
+
 
 def uncharged(report: Mapping[str, Any]) -> int:
     """Interrupted tries without a recorded time and token count, as an older Runner left them."""
@@ -1146,7 +1188,7 @@ def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
         rows, summary = report["trials"], report["summary"]
         times, counts = task_costs(report)
         seconds, tokens = spread(times), spread(counts)
-        if uncharged(report):
+        if uncharged(report) or not tokens_agree(report):
             for recorded in (seconds, tokens):
                 recorded.update(partial=True, total=None)
         return {"tasks": len(rows), "passed": summary["passed"], "passed_in_time": summary["passed_in_time"], "out_of_time": summary["out_of_time"],
@@ -1181,6 +1223,8 @@ def forecast_agent(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     """All 30 reference tasks, of which the 12 measured ones are part."""
     if uncharged(report):
         return {"withheld": "interrupted tries left only partial measurements"}
+    if not tokens_agree(report):
+        return {"withheld": "the tries' tokens differ from the server log's total"}
     rows, pins = report["trials"], agent.load_tasks()
     times, tokens = task_costs(report)
     if None in times:

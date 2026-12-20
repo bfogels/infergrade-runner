@@ -75,7 +75,12 @@ reports, the log cannot be read, or an attached server went away or changed) is 
 grade and `unproven`, and the run stops for good: running the task again could give the opposite grade. The
 same holds for a Runner killed after it read a grade, found from the trial folder at resume. A task runs again only
 on proof that its earlier try left no grade: every folder that could hold a result is listed, and every file there
-read, with any error stopping the run instead (`earlier_try`). Its tokens are settled the same way from the whole
+read, with any error stopping the run instead (`earlier_try`). Only regular files of the shapes Harbor writes count;
+a folder or result the Runner once saw for the try (`trying.seen`), and that is gone, is never proof of an empty
+try, nor is a missing job folder for a try the server already answered. Harbor 0.30.0 writes `result.json` once, in
+place, at the very end of a trial; a half-written one needs a hard kill within about a millisecond of that write.
+Stopping on it is right: the run goes on by itself once the file is whole. The report carries the server log's
+own total (`summary.server_log_output_tokens`) beside the tries' total. Its tokens are settled the same way from the whole
 server log (`log_count`); while the log cannot be read, the run cannot be complete and nothing is changed. An interrupted try is
 kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
 one more try.

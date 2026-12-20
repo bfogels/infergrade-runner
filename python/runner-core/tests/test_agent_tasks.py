@@ -176,6 +176,7 @@ class AccountingTests(unittest.TestCase):
         def harbor(_command, _env, log, _cwd):
             ran.append(log.parent)
             if killed:
+                (log.parent / "job").mkdir(parents=True, exist_ok=True)  # Harbor makes its job folder first
                 raise SystemExit  # as a kill would: nothing after this line runs, not even the final save
             self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
             yield mock.Mock(poll=mock.Mock(side_effect=list(polls))) if polls else mock.Mock(poll=lambda: 0)
@@ -879,6 +880,7 @@ class AccountingTests(unittest.TestCase):
         record = lane._load(self.work / "out/run.json")
         record["set_aside"] = [row for row in record["set_aside"] if not row.get("unproven")]  # as an older Runner left it
         record.pop("last_try", None)
+        record.pop("folders", None)
         (self.work / "out/run.json").write_text(json.dumps(record))
         ran, (after,) = self._resumed(request, True)
         self.assertEqual((len(ran), after["state"], after["stopped_by"]), (0, "incomplete", "a_graded_try_was_not_proven"))
@@ -1019,27 +1021,25 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((len(ran), after["state"], after["summary"]["server_output_tokens"], [row["server_output_tokens"] for row in after["trials"]]),
                          (0, "complete", 24, [24]))
 
-    def test_only_a_proven_empty_earlier_try_allows_a_rerun(self):
-        """The table: every file and folder the proof touches, in every state. Real permissions where possible."""
+    def proof_table(self, seen):
+        """Every file and folder the proof touches, in every state, for a try whose folders the Runner did or did not see."""
         paths = {"private": "", "trial folder": "log-summary-date-ranges-0", "job": "log-summary-date-ranges-0/job",
                  "run folder": "log-summary-date-ranges-0/job/trial-0", "result.json": "log-summary-date-ranges-0/job/trial-0/result.json",
                  "lock.json": "log-summary-date-ranges-0/job/trial-0/lock.json", "verifier": "log-summary-date-ranges-0/job/trial-0/verifier",
                  "ctrf.json": "log-summary-date-ranges-0/job/trial-0/verifier/ctrf.json"}
-        # Missing: what the answer must be when only this one is missing. Without a result, or with a result whose
-        # tests never ran (no verifier, no listing), there is proof that nothing was graded.
-        missing = {"private": agents.UNKNOWN, "trial folder": agents.EMPTY, "job": agents.EMPTY, "run folder": agents.EMPTY,
-                   "result.json": agents.EMPTY, "lock.json": agents.UNKNOWN, "verifier": agents.EMPTY, "ctrf.json": agents.EMPTY}
+        trying = {"folder": "log-summary-date-ranges-0", "seen": ["job", "result"]} if seen else None
         real_open, real_scandir = open, os.scandir
-        table = []
+        table = {}
         for name, relative in paths.items():
-            for state in ("missing", "present", "unreadable", "raises on open", "raises on read", "half written", "vanishes"):
+            for state in ("missing", "present", "unreadable", "raises on open", "raises on read", "half written", "wrong shape {}", "wrong shape []",
+                          "vanishes", "a link"):
+                is_file = name.endswith(".json")
+                if (state.startswith(("half", "wrong")) and not is_file):
+                    continue
                 with tempfile.TemporaryDirectory() as folder:
                     private = Path(folder) / "private"
                     self.trial_into(private / "log-summary-date-ranges-0/job", rewards={"reward": 1})
                     target = private / relative
-                    is_file = name.endswith(".json")
-                    if state == "half written" and not is_file:
-                        continue
                     patches = contextlib.ExitStack()
                     if state == "missing":
                         shutil.rmtree(target) if target.is_dir() else target.unlink()
@@ -1047,6 +1047,13 @@ class AccountingTests(unittest.TestCase):
                         target.chmod(0o000 if is_file else 0o100)
                     elif state == "half written":
                         target.write_bytes(target.read_bytes()[: len(target.read_bytes()) // 2])
+                    elif state.startswith("wrong"):
+                        target.write_text(state.split()[-1])
+                    elif state == "a link":  # to a readable copy of the same thing
+                        copy = Path(folder) / "elsewhere"
+                        (shutil.copytree if target.is_dir() else shutil.copy)(target, copy)
+                        shutil.rmtree(target) if target.is_dir() else target.unlink()
+                        target.symlink_to(copy)
                     elif state in ("raises on open", "vanishes") and is_file:
                         def opened(path, *args, kind=state, at=target, **kwargs):
                             if Path(path) == at:
@@ -1074,18 +1081,118 @@ class AccountingTests(unittest.TestCase):
                         patches.enter_context(mock.patch.object(agents.os, "scandir", listed))
                     try:
                         with patches:
-                            answer, _ = agents.earlier_try(private, TASK, 0)
+                            table[name, state], _ = agents.earlier_try(private, TASK, 0, trying, 5 if seen else 0)
                     finally:
                         for path in [private, *private.rglob("*")] if private.exists() else []:
                             with contextlib.suppress(OSError):
                                 path.chmod(0o700 if path.is_dir() else 0o600)
-                    expected = {"missing": missing[name], "present": agents.GRADED}.get(state, agents.UNKNOWN)
-                    table.append((name, state, answer))
-                    with self.subTest(path=name, state=state):
-                        self.assertEqual(answer, expected)
-        reruns = {(name, state) for name, state, answer in table if answer == agents.EMPTY}
-        self.assertEqual(reruns, {(name, "missing") for name, answer in missing.items() if answer == agents.EMPTY},
-                         "only a proof that nothing was graded allows a task to run again")
+        return table
+
+    def test_only_a_proven_empty_earlier_try_allows_a_rerun(self):
+        """Missing is proof of an empty try only where nothing was ever seen. A wrong shape is never proof."""
+        for seen in (False, True):
+            table = self.proof_table(seen)
+            # Without a result, or without the try's folders, nothing can have been graded: but only if the Runner never
+            # saw them. A result that names rewards needs its test listing; without it the answer is not known.
+            empty = set() if seen else {("trial folder", "missing"), ("job", "missing"), ("run folder", "missing"), ("result.json", "missing")}
+            for (name, state), answer in table.items():
+                with self.subTest(seen=seen, path=name, state=state):
+                    expected = agents.EMPTY if (name, state) in empty else agents.GRADED if state == "present" else agents.UNKNOWN
+                    self.assertEqual(answer, expected)
+            self.assertEqual({key for key, answer in table.items() if answer == agents.EMPTY}, empty,
+                             "only a proof that nothing was graded allows a task to run again")
+
+    def _two_graded(self, request, during_grade=None, stopping=None, pressure=None):
+        """Two tasks, each answered with 5 tokens; `during_grade` runs when the first grade is announced."""
+        said = []
+
+        def say(line):
+            if "passed," in line and not said:
+                said.append(line)
+                if during_grade:
+                    during_grade()
+        real = agents.run
+        with mock.patch.object(lane, "machine_sample", side_effect=pressure or (lambda: {"pressure_level": 0})), \
+                mock.patch.object(agents, "run", side_effect=lambda *args, **kwargs: real(*args, **{**kwargs, "say": say})), \
+                mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
+            return self.whole_runs(request, [{"rewards": {"reward": 1}}] * 2, 1, stopping=stopping)
+
+    def test_every_increment_seen_outside_a_try_belongs_to_the_last_try(self):
+        """late86: 19 tokens appear between the grade and the next read of the log."""
+        request = agent_request(self.work, trials=2, limits={"total_output_tokens": 100})
+        ran, (report,) = self._two_graded(request, during_grade=lambda: self.generate(request, 19))
+        self.assertEqual(([row["server_output_tokens"] for row in report["trials"]], report["summary"]["server_log_output_tokens"]), ([24, 5], 29))
+
+    def test_a_log_that_cannot_be_read_authorises_no_more_work(self):
+        """perm88: the log at mode 000 between the first grade and the next launch."""
+        request = agent_request(self.work, trials=2, limits={"total_output_tokens": 100})
+        log = self.work / "out/private/server.log"
+
+        def lock():
+            self.generate(request, 19)
+            log.chmod(0o000)
+        try:
+            ran, (report,) = self._two_graded(request, during_grade=lock, stopping=lambda: log.chmod(0o600))
+        finally:
+            log.chmod(0o600)
+        self.assertEqual((len(ran), report["state"], report["stopped_by"]), (1, "incomplete", "server_log_could_not_be_read"))
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
+            ran, (after,) = self.whole_runs(request, [{"rewards": {"reward": 1}}], 1, resumed=True)
+        self.assertEqual(([row["server_output_tokens"] for row in after["trials"]], after["state"]), ([24, 5], "complete"))
+
+    def test_a_stop_still_settles_the_final_log(self):
+        """stop87: a pressure stop after the first grade, with 19 tokens written as the server stops."""
+        request = agent_request(self.work, trials=2, limits={"total_output_tokens": 100})
+        graded = []
+        ran, (report,) = self._two_graded(request, during_grade=lambda: graded.append(1), stopping=lambda: self.generate(request, 19),
+                                          pressure=lambda: {"pressure_level": 4 if graded else 0})
+        self.assertEqual((report["stopped_by"], report["summary"]["server_output_tokens"], report["summary"]["server_log_output_tokens"]),
+                         ("memory_pressure_critical", 24, 24))
+
+    def test_an_unreadable_log_during_a_try_stops_it_in_order(self):
+        """poll90: the log cannot be read while the agent works."""
+        request = agent_request(self.work, limits={"total_output_tokens": 100})
+        log = self.work / "out/private/server.log"
+        ticks = []
+
+        def tick(_seconds):
+            log.chmod(0o600)
+            self.generate(request, 19)
+            ticks.append(1)
+            log.chmod(0o000)
+        try:
+            with mock.patch.object(agents.time, "sleep", side_effect=tick), mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                    mock.patch.object(agents.TrafficWatch, "__exit__", lambda *_: log.chmod(0o600)):
+                _ran, (report,) = self.whole_runs(request, [{"rewards": {"reward": 0}}], 1, polls=[None] * 5 + [0])
+        finally:
+            log.chmod(0o600)
+        self.assertEqual((len(ticks), report["stopped_by"]), (1, "server_log_could_not_be_read"))
+
+    def test_a_folder_once_seen_and_now_missing_never_allows_a_rerun(self):
+        """evidence83 and contrast83: after a kill, the trial's folders are lost; only a never-started try may run again."""
+        for lost in ("attempt", "job", "trial", "result", "verifier"):
+            for won in (False, True):
+                with self.subTest(lost=lost, won=won), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    request = agent_request(self.work)
+                    self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed after reading the grade")))
+                    trying = lane._load(self.work / "out/run.json")["trying"]
+                    self.assertEqual(trying["seen"], ["job", "result"], "seen before the result was read")
+                    attempt = self.work / "out/private" / trying["folder"]
+                    target = {"attempt": attempt, "job": attempt / "job", "trial": attempt / "job/trial-0",
+                              "result": attempt / "job/trial-0/result.json", "verifier": attempt / "job/trial-0/verifier"}[lost]
+                    shutil.rmtree(target) if target.is_dir() else target.unlink()
+                    ran, (after,) = self._resumed(request, not won)
+                    self.assertEqual((len(ran), after["state"], after["stopped_by"]), (0, "incomplete", "a_trial_could_not_be_read"))
+        for shape in ("{}", "[]"):
+            with self.subTest(shape=shape), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                self.assertIsNone(self._graded(request, 5, True, stop=SystemExit("killed after reading the grade")))
+                next(self.work.rglob("ctrf.json")).write_text(shape)
+                ran, (after,) = self._resumed(request, False)
+                self.assertEqual((len(ran), after["stopped_by"]), (0, "a_trial_could_not_be_read"))
 
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}

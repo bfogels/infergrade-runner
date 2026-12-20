@@ -2649,10 +2649,38 @@ class LostCheckpointTests(PacketCase):
                     else:
                         self.assertIsNone(packet.saved_state(folder))
         folder = Path(tempfile.mkdtemp(dir=self.out.parent))
-        for saved in ({"state": "running"}, {"complete": "yes"}, {}):
+        (folder / "private/task-0/job").mkdir(parents=True)
+        (folder / "private").chmod(0o100)  # a listing that fails: never taken as "nothing there"
+        try:
+            with self.assertRaisesRegex(packet.PacketError, "cannot list"):
+                packet.saved_state(folder)
+        finally:
+            (folder / "private").chmod(0o700)
+        for saved in ({"state": "running"}, {"complete": "yes"}, {}, None, []):
             (folder / "run.json").write_text(json.dumps(saved))
             with self.assertRaisesRegex(packet.PacketError, "no checkpoint state"):
                 packet.saved_state(folder)
+
+
+class UnknownSpendTests(PacketCase):
+    def test_a_stop_with_unknown_spend_or_a_differing_log_total_gives_no_cost(self):
+        name = "strong-agent-native"
+        record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
+        for reason, kept in (("server_exited", True), ("memory_pressure_critical", True), ("server_log_could_not_be_read", False),
+                             ("output_tokens_unknown", False), ("a_trial_could_not_be_read", False)):
+            with self.subTest(reason=reason):
+                def cut(report):
+                    del report["trials"][5:]
+                    report.update(state="incomplete", stopped_by=reason, wall_seconds=4000.0)  # noqa: B023
+                self.assertEqual(packet.finished_tasks(name, record, agent_report(name, change=cut), "cuda", SERVER) is not None, kept)
+        whole = agent_report(name)
+        whole["summary"]["server_log_output_tokens"] = whole["summary"]["server_output_tokens"]
+        self.assertEqual(self.problem(name, whole), "accepted")
+        self.assertIn("hours", packet.forecast_agent(name, whole))
+        whole["summary"]["server_log_output_tokens"] += 19
+        self.assertEqual(self.problem(name, whole), "accepted", "the report stands; only its cost figures go")
+        self.assertIn("withheld", packet.forecast_agent(name, whole))
+        self.assertIsNone(packet.cost(name, whole)["output_tokens_per_task"]["total"])
 
 
 class ForecastTests(unittest.TestCase):
