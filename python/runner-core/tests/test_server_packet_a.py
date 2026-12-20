@@ -1027,11 +1027,17 @@ class PacketTests(unittest.TestCase):
                 watch._sample()
         self.assertEqual(asked, [("0", "PCI_BUS_ID", 99), ("1", "PCI_BUS_ID", 99), ("0,1", "PCI_BUS_ID", 99), ("0", "PCI_BUS_ID", 99), (None, None, 0)])
         self.assertEqual((watch.added_mb["0"], watch.added_mb["1"]), (2000, 0))
-        with mock.patch.object(packet, "short_check", side_effect=lambda output, found, acc, name, devices: asked.append((name, devices)) or {}), \
-                mock.patch.object(packet, "stage_problem", return_value=None), mock.patch.object(packet, "panel", return_value={}), \
-                mock.patch.object(packet, "inventory", return_value={}), mock.patch.object(packet, "inventory_problem", return_value=None), \
+        # The direct panel call left a GPU record without a packet checkpoint.
+        with self.assertRaisesRegex(packet.PacketError, "packet.json is missing"):
+            packet.start_packet(self.out, "cuda", COMMIT)
+        fresh = self.out.with_name("stages")
+        fresh.mkdir()
+        results = good_results()
+        with mock.patch.object(packet, "short_check", side_effect=lambda output, found, acc, name, devices: asked.append((name, devices)) or results[name]), \
+                mock.patch.object(packet, "stage_problem", return_value=None), mock.patch.object(packet, "panel", return_value=results["panel"]), \
+                mock.patch.object(packet, "inventory", return_value=results["inventory"]), mock.patch.object(packet, "inventory_problem", return_value=None), \
                 mock.patch.object(packet, "disk_problem", return_value=None), mock.patch.object(packet, "assets", return_value=found), contextlib.redirect_stdout(io.StringIO()):
-            packet.run_stages(self.out, "cuda", packet.start_packet(self.out, "cuda", COMMIT), None)
+            packet.run_stages(fresh, "cuda", packet.start_packet(fresh, "cuda", COMMIT), None)
         self.assertEqual(asked[5:], [("gpu0", "0"), ("gpu1", "1"), ("split", "0,1"), ("speed", "0")])
 
     def test_retry_checks_room_for_both_missing_pins_before_spending_again(self):
