@@ -14,7 +14,7 @@ from . import public_harness as lane
 
 SOURCE = "cuad"
 # The window each one is made for. The requests fill most of it and leave room for a reply.
-WINDOWS = {"contract-chat-30-4k-v1": 4096, "contract-chat-30-8k-v1": 8192, "contract-chat-30-16k-v1": 16384, "contract-chat-30-32k-v1": 32768}
+WINDOWS = {"contract-chat-30-4k-v1": 4096, "contract-chat-30-4k-v2": 4096, "contract-chat-30-8k-v1": 8192, "contract-chat-30-16k-v1": 16384, "contract-chat-30-32k-v1": 32768}
 REPLY_TOKENS = 512
 # Tokens to keep for the longest request. That is 11 to 20% more than the o200k_base count in the workload file, because models count differently.
 ROOM = {name: window - REPLY_TOKENS for name, window in WINDOWS.items()}

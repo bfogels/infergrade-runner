@@ -27,8 +27,8 @@ ANSWER_SECONDS = 10.0
 NOT_MEASURED = ("nvidia_smi_missing", "nvidia_smi_did_not_answer", "no_card_listed")
 # Why a figure cannot be called ours. The last two concern only use, power and temperature.
 NOT_OURS = ("card_not_readable", "server_not_started_by_runner", "process_list_unreadable", "process_owner_unknown", "process_memory_not_reported", "our_processes_not_listed",
-            "another_program_computing", "unlisted_memory_grew")
-ACTIVITY_ONLY = {"another_program_computing", "unlisted_memory_grew"}
+            "another_program_computing", "unlisted_memory_grew", "no_reading_before_load")
+ACTIVITY_ONLY = {"another_program_computing", "unlisted_memory_grew", "no_reading_before_load"}
 # Memory that no listed process holds may grow this much during the run, for the contexts of the server's own processes.
 # More means that a program outside the compute list, such as a desktop or a game, used the card too.
 UNLISTED_GROWTH_MIB = 1024
@@ -298,16 +298,21 @@ def _card(card: str, seen: Card, samples: Sequence[Sample], running: Sequence[Sa
     why = {problem} if problem == "server_not_started_by_runner" else {problem, *(share.why for share in shares), None if shares else "process_list_unreadable"}
     why.discard(None)
     known, others = not why, problem != "server_not_started_by_runner" and any(share.others_listed for share in shares)
-    # The list is read just after the total. While memory changes, the larger of two neighboring readings keeps our own growth out of the rest.
+    # The list is read just after the total. While memory changes, the larger of two neighboring readings keeps our own growth out of the rest,
+    # and ours never counts above the larger of the two totals read beside it.
     rest = [max(0, sample.cards[card].used - max(share.ours or 0, (earlier.ours or 0) if earlier else 0))
             for sample, share, earlier in zip(running, shares, [None, *shares])]
+    beside = [max(sample.cards[card].used, later.cards[card].used if later else 0) for sample, later in zip(running, [*running[1:], None])]
+    ours = [min(share.ours or 0, most) for share, most in zip(shares, beside)]
     figures = {"used_before_load_mib": used(before), "used_after_load_mib": used(loaded), "used_peak_mib": max((sample.cards[card].used for sample in running), default=None),
                "used_after_stop_mib": used(stopped), "lowest_free_mib": min((sample.cards[card].free for sample in running), default=None),
-               "ours_after_load_mib": loaded.shares[card].ours if known and loaded and card in loaded.cards else None,
-               "ours_peak_mib": max(share.ours or 0 for share in shares) if known else None, "not_ours_peak_mib": max(rest) if known else None}
-    # Graphics programs are not in the compute list, so their memory shows only as growth of what no listed process holds.
-    unlisted = [sample.cards[card].used - (share.ours or 0) for sample, share in zip(running, shares) if not share.others_listed]
-    grew = known and before is not None and card in before.cards and bool(unlisted) and max(unlisted) - before.cards[card].used > UNLISTED_GROWTH_MIB
+               "ours_after_load_mib": next((mine for sample, mine in zip(running, ours) if sample is loaded), None) if known else None,
+               "ours_peak_mib": max(ours) if known else None, "not_ours_peak_mib": max(rest) if known else None}
+    # Graphics programs are not in the compute list, so their memory shows only as growth of what no listed process holds. Without a reading before
+    # the server, there is nothing to grow from.
+    unlisted = [left for left, share in zip(rest, shares) if not share.others_listed]
+    unknown = known and (before is None or card not in before.cards) and problem != "server_not_started_by_runner"
+    grew = known and not unknown and bool(unlisted) and max(unlisted) - before.cards[card].used > UNLISTED_GROWTH_MIB  # type: ignore[union-attr]
     minutes: Dict[int, List[Sample]] = {}
     for sample in working:
         minutes.setdefault(int((sample.began - working[0].began) // 60), []).append(sample)
@@ -315,8 +320,9 @@ def _card(card: str, seen: Card, samples: Sequence[Sample], running: Sequence[Sa
                  for part in minutes.values()]
     return {"card": seen.index, "name": seen.name, "memory_total_mib": seen.total, **figures,
             "used_by_this_run": any(share.ours_listed for share in shares) or (False if known else None),
-            "memory_attributable": known, "activity_attributable": known and not others and not grew,
-            "not_attributable_because": sorted(why | ({"another_program_computing"} if others else set()) | ({"unlisted_memory_grew"} if grew else set()), key=NOT_OURS.index),
+            "memory_attributable": known, "activity_attributable": known and not others and not grew and not unknown,
+            "not_attributable_because": sorted(why | ({"another_program_computing"} if others else set()) | ({"unlisted_memory_grew"} if grew else set())
+                                               | ({"no_reading_before_load"} if unknown else set()), key=NOT_OURS.index),
             **_activity(card, working),
             "by_minute": by_minute, "samples": len(samples), "largest_gap_seconds": largest_gap(samples, *span)}
 

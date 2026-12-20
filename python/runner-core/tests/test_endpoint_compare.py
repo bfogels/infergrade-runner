@@ -15,10 +15,13 @@ from infergrade import endpoint_compare as pair, endpoint_performance as perf, m
 HARDWARE = {"system": "Linux", "architecture": "x86_64", "cpus": 32, "gpus": ["NVIDIA GeForce RTX 4090, 595.71.05"] * 2, "chip": "x", "visible_gpus": "0"}
 
 
+KNOWN = perf.known_lengths(perf.DOCUMENTS)["lengths"]  # what an honest server counts, give or take its chat template
+
+
 def rows(first_ms=200.0, total_ms=1000.0, count=6, start=1):
     """One finished reply after another, as `account` returns them."""
     return [{"request": n, "outcome": "answered", "kind": perf.KINDS[n % 3], "first_answer_ms": first_ms, "total_ms": total_ms, "first_token_ms": first_ms, "finish_reason": "stop", "separate_thinking": False,
-             "inline_thinking": False, "tokens": 50, "thinking_tokens": None, "prompt_tokens": 2700, "reused_prompt_tokens": 2600 if n % 3 == 1 else 0,
+             "inline_thinking": False, "tokens": 50, "thinking_tokens": None, "prompt_tokens": KNOWN[n % 90] + 40, "reused_prompt_tokens": 2600 if n % 3 == 1 else 0,
              "started_ns": start + n * 10 ** 9, "ended_ns": start + (n + 1) * 10 ** 9} for n in range(count)]
 
 
@@ -203,6 +206,11 @@ class CompareTests(unittest.TestCase):
         for row in short:
             row["prompt_tokens"] = 100
         self.assertIn("shortened them", " ".join(pair.weak_spots(report(short))))
+        uncounted = rows(150)
+        for row in uncounted:
+            row["prompt_tokens"] = None
+        self.assertIn("would not show", " ".join(pair.weak_spots(report(uncounted))))
+        self.assertNotIn("would not show", " ".join(pair.weak_spots(report(rows(150)))))
         broken = report(rows(150), card_readings={"source": "nvidia-smi"})
         self.refused("card readings", second=broken)
 

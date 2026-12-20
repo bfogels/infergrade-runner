@@ -378,25 +378,32 @@ def by_round(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: 
         part = rows[start:start + ROUND]
         begun, ended = ([row[key] for row in part if row.get(key)] for key in ("started_ns", "ended_ns"))
         figures = {key: value for key, value in summarize(part, target_ms, thinking).items() if key not in ("peak_in_flight", "seconds_to_drain", "on_time_per_second")}
-        found.append({"started_ns": min(begun, default=None), "ended_ns": max(ended, default=None), **figures})
+        found.append({"started_ns": min(begun, default=None), "ended_ns": max(ended, default=None), **figures, "by_kind": by_kind(part, target_ms, thinking)})
     return found
 
 
-def known_lengths(workload: str) -> Optional[List[int]]:
-    """The length of each planned request in o200k_base tokens, without the mark. None for a workload that has none."""
+def known_lengths(workload: str) -> Optional[Dict[str, Any]]:
+    """The length of each planned request in o200k_base tokens, without the mark, and how far below the level's
+    median ratio an honest model's count has been seen to go. None for a workload that has none."""
     return lane._load(lane._resources() / "workloads" / "request_tokens.json")["workloads"].get(workload)
 
 
 def shortened_prompts(rows: List[Mapping[str, Any]], workload: str) -> Optional[int]:
     """Answered requests of which the server counted far fewer prompt tokens than were sent, as if it had cut them.
 
-    A server that refuses a long request says so. One that silently drops the start of it answers very fast. None if the server did not count.
+    A server that refuses a long request says so. One that silently drops the start of it answers very fast. Each request's
+    count is compared with its known length, and that ratio with the level's median ratio, so that neither a wordier
+    tokenizer nor a cut of every request hides one. llama.cpp and vLLM count the whole prompt, reused or not. None if the
+    server did not count.
     """
     known = known_lengths(workload)
     answered = [row for row in rows if row["outcome"] == "answered"]
     if not known or not answered or any(type(row.get("prompt_tokens")) is not int for row in answered):
         return None
-    return sum(row["prompt_tokens"] < SHORTENED * known[row["request"] % len(known)] for row in answered)
+    lengths = known["lengths"]
+    ratios = [row["prompt_tokens"] / lengths[row["request"] % len(lengths)] for row in answered]
+    middle = sorted(ratios)[len(ratios) // 2]
+    return sum(ratio < SHORTENED or ratio < known["least_of_median"] * middle for ratio in ratios)
 
 
 def slower_at_the_end(rounds: Optional[Sequence[Mapping[str, Any]]]) -> Optional[str]:
@@ -415,10 +422,18 @@ def slower_at_the_end(rounds: Optional[Sequence[Mapping[str, Any]]]) -> Optional
         a, b = ((part.get(field) or {}).get(share) for part in (first, last))
         if a and b and b > (2.0 if share == "p95" else 1.5) * a:
             found.append("%s %.0f ms, against %.0f ms in the first" % (name, b, a))
+        elif a and b is None:  # a percentile that falls on a failed request is null, which is worse than any time
+            found.append("%s has none, because too many requests failed, against %.0f ms in the first" % (name, a))
     if first.get("on_time_share") is not None and last.get("on_time_share") is not None and last["on_time_share"] < first["on_time_share"] - 0.05:
         found.append("%d%% on time, against %d%%" % (round(100 * last["on_time_share"]), round(100 * first["on_time_share"])))
+    if first.get("scheduled") and last.get("scheduled") and last["answered"] / last["scheduled"] < first["answered"] / first["scheduled"] - 0.05:
+        found.append("%d of %d answered, against %d of %d" % (last["answered"], last["scheduled"], first["answered"], first["scheduled"]))
     if last.get("first_answer_ms") is None and first.get("first_answer_ms") is not None:
         found.append("no first answer could be timed")
+    for kind in last.get("by_kind") or {}:  # follow-ups that lose what they reused hide among the others
+        a, b = ((((side.get("by_kind") or {}).get(kind) or {}).get("first_answer_ms") or {}).get("p50") for side in (first, last))
+        if a and b and b > 1.5 * a:
+            found.append("median first answer of %s questions %.0f ms, against %.0f ms in the first" % (kind.replace("_", "-"), b, a))
     return "the last of %d rounds was clearly slower: %s" % (len(rounds), "; ".join(found)) if found else None
 
 

@@ -110,6 +110,26 @@ class SummaryTests(unittest.TestCase):
         quiet = run_of(sample(1, (10300, 10), (10000, 0)), sample(2, (11200, 10), (10000, 0)))["cards"][0]  # the server's own contexts may add a little
         self.assertTrue(quiet["activity_attributable"])
 
+    def test_a_server_that_frees_its_memory_at_the_end_is_not_a_stranger(self):
+        # The total is read with the server still in memory, the list just after it has freed it.
+        for after in (0, 2000):
+            with self.subTest(after=after):
+                section = run_of(sample(1, (14300, 10), (14000, 0)), sample(2, (14300, 10), (14000, 0)), sample(3, (14300, 10), (after, 0)))
+                first = section["cards"][0]
+                self.assertEqual((first["activity_attributable"], first["not_attributable_because"]), (True, []))
+                self.assertIsNone(cards.section_problem(section))
+
+    def test_without_a_reading_before_the_server_growth_is_unknown(self):
+        first = run_of(sample(1, (14300, 10), (14000, 0)), sample(2, (14300, 10), (14000, 0)), marks={"before": None})["cards"][0]
+        self.assertEqual((first["memory_attributable"], first["activity_attributable"], first["not_attributable_because"]), (True, False, ["no_reading_before_load"]))
+
+    def test_our_memory_read_after_a_lower_total_does_not_break_our_own_report(self):
+        # The last reading during the run: 9,300 in use, then the list shows the server at 14,000, because it grew in between.
+        section = run_of(sample(1, (9300, 10), (9000, 0)), sample(2, (9300, 10), (14000, 0)))
+        first = section["cards"][0]
+        self.assertIsNone(cards.section_problem(section))
+        self.assertEqual((first["ours_peak_mib"], first["used_peak_mib"]), (9300, 9300))
+
     def test_a_card_that_slows_down_as_it_warms_shows_by_the_minute(self):
         def at(second):
             return sample(second, (15400, 10), (15000, 0), busy=95.0 if second < 61 else 70.0)

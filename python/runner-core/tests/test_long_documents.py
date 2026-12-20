@@ -67,8 +67,9 @@ class WorkloadTests(unittest.TestCase):
                 self.assertEqual((workload["workload_id"], workload["source"], workload["window_tokens"], len(workload["contracts"]), len(titles)), (name, long.SOURCE, window, 30, 30))
                 self.assertEqual(workload["file_sha256"], pin["files"][workload["file"]]["sha256"])
                 self.assertTrue(all(len(set(entry["categories"])) == 3 for entry in workload["contracts"]))
-                self.assertFalse(titles & seen)
-                seen |= titles
+                if name != "contract-chat-30-4k-v2":  # the corrected version of v1 shares most of its contracts
+                    self.assertFalse(titles & seen)
+                    seen |= titles
                 # Models count up to 11% more tokens for the longest requests than o200k_base does.
                 self.assertTrue(1.11 * workload["request_tokens"]["longest"] <= long.ROOM[name] == window - long.REPLY_TOKENS)
 
@@ -163,11 +164,17 @@ class RealTests(unittest.TestCase):
         texts = [text for body, asked in contracts.values() for text in ("\n\n".join([body, asked[0]["question"]]), "\n".join(part["text"] for part in asked[0]["answers"]), asked[1]["question"])]
         counts = self.count(texts)
         follow_up = {title: sum(counts[3 * n:3 * n + 3]) for n, title in enumerate(contracts)}
-        for name, (low, high) in {"contract-chat-30-4k-v1": (2000, 3000), "contract-chat-30-8k-v1": (5000, 6700), "contract-chat-30-16k-v1": (11000, 14000), "contract-chat-30-32k-v1": (22000, 30000)}.items():
+        for name, (low, high) in {"contract-chat-30-4k-v1": (2000, 3000), "contract-chat-30-4k-v2": (2000, 3000), "contract-chat-30-8k-v1": (5000, 6700), "contract-chat-30-16k-v1": (11000, 14000), "contract-chat-30-32k-v1": (22000, 30000)}.items():
             with self.subTest(name=name):
                 workload = lane._load(FILES / (name + ".json"))
                 self.assertIn("%d to %d o200k_base tokens" % (low, high), workload["selection_rule"])
-                fit = sorted((title for title, tokens in follow_up.items() if low <= tokens <= high), key=lambda title: rank(name, title))[:30]
+                fit, texts = [], set()
+                for title in sorted((title for title, tokens in follow_up.items() if low <= tokens <= high), key=lambda title: rank(name, title)):
+                    if name.endswith("-v1") or contracts[title][0] not in texts:  # v2 holds no text twice
+                        fit.append(title)
+                        texts.add(contracts[title][0])
+                fit = fit[:30]
+                self.assertEqual(len({contracts[title][0] for title in fit}), 30 if name != "contract-chat-30-4k-v1" else 29)
                 self.assertEqual([entry["title"] for entry in workload["contracts"]], fit)
                 self.assertEqual([["%s__%s" % (entry["title"], kind) for kind in entry["categories"]] for entry in workload["contracts"]], [[question["id"] for question in contracts[title][1]] for title in fit])
                 # What is really sent, less the mark, has the stated length, and holds whole contracts.
@@ -179,7 +186,7 @@ class RealTests(unittest.TestCase):
                     tokens.append(sum(counts[place:place + len(request)]))
                     place += len(request)
                 self.assertEqual(workload["request_tokens"], {"shortest": min(tokens), "longest": max(tokens), "all": sum(tokens)})
-                self.assertEqual(perf.known_lengths(name), tokens)
+                self.assertEqual(perf.known_lengths(name)["lengths"], tokens)
 
     def test_long_conversations_with_the_real_client(self):
         for name in ("contract-chat-30-4k-v1", "contract-chat-30-32k-v1"):

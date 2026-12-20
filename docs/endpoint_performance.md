@@ -35,7 +35,7 @@ On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
 |---|---|
 | `short-chat-30-v1` | 30 short prompts, the questions of the IFBench panel |
 | `document-chat-30-v1` | 30 conversations about retrieved documents, 3 questions each, from IBM's [MTRAG](https://github.com/IBM/mt-rag-benchmark) (Apache-2.0) |
-| `contract-chat-30-4k-v1`, `-8k-`, `-16k-`, `-32k-` | 30 conversations about whole contracts, 3 questions each, [for one context window](#long-documents) |
+| `contract-chat-30-4k-v2`, `-8k-v1`, `-16k-v1`, `-32k-v1` | 30 conversations about whole contracts, 3 questions each, [for one context window](#long-documents) |
 
 In `document-chat-30-v1` the five retrieved passages, the questions and the earlier answers are
 the dataset's own and never change. Only a short random mark in front differs, so every setup
@@ -52,9 +52,13 @@ For every workload that asks in conversations, `requests_per_level` is a multipl
 [multiple of 90](#long-runs), and `concurrency` is how many conversations run at once. A question waits for the last answer of its own
 conversation. Each level reports the three kinds under `by_kind`. If a question and its reply do not
 fit and the server refuses it, the run stops with `context_too_small`. A server can instead cut the
-prompt and answer very fast. So `shortened_prompts` counts answered requests of which the server
-counted fewer than 80% of the tokens that were sent, by o200k_base; models count from 4% fewer to 25%
-more. Above 0, the times of that level are too good. Null means the server did not count. Nothing is graded: this says how fast answers come, not
+prompt and answer very fast. So `shortened_prompts` counts answered requests whose prompt the server
+counted as under 80% of the tokens sent, by o200k_base, or whose ratio of the two is far below the
+level's median ratio. "Far" is 0.92 times the median for contracts and 0.83 for `document-chat-30-v1`.
+Eight current tokenizers never went below 0.96 and 0.88. A wordier tokenizer therefore cannot hide a
+cut, and a cut to 85% of a contract shows. llama.cpp and vLLM count the whole prompt, reused or not.
+Above 0, the times of that level are too good. Null means the server did not count, so a cut would not
+show, and `--compare` says so. Nothing is graded: this says how fast answers come, not
 whether they are right.
 
 `prompt_tokens` and `reused_prompt_tokens` are the server's own counts over the answered
@@ -81,7 +85,7 @@ infergrade public-benchmark prepare --harness aiperf --data cuad
 
 | Name | Window | One request | 90 requests | `context_tokens` at least |
 |---|---|---|---|---|
-| `contract-chat-30-4k-v1` | 4K | 1,931 to 2,995 tokens | 0.22 million | 3,584 plus `max_tokens` |
+| `contract-chat-30-4k-v2` | 4K | 1,931 to 2,995 tokens | 0.22 million | 3,584 plus `max_tokens` |
 | `contract-chat-30-8k-v1` | 8K | 4,962 to 6,593 | 0.52 million | 7,680 plus `max_tokens` |
 | `contract-chat-30-16k-v1` | 16K | 10,992 to 13,967 | 1.1 million | 15,872 plus `max_tokens` |
 | `contract-chat-30-32k-v1` | 32K | 21,724 to 29,034 | 2.2 million | 32,256 plus `max_tokens` |
@@ -91,6 +95,9 @@ Each conversation sends:
 1. **`first`**: one whole contract and a question about it.
 2. **`follow_up`**: the same, the annotators' answer, and a second question.
 3. **`fresh`**: another whole contract and a question about that one.
+
+`contract-chat-30-4k-v1` held one contract twice under two titles. Use `v2`, whose rule leaves out a
+contract with the same text as one before it. Version 1 stays as it is, so that its runs can still be read.
 
 Contracts are never cut or joined. The questions and answers are the dataset's own, and a random mark
 goes in front. Which contracts and questions are used follows a hash rule written in each workload
@@ -119,7 +126,10 @@ Judge such a run by its last rounds: an average lets the cool start hide the war
 summary and `--compare` show every round, and call the last one clearly slower if its median time to the
 first answer is over 1.5 times the first round's, its 95th percentile over 2 times, its median time to a
 finished reply over 1.5 times, or its share on time more than 5 points lower. The first round includes a
-cold start, so the rule leans towards saying nothing.
+cold start, so the rule leans towards saying nothing. It also calls the last round clearly slower if a
+percentile that the first round has is null, because too many requests failed; if its share answered
+is more than 5 points lower; or if the median first answer of one kind of question is over 1.5 times
+the first round's, such as follow-ups that lost what they reused.
 
 ## vLLM
 
@@ -230,6 +240,7 @@ them from others, `memory_attributable` is false, the `ours` and `not_ours` fiel
 | `card_not_readable` | nvidia-smi named the card but never read it, for example `[GPU is lost]`. All its figures are null |
 | `another_program_computing` | Memory is still told apart, but `activity_attributable` is false: use, power and temperature are partly another program's |
 | `unlisted_memory_grew` | As above. Memory that no listed process holds grew by more than 1 GiB during the run |
+| `no_reading_before_load` | As above. There is no reading from before the server, so such growth cannot be seen |
 
 The process list has compute programs only. A desktop, a game or another graphics program is not in it,
 so its memory counts as not ours and its use of the card cannot be told apart from ours. Runner notices
