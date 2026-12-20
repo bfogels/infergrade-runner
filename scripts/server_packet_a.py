@@ -368,9 +368,10 @@ def short_check(work: Path, found: Mapping[str, str], accelerator: str, name: st
 
 
 MISSING_PANEL = (
-    "panel/run.json is missing. Preserve the folder and any previous archive. "
-    "Check panel.unfinished-1/run.json or the next numbered folder for earlier work. "
-    "If you cannot recover the original files, start in a new folder."
+    "panel/run.json is missing. Preserve this folder. If a retry moved the completed panel aside "
+    "and no new panel work started, copy panel.unfinished-1/run.json (or the matching numbered copy) "
+    "back to panel/run.json. A kept archive may contain an older checkpoint. "
+    "If you cannot recover the matching files, start in a new folder."
 )
 
 
@@ -1167,10 +1168,12 @@ def write_archive(output: Path) -> Path:
     target = output / "packet-a.tar.gz"
     files = _archive_files(output)
     # The checkpoint can disappear after preflight. Check the actual bytes to be sent.
-    if "panel/run.json" not in files and (
-        (output / "panel-gpu.json").is_file() or (target.is_file() and "panel/run.json" in read_archive(target))
-    ):
-        raise PacketError(MISSING_PANEL)
+    if "panel/run.json" not in files:
+        # A retry can move the whole panel aside, then fail before the lane
+        # starts. In that case archive the actual failure so a retry works.
+        receipts = "panel/report.json" in files or "panel/rescore.json" in files or (output / "panel/private/server.log").exists()
+        if (output / "panel-gpu.json").is_file() or (receipts and target.is_file() and "panel/run.json" in read_archive(target)):
+            raise PacketError(MISSING_PANEL)
     # The reports hold no path by design. This is the last check that it stayed so.
     private = {str(path) for place in (output, Path.home(), ROOT, lane.default_cache()) for path in (place, place.resolve()) if len(str(path)) > 2}
     for name, data in files.items():

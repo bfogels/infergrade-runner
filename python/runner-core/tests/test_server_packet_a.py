@@ -886,6 +886,25 @@ class PacketTests(unittest.TestCase):
             packet.write_archive(self.out)
         self.assertFalse((self.out / "packet-a.tar.gz").exists())
 
+    def test_busy_start_after_setting_aside_a_panel_can_be_retried(self):
+        results, record, archive = self._archive_failed_panel()
+        checkpoint = record.read_bytes()
+        run_panel = packet.panel
+
+        def busy(name):
+            self.assertEqual(name, "panel")
+            with mock.patch.object(packet, "GpuWatch"), mock.patch.object(lane, "run", side_effect=lane.HarnessError("not started: busy")):
+                run_panel(self.out, {"server": "s", "server_sha256": SERVER, "model": "m"}, "cuda")
+
+        failed = self.run_packet(results, during=busy)
+        self.assertEqual(failed["problem"], "not started: busy")
+        self.assertEqual(json.loads(packet.read_archive(archive)["packet.json"])["problem"], failed["problem"])
+        self.assertEqual((self.out / "panel.unfinished-1/run.json").read_bytes(), checkpoint)
+        self.ran.clear()
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, ["panel", "speed"])
+        self.assertTrue(packet.verify(archive, COMMIT)["passed"])
+
     def test_second_interruption_points_to_the_retained_panel(self):
         results, record, archive = self._archive_failed_panel()
         checkpoint = record.read_bytes()
@@ -899,7 +918,7 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_packet(results, during=interrupt)
         self.ran.clear()
-        with self.assertRaisesRegex(packet.PacketError, "panel.unfinished-1/run.json.*new folder"):
+        with self.assertRaisesRegex(packet.PacketError, "copy panel.unfinished-1/run.json.*panel/run.json.*archive.*new folder"):
             self.run_packet(results)
         self.assertEqual(self.ran, [])
         self.assertEqual((self.out / "panel.unfinished-1/run.json").read_bytes(), checkpoint)
