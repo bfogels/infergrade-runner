@@ -428,16 +428,50 @@ def lane_code() -> str:
     return lane._digest([lane._sha256_file(Path(str(module.__file__))) for module in modules])
 
 
+def _whole(value: Any, least: int = 0) -> bool:
+    return type(value) is int and value >= least
+
+
+def question_is_sound(item: Mapping[str, Any], metrics: Sequence[str], cap: int) -> bool:
+    """One answered question with real measurements, whose fields agree with each other."""
+    return (first._positive(item["output_tokens"], item["input_tokens"]) and item["output_tokens"] <= cap and item["finish_reason"] in lane._ANSWERED
+            and (item["seconds"] is None or first._positive(item["seconds"]))
+            and item["hit_token_cap"] is (item["finish_reason"] == "max_tokens" or item["output_tokens"] >= cap)
+            and set(item["scores"]) == set(metrics)
+            and all(type(score) in (int, float) and (score in (0, 1) or (metric in lane._CONTINUOUS and 0 < score < 1)) for metric, score in item["scores"].items())
+            and type(item["empty_answer"]) is bool and type(item["inline_think_tag"]) is bool and _whole(item["reasoning_characters"])
+            and not (item["empty_answer"] and item["inline_think_tag"]) and re.fullmatch(r"[0-9a-f]{64}", item["reply_sha256"]) is not None
+            and (item["empty_answer"] or item["reply_sha256"] != hashlib.sha256(b"").hexdigest()))
+
+
+def regrade_agrees(report: Mapping[str, Any], regrade: Mapping[str, Any], metrics: Sequence[str], has_scorer: bool) -> bool:
+    """The second grading is of this report, and every count and list of differences in it says the same."""
+    graders = ("harness_regrade", "authors_scorer") if has_scorer else ("harness_regrade",)
+    wanted = {"rescore_version": lane.RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "items": len(report["items"]),
+              "model_server_used": False, "harness_regrade_identical": True, "authors_scorer_identical": True if has_scorer else None,
+              "authors_scorer_commit": lane.load_pins()["scorers"]["ifbench"]["commit"] if has_scorer else None}
+    if {key: regrade.get(key) for key in wanted} != wanted or set(regrade["metrics"]) != set(metrics):
+        return False
+    for metric, again in regrade["metrics"].items():
+        passed = report["summary"]["scores"][metric]["passed"]
+        if again["run"] != passed or any(again[grader + "_mismatches"] != [] for grader in graders) or (has_scorer and again["authors_scorer"] != passed):
+            return False
+    return True
+
+
 def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     setup, _, mode = name.split("-")
     asked, model, panel = settings(name, accelerator), model_for(setup, accelerator), lane.load_panel(PANELS[name.split("-")[1]])
     identity, items, limits = report["identity"], report["items"], asked["limits"]
     chosen = SETUPS[setup]["sampler"] if mode == "native" else None
+    started_with = lane.server_command({"model": {"label": model["label"], "path": "<model>"}, "server": {
+        "binary": "<llama-server>", "context_tokens": asked["context_tokens"], "gpu_layers": 99 if accelerator == "cuda" else 0}}, identity["port"])
+    shown = {"experimental": True, "publishable": False, "model_label": model["label"], "requested_server": {"arguments": started_with}}
     wanted = {"request_version": lane.REQUEST_VERSION, "protocol": asked["protocol"], "sampler": chosen, "limits": limits, "panel_id": asked["panel"],
               "panel_sha256": lane._digest(panel), "model": {"label": model["label"], "sha256": model["sha256"]},
               "generation": lane.generation_config({"protocol": asked["protocol"], "limits": limits, "sampler": chosen})}
     server = {key: value for key, value in identity["server"].items() if key != "beside_binary_sha256"}
-    if (report["report_version"] != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted or identity["panel_id"] != panel["panel_id"]
+    if (report["report_version"] != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted or {key: report[key] for key in shown} != shown
             or server != first._asked_server(accelerator, server_sha256, asked["context_tokens"]) or report["identity_sha256"] != lane._digest(identity)):
         return "this is not the run the packet asks for"
     if identity["runner"]["lane_sha256"] != lane_code() or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]:
@@ -448,30 +482,39 @@ def text_problem(name: str, report: Mapping[str, Any], regrade: Mapping[str, Any
     metrics = lane.METRICS[panel["benchmark"]]
     if [item["item_id"] for item in items] != panel["item_ids"] or any(item["status"] != "graded" or not item["model_reply"] for item in items):
         return "not every question was answered and graded"
-    if not all(first._positive(item["output_tokens"], item["input_tokens"]) and item["output_tokens"] <= limits["output_tokens_per_item"]
-               and (item["seconds"] is None or first._positive(item["seconds"])) and item["finish_reason"] in lane._ANSWERED
-               and re.fullmatch(r"[0-9a-f]{64}", item["reply_sha256"]) for item in items):
-        return "a question has no valid measurements"
-    if not first._same(lane.summarize(items, metrics), report["summary"]) or lane.reasoning_verdict(report["reported_server"], report["summary"]) != report["thinking"]["verdict"]:
+    if not all(question_is_sound(item, metrics, limits["output_tokens_per_item"]) for item in items) or any(
+            item["stratum"] != stratum for item, stratum in zip(items, panel.get("strata") or [])):
+        return "a question has no valid measurements, or they contradict each other"
+    thinking = {"requested": "on" if mode == "native" else "off", "verdict": lane.reasoning_verdict(report["reported_server"], report["summary"])}
+    if not first._same(lane.summarize(items, metrics), report["summary"]) or report["thinking"] != thinking:
         return "the summary does not match its questions"
-    if "observed" in text_fields() and not first._same(
-            lane.public_harness_evidence.observed(items, metrics, lane._CONTINUOUS, limits["output_tokens_per_item"]), report["observed"]):
-        return "its lengths and times do not match its questions"
+    problem = lane.public_harness_evidence.observed_problem(report, metrics, lane._CONTINUOUS) if "observed" in text_fields() else None
+    if problem:
+        return problem
     wall = sum(attempt["wall_seconds"] for attempt in report["attempts"])
     if report["attempts"][-1]["outcome"] != "finished" or not 0 < wall <= limits["wall_seconds"] + 5 or sum(item["seconds"] or 0 for item in items) > wall + 5:
         return "its times do not add up"
-    if (regrade.get("identity_sha256") != report["identity_sha256"] or regrade.get("report_sha256") != lane._digest(report) or regrade.get("items") != len(items)
-            or regrade.get("harness_regrade_identical") is not True or regrade["authors_scorer_identical"] is not (True if panel["benchmark"] == "ifbench" else None)
-            or any(regrade["metrics"][metric]["run"] != report["summary"]["scores"][metric]["passed"] for metric in metrics)):
-        return "a regrade is missing or disagrees"
-    return None
+    logged = [attempt.get("server_logged") for attempt in report["attempts"]]  # a killed attempt left none
+    if report["attempts"][-1]["server"] != report["reported_server"] or (None not in logged and (
+            sum(each["output_tokens"] for each in logged) < report["summary"]["output_tokens"] or sum(each["generations"] for each in logged) < len(items))):
+        return "the server's own log does not account for every reply"
+    return None if regrade_agrees(report, regrade, metrics, panel["benchmark"] == "ifbench") else "a regrade is missing or disagrees"
+
+
+def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
+    """One graded task with real measurements. The server cannot have written less than the agent received."""
+    return (type(row["passed"]) is bool and row["ending"] in ("finished", "out_of_time") and _whole(row["turns"], 1) and row["turns"] <= turns
+            and all(row[part] is None or _whole(row[part]) for part in ("input_tokens", "output_tokens")) and _whole(row["unreadable_replies"])
+            and _whole(row["server_output_tokens"], 0 if row["ending"] == "out_of_time" else 1) and row["server_output_tokens"] >= (row["output_tokens"] or 0)
+            and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")))
 
 
 def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
     asked, pins, identity, limits = settings(name, accelerator), agent.load_tasks(), report["identity"], settings(name, accelerator)["limits"]
     request = request_for(name, {"server": "", "server_sha256": server_sha256 or ""}, accelerator, Path())
     request["model"], request["server"] = ({key: value for key, value in request[part].items() if key not in ("path", "binary")} for part in ("model", "server"))
-    if report["report_version"] != agent.REPORT_VERSION or identity["request"] != request or identity["tasks_sha256"] != lane._digest(pins) \
+    shown = {"report_version": agent.REPORT_VERSION, "experimental": True, "publishable": False, "stopped_by": None, "benchmark": pins["benchmark"]}
+    if {key: report[key] for key in shown} != shown or identity["request"] != request or identity["tasks_sha256"] != lane._digest(pins) \
             or report["identity_sha256"] != lane._digest(identity):
         return "this is not the run the packet asks for"
     guard = lane._resources() / "agent_tasks/network-guard.yaml"
@@ -481,15 +524,19 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     problem = first._server_problem(report["reported_server"], accelerator, asked["context_tokens"], 1)
     if problem:
         return problem
-    if report["docker"]["emulated"] is not False:
+    if report["docker"]["emulated"] is not False or report["docker"]["architecture"] not in ("x86_64", "amd64"):
         return "the tasks did not run on x86_64 itself"
+    if accelerator == "cuda" and report["machine"]["visible_gpus"] != SETUPS[name.split("-")[0]]["gpus"]:
+        return "the tasks ran with other GPUs than this step uses"
     trials, summary = report["trials"], report["summary"]
     if sorted((row["task"], row["trial"]) for row in trials) != sorted((task["name"], 0) for task in agent.chosen_tasks(pins, asked["tasks"])) \
-            or any(row["status"] != "graded" or type(row["passed"]) is not bool or row["ending"] not in ("finished", "out_of_time") for row in trials):
+            or any(row["status"] != "graded" for row in trials):
         return "not every task was run and graded"
-    if not all(type(row["server_output_tokens"]) is int and row["server_output_tokens"] >= 0 and type(row["turns"]) is int and 1 <= row["turns"] <= limits["turns_per_task"]
-               and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")) for row in trials):
-        return "a task has no valid measurements"
+    again = [(row["task"], row["trial"]) for row in report["set_aside"]]  # first tries that ended without a grade
+    if any(row["status"] == "graded" for row in report["set_aside"]) or not set(again) <= {(row["task"], row["trial"]) for row in trials} or len(set(again)) != len(again):
+        return "a try was set aside that should have counted"
+    if not all(task_is_sound(row, limits["turns_per_task"]) for row in trials):
+        return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
     if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**agent.summarize(trials, asked["items"], report["set_aside"]), **extra}, summary):
         return "the summary does not match its tasks"
@@ -846,6 +893,10 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
             problems[name] = problem
     if packet["problem"]:
         problems["packet"] = packet["problem"]
+    ready = {"accelerator": (packet["inventory"] or {}).get("accelerator"), "runtime_id": (packet["assets"] or {}).get("runtime_id")}
+    if any(measured(record) for record in again["steps"].values()) and (ready != {"accelerator": accelerator, "runtime_id": first.RUNTIMES[accelerator]}
+                                                                       or (accelerator == "cuda" and len(packet["inventory"]["gpus"]) < 2)):
+        problems["packet"] = again["problem"] = "the machine or the server file is not the one its steps need"
     seconds = sum(record["seconds"] for record in packet["steps"].values())
     if not seconds - 1 <= packet["spent_seconds"] <= packet["hours"] * 3600 + GRACE + 60:
         problems["time"] = again["problem"] = "the packet took longer than allowed, or its time does not add up"

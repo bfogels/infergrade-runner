@@ -55,8 +55,13 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
                 "runner": {"lane_sha256": packet.lane_code()}}
     content = [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": "reply"}] if on else "reply"
     items = [lane._item(item, content, "stop", 100, tokens(n), seconds(n), None, dict.fromkeys(metrics, float(n % 2)), metrics, 10**6) for n, item in enumerate(panel["item_ids"])]
+    if "strata" in panel:
+        items = [{**item, "stratum": stratum, "grading_note": None} for item, stratum in zip(items, panel["strata"])]
+    server = seen(accelerator, asked["context_tokens"])
+    started_with = lane.server_command({"model": {**request["model"], "path": "<model>"}, "server": {**request["server"], "binary": "<llama-server>"}}, 5000)
     made = {**dict.fromkeys(packet.text_fields()), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
-            "reported_server": seen(accelerator, asked["context_tokens"]), "items": items, "attempts": [{"outcome": "finished", "wall_seconds": 850.0}], "thinking": {"requested": "on" if on else "off"}}
+            "reported_server": server, "items": items, "experimental": True, "publishable": False, "model_label": request["model"]["label"], "requested_server": {"arguments": started_with},
+            "attempts": [{"outcome": "finished", "wall_seconds": 850.0, "server": server, "server_logged": {"generations": len(items), "output_tokens": 10**6}}], "thinking": {"requested": "on" if on else "off"}}
     change(made)
     made["summary"] = lane.summarize(items, metrics) if made["items"] == [] else lane.summarize(made["items"], metrics)
     made["thinking"]["verdict"] = lane.reasoning_verdict(made["reported_server"], made["summary"])
@@ -67,10 +72,13 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
 
 
 def regrade_of(report, **change):
+    """As `rescore` writes it."""
     ifbench = report["identity"]["panel_id"].startswith("ifbench")
-    scores = report["summary"]["scores"] or {}
-    return {"identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "items": len(report["items"]), "harness_regrade_identical": True,
-            "authors_scorer_identical": True if ifbench else None, "metrics": {key: {"run": value["passed"]} for key, value in scores.items()}, **change}
+    grades = {key: {"run": value["passed"], "harness_regrade_mismatches": [], **({"authors_scorer": value["passed"], "authors_scorer_mismatches": []} if ifbench else {})}
+              for key, value in (report["summary"]["scores"] or {}).items()}
+    return {"rescore_version": lane.RESCORE_VERSION, "identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "items": len(report["items"]), "model_server_used": False,
+            "metrics": grades, "authors_scorer_commit": lane.load_pins()["scorers"]["ifbench"]["commit"] if ifbench else None, "harness_regrade_identical": True,
+            "authors_scorer_identical": True if ifbench else None, **change}
 
 
 def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda report: None, seconds=lambda n: 300.0 + 10 * n, set_aside=()):
@@ -81,7 +89,8 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0,
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
-            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False}, "trials": trials,
+            "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "trials": trials, "experimental": True, "publishable": False,
+            "benchmark": pins["benchmark"], "machine": {"gpus": ["RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
             "set_aside": list(set_aside), "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
@@ -195,6 +204,12 @@ class PacketTests(PacketCase):
                 (edit("items", to=[]), "not every question"), (lambda report: report["items"].reverse(), "not every question"), (edit("items", 3, "status", to="ungraded"), "not every question"),
                 (edit("items", 3, "output_tokens", to=0), "no valid measurements"), (edit("items", 3, "output_tokens", to=40000), "no valid measurements"),
                 (edit("items", 3, "seconds", to=-1.0), "no valid measurements"), (edit("items", 3, "finish_reason", to="error"), "no valid measurements"),
+                (edit("items", 3, "finish_reason", to="max_tokens"), "contradict"), (edit("items", 3, "hit_token_cap", to=True), "contradict"),
+                (edit("items", 3, "scores", "prompt_level_loose", to=0.3), "contradict"), (lambda report: report["items"][3]["scores"].update(other=1.0), "contradict"),
+                (edit("items", 3, "reply_sha256", to=hashlib.sha256(b"").hexdigest()), "contradict"), (edit("items", 3, "empty_answer", to=0), "contradict"),
+                (edit("publishable", to=True), "not the run"), (edit("model_label", to="other"), "not the run"), (edit("requested_server", "arguments", to=["-ngl", "0"]), "not the run"),
+                (edit("attempts", 0, "server_logged", "output_tokens", to=5), "does not account for every reply"), (edit("attempts", 0, "server_logged", "generations", to=29), "does not account for every reply"),
+                (edit("attempts", 0, "server", to={"build": "b1"}), "does not account for every reply"),
                 (edit("items", 3, "seconds", to=9000.0), "times do not add up"), (edit("attempts", 0, "outcome", to="killed"), "times do not add up"),
                 (edit("attempts", 0, "wall_seconds", to=99999.0), "times do not add up"), (edit("attempts", to=None), "missing required parts")):
             with self.subTest(message=message):
@@ -202,28 +217,35 @@ class PacketTests(PacketCase):
         report = text_report(name)
         for key, value in (("graded", 1), ("output_tokens", 5), ("hit_token_cap", 4)):
             self.assertIn("summary does not match", self.problem(name, {**report, "summary": {**report["summary"], key: value}}))
-        self.assertIn("summary does not match", self.problem(name, {**report, "thinking": {"requested": "on", "verdict": "none_observed_switch_present"}}))
-        for change in ({"harness_regrade_identical": False}, {"authors_scorer_identical": None}, {"items": 29}, {"report_sha256": "x"}, {"identity_sha256": "x"}, {"metrics": {key: {"run": 1} for key in report["summary"]["scores"]}}):
+        for thinking in ({"requested": "on", "verdict": "none_observed_switch_present"}, {"requested": "off", "verdict": "thinking_observed"}):
+            self.assertIn("summary does not match", self.problem(name, {**report, "thinking": thinking}))
+        for change in ({"harness_regrade_identical": False}, {"authors_scorer_identical": None}, {"items": 29}, {"report_sha256": "x"}, {"identity_sha256": "x"}, {"metrics": {}},
+                       {"model_server_used": True}, {"rescore_version": "older"}, {"authors_scorer_commit": "x"}):
             self.assertIn("regrade is missing or disagrees", self.problem(name, report, regrade_of(report, **change)))
+        for key, value in (("run", 1), ("harness_regrade_mismatches", ["1"]), ("authors_scorer", 1), ("authors_scorer_mismatches", ["1"])):
+            for metric in report["summary"]["scores"]:  # a list of differences beside "identical" is as bad as another count
+                regrade = regrade_of(report)
+                regrade["metrics"][metric][key] = value
+                self.assertIn("regrade is missing or disagrees", self.problem(name, report, regrade))
+        mmlu = "small-mmlu-native"
+        self.assertIn("contradict", self.problem(mmlu, text_report(mmlu, change=edit("items", 0, "stratum", to="other"))))
         self.assertIn("regrade is missing", self.problem(name, report, {"none": 1}))
         self.assertIn("not the run", self.problem(name, text_report("strong-ifbench-standard")), "the two modes never stand in for each other")
         self.assertIn("not the run", self.problem(name, text_report("small-ifbench-native")), "nor do the two models")
         self.assertIn("not the run", self.problem(name, text_report(name, "cpu")), "nor a rehearsal")
 
     def test_the_lane_of_this_checkout_decides_whether_observed_is_there(self):
-        """Pull request 832 adds it. The report itself never gets a say, and an edited one is refused."""
+        """Pull request 832 adds it to the lane. This describes whichever lane is here, and the report never gets a say."""
         name = "small-mmlu-native"
-        stand_in = mock.Mock(observed=lambda items, metrics, continuous, limit: {"cut_off": sum(item["hit_token_cap"] for item in items), "limit": limit, "scheduled": len(items)})
-        with mock.patch.object(lane, "public_harness_evidence", stand_in, create=True):
-            report = text_report(name)
-            self.assertEqual((report["observed"]["limit"], self.problem(name, report)), (32768, "accepted"))
-            self.assertIn("expected fields", self.problem(name, {key: value for key, value in report.items() if key != "observed"}))
-            for observed in (None, {}, {**report["observed"], "cut_off": 1}):
-                self.assertIn("lengths and times do not match", self.problem(name, {**report, "observed": observed}))
-        with mock.patch.dict(vars(lane)):
-            vars(lane).pop("public_harness_evidence", None)
-            self.assertEqual(self.problem(name, text_report(name)), "accepted")
-            self.assertIn("expected fields", self.problem(name, {**text_report(name), "observed": report["observed"]}))
+        report = text_report(name)
+        self.assertEqual(self.problem(name, report), "accepted")
+        self.assertEqual("observed" in report, hasattr(lane, "public_harness_evidence"))
+        if "observed" not in report:
+            self.assertIn("expected fields", self.problem(name, {**report, "observed": {}}))
+            return
+        self.assertIn("expected fields", self.problem(name, {key: value for key, value in report.items() if key != "observed"}))
+        for observed in (None, {}, {**report["observed"], "finished": 1}, {**report["observed"], "observed_version": "x"}):
+            self.assertIn("lengths and times", self.problem(name, {**report, "observed": observed}))
 
     def test_each_weak_agent_result_is_refused(self):
         name = "strong-agent-native"
@@ -234,8 +256,13 @@ class PacketTests(PacketCase):
                 (edit("identity", "request", "protocol", to="paired_v1"), "not the run"), (edit("identity", "request", "server", "binary_sha256", to="x"), "not the run"),
                 (edit("identity", "guard_sha256", to="x"), "another version"), (edit("identity", "runner", "code_sha256", to=["x", "y"]), "another version"),
                 (edit("identity", "harness", "lock_sha256", to="x"), "another version"), (edit("reported_server", "gpu_layers_offloaded", to=3), "every layer"),
-                (edit("docker", "emulated", to=True), "x86_64"), (lambda report: report["trials"].pop(), "not every task"), (edit("trials", 2, "task", to="path-tracing"), "not every task"),
-                (edit("trials", 2, "status", to="ungraded"), "not every task"), (edit("trials", 2, "passed", to=None), "not every task"), (edit("trials", 2, "ending", to="error:X"), "not every task"),
+                (edit("docker", "emulated", to=True), "x86_64"), (edit("docker", "architecture", to="aarch64"), "x86_64"), (edit("machine", "visible_gpus", to="0"), "other GPUs"),
+                (edit("trials", 0, "server_output_tokens", to=0), "contradict"), (edit("trials", 0, "server_output_tokens", to=4999), "contradict"),
+                (edit("trials", 0, "output_tokens", to=6001), "contradict"), (edit("trials", 0, "unreadable_replies", to=-1), "contradict"), (edit("stopped_by", to="wall_time_limit"), "not the run"),
+                (edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "graded", "passed": False, "agent_seconds": 1.0}]), "should have counted"),
+                (edit("set_aside", to=[{"task": "elsewhere", "trial": 0, "status": "ungraded", "passed": None, "agent_seconds": 1.0}]), "should have counted"),
+                (edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "ungraded", "passed": None, "agent_seconds": 1.0}] * 2), "should have counted"), (lambda report: report["trials"].pop(), "not every task"), (edit("trials", 2, "task", to="path-tracing"), "not every task"),
+                (edit("trials", 2, "status", to="ungraded"), "not every task"), (edit("trials", 2, "passed", to=None), "contradict"), (edit("trials", 2, "ending", to="error:X"), "contradict"),
                 (edit("trials", 2, "server_output_tokens", to=None), "no valid measurements"), (edit("trials", 2, "turns", to=101), "no valid measurements"),
                 (edit("trials", 2, "agent_seconds", to=-5.0), "no valid measurements"), (edit("trials", 2, "agent_seconds", to=10.0**6), "times do not add up"),
                 (edit("trials", 2, "server_output_tokens", to=5_000_000), "more output tokens"), (edit("wall_seconds", to=10.0**6), "times do not add up")):
@@ -243,6 +270,9 @@ class PacketTests(PacketCase):
                 self.assertIn(message, self.problem(name, agent_report(name, change=change)))
         report = agent_report(name)
         self.assertIn("summary does not match", self.problem(name, {**report, "summary": {**report["summary"], "passed": 12}}))
+        for change in (edit("trials", 0, "output_tokens", to=None), lambda made: made["trials"][0].update(ending="out_of_time", server_output_tokens=0, output_tokens=0),
+                       edit("set_aside", to=[{"task": "path-tracing", "trial": 0, "status": "ungraded", "passed": None, "agent_seconds": 1.0}])):
+            self.assertEqual(self.problem(name, agent_report(name, change=change)), "accepted", "unusual, but it can happen")
         self.assertIn("not the run", self.problem(name, agent_report("small-agent-native")))
 
     def test_only_the_expected_gpus_count(self):
@@ -457,7 +487,8 @@ class PacketTests(PacketCase):
                 (edit("cost", "strong-agent-native", "passed", to=12), "does not follow"), (edit("forecast", "strong", "agent_tasks_30", "hours", "expected", to=0.1), "does not follow"),
                 (edit("steps", "strong-mmlu-native", "devices", to={"CPU": 1.0}), "does not follow"), (edit("steps", "strong-mmlu-native", "skipped", to="left out by the owner"), "cannot be right"),
                 (edit("steps", "small-scicode-native", "skipped", to="left out by the owner"), "cannot be right"), (edit("steps", "strong-mmlu-native", to=None), "missing required parts"), (edit("steps", to=[]), "missing required parts"),
-                (edit("assets", "server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow")):
+                (edit("assets", "server_sha256", to="6" * 64), "does not follow"), (edit("problem", to="x"), "does not follow"), (edit("inventory", "gpus", to=[GPU]), "does not follow"), (edit("inventory", to=None), "does not follow"),
+                (edit("inventory", "accelerator", to="cpu"), "does not follow"), (edit("assets", "runtime_id", to="x"), "does not follow")):
             with self.subTest(message=message), self.assertRaisesRegex(packet.PacketError, message):
                 packet.verify(changed(change))
         for name, change in (("small-mmlu-native", edit("items", 0, "seconds", to=1.0)), ("small-mmlu-native", edit("items", 0, "scores", "correct", to=1.0)),
@@ -613,6 +644,52 @@ class StepTests(PacketCase):
         self.assertIn("every step is left out", problem(skip=["small", "strong"]))
 
 
+class LaneTests(PacketCase):
+    def test_a_report_the_lane_really_wrote_is_accepted_and_every_edit_of_it_refused(self):
+        """Only the lane's own code can show that its reports and the packet's rules have drifted apart. Server and harness are stand-ins."""
+        from test_public_harness import FAKE_HARNESS, make_request
+        name, pins = "small-ifbench-standard", lane.load_pins()
+        panel, work = lane.load_panel("ifbench-30-v1"), self.out.parent
+        python, fake = work / "home/venv/bin/python", make_request(work, build="b13368-7b923e60", tokens=20)
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_HARNESS % sys.executable)
+        python.chmod(0o755)
+        (self.out / "assets").mkdir(parents=True)
+        (self.out / "assets/model.gguf").write_bytes((work / "model.gguf").read_bytes())
+        model = {"label": "stand-in", "file": "model.gguf", "sha256": fake["model"]["sha256"]}
+        found = {"server": fake["server"]["binary"], "server_sha256": fake["server"]["binary_sha256"]}
+
+        def authors(_home, private, *_args):  # the stand-in harness comes without the authors' script
+            rows = [json.loads(line) for line in (private / "harness/reviews/stand-in/ifbench_default.jsonl").read_text().splitlines()]
+            return {metric: [row["sample_score"]["score"]["value"][metric] for row in rows] for metric in lane.METRICS["ifbench"]}
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            for patch in (mock.patch.dict(packet.REHEARSAL, model=model), mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(work / "cache")),
+                          mock.patch.object(lane, "harness_home", return_value=work / "home"), mock.patch.object(lane, "readiness_problem", return_value=None),
+                          mock.patch.object(lane, "verify_prepared", return_value={"name": "evalscope", "lock_sha256": pins["harnesses"]["evalscope"]["lock_sha256"]}),
+                          mock.patch.object(lane, "read_rows", return_value=[{"key": item, "prompt": "ask %s" % item} for item in panel["item_ids"]]),
+                          mock.patch.object(lane, "competing_benchmark", return_value=False), mock.patch.object(lane, "_authors_grades", side_effect=authors)):
+                stack.enter_context(patch)
+            packet.measure(self.out, name, found, "cpu", {"timed_out": False})
+            judge_every_edit(self, self.out, name, found["server_sha256"])
+
+
+def judge_every_edit(case, out, name, server_sha256):
+    """The report in this folder is accepted. Without any one field, with one more, or with a changed `observed` it is not."""
+    report, regrade = (json.loads((out / name / file).read_text()) for file in ("report.json", "rescore.json"))
+
+    def judged(edited):  # with a fitting digest, so that only the rules themselves can catch the edit
+        return packet.checked(name, packet.evidence(out, name), {"report.json": edited, "rescore.json": {**regrade, "report_sha256": lane._digest(edited)}}.get, "cpu", server_sha256)
+
+    case.assertIsNone(judged(report))
+    case.assertEqual(set(report), packet.text_fields(), "what the lane really writes, not what a fixture was told")
+    for key in report:
+        case.assertIn("expected fields", judged({k: v for k, v in report.items() if k != key}))
+    case.assertIn("expected fields", judged({**report, "extra": 1}))
+    if "observed" in report:
+        case.assertIn("lengths and times", judged({**report, "observed": {**report["observed"], "finished": report["observed"]["finished"] + 1}}))
+
+
 class ForecastTests(unittest.TestCase):
     def test_the_code_digest_is_the_one_the_lane_records(self):
         request = lane.validate_request(packet.request_for("small-mmlu-standard", {"server": "/s", "server_sha256": SERVER}, "cuda", Path("/w")))
@@ -678,19 +755,9 @@ class RealHarnessTests(PacketCase):
                 contextlib.redirect_stdout(io.StringIO()):
             for name in ("small-ifbench-standard", "strong-ifbench-native", "strong-mmlu-native"):
                 packet.measure(self.out, name, found, "cpu", {"timed_out": False})
+                judge_every_edit(self, self.out, name, found["server_sha256"])
                 load = lambda file: json.loads((self.out / name / file).read_text())  # noqa: E731, B023
-                self.assertIsNone(packet.checked(name, packet.evidence(self.out, name), load, "cpu", found["server_sha256"]), name)
-                report, regrade, evidence = load("report.json"), load("rescore.json"), packet.evidence(self.out, name)
-                self.assertEqual(set(report), packet.text_fields(), "what the lane really writes, not what a fixture was told")
-                for key in report:  # every field is needed, and none may be added
-                    self.assertIsNotNone(packet.checked(name, evidence, {"report.json": {k: v for k, v in report.items() if k != key}, "rescore.json": regrade}.get, "cpu", found["server_sha256"]))  # noqa: B023
-                self.assertIsNotNone(packet.checked(name, evidence, {"report.json": {**report, "extra": 1}, "rescore.json": regrade}.get, "cpu", found["server_sha256"]))
-                if "observed" in report:  # an edit with a fitting regrade digest, so that only the recomputation can catch it
-                    forged = copy.deepcopy(report)
-                    forged["observed"]["finished"] += 1
-                    fitting = {**regrade, "report_sha256": lane._digest(forged)}
-                    self.assertIn("lengths and times", packet.checked(name, evidence, {"report.json": forged, "rescore.json": fitting}.get, "cpu", found["server_sha256"]))
-                self.assertEqual(packet.cost(name, report)["seconds_per_question"]["missing"], 0)
+                self.assertEqual(packet.cost(name, load("report.json"))["seconds_per_question"]["missing"], 0)
                 self.assertEqual(packet.checked(name, packet.evidence(self.out, name), load, "cuda", found["server_sha256"]), "the server log shows model weights on no GPU, expected %s" % (
                     ["CUDA0"] if name.startswith("small") else ["CUDA0", "CUDA1"]))
 
