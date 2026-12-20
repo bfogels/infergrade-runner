@@ -137,6 +137,18 @@ class PairedDifferenceTests(unittest.TestCase):
         better = paired.compare_groups({str(n): [0.2 + rng.gauss(0, 0.02)] for n in range(80)}, 0.03)
         self.assertEqual((better["verdict"], better["change_detected"]), ("unresolved", "gain"))
 
+    def test_multiple_binary_draws_obey_the_same_floor_as_question_means(self):
+        for count, verdict in ((80, "unresolved"), (130, "no_damage_beyond_margin")):
+            draws = {str(i): [1 if i < 5 else -1 if i < 10 else 0, 0, 0, 0] for i in range(count)}
+            means = {key: [sum(values) / len(values)] for key, values in draws.items()}
+            with self.subTest(count=count):
+                raw = paired.compare_groups(draws, 0.03)
+                reduced = paired.compare_groups(means, 0.03)
+                self.assertIsNotNone(raw["interval"])
+                self.assertEqual(raw["interval"], reduced["interval"])
+                self.assertEqual(raw["verdict"], verdict)
+                self.assertEqual(raw["withheld_because"], reduced["withheld_because"])
+
     def test_grouped_losses_at_the_margin_are_rarely_called_safe(self):
         rng, runs = random.Random(5), 200
         for count, p_gain, p_loss in ((80, 0.015, 0.045), (80, 0.08, 0.11), ):
