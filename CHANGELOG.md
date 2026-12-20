@@ -7,6 +7,9 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
+  find a setup for a stated document length, number of users and time limit, within a budget
+  of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
 - Adds two public instruction benchmarks, scored by their authors' unmodified code:
   IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
   diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have

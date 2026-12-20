@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, endpoint_performance, engine_qualification, experimental_jobs, index_components, public_harness
+from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, public_harness
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -71,6 +71,7 @@ ADVANCED_COMMANDS = {
     "endpoint-performance",
     "engine-qualification",
     "index-components",
+    "endpoint-tune",
     "public-benchmark",
     "run",
     "private-history",
@@ -495,6 +496,11 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
         help=_command_help("engine-qualification", "Experimental: compare a new llama.cpp build with the one in use.", show_advanced),
     )
     engine_qualification.add_arguments(qualification_parser)
+    tuner_parser = subparsers.add_parser(
+        "endpoint-tune",
+        help=_command_help("endpoint-tune", "Experimental: plan performance runs that find a setup for your traffic.", show_advanced),
+    )
+    endpoint_tuner.add_arguments(tuner_parser)
 
     agent_parser = subparsers.add_parser(
         "agent-tasks",
@@ -801,6 +807,8 @@ def main(argv: Optional[list] = None) -> int:
         return endpoint_performance.command(args)
     if args.command == "engine-qualification":
         return engine_qualification.command(args)
+    if args.command == "endpoint-tune":
+        return endpoint_tuner.command(args)
 
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
