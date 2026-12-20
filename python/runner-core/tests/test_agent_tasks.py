@@ -83,6 +83,16 @@ class AccountingTests(unittest.TestCase):
         for rows in ([row("a", True)], [row("a", True), row("b", None, "ungraded")], []):
             self.assertIsNone(agents.summarize(rows, 2)["passed"])
 
+    def test_a_successful_retry_has_one_grade_and_both_tries_cost_resources(self):
+        final = {"task": "a", "trial": 0, "status": "graded", "passed": True, "ending": "finished", "turns": 2,
+                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 19, "unreadable_replies": 1}
+        first = dict(final, status="ungraded", passed=None, ending="tests_did_not_start", server_output_tokens=30)
+        found = agents.summarize([final], 1, [first])
+        self.assertEqual((found["graded"], found["passed"], found["run_again"]), (1, 1, 1))
+        self.assertEqual((found["turns"], found["input_tokens"], found["output_tokens"], found["server_output_tokens"], found["unreadable_replies"]),
+                         (4, 200, 38, 50, 2))
+        self.assertEqual(found["time_per_task"]["total_seconds"], 20.0)
+
     def test_time_per_task_counts_first_tries_and_never_fills_in_a_missing_time(self):
         def row(task, seconds, trial=0, passed=True, ending="finished"):
             return {"task": task, "trial": trial, "status": "graded", "passed": passed, "ending": ending, "agent_seconds": seconds}

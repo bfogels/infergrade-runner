@@ -79,7 +79,8 @@ run. `--resume` runs an interrupted task again from scratch, and an ungraded one
 A graded task is never repeated. Repeating until something passes would inflate the
 score, so a task that stays ungraded leaves the run without one. The summary shows
 `run_again` and `tries_used_up`, and `set_aside` lists the first tries. The files of
-every try are kept under `private/`.
+every try are kept under `private/`. The summary counts turns, unreadable replies and
+reported tokens from both tries. Only the graded try can earn credit.
 
 A new run needs an empty output folder, and nothing already in a folder is deleted.
 

@@ -313,8 +313,10 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
     if interrupted_tries:  # No timing record survives for these tries, even if the retry earned a grade.
         result["time_per_task"].update(partial=True, total_seconds=None)
+    # Count a task once for its grade, but charge every recorded try.
+    attempts = [*rows, *set_aside]
     for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
-        result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
+        result[name] = round(sum(row.get(name) or 0 for row in attempts), 1)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
         result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
