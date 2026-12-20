@@ -229,6 +229,7 @@ class PacketProvenanceTests(unittest.TestCase):
                               ({"Simulated": True}, False), ({" estimated ": 0}, False),
                               ({" Evidence_Source ": " REPLAYED "}, False), ({"source": " cached "}, False),
                               ({"response_cached": True}, False), ({"cache_hit": "false"}, False),
+                              ({"cached_response": True}, False), ({"cached_response": False}, True),
                               ({"cached_tokens": 12, "cache_prompt": True}, True),
                               ({"estimated": False, "externally_reported": False, "replayed": False}, True),
                               ({"source": "https://example.org/simulated"}, True)):

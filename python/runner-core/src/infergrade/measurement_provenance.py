@@ -3,7 +3,7 @@ from typing import Any
 
 # Prompt-prefix reuse (cache_prompt, cached_tokens) does not reuse a reply.
 _FLAGS = ("replay", "replayed", "simulated", "simulate", "simulation", "synthetic",
-          "cached", "cache_hit", "response_cached", "estimated", "externally_reported")
+          "cached", "cache_hit", "response_cached", "cached_response", "estimated", "externally_reported")
 
 
 def nonmeasurement(value: Any) -> bool:
