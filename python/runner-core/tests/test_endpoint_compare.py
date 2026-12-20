@@ -167,6 +167,10 @@ class CompareTests(unittest.TestCase):
                        {"runner": {"origin": "replayed"}}, {"stopped_by": "interrupted"}, {"publishable": True}):
             with self.subTest(change=change):
                 self.refused("not a completed measurement", second=report(rows(150), **change))
+        for key in ("source", "evidence", "evidence_source"):
+            for value in ("estimated", "externally_reported"):
+                with self.subTest(key=key, value=value):
+                    self.refused("not a completed measurement", second=report(rows(150), **{key: value}))
         attached = report(rows(150))
         attached["request"]["server"]["mode"] = "attach"
         self.refused("server mode", second=attached)

@@ -39,9 +39,10 @@ def _nonmeasurement(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
     flags = ("replay", "replayed", "simulated", "simulate", "simulation", "synthetic")
+    sources = flags + ("estimated", "externally_reported")
     return any((key in flags and item is not False)
                or (key in ("origin", "evidence_class") and item != "observed")
-               or (key in ("source", "evidence_source", "evidence") and item in flags)
+               or (key in ("source", "evidence_source", "evidence") and item in sources)
                or _nonmeasurement(item) for key, item in value.items())
 
 
