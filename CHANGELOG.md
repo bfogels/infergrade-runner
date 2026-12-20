@@ -27,6 +27,10 @@ incremental changes only — see the git history.
   that may reuse what the server has read, and reports show how long finished replies took. Run `public-benchmark prepare` again to get them.
 - Lets `endpoint-performance` start and stop a pinned vLLM container on Linux with NVIDIA cards,
   and adds `--compare` for two finished runs. It has not run on a real card yet.
+- Adds the experimental `engine-qualification` command. It compares a new llama.cpp build
+  with the one in use on pinned current models: loading, device, memory, chat template, tool
+  calls, thinking, answers and speed. The result is qualified, rejected or not proven, for
+  exactly those files. It changes no pin and offers nothing.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build
