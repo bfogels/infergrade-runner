@@ -121,11 +121,20 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(six["item_ids"], ranked(every, "scicode-6-v1")[:6])
         self.assertEqual(rest["item_ids"], ranked(rest["item_ids"], "scicode-59-v1"))
         for panel in (six, rest):
-            self.assertEqual(panel["task_args"], {"provide_scientific_background": False, "timeout": 300})
+            self.assertEqual(panel["task_args"], scicode.TASK_ARGS)
             self.assertEqual(panel["headline"], lane.METRICS["scicode"][0])
             self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
             self.assertEqual({Path(file["path"]).name: file["sha256"] for file in panel["dataset"]["files"]},
                              {name: pin["sha256"] for name, pin in scicode.load_pins()["data"].items()})
+
+    def test_a_smaller_panel_can_be_the_first_problems_of_the_larger_one(self):
+        whole = lane.load_panel("scicode-59-v1")
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(lane, "_resources", return_value=Path(temporary)):
+            (Path(temporary) / "panels").mkdir()
+            for name, value in (("scicode-59-v1", whole), ("part", {"panel_id": "part", "first_of": "scicode-59-v1", "count": 12})):
+                (Path(temporary) / "panels" / (name + ".json")).write_text(json.dumps(value))
+            part = lane.load_panel("part")
+        self.assertEqual([part[key] for key in ("item_ids", "steps", "sent_sha256")], [whole[key][:12] for key in ("item_ids", "steps", "sent_sha256")])
 
 
 class LogTests(unittest.TestCase):
@@ -147,6 +156,7 @@ class LogTests(unittest.TestCase):
         self.assertEqual([(s["item_id"], s["output_tokens"], s["seconds"], s["finish_reason"], s["scores"]) for s in items[1]["steps"]],
                          [("7.1", 20, 0.5, "stop", {"passed": 1.0}), ("7.2", 21, 0.5, "stop", {"passed": 0.0})])
         self.assertEqual((items[1]["output_tokens"], items[1]["input_tokens"], items[1]["seconds"]), (41, 30, 1.0))
+        self.assertEqual((items[1]["reply_tokens"], "scicode" in lane.MANY_REPLIES), ([20, 21], True), "totals here are not about one reply")
         self.assertEqual(lane.progress(self.logs, "m", self.panel), (2, 104))
         scores = lane.summarize(items, lane.METRICS["scicode"])["scores"]
         self.assertEqual((scores["subproblems"]["passed"], scores["subproblems"]["steps"], scores["subproblems"]["rate"]), (4, 5, 0.8))
@@ -226,10 +236,22 @@ class LogTests(unittest.TestCase):
                                  ({"task_args": {"provide_scientific_background": True, "timeout": 300, "include_dev_set": False}}, "harness_used_other_settings")):
             items = self.ingest(*self.samples, **change)
             with self.subTest(change):
-                self.assertEqual(scicode.log_problem(self.logs, self.panel, items), expected)
+                self.assertEqual(scicode.log_problem(self.logs, items, True), expected)
+                self.assertIsNone(scicode.log_problem(self.logs, items, False), "an unfinished run already has a reason")
         items[0]["scores"]["subproblems"] = 2
         self.ingest(*self.samples)
-        self.assertEqual(scicode.log_problem(self.logs, self.panel, items), "harness_counted_differently")
+        self.assertEqual(scicode.log_problem(self.logs, items, True), "harness_counted_differently")
+
+    def test_a_changed_adapter_is_another_run(self):
+        request = {"protocol": "paired_v1", "model": {"label": "m"}, "server": {"mode": "attach"}, "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}}
+
+        def code(benchmark):
+            return lane._identity(request, dict(self.panel, benchmark=benchmark), {}, None)["runner"]["lane_sha256"]
+
+        before, digest = {name: code(name) for name in ("scicode", "mmlu_pro")}, lane._sha256_file
+        with mock.patch.object(lane, "_sha256_file", side_effect=lambda path: "edited" if path == Path(scicode.__file__) else digest(path)):
+            self.assertNotEqual(code("scicode"), before["scicode"])
+            self.assertEqual(code("mmlu_pro"), before["mmlu_pro"], "no line of the adapter runs for the other panels")
 
     def test_the_command_swaps_the_container_with_a_public_option(self):
         generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
@@ -270,6 +292,8 @@ class IntervalTests(unittest.TestCase):
     def test_a_comparison_groups_changes_by_problem(self):
         before, after = self.items([[1.0, 1.0], [0.0, 1.0]]), self.items([[1.0, 0.0], [1.0, 0.0]])
         self.assertEqual(scicode.step_changes(before, after), {"0": [0.0, -1.0], "1": [1.0, -1.0]})
+        # A second seed adds to the same problems. It does not make new ones.
+        self.assertEqual(scicode.step_changes(before + after, after + after), {"0": [0.0, -1.0, 0.0, 0.0], "1": [1.0, -1.0, 0.0, 0.0]})
 
 
 class ReportTests(unittest.TestCase):
@@ -377,7 +401,7 @@ class BenchTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
-        self.assertEqual(scicode.verified(self.cache), {"adapter_sha256": lane._sha256_file(Path(scicode.__file__)), "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
+        self.assertEqual(scicode.verified(self.cache), {"container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
         for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors")):
             self.docker(**state)
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):

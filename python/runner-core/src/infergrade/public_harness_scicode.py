@@ -26,6 +26,8 @@ from infergrade.paired_difference import TooFewChanges, clustered_interval
 from infergrade.process_locks import file_lock
 
 STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors' stricter count
+# No background text, as in the authors' standard setup, and the harness's own time limit per step.
+TASK_ARGS = {"provide_scientific_background": False, "timeout": 300}
 PREPARE = "run `infergrade public-benchmark prepare --scicode`"
 _LABEL = "infergrade.scicode"
 _CPUS = 2  # as in compose.yaml
@@ -131,7 +133,7 @@ def prepare(cache: Path, harness: Path) -> Path:
 
 
 def verified(cache: Path) -> Dict[str, Any]:
-    """Identity of this module and of the prepared container. Docker's image id covers every byte that was checked after the build."""
+    """Identity of the prepared container. Docker's image id covers every byte that was checked after the build."""
     home = folder(cache)
     try:
         ready = lane._load(home / "ready.json")
@@ -149,8 +151,7 @@ def verified(cache: Path) -> Dict[str, Any]:
     offered = json.loads(_docker("info", "--format", "{{json .}}"))
     if (offered.get("NCPU") or 0) < _CPUS:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
-    return {"adapter_sha256": lane._sha256_file(Path(__file__)),
-            "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # One start of the harness ----------------------------------------------------------------
@@ -288,13 +289,9 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
             "hit_token_cap": any(row["hit_token_cap"] for row in rows), "empty_answer": any(row["empty_answer"] for row in rows),
             "inline_think_tag": any(row["inline_think_tag"] for row in rows),
             **{name: sum(row[name] or 0 for row in rows) for name in ("input_tokens", "output_tokens", "seconds", "reasoning_characters")},
-            "reply_sha256": lane._digest([row["reply_sha256"] for row in rows]), "steps": rows,
+            "reply_sha256": lane._digest([row["reply_sha256"] for row in rows]), "reply_tokens": [row["output_tokens"] for row in rows], "steps": rows,
             # Depends on this machine's speed, so it is counted apart from code that gave a wrong answer.
             "tests_out_of_time": sum(line == "execution timed out" for line in (verdicts[0].get("explanation") or "").split("\n")) if graded else None}
-
-
-def reply_lengths(item: Mapping[str, Any]) -> List[Any]:
-    return [step["output_tokens"] for step in item["steps"]] if "steps" in item else [item["output_tokens"]]
 
 
 def rate(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -315,18 +312,24 @@ def rate(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
 
 
 def step_changes(reference: List[Mapping[str, Any]], candidate: List[Mapping[str, Any]]) -> Dict[str, List[float]]:
-    """Change of every step, grouped by problem, for a comparison that resamples whole problems."""
-    return {one["item_id"]: [b["scores"]["passed"] - a["scores"]["passed"] for a, b in zip(one["steps"], two["steps"])]
-            for one, two in zip(reference, candidate)}
+    """Change of every step, grouped by problem, for a comparison that resamples whole problems.
+
+    With several seeds, each problem is in both lists once per seed, and all its changes stay in its one group.
+    """
+    changes: Dict[str, List[float]] = {}
+    for one, two in zip(reference, candidate):
+        changes.setdefault(one["item_id"], []).extend(b["scores"]["passed"] - a["scores"]["passed"] for a, b in zip(one["steps"], two["steps"]))
+    return changes
 
 
-def log_problem(logs: Path, panel: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
-    """Was it tested in our container with the panel's settings, and does the harness count the same?"""
+def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> Optional[str]:
+    """Was it tested in our container with the fixed settings, and does the harness count the same?"""
+    if not finished:
+        return None
     path = inspect_log.latest_log(logs)
     log = inspect_log._read(path) if path else {}
     used = log.get("eval") or {}
-    wanted = {"include_dev_set": False, **panel["task_args"]}
-    if used.get("sandbox") != {"type": "docker", "config": str(_resources() / "compose.yaml")} or used.get("task_args") != wanted:
+    if used.get("sandbox") != {"type": "docker", "config": str(_resources() / "compose.yaml")} or used.get("task_args") != {"include_dev_set": False, **TASK_ARGS}:
         return "harness_used_other_settings"
     if any(item["status"] != "graded" for item in items):
         return None  # already no score
@@ -356,7 +359,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
     request = {key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}
     (scratch / ".env").write_text("")
     before = ingest(private / "harness", panel, cap)
-    allowed = sum(len(item["steps"]) for item in before) * (panel["task_args"]["timeout"] + 60) + 900 * len(before)
+    allowed = sum(len(item["steps"]) for item in before) * (TASK_ARGS["timeout"] + 60) + 900 * len(before)
     with bench(scratch, cache) as extra, lane._replay(_saved_replies(private / "harness"), sent_digest) as base:
         lane._offline(command(home / "venv/bin/python", panel, label, lane.generation_config(request), logs),
                       lane.harness_env(home, scratch, {**inspect_log.environment(base, home), **extra}), scratch,

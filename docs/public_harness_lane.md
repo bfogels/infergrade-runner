@@ -198,26 +198,34 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
   solved 3 of 65 problems and 26% of the steps, so for small local models only the steps can show a
   difference.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
-  gives an interval from 10 problems with a passed step, so never for the 6. `compare` follows the same rule.
+  gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
+  and follows the same rule. A passed step never counts as a solved problem.
 
 **The panels.** `scicode-6-v1` is for measuring time and cost, not for comparing models.
 `scicode-59-v1` holds every other problem and is kept apart.
 
 **Why Runner builds its own container.** The one that comes with the harness installs whatever is
-newest. In it STOCK_RESULT
-Runner uses Inspect's public `--sandbox` option to swap the container. Prompts, tests and grading
-stay as they are. Ours has a fixed base image, hash-locked packages with SciPy 1.13.1, and the
+newest. On 19 December 2026, 40 of the 291 steps could not pass in it, however good the model's code was, in 21 of
+the 65 problems. Newer SciPy has no `simps` (problems 2 and 28), matplotlib is missing (problem 80), and 31 tests
+import the authors' `scicode` module, which is not installed. So a SciCode score from this harness with its own
+container is too low. Runner uses Inspect's public `--sandbox` option to swap the container. Prompts,
+tests and grading stay as they are. Ours has a fixed base image, hash-locked packages with SciPy 1.13.1, and the
 authors' own comparison module. `prepare` checks every installed file against a pinned digest.
+The authors publish solutions for 15 other problems. In our container 48 of those 50 steps pass, on x86 and on
+ARM. The other two fail because of their stored answers: one depends on the last digits of a very large angle,
+the other on a clock that shows zero for a short calculation.
 
 **Model-written code runs only in there:** no network, no folder of yours, no Docker
-socket, no root, no credentials. It gets 2 processors, 8 GB of memory, 512 processes, 3 GB of
-temporary space, and 5 minutes per step, the harness's default. Steps are tested one after another. Each
-problem starts in a new container. Docker itself is the wall, so keep it up to date.
+socket, no root, no credentials. It gets 2 processors, 8 GB of memory (3 GB of it for files), 512 processes,
+and 5 minutes per step, the harness's default. Steps are tested one after another. Each
+problem starts in a new container. Docker itself is the wall, so keep it up to date. If you connected an
+experimental worker to a Hub, the Hub can queue this panel, but only after you prepared it here.
 
 **What differs from the other panels**
 
-- A problem counts once, with one entry per step: reply length, time, how the reply ended, and whether
-  it passed. An interrupted problem is asked again from its first step, and finished ones are kept.
+- A problem counts once. Its time and tokens are totals over all its replies. Inside it is one entry per step:
+  reply length, time, how the reply ended, and whether it passed. An interrupted problem is asked again from its
+  first step, and finished ones are kept.
 - `rescore` runs the saved replies through the whole benchmark again. It asks no model, but the tests need
   the container, so `rescore.json` says `test_container_used`. No separate authors' scorer is pinned.
 - The total-token limit is checked after each problem, not after each reply.
@@ -230,8 +238,9 @@ problem starts in a new container. Docker itself is the wall, so keep it up to d
 - Give the server room for the whole conversation: up to 10,000 tokens of questions (4,000 for the 6 problems)
   plus all replies. With 4,096 output tokens per reply, that is 32,768 for the 6. A conversation that does not fit
   gets no score.
-- The harness holds the 1 GB of test data in memory several times over while it copies it, so keep 6 GB free besides the
-  container's 8 GB.
+- The harness needs 6 GB of memory for itself while it copies the test data into a container, besides the container's
+  8 GB. Each problem takes about 10 seconds for that copy, and a few seconds for each step's test. The container takes
+  0.6 GB of disk.
 - If Runner itself is killed, a container can stay behind, idle. The next start in that folder removes it, or use
   `docker rm -f $(docker ps -aq --filter label=infergrade.scicode)`.
 

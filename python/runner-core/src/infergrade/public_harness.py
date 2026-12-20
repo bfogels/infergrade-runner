@@ -72,6 +72,10 @@ METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa
 _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend"}
 _ROW_SUBSET = {"super_gpqa": "field"}
 _CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
+_OWN = {"scicode": scicode}  # Inspect tasks that are more than one question and one reply
+# An item here is many replies. Time and tokens are totals over all of them, so nothing may be
+# said per reply, such as "correct and finished within N tokens".
+MANY_REPLIES = {"scicode"}
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
     "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
@@ -232,8 +236,8 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
         whole, count = load_panel(panel["first_of"]), panel["count"]
         if not 0 < count < len(whole["item_ids"]):
             raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
-        listed = ("item_ids", "strata", "item_sha256", "sent_sha256")
-        panel = {**whole, **{key: whole[key][:count] for key in listed}, **panel}
+        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256")
+        panel = {**whole, **{key: whole[key][:count] for key in listed if key in whole}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
     return panel
@@ -700,8 +704,7 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     """The harness's own command line. Only public options; nothing is patched."""
     name = request["server"].get("model_name") or request["model"]["label"]
     if panel["harness"] == "inspect":
-        adapter = scicode if panel["benchmark"] == "scicode" else inspect_log
-        return adapter.command(home / "venv/bin/python", panel, name, generation_config(request), work)
+        return _OWN.get(panel["benchmark"], inspect_log).command(home / "venv/bin/python", panel, name, generation_config(request), work)
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
@@ -807,8 +810,8 @@ def ingest(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[
     metrics = METRICS[panel["benchmark"]]
     if panel["harness"] == "evalscope":
         return _ingest_evalscope(work, label, panel, rows, token_cap, metrics)
-    if panel["benchmark"] == "scicode":
-        return scicode.ingest(work, panel, token_cap)
+    if panel["benchmark"] in _OWN:
+        return _OWN[panel["benchmark"]].ingest(work, panel, token_cap)
     try:
         found = inspect_log.entries(inspect_log.latest_log(work), panel)
     except ValueError as error:
@@ -829,7 +832,7 @@ def ingest(work: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[
 def progress(work: Path, label: str, panel: Mapping[str, Any]) -> Tuple[int, int]:
     """(answered items, output tokens) saved so far."""
     if panel["harness"] == "inspect":
-        return (scicode if panel["benchmark"] == "scicode" else inspect_log).progress(work)
+        return _OWN.get(panel["benchmark"], inspect_log).progress(work)
     rows = [row for path in _native_files(work, "predictions", label, panel["benchmark"]) for row in _jsonl(path)]
     return len(rows), sum(((row.get("model_output") or {}).get("usage") or {}).get("output_tokens") or 0 for row in rows)
 
@@ -984,10 +987,11 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key != "path"}
+    code = [__file__, inspect_log.__file__, *([_OWN[panel["benchmark"]].__file__] if panel["benchmark"] in _OWN else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in (__file__, inspect_log.__file__)])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in code])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1021,7 +1025,7 @@ def _active_samplers(settings: Mapping[str, float]) -> Set[str]:
 
 def evidence_problem(request: Mapping[str, Any], evidence: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
     """Every saved reply needs its own logged generation of the same length, under the requested sampler."""
-    if Counter(length for item in items if item.get("model_reply") for length in scicode.reply_lengths(item)) - Counter(evidence["lengths"]):
+    if Counter(length for item in items if item.get("model_reply") for length in item.get("reply_tokens", [item["output_tokens"]])) - Counter(evidence["lengths"]):
         return "server_log_does_not_account_for_every_reply"
     wanted = {name: round(float(value), 3) for name, value in sampler(request).items()}  # the log shows three decimals
     if not evidence["samplers"] or any(used.get(name) != value for used in evidence["samplers"] for name, value in wanted.items()):
@@ -1224,8 +1228,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
-    if reason == "finished" and panel["benchmark"] == "scicode":
-        reason = scicode.log_problem(work, panel, items) or reason
+    if panel["benchmark"] in _OWN:
+        reason = _OWN[panel["benchmark"]].log_problem(work, items, reason == "finished") or reason
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":

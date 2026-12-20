@@ -149,6 +149,18 @@ class RealScicodeTests(unittest.TestCase):
             with self.subTest(label):
                 self.assertEqual(self.inside(code).stdout.strip(), expected)
 
+    def test_why_the_harness_own_container_is_not_used(self):
+        """The numbers in the guide. On 19 December 2026 a run in that container failed on exactly these steps with import errors."""
+        upstream = lane._site_packages(self.home) / "inspect_evals/scicode"
+        self.assertEqual((upstream / "docker-requirements.txt").read_text().split(), ["numpy", "scipy", "sympy", "h5py"])  # no versions, matplotlib or scicode
+        self.assertIn("FROM python:3.11-slim\n", (upstream / "Dockerfile").read_text())
+        broken = set()
+        for problem in map(json.loads, (scicode.folder(self.cache) / "problems_all.jsonl").read_text(encoding="utf-8").split("\n")[:-1]):
+            everywhere = re.search("simps|mpl_toolkits", problem["required_dependencies"])
+            broken |= {step["step_number"] for step in problem["sub_steps"] if everywhere or "from scicode." in "".join(step["test_cases"])}
+        self.assertEqual((len(broken), len({step.split(".")[0] for step in broken})), (40, 21))
+        self.assertEqual({step for step in broken if step.split(".")[0] in lane.load_panel("scicode-6-v1")["item_ids"]}, {"55.4"})
+
     def test_every_package_a_problem_asks_for_is_there(self):
         lines = {}
         for problem in map(json.loads, (scicode.folder(self.cache) / "problems_all.jsonl").read_text(encoding="utf-8").split("\n")[:-1]):
