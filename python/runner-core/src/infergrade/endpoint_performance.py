@@ -176,7 +176,7 @@ def _context_error(error: Any) -> bool:
 def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
     """What the raw stream shows: when answer text began, how it ended, and the server's token count."""
     first, visible, text, thinking, finish, usage = None, None, [], False, None, {}
-    failed, too_long, completion = False, False, None
+    failed, too_long, completion, done = False, False, None, False
 
     def note_error(error: Any) -> None:
         nonlocal failed, too_long
@@ -194,6 +194,11 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
                 named_error = packet.get("name") == "error" or (packet.get("name") == "event" and packet.get("value") == "error")
                 if named_error:  # Even plain text or a truncated error must count.
                     failed = True
+                if packet.get("name") in (None, "data") and packet["value"].strip() == "[DONE]":
+                    done = True
+                    if not finish:
+                        failed = True  # a later packet cannot supply a missing finish
+                    continue
                 event = json.loads(packet["value"])
                 note_error(event.get("error"))
                 if named_error or event.get("type") == "error" or event.get("object") == "error":
@@ -214,8 +219,12 @@ def _events(raw: Mapping[str, Any]) -> Dict[str, Any]:
                     reason = choice.get("finish_reason")
                     if type(index) is not int or index != 0 or (reason and finish and reason != finish):
                         failed = True
-                    finish = reason or finish
                     delta = choice.get("delta") or {}
+                    # A final chunk can contain both the answer and its finish.
+                    # A later chunk cannot supply the first visible text.
+                    if (done and delta) or (finish and visible is None and delta.get("content")):
+                        failed = True
+                    finish = reason or finish
                     thinking = thinking or bool(delta.get("reasoning_content") or delta.get("reasoning"))
                     if delta.get("content"):
                         now = (response["perf_ns"] - raw["start_perf_ns"]) / _NS
@@ -259,6 +268,15 @@ def _check_request_clocks(measured: Mapping[str, Any], raw: Mapping[str, Any], n
     start, end = clock("request_start_ns"), clock("request_end_ns")
     if start is not None and end is not None and end < start:
         raise lane.HarnessError("request %d ends before it starts" % number)
+
+
+def _matches_setting(actual: Any, wanted: Any) -> bool:
+    """Keep flags and integers distinct. A sampler value such as 0.0 may arrive as 0."""
+    if isinstance(wanted, dict):
+        return isinstance(actual, dict) and actual.keys() == wanted.keys() and all(_matches_setting(actual[k], v) for k, v in wanted.items())
+    if type(wanted) is float:
+        return type(actual) in (int, float) and actual == wanted
+    return type(actual) is type(wanted) and actual == wanted
 
 
 def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) -> List[Dict[str, Any]]:
@@ -310,7 +328,7 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
         options, count = payload.get("stream_options", {}), payload.get("n", 1)
         if payload.get("stream", True) is not True or type(count) is not int or count != 1 \
                 or not isinstance(options, dict) or options.get("include_usage", True) is not True \
-                or any(payload.get(key) != wanted for key, wanted in sent.items()) \
+                or any(not _matches_setting(payload.get(key), wanted) for key, wanted in sent.items()) \
                 or payload.get("messages") != planned[number % len(planned)]:
             raise lane.HarnessError("request %d was not sent as requested" % number)
         metrics = record.get("metrics") or {}

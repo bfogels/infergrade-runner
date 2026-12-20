@@ -294,7 +294,9 @@ comparison cannot be `controlled`.
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
 - **One reply per request.** An error event or conflicting finish reasons count as a
-  miss even if the stream also contains text and a normal stop. When chunks supply
+  miss even if the stream also contains text and a normal stop. The first visible text
+  must arrive by the chunk that reports the finish. If the stream includes `[DONE]`,
+  the finish must precede it and no more answer text may follow. When chunks supply
   completion IDs, they must agree. We confirmed this behavior on llama.cpp only.
   A live vLLM stream remains unverified. A gateway that sends an empty ID first and
   a different ID later, or changes IDs for every chunk, will produce a miss.
