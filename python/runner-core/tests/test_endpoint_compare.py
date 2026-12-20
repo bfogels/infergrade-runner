@@ -232,6 +232,57 @@ class CompareTests(unittest.TestCase):
         reused["levels"][0]["unexpected_reuse"] = 1
         self.assertTrue(pair.compare(self.llama, reused)["sides"]["second"]["weak_spots"])
 
+    def test_wall_seconds_cover_sequential_loads_but_not_the_sum_of_concurrent_waits(self):
+        made = report(rows())
+        later = rows(start=6_000_000_001)
+        for row in later[3:]:  # two conversations in parallel
+            row["started_ns"] -= 3_000_000_000
+            row["ended_ns"] -= 3_000_000_000
+        level = report(later)["levels"][0]
+        level["concurrency"] = 2
+        made["levels"].append(level)
+        made["request"]["load"]["concurrency"].append(2)
+        made["reported_server"]["slots"] = 2
+        self.assertEqual([entry["summary"]["seconds_to_drain"] for entry in made["levels"]], [6, 3])
+        pair.check(made)  # older receipt with no wall clock
+        for wall in (None, False, -1, 0, float("inf"), 8.994):
+            with self.subTest(wall=wall), self.assertRaises(lane.HarnessError):
+                pair.check(dict(made, wall_seconds=wall))
+        pair.check(dict(made, wall_seconds=8.995))
+        pair.check(dict(made, wall_seconds=9))
+        level["summary"] = perf.summarize(later, 2000, False, 4.0)
+        with self.assertRaises(lane.HarnessError):
+            pair.check(dict(made, wall_seconds=9))
+        pair.check(dict(made, wall_seconds=10))
+
+    def test_partial_clocks_still_bound_the_whole_run(self):
+        for key, index in (("started_ns", 0), ("ended_ns", -1)):
+            requests = rows()
+            requests[index].pop(key)
+            pair.check(report(requests, wall_seconds=6))
+            with self.assertRaises(lane.HarnessError):
+                pair.check(report(requests, wall_seconds=5.5))
+        requests[-1]["started_ns"] += 100_000_000_000
+        with self.assertRaises(lane.HarnessError):
+            pair.check(report(requests, wall_seconds=6))
+
+    def test_partial_clocks_at_both_edges_constrain_the_same_load(self):
+        requests = rows(start=10**18)
+        requests[0].pop("started_ns")
+        requests[-1].pop("ended_ns")
+        pair.check(report(requests, wall_seconds=5.995))
+        with self.assertRaises(lane.HarnessError):
+            pair.check(report(requests, wall_seconds=5.994))
+
+    def test_without_client_clocks_a_single_reply_still_has_to_fit(self):
+        requests = rows()
+        for row in requests:
+            row.pop("started_ns")
+            row.pop("ended_ns")
+        pair.check(report(requests, wall_seconds=6))
+        with self.assertRaises(lane.HarnessError):
+            pair.check(report(requests, wall_seconds=.5))
+
     def test_missing_figures_stay_missing(self):
         requests = rows(120.0)
         for row in requests[3:]:
