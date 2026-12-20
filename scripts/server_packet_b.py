@@ -122,6 +122,9 @@ TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pi
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
 _CONTINUE = (None, "a_task_image_could_not_be_fetched", "harness_failed", "server_exited")
+# A killed attempt can lose the reply it was writing, which the server logged all the same. The panel's token
+# budget has room for this many. Before an attempt could lose one more, the step starts again from the beginning.
+LOST_REPLIES = 3
 PAUSE, GRACE = 30, 180  # seconds before continuing, and for an orderly stop
 TOOLS_COUNTER = "tools.traffic"
 ATTENDED_ONLY = "requires --attended because task traffic has no hard cap"
@@ -159,7 +162,7 @@ def settings(name: str, accelerator: str) -> Dict[str, Any]:
     seconds = SECONDS["%s-%s" % (setup, mode)][suite] if real else REHEARSAL["panel_seconds"]
     return {**asked, "panel": PANELS[suite], "items": count,
             "context_tokens": CONTEXT[mode] if real else REHEARSAL["context"],
-            "limits": {"output_tokens_per_item": reply, "total_output_tokens": count * reply,
+            "limits": {"output_tokens_per_item": reply, "total_output_tokens": (count + LOST_REPLIES) * reply,
                        "wall_seconds": seconds, "request_timeout_seconds": 1800},
             "requests": count * ASKED_AT_MOST[panel["harness"]]}
 
@@ -604,6 +607,11 @@ def _checkpoint_seconds(name: str, saved: Mapping[str, Any]) -> float:
     return sum(_seconds(attempt["wall_seconds"]) for attempt in saved["attempts"])
 
 
+def _attempts(folder: Path) -> int:
+    saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    return len(saved["attempts"]) if isinstance(saved["attempts"], list) else int(saved["attempts"])
+
+
 def ended(report: Mapping[str, Any]) -> Optional[str]:
     return report["stopped_by"] if "stopped_by" in report else report["attempts"][-1]["outcome"]
 
@@ -632,6 +640,9 @@ def measure(work: Path, name: str, found: Mapping[str, str], accelerator: str, c
     continued = _continuations(counter)
     while saved_state(folder) != "complete":
         state = saved_state(folder)
+        if state == "incomplete" and suite != "agent" and _attempts(folder) > LOST_REPLIES:
+            print("   too many broken attempts for the token budget, starting this panel again", flush=True)
+            state = None
         if state is None:
             first.set_aside(folder)
         with Watch(work / (name + ".gpu.json"), fresh=state is None):
@@ -690,8 +701,19 @@ def placement_problem(name: str, record: Mapping[str, Any], accelerator: str) ->
         return None
     setup = SETUPS[name.split("-")[0]]
     indices = setup["gpus"].split(",")
-    weights = {device: size for device, size in record["devices"].items()
-               if re.fullmatch(r"CUDA\d+", device) and size > 0}
+    starts = record["devices"] if isinstance(record["devices"], list) else [record["devices"]]
+    if not starts:
+        return "the server log shows no model load"
+    for devices in starts:  # every server start on its own; a later one cannot inherit an earlier one's cards
+        problem = _start_problem(setup, indices, devices, record["gpu_memory_added_mb"])
+        if problem:
+            return problem
+    return None
+
+
+def _start_problem(setup: Mapping[str, Any], indices: List[str], devices: Mapping[str, float],
+                   added: Mapping[str, int]) -> Optional[str]:
+    weights = {device: size for device, size in devices.items() if re.fullmatch(r"CUDA\d+", device) and size > 0}
     wanted = ["CUDA%d" % n for n in range(len(indices))]
     if sorted(weights) != wanted:
         return "the server log shows model weights on %s, expected %s" % (sorted(weights) or "no GPU", wanted)
@@ -699,7 +721,7 @@ def placement_problem(name: str, record: Mapping[str, Any], accelerator: str) ->
         return "only %.0f MiB of the model are on the GPUs, expected at least %d, with %d on each" % (
             sum(weights.values()), setup["weights_mb"], setup["weights_mb_per_card"])
     for device, index in zip(wanted, indices):
-        if record["gpu_memory_added_mb"].get(index, 0) < 0.9 * weights[device]:
+        if added.get(index, 0) < 0.9 * weights[device]:
             return "nvidia-smi did not show the model's weights on GPU %s" % index
     return None
 
@@ -810,8 +832,10 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     seen = [(row["task"], row["trial"]) for row in trials]
     if not set(seen) <= scheduled or len(set(seen)) != len(seen) or (not cut_off and len(graded) != len(scheduled)):
         return "not every task was run and graded"
-    again = [(row["task"], row["trial"]) for row in report["set_aside"]]  # first tries that ended without a grade
-    if any(row["status"] == "graded" for row in report["set_aside"]) or not set(again) <= scheduled or len(set(again)) != len(again):
+    # First tries that ended without a grade, once per task, and interrupted tries, as many as there were.
+    again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted")]
+    every = {(row["task"], row["trial"]) for row in report["set_aside"]}
+    if any(row["status"] == "graded" for row in report["set_aside"]) or not every <= scheduled or len(set(again)) != len(again):
         return "a try was set aside that should have counted"
     ungraded = [row for row in trials if row["status"] != "graded"]
     if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded]):
@@ -881,13 +905,16 @@ def finished_tasks(
 
 # Cost and forecast ---------------------------------------------------------------------------------
 
+def uncharged(report: Mapping[str, Any]) -> int:
+    """Interrupted tries without a recorded time and token count, as an older Runner left them."""
+    return report["summary"]["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in report["set_aside"])
+
+
 def task_costs(report: Mapping[str, Any]) -> Tuple[List[Optional[float]], List[int]]:
-    """Setup, work, tests and server tokens per task, including its recorded first try."""
-    earlier = {(row["task"], row["trial"]): row for row in report["set_aside"]}
+    """Setup, work, tests and server tokens per task, including every recorded earlier try of it."""
     seconds, tokens = [], []
     for row in report["trials"]:
-        first_try = earlier.get((row["task"], row["trial"]))
-        tries = [first_try, row] if first_try else [row]
+        tries = [old for old in report["set_aside"] if (old["task"], old["trial"]) == (row["task"], row["trial"])] + [row]
         parts = [attempt.get(key) for attempt in tries for key in ("setup_seconds", "agent_seconds", "test_seconds")]
         seconds.append(None if None in parts else round(sum(parts), 1))
         tokens.append(sum(attempt["server_output_tokens"] for attempt in tries))
@@ -908,7 +935,7 @@ def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
         rows, summary = report["trials"], report["summary"]
         times, counts = task_costs(report)
         seconds, tokens = spread(times), spread(counts)
-        if summary["interrupted_tries"]:
+        if uncharged(report):
             for recorded in (seconds, tokens):
                 recorded.update(partial=True, total=None)
         return {"tasks": len(rows), "passed": summary["passed"], "passed_in_time": summary["passed_in_time"], "out_of_time": summary["out_of_time"],
@@ -941,7 +968,7 @@ def _scaled(totals: Mapping[str, float], by: float, digits: int) -> Dict[str, fl
 
 def forecast_agent(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     """All 30 reference tasks, of which the 12 measured ones are part."""
-    if report["summary"]["interrupted_tries"]:
+    if uncharged(report):
         return {"withheld": "interrupted tries left only partial measurements"}
     rows, pins = report["trials"], agent.load_tasks()
     times, tokens = task_costs(report)
@@ -964,14 +991,18 @@ def forecast_finished(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     long tasks are the likeliest to be cut off, so this is rather too low.
     """
     rows = report["trials"]
-    if report["summary"]["interrupted_tries"]:
+    if uncharged(report):
         return {"withheld": "interrupted tries left only partial measurements"}
     times, tokens = task_costs(report)
     if len(rows) < 3 or None in times:
         known = len(times) - times.count(None)
         return {"withheld": "%d finished tasks with a known time are too few" % known}
-    hours = _scaled(project(times, 30 - len(rows), sum(times)), 1 / 3600, 2)
-    return {"partial": True, "from_tasks": len(rows), "hours": hours,
+    # The try that was cut off is charged too, although its task has no grade.
+    finished = {(row["task"], row["trial"]) for row in rows}
+    cut = [old for old in report["set_aside"] if old.get("interrupted") and (old["task"], old["trial"]) not in finished]
+    spent = sum(times) + sum(old["agent_seconds"] for old in cut)
+    hours = _scaled(project(times, 30 - len(rows), spent), 1 / 3600, 2)
+    return {"partial": True, "from": "a part", "from_tasks": len(rows), "hours": hours,
             "gpu_hours": _scaled(hours, settings(name, "cuda")["gpus"], 2),
             "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens)), 1, 0)}
 
@@ -1253,13 +1284,25 @@ def measured(record: Optional[Mapping[str, Any]]) -> bool:
     return bool(record) and not record["problem"] and not record["skipped"]
 
 
+def devices_by_start(server_log: Path) -> List[Dict[str, float]]:
+    """Model weight buffers by device, in MiB, for each time the server loaded the model.
+
+    Every start appends to the same log. Read as one, a later start that put everything on one card
+    would keep the other card's value from an earlier start.
+    """
+    text = server_log.read_text(encoding="utf-8", errors="replace") if server_log.is_file() else ""
+    starts = re.split(r"llama_model_loader: loaded meta data", text)[1:]
+    pattern = r"(\S+?)(?:_Mapped)? model buffer size =\s+([\d.]+) MiB"
+    return [{name: float(size) for name, size in re.findall(pattern, part)} for part in starts]
+
+
 def evidence(work: Path, name: str) -> Dict[str, Any]:
     """What a step left behind, finished or not."""
     def digest(file: str) -> Optional[str]:
         return lane._sha256_file(work / name / file) if (work / name / file).is_file() else None
 
     gpu = work / (name + ".gpu.json")
-    return {"devices": first.devices_used(work / name / "private/server.log"),
+    return {"devices": devices_by_start(work / name / "private/server.log"),
             "gpu_memory_added_mb": json.loads(gpu.read_text()) if gpu.is_file() else {},
             "report_sha256": digest("report.json"), "rescore_sha256": digest("rescore.json")}
 

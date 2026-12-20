@@ -106,6 +106,21 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     return made
 
 
+def interrupted(report, task, seconds, tokens, reason="wall_time_limit", name="strong-agent-native"):
+    """Add an interrupted try as the lane writes it: charged as a set-aside row, and counted in the summary."""
+    limits = packet.settings(name, "cuda")["limits"]
+    report["set_aside"].append(agent.interrupted_row(task, 0, seconds, tokens, reason))
+    report["wall_seconds"] += seconds
+    counted = [{**row, "passed": bool(row["passed"])} for row in report["trials"]]
+    unfinished = sum(row.get("ending") != "finished" for row in [*counted, *report["set_aside"]])
+    tries = sum(bool(row.get("interrupted")) for row in report["set_aside"])
+    summary = agent.summarize(counted, 12, report["set_aside"], interrupted_tries=tries)
+    if report["state"] != "complete":
+        summary.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
+    report["summary"] = {**summary, "interrupted_tries": tries, "unlogged_tokens_at_most": unfinished * limits["output_tokens_per_reply"]}
+    return report
+
+
 def report_for(name, accelerator="cuda", **options):
     return (agent_report if "-agent-" in name else text_report)(name, accelerator, **options)
 
@@ -137,7 +152,7 @@ class PacketCase(unittest.TestCase):
         """What a finished or broken-off step leaves on disk."""
         devices, added = place or placed(name, accelerator)
         (self.out / name / "private").mkdir(parents=True, exist_ok=True)
-        (self.out / name / "private/server.log").write_text("".join("load_tensors: %12s model buffer size = %.2f MiB\n" % entry for entry in devices.items()))
+        (self.out / name / "private/server.log").write_text("llama_model_loader: loaded meta data\n" + "".join("load_tensors: %12s model buffer size = %.2f MiB\n" % entry for entry in devices.items()))
         (self.out / (name + ".gpu.json")).write_text(json.dumps(added))
         (self.out / name / "report.json").write_text(json.dumps(report))
         if "-agent-" not in name and report["state"] == "complete":
@@ -295,7 +310,8 @@ class PacketTests(PacketCase):
             self.assertLessEqual(packet.seconds_needed(name, "cpu"), 1200, "a rehearsal has one hour for everything")
             if name.endswith("native") and "-agent-" not in name:  # thinking replies can all be as long as allowed and still end in time
                 asked = packet.settings(name, "cuda")["limits"]
-                self.assertLess(asked["total_output_tokens"] / asked["wall_seconds"], 145 if name.startswith("small") else 95)
+                items = packet.settings(name, "cuda")["items"]
+                self.assertLess(items * asked["output_tokens_per_item"] / asked["wall_seconds"], 145 if name.startswith("small") else 95)
 
     def test_advertised_disk_space_passes_preflight_in_a_fresh_folder(self):
         self.out.mkdir()
@@ -2213,6 +2229,68 @@ def judge_every_edit(case, out, name, server_sha256):
         case.assertIn("expected fields", judged({k: v for k, v in report.items() if k != key}))
     case.assertIn("expected fields", judged({**report, "extra": 1}))
     case.assertIn("lengths and times", judged({**report, "observed": {**report["observed"], "finished": report["observed"]["finished"] + 1}}))
+
+
+class InterruptionTests(PacketCase):
+    def test_a_try_stopped_by_the_time_limit_is_charged_and_the_forecast_stays(self):
+        """Nine graded tasks and one try cut off by the 5-hour limit, as the lane really writes it."""
+        name = "strong-agent-native"
+
+        def nine(report):
+            report["trials"][9:] = []
+            report.update(state="incomplete", stopped_by="wall_time_limit")
+        report = interrupted(agent_report(name, change=nine), agent.chosen_tasks(agent.load_tasks(), "sample_12")[9]["name"], 1800.0, 40000)
+        self.assertEqual((report["summary"]["interrupted_tries"], report["summary"]["server_output_tokens"]), (1, 9 * 6000 + 40000), "its tokens are charged")
+        part = packet.finished_tasks(name, {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}, report, "cuda", SERVER)
+        self.assertIsNotNone(part, packet.agent_problem(name, report, "cuda", SERVER, cut_off=True))
+        found = packet.forecast_finished(name, part)
+        without = packet.forecast_finished(name, {**part, "set_aside": [{**row, "agent_seconds": 0.0} for row in part["set_aside"]]})
+        self.assertEqual((found["from"], found["from_tasks"]), ("a part", 9))
+        self.assertAlmostEqual(found["hours"]["expected"] - without["hours"]["expected"], 0.5, places=2)
+        self.assertIsNone(packet.cost(name, part)["seconds_per_task"].get("partial"))
+
+    def test_an_interruption_in_a_task_that_later_passed_is_charged_to_it(self):
+        name, task = "strong-agent-native", agent.chosen_tasks(agent.load_tasks(), "sample_12")[2]["name"]
+        report = interrupted(agent_report(name), task, 600.0, 7000, reason="killed")
+        self.assertEqual(self.problem(name, report), "accepted")
+        times, tokens = packet.task_costs(report)
+        self.assertEqual((times[2], tokens[2]), (round(320.0 + 30.0 + 600.0, 1), 13000))
+        self.assertIn("hours", packet.forecast_agent(name, report))
+        twice = interrupted(interrupted(agent_report(name), task, 60.0, 0), task, 60.0, 0)
+        self.assertEqual(self.problem(name, twice), "accepted", "a task may be interrupted more than once")
+
+    def test_every_server_start_must_put_the_model_on_both_cards(self):
+        """After a crash, a second start with everything on one card must not borrow the first start's second card."""
+        name = "strong-mmlu-standard"
+        self.out.mkdir()
+        log = self.out / "server.log"
+        log.write_text("llama_model_loader: loaded meta data\nload_tensors:   CUDA0 model buffer size = 10400.00 MiB\n"
+                       "load_tensors:   CUDA1 model buffer size = 10100.00 MiB\n"
+                       "llama_model_loader: loaded meta data\nload_tensors:   CUDA0 model buffer size = 20500.00 MiB\n")
+        starts = packet.devices_by_start(log)
+        self.assertEqual(len(starts), 2)
+        self.assertIn("expected ['CUDA0', 'CUDA1']", self.problem(name, place=(starts, {"0": 22000, "1": 12000})))
+        self.assertEqual(self.problem(name, place=(starts[:1], {"0": 12000, "1": 12000})), "accepted")
+        self.assertIn("no model load", self.problem(name, place=([], {"0": 12000, "1": 12000})))
+
+    def test_a_panel_has_room_for_replies_lost_in_killed_attempts_and_starts_again_before_it_runs_out(self):
+        asked = packet.settings("strong-mmlu-standard", "cpu")["limits"]
+        self.assertEqual(asked["total_output_tokens"], (28 + packet.LOST_REPLIES) * 24, "696 logged against 672 once made a good rehearsal unusable")
+        name = "small-mmlu-standard"
+        folder = self.out / name
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete", "attempts": [{"wall_seconds": 10.0}] * (packet.LOST_REPLIES + 1)}))
+        seen = []
+
+        def lane_run(request, where, _cache, resume=False, say=None):
+            seen.append(resume)
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "run.json").write_text(json.dumps({"state": "complete", "attempts": [{"wall_seconds": 1.0}]}))
+            (where / "report.json").write_text("{}")
+            return {"state": "complete", "attempts": [{"outcome": "finished"}]}
+        with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore"), contextlib.redirect_stdout(io.StringIO()):
+            packet.measure(self.out, name, {"server": "/s", "server_sha256": SERVER}, "cuda", {"timed_out": False})
+        self.assertEqual((seen, (self.out / (name + ".unfinished-1") / "run.json").is_file()), ([False], True), "a fresh start, the old one kept aside")
 
 
 class ForecastTests(unittest.TestCase):
