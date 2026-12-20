@@ -381,15 +381,14 @@ class RunTests(unittest.TestCase):
 
     def test_the_server_packets_strict_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
         """Reports made by the lane's own code, read by the packet's own rules."""
-        from test_server_packet_a import packet
+        from test_server_packet_a import packet, panel_regrade
         request = make_request(self.work, build="b13368-x", tokens=40)
         request["server"].update(context_tokens=8192, gpu_layers=0)
         request["limits"] = packet.panel_limits("cpu")
         self.ready["lock_sha256"] = lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]
 
         def verdict(report):
-            again = {"identity_sha256": report["identity_sha256"], "items": 4, "harness_regrade_identical": True, "authors_scorer_identical": True, "metrics": {
-                name: {"run": score["passed"], "authors_scorer": score["passed"]} for name, score in report["summary"]["scores"].items()}}
+            again = panel_regrade(report)
             with mock.patch.dict(packet.MODEL, label=request["model"]["label"], sha256=request["model"]["sha256"]):
                 return packet.stage_problem("panel", {"report": report, "regrade": again}, "cpu", request["server"]["binary_sha256"])
 

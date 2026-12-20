@@ -30,6 +30,8 @@ REQUEST_VERSION = "infergrade.agent_task_request.experimental_v1"
 REPORT_VERSION = "infergrade.agent_task_report.experimental_v1"
 LIMITS = {"turns_per_task": (1, 1000), "output_tokens_per_reply": (16, 65536), "total_output_tokens": (1, 50_000_000),
           "wall_seconds": (60, 14 * 24 * 3600), "time_multiplier": (1, 10), "free_disk_gb": (5, 1000)}
+OPTIONAL_LIMITS = {"traffic_gb": (1, 1000)}  # image downloads, and everything the task containers send and receive
+PULL_AHEAD = 2 * 10**9  # booked while an image is fetched, because Docker does not say how far it is
 # How a trial can end and still be a result of this setup. The task's tests ran in each case.
 _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
 _LABEL = "infergrade.agent-run"
@@ -60,9 +62,9 @@ def validate_request(payload: Any) -> Dict[str, Any]:
     if not 1 <= request["trials"] <= 5:
         raise lane.HarnessError("trials must be between 1 and 5")
     chosen_tasks(load_tasks(), request["tasks"])
-    lane._exact(request["limits"], "limits", dict.fromkeys(LIMITS, int))
-    for name, (low, high) in LIMITS.items():
-        if not low <= request["limits"][name] <= high:
+    lane._exact(request["limits"], "limits", dict.fromkeys(LIMITS, int), dict.fromkeys(OPTIONAL_LIMITS, int))
+    for name, (low, high) in {**LIMITS, **OPTIONAL_LIMITS}.items():
+        if name in request["limits"] and not low <= request["limits"][name] <= high:
             raise lane.HarnessError("limits.%s must be between %d and %d" % (name, low, high))
     if request["server"].get("mode") == "managed":
         _room(request["server"].get("context_tokens") or 0, request["limits"])
@@ -172,6 +174,90 @@ def put_back(image: Optional[Mapping[str, Any]]) -> None:
     with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
         if not image["was_here"]:
             docker("rmi", image["pinned"])
+
+
+def image_disk() -> Path:
+    """The nearest folder of this machine to where Docker keeps its images, to see how much room is left there."""
+    folder = Path(docker("info", "--format", "{{.DockerRootDir}}") or "/")
+    while not folder.exists():  # with Docker in a virtual machine there is no such folder here
+        folder = folder.parent
+    return folder
+
+
+class Traffic:
+    """What a run's tasks move over the network, over all its tries. Only with `limits.traffic_gb`.
+
+    Read from this machine's own counters for the network bridge that Docker makes for the task, so nothing
+    inside the task is touched. Sampled usage is a stop threshold, not a wire-level quota.
+    An interrupted try or lost counter permanently disqualifies the run from completion.
+    """
+
+    COUNTERS = Path("/sys/class/net")
+
+    def __init__(self, record: Dict[str, Any], run_id: str, limit_gb: Optional[int]) -> None:
+        self.limit, self.run_id = limit_gb, run_id
+        self.kept = record.get("traffic") or {"bytes": 0, "longest_gap_seconds": 0.0}
+        if limit_gb and (record.get("trying") or self.kept.get("pulling") or (record.get("attempts", 1) > 1 and not record.get("traffic"))):
+            self.unknown()
+        record["traffic"] = self.kept if limit_gb else None  # not counted is not zero
+        self.new_task()
+
+    def new_task(self) -> None:
+        self.bridge: Optional[Path] = None
+        self.counted = (0, 0)
+        self.looked = self.started = time.monotonic()
+
+    def book(self, count: int) -> None:
+        self.kept["bytes"] += count
+
+    def unknown(self) -> str:
+        self.kept["unknown"] = True
+        return "traffic_cannot_be_counted"
+
+    def _networks(self) -> List[str]:
+        return docker("network", "ls", "-q", "--no-trunc", "--filter", "label=%s=%s" % (_LABEL, self.run_id), timeout=1).split()
+
+    def look(self) -> Optional[str]:
+        """Count both directions independently. Never refund bytes after a reset."""
+        if not self.limit:
+            return None
+        reason = self.over()
+        if reason:
+            return reason
+        try:
+            if self.bridge is None:
+                found = self._networks()
+                if not found and time.monotonic() - self.started < 15:
+                    return None  # Harbor has only just started
+                if len(found) != 1:
+                    return self.unknown()
+                self.bridge = self.COUNTERS / ("br-" + found[0][:12]) / "statistics"
+            elif not self.bridge.parent.exists() and not self._networks():
+                # Docker removed the network during normal teardown. Never suppress a missing
+                # counter on a live bridge, or wait indefinitely for Harbor to exit.
+                return None if time.monotonic() - self.looked < 15 else self.unknown()
+            sent = int((self.bridge / "tx_bytes").read_text())
+            received = int((self.bridge / "rx_bytes").read_text())
+        except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
+            return self.unknown()
+        if sent < self.counted[0] or received < self.counted[1]:
+            return self.unknown()
+        self.book(sent + received - sum(self.counted))
+        self.counted = sent, received
+        now = time.monotonic()
+        self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(now - self.looked, 1))
+        self.looked = now
+        return self.over()
+
+    def over(self) -> Optional[str]:
+        if self.limit and self.kept.get("unknown"):
+            return "traffic_cannot_be_counted"
+        return "traffic_limit" if self.limit and self.kept["bytes"] >= self.limit * 10**9 else None
+
+
+def image_bytes(task: Mapping[str, Any]) -> int:
+    """An estimate from the unpacked image. Docker does not expose transfer retries here."""
+    return int(docker("image", "inspect", "--format", "{{.Size}}", _pinned(task)))
 
 
 def clean_up(run_id: str) -> None:
@@ -313,8 +399,10 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
     if interrupted_tries:  # No timing record survives for these tries, even if the retry earned a grade.
         result["time_per_task"].update(partial=True, total_seconds=None)
+    # Count a task once for its grade, but charge every recorded try.
+    attempts = [*rows, *set_aside]
     for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
-        result[name] = round(sum(row.get(name) or 0 for row in rows), 1)
+        result[name] = round(sum(row.get(name) or 0 for row in attempts), 1)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
         result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
@@ -410,7 +498,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     report = {"report_version": REPORT_VERSION, "experimental": True, "publishable": False, "state": "complete" if complete else "incomplete", "stopped_by": reason,
               "evidence_tier": "managed_local_run" if request["server"]["mode"] == "managed" else "community_observation", "benchmark": pins["benchmark"],
               "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
-              "wall_seconds": round(record["wall_seconds"], 1), "machine_before": before, "machine_after": lane.machine_sample(), "summary": summary, "trials": record["trials"], "set_aside": record["set_aside"]}
+              "wall_seconds": round(record["wall_seconds"], 1), "machine_before": before, "machine_after": lane.machine_sample(), "summary": summary, "traffic": record.get("traffic"), "trials": record["trials"], "set_aside": record["set_aside"]}
     write_json_atomic(str(output / "report.json"), report)
     return report
 
@@ -420,6 +508,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
+    disks, traffic = (output, image_disk()), Traffic(record, record["run_id"], limits.get("traffic_gb"))
     deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]
@@ -433,6 +522,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
         record["unlogged_tokens"] += limits["output_tokens_per_reply"]
         record["trying"] = None
+    if traffic.over():  # no server, task or retry can restore a missing measurement
+        record["complete"] = False
+        write_json_atomic(str(output / "run.json"), record)
+        return traffic.over()
     if record["complete"]:  # nothing is left, and every limit already held
         return None
 
@@ -449,8 +542,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
             or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
             or ("output_token_limit" if record["output_tokens"] + record["unlogged_tokens"] > limits["total_output_tokens"] else None) \
+            or traffic.over() \
             or ("memory_pressure_critical" if lane.machine_sample()["pressure_level"] == 4 else None) \
-            or ("disk_almost_full" if shutil.disk_usage(output).free / 1e9 < limits["free_disk_gb"] else None)
+            or ("disk_almost_full" if min(shutil.disk_usage(disk).free for disk in disks) / 1e9 < limits["free_disk_gb"] else None)
 
     def note(image: Optional[Dict[str, Any]]) -> None:
         record["image"] = image
@@ -490,16 +584,35 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 write_json_atomic(str(jobs / "job.json"), job_config(request, task, dataset, guard, jobs, base, context))
                 try:
                     try:
+                        if traffic.limit:  # stays booked if this fails or is killed
+                            if traffic.kept["bytes"] + PULL_AHEAD > traffic.limit * 10**9:
+                                return "traffic_limit"
+                            traffic.book(PULL_AHEAD)
+                            traffic.kept["pulling"] = True
+                            save()
                         pull(task, min(1800, deadline - time.monotonic()), note, save)
-                    except (lane.HarnessError, subprocess.SubprocessError):
+                        if traffic.limit:
+                            moved = 0 if (record["image"] or {}).get("was_here") else image_bytes(task)
+                            if moved < 0:
+                                return traffic.unknown()
+                            traffic.book(moved - PULL_AHEAD)
+                            del traffic.kept["pulling"]
+                            if traffic.over():
+                                return traffic.over()
+                    except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
+                        if traffic.limit:
+                            traffic.unknown()
                         return stop.reason or "a_task_image_could_not_be_fetched"
+                    traffic.new_task()
                     session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial}
                     save()  # before anything is asked, so that even a killed Runner leaves this try on record
                     with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child:
                         while child.poll() is None and reason is None:
                             time.sleep(1.0)
-                            reason = over(process, stop)
+                            reason = traffic.look() or over(process, stop)
                             save()
+                        if reason in ("traffic_limit", "traffic_cannot_be_counted"):
+                            clean_up(record["run_id"])  # at once, because Harbor takes its time to stop
                 finally:
                     clean_up(record["run_id"])
                     put_back(record["image"])
@@ -517,7 +630,10 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                         record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
                     else:
                         record["output_tokens"] += outcome["output_tokens"]
-                if reason and outcome["status"] != "graded":
+                interrupted = reason and outcome["status"] != "graded"
+                if traffic.limit and traffic.bridge is None:
+                    reason = traffic.unknown()
+                if interrupted:
                     record["interrupted_tries"] += 1
                     return reason
                 reason = over(process, stop) or reason  # graded in the same second as a stop: it counts, and is never run again

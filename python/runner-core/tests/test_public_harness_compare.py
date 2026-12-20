@@ -78,6 +78,83 @@ class CompareTests(unittest.TestCase):
         extra = {"extension": {"compare_version": pair.COMPARE_VERSION}, "stopped_by": None, "publishable": False}
         pair.load(self.made("control", panel=panel, regrade=extra, **extra))
 
+    def test_a_complete_managed_report_cannot_end_in_an_explicitly_failed_attempt(self):
+        def read(last):
+            attempts = [{"outcome": "interrupted"}, last]
+            return pair.load(self.made("resumed", panel="mmlu-pro-28-v1", attempts=attempts))
+
+        read({})  # Some older records omit the outcome.
+        read({"outcome": "finished"})
+        for value in ("running", "interrupted", "failed", "killed", "refused", None, False, []):
+            with self.subTest(outcome=value), self.assertRaisesRegex(lane.HarnessError, "last attempt"):
+                read({"outcome": value})
+
+    def test_recorded_managed_command_must_match_the_run(self):
+        for slots in (1, 3):
+            request = {"model": {"label": "a", "path": "<model>"},
+                       "server": {"binary": "<llama-server>", "context_tokens": 8192, "gpu_layers": 9}}
+            identity = {"server": {"context_tokens": 8192, "gpu_layers": 9}}
+            if slots > 1:
+                identity["concurrency"] = slots
+            command = lane.server_command(request, 5000, slots)
+
+            def read(arguments, label="a", port=5000):
+                return pair.load(self.made("settings", panel="mmlu-pro-28-v1", server={"slots": slots},
+                                           identity=dict(identity, port=port), model_label=label,
+                                           requested_server=arguments))
+
+            launch = {"arguments": command}
+            read(launch)
+            read(None, None)
+            with self.assertRaisesRegex(lane.HarnessError, "model label"):
+                read(launch, label="other")
+            for flag in ("--port", "-np", "-c", "-ngl", "--alias"):
+                changed = command.copy()
+                changed[command.index(flag) + 1] = "2"
+                with self.subTest(slots=slots, flag=flag), self.assertRaisesRegex(lane.HarnessError, "launch"):
+                    read({"arguments": changed})
+            for invalid in ({}, [], {"arguments": command + ["-c", "4096"]}):
+                with self.assertRaisesRegex(lane.HarnessError, "launch"):
+                    read(invalid)
+            for port in (True, 0, 65536, "5000"):
+                with self.assertRaisesRegex(lane.HarnessError, "launch"):
+                    read({"arguments": lane.server_command(request, port, slots)}, port=port)
+
+    def test_contributing_attempts_must_agree_on_server_observations(self):
+        def read(first, last, **fields):
+            attempts = [{"outcome": "interrupted", "server": first, **fields},
+                        {"outcome": "finished", "server": last}]
+            return pair.load(self.made("resumed", panel="mmlu-pro-28-v1", attempts=attempts))
+
+        read({"build": "older"}, {"build": "b1"}, asked=False, server_logged={"generations": 0})
+        read({"build": "b1"}, None, asked=True)
+        with self.assertRaisesRegex(lane.HarnessError, "attempt"):
+            read([], None, asked=True)
+        for key, wrong in (("context_tokens_per_slot", 512), ("gpu_layers_total", 10), ("slots", True),
+                           ("chat_template_sha256", "other"), ("build", "different")):
+            for change in ({"asked": True}, {"server_logged": {"generations": 1}}):
+                with self.subTest(key=key, earlier=change), self.assertRaisesRegex(lane.HarnessError, "attempt"):
+                    read({key: wrong}, None, **change)
+            with self.subTest(key=key), self.assertRaisesRegex(lane.HarnessError, "attempt"):
+                read(None, {key: wrong})
+        # The final report can omit a field that two contributing attempts recorded.
+        with self.assertRaisesRegex(lane.HarnessError, "attempt"):
+            read({"served_model_sha256": "one"}, {"served_model_sha256": "two"}, asked=True)
+
+    def test_managed_library_identity_is_checked_before_comparing_runs(self):
+        def read(**server):
+            return pair.load(self.made("libraries", panel="mmlu-pro-28-v1", identity={"server": server}))
+
+        legacy = read()
+        current = read(beside_binary_sha256=lane._digest([]))
+        self.assertIsNone(pair.unfair(legacy, read()))
+        self.assertIsNone(pair.unfair(current, read(beside_binary_sha256=lane._digest([]))))
+        self.assertIn("server", pair.unfair(legacy, current))
+        self.assertIn("server", pair.unfair(current, read(beside_binary_sha256="f" * 64)))
+        for value in (None, False, [], {}, 1, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64):
+            with self.subTest(value=value), self.assertRaisesRegex(lane.HarnessError, "library digest"):
+                read(beside_binary_sha256=value)
+
     def test_managed_server_counts_must_be_possible_before_comparison(self):
         def read(**seen):
             return pair.load(self.made("control", panel="mmlu-pro-28-v1", server=seen))
@@ -209,6 +286,44 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual((answer["verdict"], (answer["gains"], answer["losses"]), len(answer["changed_items"])), (verdict, change, sum(change)))
                 self.assertEqual((found["items"], found["publishable"], found["same_model_file"]), (350, False, False))
                 self.assertEqual(answer["passed"], {"comparator": 250, "candidate": 350 - len(wrong)})
+
+    def test_attempt_start_records_are_checked_before_excluding_shared_replies(self):
+        one = self.made("one", panel="mmlu-pro-28-v1")
+        start = lane._load(one / "report.json")["attempts"][0]["started_unix"]
+
+        def compare(starts):
+            attempts = [{"started_unix": value, "wall_seconds": 1.0} for value in starts]
+            other = self.made("two", panel="mmlu-pro-28-v1", model="b", attempts=attempts)
+            return pair.run(one, other, 0.03, 0.05)
+
+        compare([10, 10, 11])  # Short retries can start in the same second within one run.
+        for starts in ([], [None], [False], [0], [-1], [1.5], [10**400], [str(start)], [{}], [[]], [11, 10]):
+            with self.subTest(starts=starts), self.assertRaisesRegex(lane.HarnessError, "attempt start"):
+                compare(starts)
+        for attempts in (None, [{}]):
+            other = self.made("other", panel="mmlu-pro-28-v1", model="b")
+            self.edit(other, lambda r: r.pop("attempts") if attempts is None else r.update(attempts=attempts), seal=True)
+            with self.assertRaisesRegex(lane.HarnessError, "attempt start"):
+                pair.run(one, other, 0.03, 0.05)
+
+    def test_whole_run_seconds_requires_valid_attempt_times_within_each_run_budget(self):
+        def run(name, model, times, limit=10):
+            attempts = [{"started_unix": ord(model) + i, "wall_seconds": value} for i, value in enumerate(times)]
+            if times[-1] is ...:
+                attempts[-1].pop("wall_seconds")
+            limits = {"wall_seconds": limit, "output_tokens_per_item": 4096}
+            return self.made(name, panel="mmlu-pro-28-v1", identity={"limits": limits}, model=model, attempts=attempts)
+
+        one = run("one", "a", [8])
+        # A killed attempt may have saved no time yet. Keep the charge for every other try.
+        resumed = run("two", "b", [0.0, 0.25, 9.75])
+        self.assertEqual(pair.run(one, resumed, 0.03, 0.05)["whole_run_seconds"], {"comparator": 8, "candidate": 10})
+        for times in ([...], [None], ["2"], [True], [-1, 5], [1, 0], [10**400], [1e308, 1e308], [5, 5.001]):
+            with self.subTest(times=times), self.assertRaisesRegex(lane.HarnessError, "wall"):
+                pair.run(one, run("two", "b", times), 0.03, 0.05)
+        for limit in (False, 10.0, "10", 9, 10**400):
+            with self.subTest(limit=limit), self.assertRaisesRegex(lane.HarnessError, "wall"):
+                pair.run(run("one", "a", [1], limit), run("two", "b", [2], limit), 0.03, 0.05)
 
     def test_a_repeat_is_named_as_one(self):
         found = pair.run(self.made("one"), self.made("two"), 0.03, 0.05)
@@ -424,6 +539,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(answer["answers"], {"both_right": 350 * 3 - 40 - 30 - 30, "both_wrong": 20 + 5 + 15, "gained": 5, "lost": 20 + 20 + 15})
         self.assertEqual((answer["outcome"], len(answer["changed_items"])), ("loss_detected", 35), "questions 1 to 5 and 11 to 40")
         self.assertEqual(found["observed"]["candidate"]["scheduled"], 1050)
+        self.assertEqual(found["whole_run_seconds"], {"comparator": 1800, "candidate": 1800})
 
     def test_cut_off_replies_are_counted_three_ways_for_every_seed(self):
         capped = {"finish_reason": "max_tokens", "hit_token_cap": True, "reasoning_characters": 9}

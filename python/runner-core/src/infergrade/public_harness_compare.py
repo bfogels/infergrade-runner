@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -67,7 +68,14 @@ def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
     if report["evidence_tier"] == "managed_local_run":
         if not isinstance(server, dict) or server.get("mode") != "managed":
             raise lane.HarnessError("a managed run requires a managed server in the recorded settings")
+        # Matching malformed values cannot establish a shared runtime.
+        if "beside_binary_sha256" in server:
+            digest = server["beside_binary_sha256"]
+            if not isinstance(digest, str) or not lane._SHA256.fullmatch(digest):
+                raise lane.HarnessError("invalid managed server library digest")
         _check_server_counts(report["identity"], report.get("reported_server"))
+        _check_managed_launch(report)
+        _check_managed_attempts(report)
     panel = lane.load_panel(report["identity"]["panel_id"])
     metrics, items = lane.METRICS[panel["benchmark"]], report["items"]
     if report["identity_sha256"] != lane._digest(report["identity"]) or report["identity"]["panel_sha256"] != lane._digest(panel):
@@ -119,6 +127,56 @@ def _check_server_counts(identity: Mapping[str, Any], seen: Any) -> None:
             raise lane.HarnessError("invalid requested gpu_layers")
         if requested and (not offloaded or not total or offloaded < min(requested, total)):
             raise lane.HarnessError("the server did not confirm the requested gpu_layers")
+
+
+def _check_managed_launch(report: Report) -> None:
+    """The writer records a redacted command. Check it using the same argument builder."""
+    identity, launch = report["identity"], report.get("requested_server")
+    if launch is None and report.get("model_label") is None:
+        return
+    model = identity.get("model")
+    label = model.get("label") if isinstance(model, dict) else None
+    if not isinstance(label, str) or not label or report.get("model_label") not in (None, label):
+        raise lane.HarnessError("the model label disagrees with the managed run")
+    if launch is None:
+        return
+    port, server = identity.get("port"), identity["server"]
+    if type(port) is not int or not 1 <= port <= 65535 or not {"context_tokens", "gpu_layers"} <= server.keys():
+        raise lane.HarnessError("cannot verify the managed server launch")
+    # The recorded arguments use total context. The identity uses context per slot.
+    slots = identity.get("concurrency") or report["reported_server"].get("slots") or 1
+    request = {"model": {"label": label, "path": "<model>"}, "server": {**server, "binary": "<llama-server>"}}
+    if launch != {"arguments": lane.server_command(request, port, slots)}:
+        raise lane.HarnessError("the recorded server launch disagrees with the managed run")
+
+
+def _check_managed_attempts(report: Report) -> None:
+    """Compare explicit observations without attributing replies to preflight refusals."""
+    seen = dict(report.get("reported_server") or {})
+    attempts = report.get("attempts", [])
+    if not isinstance(attempts, list) or not all(isinstance(a, dict) for a in attempts):
+        raise lane.HarnessError("invalid managed attempts")
+    if attempts and "outcome" in attempts[-1] and attempts[-1]["outcome"] != "finished":
+        raise lane.HarnessError("the last attempt contradicts the run's complete state")
+    for attempt in attempts:
+        observed = attempt.get("server")
+        if observed is None:
+            continue
+        logged = attempt.get("server_logged")
+        generated = isinstance(logged, dict) and logged.get("generations")
+        if attempt is not attempts[-1] and not attempt.get("asked") and not generated:
+            continue
+        if not isinstance(observed, dict):
+            raise lane.HarnessError("invalid server observation on a managed attempt")
+        for key in (*lane._SERVER_IDENTITY, "engine"):
+            value = observed.get(key)
+            if value is None:
+                continue
+            if seen.get(key) is not None and (type(value) is not type(seen[key]) or value != seen[key]):
+                raise lane.HarnessError("server observations disagree across attempts: " + key)
+            seen[key] = value
+    if seen != (report.get("reported_server") or {}):
+        _check_server_counts(report["identity"], seen)
 
 
 def _valid_reply(item: Mapping[str, Any], cap: Optional[int]) -> bool:
@@ -259,10 +317,34 @@ def _drawn(report: Report) -> List[Tuple[Any, ...]]:
 def _no_shared_attempt(reports: Sequence[Report]) -> None:
     seen: set = set()
     for report in reports:  # only one run can start at a time, so a shared start means shared replies
-        started = {attempt["started_unix"] for attempt in report["attempts"]}
-        if started & seen:
+        attempts = report.get("attempts")
+        if not isinstance(attempts, list) or not attempts:
+            raise lane.HarnessError("missing attempt start times")
+        started = [a.get("started_unix") if isinstance(a, dict) else None for a in attempts]
+        if any(type(t) is not int or not 0 < t <= sys.float_info.max for t in started):
+            raise lane.HarnessError("invalid attempt start time")
+        if seen.intersection(started):
             raise lane.HarnessError("these are copies of one run, or share replies from one attempt")
-        seen |= started
+        if started != sorted(started):
+            raise lane.HarnessError("decreasing attempt start times")
+        seen.update(started)
+
+
+def _whole_run_seconds(reports: Sequence[Report]) -> float:
+    """Each seed has its own wall budget. An interrupted try can have saved zero seconds."""
+    minimum, maximum = lane.LIMITS["wall_seconds"]
+    elapsed: List[float] = []
+    for report in reports:
+        limit = report["identity"]["limits"].get("wall_seconds", maximum)
+        if type(limit) is not int or not minimum <= limit <= maximum:
+            raise lane.HarnessError("invalid wall time limit")
+        times = [attempt.get("wall_seconds") for attempt in report["attempts"]]
+        if any(type(t) not in (int, float) or not 0 <= t <= limit for t in times) or not times[-1]:
+            raise lane.HarnessError("invalid attempt wall time")
+        if math.fsum(times) > limit:
+            raise lane.HarnessError("attempts exceed the run's wall time limit")
+        elapsed.extend(times)
+    return math.fsum(elapsed)
 
 
 def _by_seed(sides: Mapping[str, Sequence[Report]]) -> List[Tuple[Report, Report]]:
@@ -451,7 +533,7 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             **_reply_counts(before, after, many_replies), "metrics": results,
             "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, multi_timing=multi_timing)
                          for name, items in (("comparator", before), ("candidate", after))},
-            "whole_run_seconds": {name: math.fsum(attempt["wall_seconds"] for report in reports for attempt in report["attempts"]) for name, reports in sides.items()},
+            "whole_run_seconds": {name: _whole_run_seconds(reports) for name, reports in sides.items()},
             "side_by_side": evidence.side_by_side(before, after, multi_timing=multi_timing), "repeat": noise}
 
 

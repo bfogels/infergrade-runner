@@ -28,16 +28,18 @@ def shared(fields, version, accelerator, context, slots, **values):
     layers = 25 if accelerator == "cuda" else None
     seen = {"build": "b13368-7b923e60", "chat_template_sha256": "t", "context_tokens_per_slot": context, "slots": slots, "thinking_switch": True,
             "gpu_layers_offloaded": layers, "gpu_layers_total": layers}
-    return {**dict.fromkeys(fields), "report_version": version, "state": "complete", "evidence_tier": "managed_local_run", "reported_server": seen, **values}
+    return {**dict.fromkeys(fields), "report_version": version, "state": "complete", "evidence_tier": "managed_local_run",
+            "experimental": True, "publishable": False, "reported_server": seen, **values}
 
 
 def speed_result(name="gpu0", devices=None, added=None, accelerator="cuda", change=lambda report: None, **report):
     load, start = packet.check_load(accelerator, name), 10**18 + packet.STAGES.index(name) * 10**12
     reply = {"max_tokens": load["tokens"], "thinking": False}
     levels = []
-    for level in load["levels"]:
+    for i, level in enumerate(load["levels"]):
+        base = start + i * 45 * 10**9
         rows = [{"request": n, "outcome": "answered", "first_answer_ms": 50.0 + n, "first_token_ms": 50.0 + n, "total_ms": 400.0, "tokens": load["tokens"],
-                 "finish_reason": "length", "started_ns": start + n * 10**9, "ended_ns": start + n * 10**9 + 4 * 10**8} for n in range(load["requests"])]
+                 "finish_reason": "length", "started_ns": base + (n // level) * 10**9, "ended_ns": base + (n // level) * 10**9 + 4 * 10**8} for n in range(load["requests"])]
         levels.append({"concurrency": level, "requests": rows, "summary": perf.summarize(rows, 2000, False, 40.0)})
     made = shared(packet.SPEED_FIELDS, perf.REPORT_VERSION, accelerator, 4096, max(load["levels"]), client_errors=[], engine="llama.cpp",
                   hardware={"system": "Linux", "architecture": "x86_64", "cpus": 32, "chip": "x", "gpus": ["NVIDIA GeForce RTX 4090, 595.71.05"] * 2 if accelerator == "cuda" else [],
@@ -60,26 +62,51 @@ def panel_result(accelerator="cuda", regrade=None, change=lambda report: None, *
     identity = {"request_version": lane.REQUEST_VERSION, "protocol": "paired_v1", "sampler": None, "limits": limits, "panel_id": "ifbench-30-v1",
                 "panel_sha256": lane._digest(pinned), "model": {"label": packet.MODEL["label"], "sha256": packet.MODEL["sha256"]}, "port": 5000,
                 "generation": lane.generation_config({"protocol": "paired_v1", "limits": limits}),
-                "server": dict(packet._asked_server(accelerator, SERVER, 8192), beside_binary_sha256="b"),
+                "server": dict(packet._asked_server(accelerator, SERVER, 8192), beside_binary_sha256=lane._digest([])),
                 "harness": {"lock_sha256": lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]},
                 "runner": {"lane_sha256": lane._digest([lane._sha256_file(Path(m.__file__)) for m in (lane, lane.inspect_log)])}}
     identity.update(report.pop("identity", {}))
     items = [dict(lane._item(item, "reply", "stop", 100, 60, 1.5, None, dict.fromkeys(metrics, float(n < 12)), metrics, 10**6)) for n, item in enumerate(pinned["item_ids"])]
     made = shared(packet.PANEL_FIELDS, lane.REPORT_VERSION, accelerator, 8192, 1, identity=identity, identity_sha256=lane._digest(identity), items=items,
-                  attempts=[{"outcome": "finished", "wall_seconds": 60.0}], summary=lane.summarize(items, metrics),
+                  attempts=[{"outcome": "finished", "wall_seconds": 60.0,
+                             "server_logged": {"generations": len(items), "output_tokens": sum(item["output_tokens"] for item in items)}}],
+                  summary=lane.summarize(items, metrics),
                   observed=evidence.observed(items, metrics, (), limits["output_tokens_per_item"]))
     made["thinking"] = {"requested": "off", "verdict": lane.reasoning_verdict(made["reported_server"], made["summary"])}
-    again = {"identity_sha256": made["identity_sha256"], "items": 30, "harness_regrade_identical": True, "authors_scorer_identical": True,
-             "metrics": {name: {"run": 12, "authors_scorer": 12} for name in metrics}}
     made.update(report)
     change(made)
+    again = panel_regrade(made)
     return dict(speed_result(accelerator=accelerator), report=made, regrade=dict(again, **(regrade or {})))
+
+
+def panel_regrade(report):
+    return {"rescore_version": lane.RESCORE_VERSION, "model_server_used": False, "report_sha256": lane._digest(report),
+            "identity_sha256": report["identity_sha256"], "items": len(report["items"]), "harness_regrade_identical": True,
+            "authors_scorer_commit": lane.load_pins()["scorers"]["ifbench"]["commit"], "authors_scorer_identical": True,
+            "metrics": {name: {"run": score["passed"], "authors_scorer": score["passed"], "harness_regrade_mismatches": [], "authors_scorer_mismatches": []}
+                        for name, score in report["summary"]["scores"].items()}}
+
+
+def change_second_gpu(report):
+    # Keep the report internally consistent when the card sampler is present.
+    report["hardware"]["gpus"][1] = "other GPU, 595.71.05"
+    if "card_readings" in report:
+        report["card_readings"]["cards"][1]["name"] = "other GPU"
 
 
 def good_results(accelerator="cuda"):
     return {"inventory": {"accelerator": accelerator, "gpus": [GPU, GPU] if accelerator == "cuda" else []},
             "assets": {"model_sha256": packet.MODEL["sha256"], "runtime_id": packet.RUNTIMES[accelerator], "server_sha256": SERVER},
             "panel": panel_result(accelerator), **{name: speed_result(name, accelerator=accelerator) for name in ("gpu0", "gpu1", "split", "speed")}}
+
+
+def stage_clock():
+    """Only advance Packet A's clock when a stand-in returns an already measured stage."""
+    clock = mock.Mock(wraps=packet.time)
+    monotonic = packet.time.monotonic
+    clock.extra = 0.0
+    clock.monotonic.side_effect = lambda: monotonic() + clock.extra
+    return clock
 
 
 @unittest.skipIf(os.name == "nt", "Linux packet, tested on POSIX")
@@ -91,25 +118,219 @@ class PacketTests(unittest.TestCase):
         self.ran = []
 
     def run_packet(self, results, accelerator="cuda", during=lambda name: None, commit=COMMIT, **options):
+        clock = stage_clock()
+
         def stage(output, name):
             self.ran.append(name)
             during(name)
+            clock.extra += 60.0 if name == "panel" else 90.0
             (output / name).mkdir(exist_ok=True)
             (output / name / "report.json").write_text(json.dumps(results[name]["report"]))
             if "regrade" in results[name]:
                 (output / name / "rescore.json").write_text(json.dumps(results[name]["regrade"]))
             return results[name]
 
-        patches = [mock.patch.object(packet, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
+        patches = [mock.patch.object(packet, "time", clock),
+                   mock.patch.object(packet, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
                    mock.patch.object(packet, "inventory", return_value=results["inventory"]),
                    mock.patch.object(packet, "inventory_problem", return_value=None), mock.patch.object(packet, "disk_problem", return_value=None),
-                   mock.patch.object(packet, "assets", return_value={"server": "s", "server_sha256": SERVER, "model": "m"}),
+                   mock.patch.object(packet, "assets", return_value={"server": str(self.out / "server"), "server_sha256": SERVER, "model": "m"}),
                    mock.patch.object(packet, "short_check", side_effect=lambda output, found, acc, name, devices: stage(output, name)),
                    mock.patch.object(packet, "panel", side_effect=lambda output, *_args: stage(output, "panel"))]
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             for patch in patches:
                 stack.enter_context(patch)
             return packet.run(self.out, accelerator, **options)
+
+    def test_damaged_stage_records_stop_resume_and_verification_before_replacement(self):
+        self.run_packet(good_results())
+        checkpoint = self.out / "packet.json"
+        archive = self.out / "packet-a.tar.gz"
+        original, saved = checkpoint.read_bytes(), archive.read_bytes()
+        self.ran.clear()
+        for path, value in ((("active_seconds",), None), (("running",), None),
+                            (("stages", "gpu0"), []), (("stages", "gpu0", "result"), False),
+                            (("stages", "gpu0", "problem"), None), (("stages", "gpu0", "problem"), False),
+                            (("stages", "gpu0", "problem"), []), (("stages", "gpu0", "problem"), "")):
+            with self.subTest(path=path, value=value):
+                data = json.loads(original)
+                field = data
+                for key in path[:-1]:
+                    field = field[key]
+                if value is None:
+                    del field[path[-1]]
+                else:
+                    field[path[-1]] = value
+                damaged = json.dumps(data).encode()
+                checkpoint.write_bytes(damaged)
+                with self.assertRaises(packet.PacketError):
+                    self.run_packet(good_results())
+                self.assertEqual(self.ran, [])
+                self.assertEqual(checkpoint.read_bytes(), damaged)
+                self.assertEqual(archive.read_bytes(), saved)
+                with self.assertRaises(packet.PacketError):
+                    packet.verify(packet.write_archive(self.out))
+                archive.write_bytes(saved)
+        checkpoint.write_bytes(original)
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, [])
+
+    def test_reused_measurements_must_match_the_server_after_assets_are_reloaded(self):
+        for accelerator in ("cuda", "cpu"):
+            with self.subTest(accelerator=accelerator):
+                self.out = self.out.parent / accelerator
+                original = self.run_packet(good_results(accelerator), accelerator, force_failure="speed")
+                self.assertEqual(original["failed_stage"], "speed")
+                reports = {name: (self.out / name / "report.json").read_bytes()
+                           for name in ("gpu0", "gpu1", "split", "panel")}
+                self.ran.clear()
+                with mock.patch.object(sys.modules[__name__], "SERVER", "6" * 64):
+                    blocked = self.run_packet(good_results(accelerator), accelerator)
+                self.assertEqual(self.ran, [])
+                self.assertEqual(blocked["failed_stage"], "assets")
+                self.assertIn("gpu0", blocked["problem"])
+                self.assertEqual(blocked["active_seconds"], original["active_seconds"])
+                self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+                for name, data in reports.items():
+                    self.assertEqual((self.out / name / "report.json").read_bytes(), data)
+
+                self.assertTrue(self.run_packet(good_results(accelerator), accelerator)["passed"])
+                self.assertEqual(self.ran, ["speed"])
+                self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_library_changes_stop_retry_only_after_retaining_measurements(self):
+        for accelerator in ("cpu", "cuda"):
+            for step in ("gpu0", "gpu1", "speed"):
+                with self.subTest(accelerator=accelerator, step=step):
+                    self.out = self.out.parent / (accelerator + step)
+                    original = self.run_packet(good_results(accelerator), accelerator, force_failure=step)
+                    before = (self.out / "gpu0/report.json").read_bytes() if step != "gpu0" else None
+                    library = self.out / "inert.so.0"
+                    library.write_bytes(b"changed")
+                    self.ran.clear()
+                    results = good_results(accelerator)
+                    if step == "gpu0":
+                        server = results["panel"]["report"]["identity"]["server"]
+                        server["beside_binary_sha256"] = lane._libraries_digest(self.out / "server")
+                        results["panel"] = panel_result(accelerator, identity={"server": server})
+                        self.assertTrue(self.run_packet(results, accelerator)["passed"])
+                    else:
+                        blocked = self.run_packet(results, accelerator)
+                        self.assertEqual(self.ran, [])
+                        self.assertEqual(blocked["failed_stage"], "assets")
+                        self.assertIn("libraries", blocked["problem"])
+                        self.assertEqual(blocked["active_seconds"], original["active_seconds"])
+                        self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+                        self.assertEqual((self.out / "gpu0/report.json").read_bytes(), before)
+                        library.unlink()
+                        self.assertTrue(self.run_packet(results, accelerator)["passed"])
+                    self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_panel_libraries_must_agree_with_packet_during_capture_and_verification(self):
+        results = good_results()
+        server = dict(results["panel"]["report"]["identity"]["server"], beside_binary_sha256="8" * 64)
+        results["panel"] = panel_result(identity={"server": server})
+        blocked = self.run_packet(results)
+        self.assertEqual(blocked["failed_stage"], "panel")
+        self.assertIn("libraries", blocked["problem"])
+        self.assertNotIn("speed", self.ran)
+        self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+        self.out = self.out.parent / "clean"
+        passed = self.run_packet(good_results())
+        self.assertTrue(passed["passed"])
+        checkpoint = self.out / "packet.json"
+        for digest in ("8" * 64, None, "?", False):
+            with self.subTest(digest=digest):
+                checkpoint.write_text(json.dumps(dict(passed, server_libraries_sha256=digest)))
+                with self.assertRaisesRegex(packet.PacketError, "librar"):
+                    packet.verify(packet.write_archive(self.out))
+        del passed["server_libraries_sha256"]
+        checkpoint.write_text(json.dumps(passed))
+        self.assertTrue(packet.verify(packet.write_archive(self.out))["passed"])
+
+    def test_library_receipt_survives_failed_inventory_and_cannot_be_rolled_back(self):
+        first = self.run_packet(good_results(), force_failure="gpu1")
+        self.ran.clear()
+        receipt = first.pop("server_libraries_sha256")
+        checkpoint = self.out / "packet.json"
+        checkpoint.write_text(json.dumps(first))
+        with self.assertRaisesRegex(packet.PacketError, "archive"):
+            self.run_packet(good_results())
+        checkpoint.write_text(json.dumps(dict(first, server_libraries_sha256=receipt)))
+        failed = self.run_packet(good_results(), force_failure="inventory")
+        self.assertEqual(failed["server_libraries_sha256"], receipt)
+        (self.out / "inert.so.0").write_bytes(b"changed")
+        self.assertEqual(self.run_packet(good_results())["failed_stage"], "assets")
+        self.assertEqual(self.ran, [])
+
+    def test_older_packet_can_recover_library_identity_from_its_retained_panel(self):
+        earlier = self.run_packet(good_results(), force_failure="speed")
+        del earlier["server_libraries_sha256"]
+        (self.out / "packet.json").write_text(json.dumps(earlier))
+        packet.write_archive(self.out)
+        self.ran.clear()
+        (self.out / "inert.so.0").write_bytes(b"changed")
+        self.assertEqual(self.run_packet(good_results())["failed_stage"], "assets")
+        self.assertEqual(self.ran, [])
+
+    def test_assets_can_change_before_the_first_measurement(self):
+        self.assertFalse(self.run_packet(good_results(), force_failure="gpu0")["passed"])
+        with mock.patch.object(sys.modules[__name__], "SERVER", "6" * 64):
+            self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, list(packet.ACTIVE))
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_reused_stages_require_the_same_gpu_names_but_allow_driver_updates(self):
+        self.assertFalse(self.run_packet(good_results(), force_failure="inventory")["passed"])
+        self.assertFalse(self.run_packet(good_results(), force_failure="speed")["passed"])
+        self.ran.clear()
+        other = good_results()
+        other["inventory"]["gpus"] = [GPU, {**GPU, "name": "other GPU"}]
+        refused = self.run_packet(other)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(refused["failed_stage"], "inventory")
+        self.assertIn("GPU", refused["problem"])
+        self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+        same = good_results()
+        same["inventory"]["gpus"] = [{**GPU, "driver_version": "600.1"}] * 2
+        same["speed"]["report"]["hardware"]["gpus"] = [GPU["name"] + ", 600.1"] * 2
+        self.assertTrue(self.run_packet(same)["passed"])
+        self.assertEqual(self.ran, ["speed"])
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_each_speed_report_must_agree_with_inventory_even_when_resealed(self):
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        summary = self.out / "packet.json"
+        original = summary.read_bytes()
+        for name in ("gpu0", "gpu1", "split", "speed", "inventory"):
+            with self.subTest(name=name):
+                state = json.loads(original)
+                result = state["stages"][name]["result"]
+                if name == "inventory":
+                    result["gpus"][1]["name"] = "other GPU"
+                else:
+                    report = result["report"]
+                    change_second_gpu(report)
+                    (self.out / name / "report.json").write_text(json.dumps(report))
+                summary.write_text(json.dumps(state))
+                archive = packet.write_archive(self.out)
+                if name != "inventory":
+                    saved = json.loads(original)["stages"][name]["result"]["report"]
+                    (self.out / name / "report.json").write_text(json.dumps(saved))
+                with self.assertRaisesRegex(packet.PacketError, "GPUs in"):
+                    packet.verify(archive)
+        summary.write_bytes(original)
+        self.assertTrue(packet.verify(packet.write_archive(self.out))["passed"])
+
+    def test_a_new_speed_report_on_another_gpu_fails_the_live_stage(self):
+        results = good_results()
+        change_second_gpu(results["gpu1"]["report"])
+        outcome = self.run_packet(results)
+        self.assertEqual(self.ran, ["gpu0", "gpu1"])
+        self.assertEqual(outcome["failed_stage"], "gpu1")
+        self.assertIn("GPUs in gpu1", outcome["problem"])
+        self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
 
     def test_a_good_packet_passes_and_verifies_offline(self):
         self.assertTrue(self.run_packet(good_results())["passed"])
@@ -123,6 +344,82 @@ class PacketTests(unittest.TestCase):
         self.assertTrue(self.run_packet(good_results("cpu"), "cpu")["rehearsal"])
         outcome = packet.verify(self.out / "packet-a.tar.gz")
         self.assertEqual((outcome["passed"], outcome["consistent_with_two_gpu_cuda"]), (True, False))
+
+    def test_panel_limits_remain_whole_numbers_even_with_fresh_digests(self):
+        for accelerator in ("cpu", "cuda"):
+            valid = panel_result(accelerator)
+            self.assertIsNone(packet.stage_problem("panel", valid, accelerator, SERVER))
+            for key in lane.LIMITS:
+                with self.subTest(accelerator=accelerator, key=key):
+                    result = panel_result(accelerator)
+                    report = result["report"]
+                    limits = report["identity"]["limits"]
+                    limits[key] = float(limits[key])
+                    report["identity_sha256"] = lane._digest(report["identity"])
+                    result["regrade"] = panel_regrade(report)
+                    self.assertIn("limits", packet.stage_problem("panel", result, accelerator, SERVER) or "")
+
+    def test_panel_requires_an_offline_regrade_bound_to_this_report(self):
+        for key, value in (("authors_scorer_commit", "0" * 40), ("report_sha256", "0" * 64), ("rescore_version", "other"),
+                           ("model_server_used", True), ("authors_scorer_identical", "false"), ("evidence_class", "replayed")):
+            with self.subTest(key=key):
+                self.assertIn("regrade", packet.stage_problem("panel", panel_result(regrade={key: value}), "cuda", SERVER) or "")
+        result = panel_result()
+        result["regrade"]["metrics"]["prompt_level_strict"]["authors_scorer_mismatches"] = [1]
+        self.assertIn("regrade", packet.stage_problem("panel", result, "cuda", SERVER) or "")
+        cached = panel_result(change=lambda r: r["items"][0].update(cached=True))
+        self.assertIn("regrade", packet.stage_problem("panel", cached, "cuda", SERVER) or "")
+
+    def test_reported_counts_must_be_integers_even_when_numerically_equal(self):
+        for accelerator in ("cpu", "cuda"):
+            for field, value in (("context_tokens_per_slot", 8192.0), ("slots", 1.0), ("slots", True)):
+                with self.subTest(accelerator=accelerator, field=field, value=value):
+                    result = panel_result(accelerator, change=lambda r: r["reported_server"].update({field: value}))
+                    self.assertIn("own report", packet.stage_problem("panel", result, accelerator, SERVER) or "accepted")
+
+        for total, offloaded in ((True, True), (1, True), (True, 1), (0, 0), (-1, -1), ("0", "0"),
+                                 (2.5, 2.5), (25, 25.0), (25.0, 25), (None, None)):
+            with self.subTest(total=total, offloaded=offloaded):
+                result = speed_result()
+                result["report"]["reported_server"].update(gpu_layers_total=total, gpu_layers_offloaded=offloaded)
+                self.assertIn("every layer", packet.stage_problem("gpu0", result, "cuda", SERVER) or "accepted")
+
+    def test_speed_requires_the_pinned_json_types_and_explicit_sampler_confirmation(self):
+        for accelerator in ("cpu", "cuda"):
+            def problem(change):
+                result = speed_result("speed", accelerator=accelerator, change=change)
+                return packet.stage_problem("speed", result, accelerator, SERVER)
+
+            self.assertIsNone(problem(lambda report: None))
+            for value in ("false", 1, 1.0):
+                with self.subTest(accelerator=accelerator, sampler=value):
+                    self.assertIn("sampler", problem(lambda report: report.update(sampler_confirmed_by_server_log=value)) or "accepted")
+            for path, convert in ((("server", "context_tokens"), float), (("server", "gpu_layers"), float),
+                                  (("reply", "thinking"), int), (("body", "chat_template_kwargs", "enable_thinking"), int),
+                                  (("load", "requests_per_level"), float), (("body", "max_tokens"), float), (("slots",), float)):
+                def change(report):
+                    field = report["request"]
+                    for key in path[:-1]:
+                        field = field[key]
+                    field[path[-1]] = convert(field[path[-1]])
+
+                with self.subTest(accelerator=accelerator, path=path):
+                    self.assertIn("not the run", problem(change) or "accepted")
+            self.assertIn("load level", problem(lambda r: r["levels"][0].update(concurrency=True)) or "accepted")
+            self.assertIn("not every request", problem(lambda r: r["levels"][0]["requests"][0].update(request=False)) or "accepted")
+
+    def test_cpu_rehearsals_allow_absent_layer_counts_but_no_gpu_offload(self):
+        def check(total, offloaded):
+            result = speed_result("speed", accelerator="cpu")
+            result["report"]["reported_server"].update(gpu_layers_total=total, gpu_layers_offloaded=offloaded)
+            return packet.stage_problem("speed", result, "cpu", SERVER)
+
+        for pair in ((None, None), (0, 0), (25, 0)):
+            self.assertIsNone(check(*pair), pair)
+        for pair in ((1, 2), (1, 1), (25, 1), (True, 0), (25, False), ("0", 0),
+                     (25, 0.0), (25.0, 0), (-1, 0), (25, -1), (None, 0), (25, None)):
+            with self.subTest(pair=pair):
+                self.assertIn("CPU", check(*pair) or "accepted")
 
     def test_each_weak_result_is_refused(self):
         def edit(*path, to):
@@ -149,6 +446,14 @@ class PacketTests(unittest.TestCase):
                 ("gpu0", speed_result(sampler_confirmed_by_server_log=False), "workload or the sampler"),
                 ("speed", speed_result("speed", state="incomplete", stopped_by="x", client_errors=["ProxyError"]), "(x); client errors: ProxyError"),
                 ("speed", speed_result("speed", evidence_tier="community_observation"), "not managed"),
+                ("speed", speed_result("speed", stopped_by="interrupted"), "completion"),
+                ("gpu0", speed_result(client_errors=["ProxyError"]), "completion"),
+                ("gpu0", speed_result(publishable=True), "private"),
+                ("gpu0", speed_result(experimental=False), "private"),
+                ("speed", speed("runner", "managed_vllm_sha256", to=None), "another engine"),
+                ("speed", speed("reported_server", "engine", to="vllm"), "own report"),
+                ("panel", asked("reported_server", "engine", to=None), "own report"),
+                ("panel", panel_result(experimental=False), "private"),
                 ("speed", speed("client", to=None), "another version"), ("speed", speed("runner", "performance_sha256", to="x"), "another version"),
                 ("speed", speed("reported_server", to=None), "own report"), ("speed", speed("reported_server", "slots", to=1), "own report"),
                 ("speed", speed("reported_server", "gpu_layers_offloaded", to=24), "every layer"),
@@ -170,6 +475,8 @@ class PacketTests(unittest.TestCase):
                 ("panel", asked("summary", "graded", to=0), "does not match its items"), ("panel", asked("items", 2, "output_tokens", to=10**6), "no valid measurements"), ("panel", asked("items", 2, "scores", metrics[0], to=0.0), "does not match its items"),
                 ("panel", asked("summary", "output_tokens", to=1), "does not match its items"), ("panel", asked("thinking", "verdict", to="unknown"), "does not match its items"),
                 ("panel", asked("attempts", 0, "outcome", to="killed"), "did not finish"), ("panel", dict(panel_result(), regrade=None), "regrade is missing"),
+                ("panel", panel_result(publishable=None), "regrade is missing or disagrees"),
+                ("panel", panel_result(regrade={"compare_version": None}), "regrade is missing or disagrees"),
                 ("panel", panel_result(regrade={"authors_scorer_identical": False}), "regrade is missing or disagrees"),
                 ("panel", panel_result(regrade={"metrics": dict.fromkeys(metrics, {"run": 12, "authors_scorer": 11})}), "regrade is missing or disagrees"),
                 ("panel", panel_result(regrade={"identity_sha256": "x"}), "regrade is missing or disagrees"),
@@ -181,6 +488,84 @@ class PacketTests(unittest.TestCase):
             self.assertIsNone(packet.stage_problem(name, result, "cuda", SERVER))
             if name in packet.ACTIVE:
                 self.assertIn("not the run", packet.stage_problem(name, result, "cuda", "6" * 64))
+        self.assertIsNone(packet.stage_problem("speed", speed("reported_server", "engine", to="llama.cpp"), "cuda", SERVER))
+
+    def _changed_speed(self, **change):
+        result = speed_result("speed")
+        level = result["report"]["levels"][0]
+        level["requests"][0].update(change)
+        level["summary"] = perf.summarize(level["requests"], 2000, False, level["summary"]["seconds_to_drain"])
+        return result
+
+    def test_each_load_must_be_reached_in_its_own_time_window(self):
+        for case in ("control", "serial", "excess", "overlap", "gap", "drains", "over_limit"):
+            result = speed_result("speed")
+            report = result["report"]
+            for i, level in enumerate(report["levels"]):
+                concurrency = {"serial": 1, "excess": 6}.get(case, level["concurrency"])
+                offset = {"overlap": 0, "gap": 100}.get(case, 45)
+                for n, row in enumerate(level["requests"]):
+                    start = 10**18 + (offset * i + n // concurrency) * 10**9
+                    row.update(started_ns=start, ended_ns=start + 400_000_000)
+                level["summary"] = perf.summarize(level["requests"], 2000, False, 40.0)
+            report["wall_seconds"] = {"drains": 70.0, "over_limit": 600.0}.get(case, 90.0)
+            with self.subTest(case=case):
+                problem = packet.stage_problem("speed", result, "cuda", SERVER)
+                self.assertEqual(problem is None, case == "control", problem)
+
+    def test_clock_tolerance_does_not_accumulate_across_events(self):
+        for change, valid in (({"first_token_ms": 405, "first_answer_ms": 405, "total_ms": 405}, True),
+                              ({"first_token_ms": 355, "first_answer_ms": 350, "total_ms": 350}, True),
+                              ({"first_token_ms": 406, "first_answer_ms": 402}, False),
+                              ({"first_token_ms": 355.1, "first_answer_ms": 353, "total_ms": 350}, False),
+                              ({"total_ms": 405, "first_answer_ms": 408}, False)):
+            with self.subTest(change=change):
+                problem = packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER)
+                self.assertEqual(problem is None, valid, problem)
+
+    def test_supplied_usage_and_thinking_must_agree_with_a_real_reply(self):
+        for change in ({"thinking_tokens": None, "prompt_tokens": None, "reused_prompt_tokens": None},
+                       {"separate_thinking": True, "inline_thinking": False, "thinking_tokens": 1,
+                        "prompt_tokens": 5, "reused_prompt_tokens": 0}):
+            self.assertIsNone(packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER))
+        for change in ({"inline_thinking": []}, {"separate_thinking": "false"}, {"thinking_tokens": -1},
+                       {"thinking_tokens": False}, {"prompt_tokens": 0}, {"prompt_tokens": True}, {"prompt_tokens": 2.0},
+                       {"reused_prompt_tokens": -1}, {"reused_prompt_tokens": 2, "prompt_tokens": 1}):
+            with self.subTest(change=change):
+                self.assertIn("no valid measurements", packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER) or "")
+
+    def test_complete_speed_accepts_only_null_or_empty_error_lists(self):
+        for errors in (None, [], False, 0, "", {}, ["TimeoutError"]):
+            with self.subTest(errors=errors):
+                problem = packet.stage_problem("gpu0", speed_result(client_errors=errors), "cuda", SERVER)
+                self.assertEqual(problem is None, errors in (None, []), problem)
+
+    def test_latency_cannot_exceed_the_request_span_beyond_clock_tolerance(self):
+        start = speed_result("speed")["report"]["levels"][0]["requests"][0]["started_ns"]
+        for change, valid in (({"total_ms": 350.0}, True), ({"total_ms": 405.0}, True),
+                              ({"total_ms": 405.001}, False), ({"total_ms": 30000.0}, False),
+                              ({"ended_ns": start + 1}, False), ({"started_ns": True}, False),
+                              ({"started_ns": float(start)}, False), ({"ended_ns": float(start + 400_000_000)}, False)):
+            with self.subTest(change=change):
+                problem = packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER)
+                if valid:
+                    self.assertIsNone(problem)
+                else:
+                    self.assertIn("no valid measurements", problem or "")
+
+    def test_answered_requests_cannot_be_early_cutoffs_even_with_rebuilt_totals(self):
+        for change in ({}, {"finish_reason": "stop", "tokens": 1}):
+            self.assertIsNone(packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER))
+        for change in ({"tokens": 1}, {"tokens": 1.5, "finish_reason": "stop"}, {"tokens": True}, {"cut_off_early": True}):
+            with self.subTest(change=change):
+                self.assertIn("no valid measurements", packet.stage_problem("speed", self._changed_speed(**change), "cuda", SERVER) or "")
+
+        # A prior writer could accept an early length ending as a fast success.
+        results = {**good_results(), "speed": self._changed_speed(tokens=1)}
+        with mock.patch.object(packet, "_speed_problem", return_value=None):
+            self.assertTrue(self.run_packet(results)["passed"])
+        with self.assertRaisesRegex(packet.PacketError, "verdict"):
+            packet.verify(self.out / "packet-a.tar.gz", COMMIT)
 
     def test_a_forced_failure_keeps_the_partial_evidence(self):
         outcome = self.run_packet(good_results(), force_failure="panel")
@@ -205,8 +590,331 @@ class PacketTests(unittest.TestCase):
         self.ran.clear()
         outcome = self.run_packet(good_results())
         self.assertEqual((outcome["passed"], self.ran), (True, ["panel", "speed"]))
-        self.assertTrue(600 <= outcome["active_seconds"] < 620, outcome["active_seconds"])
+        finished = sum(outcome["stages"][name]["seconds"] for name in packet.ACTIVE)
+        self.assertAlmostEqual(outcome["active_seconds"] - finished, 600 + packet.HEARTBEAT)
         self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_resealed_stage_times_must_cover_measured_work(self):
+        packet_path = self.out / "packet.json"
+        self.run_packet(good_results())
+        original = packet_path.read_text()
+
+        def verify(change):
+            saved = json.loads(original)
+            change(saved)
+            packet_path.write_text(json.dumps(saved))
+            return packet.verify(packet.write_archive(self.out), COMMIT)
+
+        for value in (0, 1, -100, True, float("inf"), float("nan")):
+            def shrink(saved):
+                for name in packet.ACTIVE:
+                    saved["stages"][name]["seconds"] = value
+                saved["active_seconds"] = value * len(packet.ACTIVE)
+
+            with self.subTest(seconds=value), self.assertRaisesRegex(packet.PacketError, "verdict"):
+                verify(shrink)
+        for name in packet.ACTIVE:
+            with self.subTest(stage=name), self.assertRaisesRegex(packet.PacketError, "verdict"):
+                verify(lambda saved: saved["stages"][name].update(seconds=1.0))
+        with self.assertRaisesRegex(packet.PacketError, "verdict"):
+            verify(lambda saved: saved.update(active_seconds=saved["active_seconds"] - 0.1))
+
+    def test_panel_resume_charges_prior_attempts_even_when_only_the_regrade_remains(self):
+        def earlier(report):
+            report["attempts"].insert(0, {"outcome": "killed", "wall_seconds": 20.0,
+                                          "server_logged": {"generations": 0, "output_tokens": 0}})
+
+        results = good_results()
+        results["panel"] = panel_result(change=earlier)
+        saved = packet.start_packet(self.out, "cuda", COMMIT)
+        saved["running"] = {"name": "panel", "seconds": 20.0}
+        self.out.mkdir()
+        path = self.out / "packet.json"
+        path.write_text(json.dumps(saved))
+        done = self.run_packet(results)
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+        current = sum(done["stages"][name]["seconds"] for name in packet.ACTIVE)
+        for regrade_only in (False, True):
+            if regrade_only:
+                done["stages"]["panel"]["seconds"] = 1.0
+                # Surplus time alone does not prove that this was a regrade.
+                path.write_text(json.dumps(dict(done, active_seconds=current + 21)))
+                with self.assertRaisesRegex(packet.PacketError, "verdict"):
+                    packet.verify(packet.write_archive(self.out))
+                done["stages"]["panel"]["result"]["regrade_only"] = True
+            # A fresh attempt costs 60 s, a cached panel still owes those 60 s plus a new regrade.
+            due = current + 20 + int(regrade_only)
+            for active, valid in ((due, True), (due - 1, False)):
+                with self.subTest(cached=regrade_only, seconds=active):
+                    path.write_text(json.dumps(dict(done, active_seconds=active)))
+                    archive = packet.write_archive(self.out)
+                    if valid:
+                        self.assertTrue(packet.verify(archive)["passed"])
+                    else:
+                        with self.assertRaisesRegex(packet.PacketError, "verdict"):
+                            packet.verify(archive)
+
+    def test_an_interrupted_speed_report_must_fit_the_clock_before_retry(self):
+        results = good_results()
+        report = self.out / "speed/report.json"
+
+        def kill(name):
+            if name == "speed":
+                report.parent.mkdir()
+                report.write_text(json.dumps(results[name]["report"]))
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_packet(results, during=kill)
+        self.ran.clear()
+        checkpoint = self.out / "packet.json"
+        saved = json.loads(checkpoint.read_text())
+        original = report.read_bytes()
+        due = results["speed"]["report"]["wall_seconds"] - packet.HEARTBEAT
+        for elapsed in (0, due - 0.1):
+            saved["running"]["seconds"] = elapsed
+            checkpoint.write_text(json.dumps(saved))
+            with self.subTest(elapsed=elapsed), self.assertRaisesRegex(packet.PacketError, "speed time"):
+                self.run_packet(results)
+            self.assertEqual(self.ran, [])
+            self.assertEqual(json.loads(checkpoint.read_text()), saved)
+            self.assertEqual(report.read_bytes(), original)
+            self.assertFalse((self.out / "speed.unfinished-1").exists())
+
+        saved["running"]["seconds"] = due
+        checkpoint.write_text(json.dumps(saved))
+        for damaged in (b"{", b"{}", b'{"wall_seconds": true}', b'{"wall_seconds": -1}'):
+            report.write_bytes(damaged)
+            with self.subTest(damaged=damaged), self.assertRaises(packet.PacketError):
+                self.run_packet(results)
+            self.assertEqual(self.ran, [])
+        report.write_bytes(original)
+        done = self.run_packet(results)
+        self.assertEqual(self.ran, ["speed"])
+        spent = sum(done["stages"][name]["seconds"] for name in packet.ACTIVE)
+        self.assertAlmostEqual(done["active_seconds"] - spent, due + packet.HEARTBEAT)
+        self.assertEqual((self.out / "speed.unfinished-1/report.json").read_bytes(), original)
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_damaged_panel_clocks_refuse_retry_before_replacing_evidence(self):
+        results = good_results()
+        self.assertEqual(self.run_packet(results, force_failure="panel")["failed_stage"], "panel")
+        self.ran.clear()
+        checkpoint, archive = self.out / "packet.json", self.out / "packet-a.tar.gz"
+        original = checkpoint.read_bytes(), archive.read_bytes()
+        folder = self.out / "panel"
+        folder.mkdir()
+        for filename in ("run.json", "report.json"):
+            path = folder / filename
+            for data in (b"{", bytes([255]), b"null"):
+                with self.subTest(filename=filename, data=data):
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(packet.PacketError, "panel"):
+                        self.run_packet(results)
+                    self.assertEqual(self.ran, [])
+                    self.assertEqual(path.read_bytes(), data)
+                    self.assertEqual((checkpoint.read_bytes(), archive.read_bytes()), original)
+            path.unlink()
+        self.assertTrue(self.run_packet(results)["passed"])
+
+    def test_interrupted_panel_work_is_paid_before_resuming(self):
+        def kill(name):
+            if name == "panel":
+                raise KeyboardInterrupt
+
+        results = good_results()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_packet(results, during=kill)
+        folder = self.out / "panel"
+        folder.mkdir()
+        path = self.out / "packet.json"
+        saved = json.loads(path.read_text())
+        report = results["panel"]["report"]
+        self.ran.clear()
+        for filename in ("report.json", "run.json"):
+            data = report if filename == "report.json" else {"state": "incomplete", "attempts": report["attempts"]}
+            (folder / filename).write_text(json.dumps(data))
+            with self.subTest(filename=filename), self.assertRaisesRegex(packet.PacketError, "panel time"):
+                self.run_packet(results)
+            self.assertEqual(self.ran, [])
+            (folder / filename).unlink()
+        (folder / "run.json").write_text(json.dumps({"state": "complete", "attempts": report["attempts"]}))
+        (folder / "report.json").write_text(json.dumps(report))
+        (self.out / "panel-gpu.json").write_text(json.dumps({"0": 1500}))
+        results["panel"]["regrade_only"] = True
+        saved["running"]["seconds"] = 60.0
+        path.write_text(json.dumps(saved))
+        self.assertTrue(self.run_packet(results)["passed"])
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_a_timeout_charges_cleanup_and_allows_a_budgeted_retry(self):
+        def late(name):
+            if name == "gpu0":
+                packet.time.extra += packet.CAPS[name] + 0.1
+                raise packet.StageTimeout("timeout followed by cleanup")
+
+        failed = self.run_packet(good_results(), during=late)
+        self.assertEqual(failed["failed_stage"], "gpu0")
+        self.assertGreater(failed["active_seconds"], packet.CAPS["gpu0"])
+        self.assertFalse(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+        done = self.run_packet(good_results())
+        finished = sum(done["stages"][name]["seconds"] for name in packet.ACTIVE)
+        self.assertAlmostEqual(done["active_seconds"] - finished, failed["active_seconds"])
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
+
+    def test_a_late_success_stops_immediately_and_cannot_be_kept(self):
+        def late(name):
+            if name == "gpu0":
+                packet.time.extra += packet.CAPS[name]
+
+        failed = self.run_packet(good_results(), during=late)
+        self.assertEqual((failed["failed_stage"], self.ran), ("gpu0", ["gpu0"]))
+        failed["stages"]["gpu0"]["problem"] = None
+        (self.out / "packet.json").write_text(json.dumps(failed))
+        with self.assertRaisesRegex(packet.PacketError, "stage time"):
+            self.run_packet(good_results())
+
+    def test_unfinished_cleanup_is_charged_before_retry(self):
+        saved = packet.start_packet(self.out, "cuda", COMMIT)
+        self.out.mkdir()
+        path = self.out / "packet.json"
+        for name in ("assets", "gpu0"):
+            saved["running"] = {"name": name, "seconds": packet.CAPS[name] + 1}
+            path.write_text(json.dumps(saved))
+            resumed = packet.start_packet(self.out, "cuda", COMMIT)
+            due = 0 if name == "assets" else packet.CAPS[name] + 1 + packet.HEARTBEAT
+            self.assertEqual(resumed["active_seconds"], due)
+        saved["active_seconds"] = packet.LIMITS["active_seconds"] - due + 1
+        path.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(packet.PacketError, "budget"):
+            self.run_packet(good_results())
+        self.assertEqual(self.ran, [])
+
+    def test_an_invalid_saved_clock_cannot_fund_another_attempt(self):
+        self.run_packet(good_results(), force_failure="panel")
+        path = self.out / "packet.json"
+        saved = json.loads(path.read_text())
+        self.ran.clear()
+        for field, value in (("active_seconds", -1), ("active_seconds", True), ("active_seconds", 0),
+                             ("running", {"name": "panel", "seconds": -1000}),
+                             ("running", {"name": "panel", "seconds": False})):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(packet.PacketError, "time"):
+                path.write_text(json.dumps({**saved, field: value}))
+                self.run_packet(good_results())
+        self.assertEqual(self.ran, [])
+
+    def test_lost_packet_clock_cannot_restart_a_stage_even_before_the_first_archive(self):
+        results = good_results()
+        root = self.out
+        for relative in ("gpu0/report.json", "panel/run.json", "panel/rescore.json", "panel-gpu.json",
+                         "split.unfinished-1/report.json"):
+            with self.subTest(relative=relative):
+                self.out = root / relative.replace("/", "-")
+                path = self.out / relative
+                path.parent.mkdir(parents=True)
+                path.write_text("{}")
+                with self.assertRaisesRegex(packet.PacketError, "packet.json"):
+                    self.run_packet(results)
+                self.assertEqual(self.ran, [])
+                self.assertEqual(path.read_text(), "{}")
+                self.assertFalse((self.out / "packet.json").exists())
+                self.assertFalse((self.out / "packet-a.tar.gz").exists())
+
+    def test_resume_preserves_the_archive_when_paid_evidence_has_changed(self):
+        self.run_packet(good_results(), force_failure="speed")
+        archive = self.out / "packet-a.tar.gz"
+        checkpoint = self.out / "packet.json"
+        original = archive.read_bytes(), checkpoint.read_bytes()
+        self.ran.clear()
+        for relative in ("gpu0/report.json", "panel/rescore.json", "packet.json"):
+            path = self.out / relative
+            saved = path.read_bytes()
+            with self.subTest(relative=relative):
+                path.unlink()
+                with self.assertRaises(packet.PacketError):
+                    self.run_packet(good_results())
+                self.assertFalse(path.exists())
+                path.write_bytes(saved)
+                self.assertEqual(self.ran, [])
+                self.assertEqual((archive.read_bytes(), checkpoint.read_bytes()), original)
+
+    def test_rebuilding_an_archive_checks_exact_json_types_in_the_finished_reports(self):
+        self.run_packet(good_results())
+        path = self.out / "speed/report.json"
+        report = json.loads(path.read_text())
+        report["request"]["reply"]["thinking"] = 0
+        path.write_text(json.dumps(report))
+        archive = self.out / "packet-a.tar.gz"
+        before = archive.read_bytes()
+        self.ran.clear()
+        with self.assertRaisesRegex(packet.PacketError, "report differs"):
+            self.run_packet(good_results())
+        self.assertEqual(self.ran, [])
+        self.assertEqual(archive.read_bytes(), before)
+        with self.assertRaisesRegex(packet.PacketError, "report differs"):
+            packet.verify(packet.write_archive(self.out), COMMIT)
+
+    def test_an_older_checkpoint_cannot_replace_the_archive_after_a_successful_retry(self):
+        self.run_packet(good_results(), force_failure="speed")
+        checkpoint = self.out / "packet.json"
+        first = checkpoint.read_bytes()
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        latest = checkpoint.read_bytes()
+        archive = self.out / "packet-a.tar.gz"
+        original = archive.read_bytes()
+
+        checkpoint.write_bytes(first)
+        self.ran.clear()
+        with self.assertRaisesRegex(packet.PacketError, "archive"):
+            self.run_packet(good_results())
+        self.assertEqual(self.ran, [])
+        self.assertEqual(checkpoint.read_bytes(), first)
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertFalse((self.out / "speed.unfinished-1").exists())
+
+        # The raw report still proves the clock is short without the archive.
+        archive.unlink()
+        with self.assertRaisesRegex(packet.PacketError, "speed time"):
+            self.run_packet(good_results())
+        self.assertEqual(self.ran, [])
+        self.assertEqual(checkpoint.read_bytes(), first)
+        self.assertFalse(archive.exists())
+        self.assertFalse((self.out / "speed.unfinished-1").exists())
+
+        checkpoint.write_bytes(latest)
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, [])
+        self.assertTrue(packet.verify(archive, COMMIT)["passed"])
+
+    def test_a_saved_pass_must_be_boolean_and_follow_from_the_stages(self):
+        failed = self.run_packet(good_results(), force_failure="speed")
+        checkpoint = self.out / "packet.json"
+        archive = self.out / "packet-a.tar.gz"
+        original = archive.read_bytes()
+        self.ran.clear()
+        for change in ({"passed": True}, {"passed": 1}, {"passed": "false"},
+                       {"passed": 0}, {"rehearsal": 0}, {"rehearsal": True}):
+            with self.subTest(change=change):
+                checkpoint.write_text(json.dumps({**failed, **change}))
+                with self.assertRaises(packet.PacketError):
+                    self.run_packet(good_results())
+                self.assertEqual(self.ran, [])
+                self.assertEqual(archive.read_bytes(), original)
+
+        checkpoint.write_text(json.dumps(failed))
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, ["speed"])
+
+    def test_verification_rejects_wrong_flag_types_and_malformed_packet_data(self):
+        done = self.run_packet(good_results())
+        for data in (json.dumps({**done, "passed": 1}), json.dumps({**done, "rehearsal": 0}),
+                     json.dumps({**done, "failed_stage": "speed"}), "[]", "{", "{}"):
+            with self.subTest(data=data[:30]):
+                (self.out / "packet.json").write_text(data)
+                with self.assertRaises(packet.PacketError):
+                    packet.verify(packet.write_archive(self.out))
+        with self.assertRaises(packet.PacketError):
+            packet.verify(self.edited(lambda files: files.update({"packet-a/SHA256SUMS": b"bad row"})))
 
     def test_a_packet_that_passed_can_always_write_its_archive_again(self):
         with mock.patch.object(packet, "write_archive", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
@@ -234,6 +942,40 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(packet.portable(FileNotFoundError(2, "no", "/srv/alice/x")), "system error ENOENT")
         self.assertEqual(packet.portable(lane.HarnessError("not started: memory is low")), "not started: memory is low")
         self.assertIn("wait for it", packet.portable(RuntimeError("Another public benchmark run is active.")))
+
+    def test_reduced_retry_space_requires_the_pinned_files_and_both_tools(self):
+        state = self.run_packet(good_results(), force_failure="speed")
+        self.assertTrue(state["files_ready"])
+        root = self.out.parent
+        runtime = packet.RUNTIMES["cuda"]
+        (root / "runtime").mkdir()
+        release = {"runtime_id": runtime, "archive": {"size_bytes": 4}}
+        (root / "runtime/llama_cpp_native_releases.json").write_text(json.dumps({"runtimes": [release]}))
+        folder = self.out / "assets"
+        folder.mkdir(exist_ok=True)  # The download counter can precede either file.
+        archive, model = folder / (runtime + ".tar.gz"), folder / packet.MODEL["file"]
+        checkpoint = self.out / "packet.json"
+
+        def refused():
+            ready = packet.start_packet(self.out, "cuda", COMMIT)["files_ready"]
+            return packet.disk_problem(self.out, ready) is not None
+
+        with mock.patch.object(packet, "ROOT", root), mock.patch.dict(packet.MODEL, size_bytes=3), \
+                mock.patch.object(lane, "default_cache", return_value=root / "cache"), \
+                mock.patch.object(packet.shutil, "disk_usage", return_value=mock.Mock(free=3.5e9)), \
+                mock.patch.object(lane, "verify_prepared") as verify:
+            self.assertTrue(refused(), "missing downloads")
+            model.write_bytes(b"abc")
+            archive.write_bytes(b"ab")
+            self.assertTrue(refused(), "truncated runtime")
+            archive.write_bytes(b"abcd")
+            verify.side_effect = [None, lane.HarnessError("missing tool")]
+            self.assertTrue(refused(), "missing second tool")
+            verify.side_effect = None
+            self.assertFalse(refused(), "everything is still present")
+            for value in ("false", 1, False):
+                checkpoint.write_text(json.dumps({**state, "files_ready": value}))
+                self.assertTrue(refused(), "only true enables the reduced space threshold")
 
     def test_files_from_an_earlier_attempt_count_toward_the_disk_space(self):
         cache = self.out.parent / "cache"
@@ -275,12 +1017,192 @@ class PacketTests(unittest.TestCase):
             packet.run_stages(self.out, "cuda", packet.start_packet(self.out, "cuda", COMMIT), None)
         self.assertEqual(asked[5:], [("gpu0", "0"), ("gpu1", "1"), ("split", "0,1"), ("speed", "0")])
 
+    def test_retry_checks_room_for_both_missing_pins_before_spending_again(self):
+        runtime, model = b"x" * 8, b"y" * 11
+        folder = self.out / "assets"
+        folder.mkdir(parents=True)
+        archive = folder / (packet.RUNTIMES["cuda"] + ".tar.gz")
+        cached = folder / packet.MODEL["file"]
+        counter = folder / "download-bytes.json"
+
+        def pin(data):
+            return {"url": "https://example.invalid/file", "size_bytes": len(data),
+                    "sha256": packet.hashlib.sha256(data).hexdigest()}
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(packet.LIMITS, download_bytes=25))
+            stack.enter_context(mock.patch.object(packet, "_runtime_archive", return_value=pin(runtime)))
+            stack.enter_context(mock.patch.dict(packet.MODEL, **pin(model)))
+            stack.enter_context(mock.patch.object(packet, "unpack_server", return_value=archive))
+            prepare = stack.enter_context(mock.patch.object(lane, "prepare"))
+            fetch = stack.enter_context(mock.patch.object(packet.urllib.request, "urlopen",
+                                                         side_effect=[io.BytesIO(b"z" * 8), io.BytesIO(runtime)]))
+            with self.assertRaisesRegex(packet.PacketError, "pinned file"):
+                packet.assets(self.out, "cuda")
+            # 17 bytes remain. The runtime alone would fit, but both need 19.
+            for existing in (None, b"z" * len(model)):
+                if existing is not None:
+                    cached.write_bytes(existing)
+                with self.assertRaisesRegex(packet.PacketError, "budget"):
+                    packet.assets(self.out, "cuda")
+                self.assertEqual(fetch.call_count, 1)
+                prepare.assert_not_called()
+                self.assertEqual(archive.with_suffix(".partial").read_bytes(), b"z" * 8)
+                self.assertEqual(json.loads(counter.read_text()), 8)
+
+            cached.write_bytes(model)
+            packet.assets(self.out, "cuda")
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(json.loads(counter.read_text()), 16)
+            self.assertEqual(archive.read_bytes(), runtime)
+            self.assertEqual(cached.read_bytes(), model)
+
+    def test_asset_retries_share_the_pinned_byte_budget_and_keep_cache_hits(self):
+        archive, model = b"x" * 8, b"y" * 11
+
+        def pin(data):
+            return {"url": "https://example.invalid/file", "size_bytes": len(data),
+                    "sha256": packet.hashlib.sha256(data).hexdigest()}
+
+        for truncated in (6, 10):
+            with self.subTest(truncated=truncated), contextlib.ExitStack() as stack:
+                work = self.out / str(truncated)
+                runtime = work / "assets" / (packet.RUNTIMES["cuda"] + ".tar.gz")
+                stack.enter_context(mock.patch.dict(packet.LIMITS, download_bytes=25))
+                stack.enter_context(mock.patch.object(packet, "_runtime_archive", return_value=pin(archive)))
+                stack.enter_context(mock.patch.dict(packet.MODEL, **pin(model)))
+                stack.enter_context(mock.patch.object(packet, "unpack_server", return_value=runtime))
+                stack.enter_context(mock.patch.object(lane, "prepare"))
+                streams = [io.BytesIO(data) for data in (archive, model[:truncated], model)]
+                fetch = stack.enter_context(mock.patch.object(packet.urllib.request, "urlopen", side_effect=streams))
+                with self.assertRaisesRegex(packet.PacketError, "pinned file"):
+                    packet.assets(work, "cuda")
+                counter = runtime.parent / "download-bytes.json"
+                self.assertEqual(json.loads(counter.read_text()), 8 + truncated)
+                if truncated == 10:
+                    with self.assertRaisesRegex(packet.PacketError, "budget"):
+                        packet.assets(work, "cuda")
+                    self.assertEqual(fetch.call_count, 2)
+                    self.assertEqual((runtime.parent / packet.MODEL["file"]).with_suffix(".partial").read_bytes(), model[:10])
+                else:
+                    packet.assets(work, "cuda")
+                    packet.assets(work, "cuda")
+                    self.assertEqual(fetch.call_count, 3)
+                    self.assertEqual(json.loads(counter.read_text()), 25)
+                self.assertEqual(runtime.read_bytes(), archive)
+
+    def test_asset_reservation_survives_an_interrupted_read_and_invalid_receipts(self):
+        folder = self.out / "assets"
+        folder.mkdir(parents=True)
+        counter = folder / "download-bytes.json"
+
+        def fetch():
+            packet.download("https://example.invalid/file", folder / "model", "0" * 64, 7, packet.time.monotonic() + 5)
+
+        with mock.patch.dict(packet.LIMITS, download_bytes=10), mock.patch.object(packet.urllib.request, "urlopen") as url:
+            response = url.return_value.__enter__.return_value
+            response.read.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                fetch()
+            self.assertGreaterEqual(json.loads(counter.read_text()), 7)
+            for data in (counter.read_text(), "false", "-1", "11", "1.0", "{"):
+                with self.subTest(data=data):
+                    counter.write_text(data)
+                    with self.assertRaises(packet.PacketError):
+                        fetch()
+            self.assertEqual(url.call_count, 1)
+
+    def test_completed_archive_cannot_lose_the_final_asset_total(self):
+        counter = self.out / "assets" / "download-bytes.json"
+        counter.parent.mkdir(parents=True)
+        counter.write_text("12")
+        done = self.run_packet(good_results())
+        checkpoint, archive = self.out / "packet.json", self.out / "packet-a.tar.gz"
+        original = checkpoint.read_bytes(), archive.read_bytes()
+        self.ran.clear()
+        for count in (0, 11, None):
+            with self.subTest(count=count):
+                edited = dict(done, asset_bytes=count)
+                if count is None:
+                    del edited["asset_bytes"]
+                checkpoint.write_text(json.dumps(edited))
+                with self.assertRaisesRegex(packet.PacketError, "counter"):
+                    self.run_packet(good_results())
+                self.assertEqual(archive.read_bytes(), original[1])
+                self.assertEqual(json.loads(checkpoint.read_text()), edited)
+                self.assertEqual(self.ran, [])
+        checkpoint.write_bytes(original[0])
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, [])
+
+    def test_checkpoint_and_archive_keep_a_floor_on_asset_receipts(self):
+        counter = self.out / "assets" / "download-bytes.json"
+        counter.parent.mkdir(parents=True)
+        counter.write_text("12")
+        saved = self.run_packet(good_results(), force_failure="speed")
+        self.assertEqual(saved["asset_bytes"], 12)
+        self.ran.clear()
+        archive = self.out / "packet-a.tar.gz"
+        original = archive.read_bytes()
+        for previous in ("11", None):
+            if previous is None:
+                counter.unlink()
+            else:
+                counter.write_text(previous)
+            with self.assertRaisesRegex(packet.PacketError, "counter"):
+                self.run_packet(good_results())
+            self.assertEqual(self.ran, [])
+            self.assertEqual(archive.read_bytes(), original)
+        # Lowering both local values still cannot erase the archive's floor.
+        checkpoint = self.out / "packet.json"
+        checkpoint.write_text(json.dumps({**saved, "asset_bytes": 0}))
+        counter.write_text("0")
+        with self.assertRaisesRegex(packet.PacketError, "counter"):
+            self.run_packet(good_results())
+        self.assertEqual(archive.read_bytes(), original)
+        counter.write_text("12")
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        current = json.loads(checkpoint.read_bytes())
+        for count in (False, -1, packet.LIMITS["download_bytes"] + 1):
+            checkpoint.write_text(json.dumps({**current, "asset_bytes": count}))
+            with self.assertRaisesRegex(packet.PacketError, "counter"):
+                packet.verify(packet.write_archive(self.out))
+
+    def test_old_packet_without_a_counter_can_verify_and_reuse_files_but_cannot_fetch(self):
+        self.run_packet(good_results())
+        checkpoint = self.out / "packet.json"
+        saved = json.loads(checkpoint.read_bytes())
+        del saved["asset_bytes"]
+        checkpoint.write_text(json.dumps(saved))
+        self.assertTrue(packet.verify(packet.write_archive(self.out))["passed"])
+        folder = self.out / "assets"
+        (folder / "download-bytes.json").unlink()
+        target = folder / "model"
+        target.write_bytes(b"ok")
+        with mock.patch.object(packet.urllib.request, "urlopen") as url:
+            packet.download("mock", target, packet.hashlib.sha256(b"ok").hexdigest(), 2, packet.time.monotonic() + 5)
+            with self.assertRaisesRegex(packet.PacketError, "counter"):
+                packet.download("mock", target, "0" * 64, 2, packet.time.monotonic() + 5)
+            url.assert_not_called()
+        self.assertTrue(self.run_packet(good_results())["passed"])
+
     def test_a_wrong_download_is_refused(self):
         source = self.out.parent / "source"
         source.write_bytes(b"changed")
         with mock.patch.object(packet.urllib.request, "urlopen", side_effect=lambda *_a, **_k: source.open("rb")), self.assertRaises(packet.PacketError):
             packet.download("https://example.invalid/x", self.out.parent / "target", "0" * 64, 7, packet.time.monotonic() + 5)
         self.assertFalse((self.out.parent / "target").exists())
+
+    def test_a_failed_report_with_an_invalid_duration_still_has_its_parent_charge(self):
+        results = good_results()
+        results["speed"]["report"]["wall_seconds"] = None
+        failed = self.run_packet(results)
+        self.assertEqual(failed["failed_stage"], "speed")
+        self.ran.clear()
+        done = self.run_packet(good_results())
+        self.assertEqual(self.ran, ["speed"])
+        self.assertEqual(done["active_seconds"], failed["active_seconds"] + done["stages"]["speed"]["seconds"])
+        self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
 
     def test_a_failed_timed_stage_is_set_aside_and_run_again(self):
         results = good_results()
@@ -318,13 +1240,15 @@ class PacketTests(unittest.TestCase):
         found = {"server": "s", "server_sha256": SERVER, "model": "m"}
         with mock.patch.object(lane, "run", return_value=good["report"]) as asked, mock.patch.object(lane, "rescore", return_value=good["regrade"]):
             result = packet.panel(self.out, found, "cuda")
+            self.assertIs(result["regrade_only"], True)
             self.assertEqual((asked.called, result["gpu_memory_added_mb"], result["regrade"]), (False, {"0": 1500}, good["regrade"]))
             for state, resume in (("incomplete", True), ("complete", False)):  # complete, but its GPU use was never saved
                 (self.out / "panel-gpu.json").unlink(missing_ok=True)
                 folder.mkdir(exist_ok=True)
                 (folder / "run.json").write_text(json.dumps({"state": state}))
-                with contextlib.redirect_stdout(io.StringIO()):
-                    packet.panel(self.out, found, "cuda")
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(packet, "command_output", return_value=""):
+                    fresh = packet.panel(self.out, found, "cuda")
+                self.assertNotIn("regrade_only", fresh)
                 self.assertEqual(asked.call_args.kwargs["resume"], resume)
 
     def test_a_report_the_lane_really_wrote_meets_the_contract(self):

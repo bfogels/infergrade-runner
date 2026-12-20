@@ -102,6 +102,30 @@ def same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+def generation_problem(attempts: Sequence[Mapping[str, Any]], items: Items, *, many_replies: bool) -> Optional[str]:
+    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it."""
+    if not attempts:
+        return "the report has no attempts"
+    generated = 0
+    for attempt in attempts:
+        logged = attempt.get("server_logged") if isinstance(attempt, dict) else None
+        count = logged.get("generations") if isinstance(logged, dict) else None
+        if type(count) is not int or count < 0:
+            return "an attempt has no valid server generation count"
+        generated += count
+    required = len(items)
+    if many_replies:
+        lengths = [item.get("reply_tokens") for item in items]
+        if any(not isinstance(tokens, list) or not tokens for tokens in lengths):
+            return "a multi-reply item lacks its per-reply record"
+        required = sum(len(tokens) for tokens in lengths)
+    if generated < required:
+        return "the server logged only %d generations for %d replies" % (generated, required)
+    if generated > required + len(attempts) - 1:
+        return "the server generated %d replies for %d questions, so some were asked again" % (generated, len(items))
+    return None
+
+
 def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str], *, multi_timing: Optional[str] = None) -> Optional[str]:
     """Why the `observed` section of a complete report cannot stand: it is worked out again from the report's items."""
     shown = report["observed"]
