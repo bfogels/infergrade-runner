@@ -162,6 +162,28 @@ class CompareTests(unittest.TestCase):
         self.refused("every load level", second=empty)
         self.refused("unexpected shape", second=dict(self.vllm, levels=[{}]))
 
+    def test_contradictory_provenance_cannot_become_a_controlled_comparison(self):
+        for change in ({"simulated": True}, {"replayed": True}, {"evidence_class": "estimated"},
+                       {"runner": {"origin": "replayed"}}, {"stopped_by": "interrupted"}, {"publishable": True}):
+            with self.subTest(change=change):
+                self.refused("not a completed measurement", second=report(rows(150), **change))
+        attached = report(rows(150))
+        attached["request"]["server"]["mode"] = "attach"
+        self.refused("server mode", second=attached)
+        self.assertEqual(pair.compare(self.llama, report(rows(150), simulated=False))["label"], "controlled")
+
+    def test_consistent_summaries_cannot_hide_contradictory_request_records(self):
+        for change in ({"request": 1}, {"kind": "fresh"}, {"total_ms": 120}, {"reused_prompt_tokens": 2600}):
+            with self.subTest(change=change):
+                requests = rows(150)
+                requests[0].update(change)
+                self.refused("do not follow from its requests", second=report(requests))
+        requests = rows(150)
+        requests[0]["reused_prompt_tokens"] = 2600
+        reused = report(requests)
+        reused["levels"][0]["unexpected_reuse"] = 1
+        self.assertTrue(pair.compare(self.llama, reused)["sides"]["second"]["weak_spots"])
+
     def test_missing_figures_stay_missing(self):
         requests = rows(120.0)
         for row in requests[3:]:
