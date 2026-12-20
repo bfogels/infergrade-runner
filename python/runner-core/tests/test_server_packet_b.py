@@ -160,7 +160,7 @@ class PacketCase(unittest.TestCase):
 
     @contextlib.contextmanager
     def stand_ins(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT,
-                  fetched=lambda setup: None):
+                  fetched=lambda setup: None, checked=None):
         """Everything but the packet's own logic. `self.ran` lists what would touch the machine or the network, in order."""
         elapsed = 0.0
         timer = mock.Mock(wraps=time)
@@ -189,11 +189,15 @@ class PacketCase(unittest.TestCase):
             fetched(setup)
             return speed
 
+        def check(_work, setup, _found, _accelerator):
+            self.ran.append(setup + "-check")
+            return checked or {"passed": True, "problem": None, "prompt_tokens": 60000, "replies": []}
+
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as shown:
             for patch in (mock.patch.object(packet, "time", timer), mock.patch.object(first, "command_output", side_effect=lambda *command: commit if "rev-parse" in command else ""),
                           mock.patch.object(first, "inventory", side_effect=look), mock.patch.object(packet, "inventory_problem", return_value=None),
                           mock.patch.object(packet, "fetch_tools", side_effect=tools), mock.patch.object(packet, "fetch_model", side_effect=model),
-                          mock.patch.object(packet, "measure", side_effect=measure)):
+                          mock.patch.object(packet, "measure", side_effect=measure), mock.patch.object(packet, "check_model", side_effect=check)):
                 stack.enter_context(patch)
             try:
                 yield
@@ -252,33 +256,36 @@ class PacketCase(unittest.TestCase):
 
 
 class PacketTests(PacketCase):
-    def test_unattended_nights_exclude_agents_even_after_a_resume(self):
-        code, first = self.command()
-        self.assertEqual(code, 0)
-        self.assertEqual(self.steps_run(), [name for name in FIRST if "-agent-" not in name])
-        self.assertIn("requires --attended", first["steps"]["strong-agent-native"]["skipped"])
-        self.assertIn("preinstalled", self.shown)
-        line = next(line for line in self.shown.splitlines() if " run --output " in line and "--second-night" in line)
-        self.assertNotIn("--attended", line)
+    def test_one_command_runs_the_agent_tasks_and_names_the_command_for_what_was_left_out(self):
+        code, first = self.command("--skip", "bbeh")
+        self.assertEqual((code, self.steps_run()), (0, [name for name in FIRST if "bbeh" not in name]), "agent tasks are part of the night")
+        closing = self.shown[self.shown.index("planned steps are measured"):]
+        line = closing.splitlines()[closing.splitlines().index(next(line for line in closing.splitlines() if line.startswith("Left out as asked"))) + 1]
+        self.assertNotIn("--skip", line)
         self.assertEqual(self.command(*shlex.split(line)[5:])[0], 0)
-        verdict = self.verdict()
-        self.assertEqual(verdict["measured"], [name for name in MEASURED if "-agent-" not in name])
-        self.assertEqual(set(verdict["skipped"]), {"small-agent-native", "strong-agent-native"})
-        self.assertEqual(self.command("--attended")[0], 0)
-        self.assertEqual(self.steps_run(), ["strong-agent-native", "small-agent-native"])
+        self.assertEqual(self.steps_run(), ["small-bbeh-standard", "strong-bbeh-standard"])
+        self.assertNotIn("--attended", self.shown)
 
-    def test_unattended_resume_does_not_retry_or_hide_an_interrupted_agent(self):
-        self.command("--attended", "--force-failure", "strong-agent-native")
+    def test_a_strong_model_that_fails_its_check_loses_only_its_own_steps(self):
+        failed = {"passed": False, "problem": "a reply was a run of one repeated character", "prompt_tokens": 60012, "replies": []}
+        code, saved = self.command(checked=failed)
+        self.assertEqual((code, self.steps_run()), (3, FIRST[:3]))
+        for name in FIRST[3:]:
+            self.assertEqual(saved["steps"][name]["problem"], "not started: its model is not ready "
+                             "(the model failed its check before its steps: a reply was a run of one repeated character)")
+        self.assertEqual(saved["checks"]["strong"], failed)
+
+    def test_a_failed_agent_step_is_tried_again_by_the_same_command(self):
+        self.command("--force-failure", "strong-agent-native")
         self.assertTrue(self.saved()["steps"]["strong-agent-native"]["problem"])
-        _, after = self.command()
-        self.assertEqual(self.steps_run(), [])
-        self.assertFalse(after["passed"])
-        self.assertIn("earlier failure remains on record for strong-agent-native", self.shown)
         self.assertIn("strong-agent-native", self.verdict()["problems"])
+        code, after = self.command()
+        self.assertEqual((code, self.steps_run(), after["passed"]), (0, ["strong-agent-native"], True))
 
     def test_the_first_night_passes_and_verifies_offline_after_every_order_rule(self):
         self.assertTrue(self.run_packet()["passed"])
-        self.assertEqual(self.ran, ["inventory", "tools", "small-model", *FIRST[:3], "strong-model", *FIRST[3:]], "tools first, each model just before its steps")
+        self.assertEqual(self.ran, ["inventory", "tools", "small-model", *FIRST[:3], "strong-model", "strong-check", *FIRST[3:]],
+                         "tools first, each model just before its steps, and the strong one checked before its long steps")
         self.assertEqual(FIRST[-1], "strong-agent-native", "the main purpose comes before everything long")
         found = self.verdict(COMMIT)
         self.assertEqual((found["passed"], found["consistent_with_two_gpu_cuda"], found["measured"], found["problems"]), (True, True, FIRST, {}))
@@ -289,13 +296,13 @@ class PacketTests(PacketCase):
             self.verdict("d" * 40)
 
     def test_the_second_night_goes_on_with_the_command_the_first_one_prints(self):
-        code, _ = self.command("--attended")
+        code, _ = self.command()
         self.assertEqual(code, 0)
         closing = self.shown[self.shown.index("planned steps are measured"):]
         self.assertNotIn("passed", closing)
         line = next(line.strip() for line in closing.splitlines() if "--second-night" in line)
         words = shlex.split(line)
-        self.assertEqual((words[0], Path(words[1]).name, words[2:]), ("python3", "server_packet_b.py", ["run", "--output", str(self.out), "--attended", "--second-night", "--hours", "20"]))
+        self.assertEqual((words[0], Path(words[1]).name, words[2:]), ("python3", "server_packet_b.py", ["run", "--output", str(self.out), "--second-night", "--hours", "20"]))
         self.assertEqual(self.command(*words[5:])[0], 0)
         self.assertEqual(self.steps_run(), list(packet.SECOND_NIGHT))
         self.assertEqual((self.verdict()["measured"], self.command()[0], self.ran), (MEASURED, 0, []), "asked for once, it stays part of the plan")
@@ -334,7 +341,7 @@ class PacketTests(PacketCase):
         self.run_packet(skip=["bbeh"])
         before = self.shown.split("inventory ...")[0]
         for text in ("strong-agent-native", "GPU-hours", "stops after 10 hours", "(25 GB if", "Free disk needed: 63 GB", "40 Mbit/s (25 GB in 84 minutes)",
-                     "66 GB combined estimate", "20 GB for the agent steps", "no hard cap", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
+                     "each agent step stops at 20 GB of task traffic", "1.6 GB at 1 Gbit/s", "installed before the night", "small-bbeh-standard       " + packet.LEFT_OUT, "small-mmlu-native         " + packet.LATER):
             self.assertIn(text, before)
 
     def test_a_cpu_rehearsal_never_counts_as_cuda_evidence(self):
@@ -527,8 +534,8 @@ class PacketTests(PacketCase):
         self.ran.clear()
         with mock.patch.dict(GPU, driver_version="590.2"):
             self.run_packet(attended=False)
-        self.assertEqual(self.steps_run(), [step for step in FIRST if "-agent-" not in step])
-        self.assertEqual(self.verdict()["forecast"]["strong"]["from_tasks"], 5)
+        self.assertEqual(self.steps_run(), FIRST)
+        self.assertIn("hours", self.verdict()["forecast"]["strong"], "the step ran again, whole this time")
 
     def test_an_agent_context_mismatch_also_withholds_partial_costs(self):
         name = "strong-agent-native"
@@ -627,13 +634,13 @@ class PacketTests(PacketCase):
         def fetched(setup):
             if setup == "strong":
                 raise packet.PacketError("a download was too slow: model.gguf at 3 Mbit/s; the next run continues it")
-        code, saved = self.command("--attended", fetched=fetched)
+        code, saved = self.command(fetched=fetched)
         self.assertEqual((code, self.steps_run(), self.ran.count("strong-model")), (3, FIRST[:3], 1), "asked for once, not before each of its steps")
         for name in FIRST[3:]:
-            self.assertEqual(saved["steps"][name]["problem"], "not started: its model is not here (a download was too slow: model.gguf at 3 Mbit/s; the next run continues it)")
+            self.assertEqual(saved["steps"][name]["problem"], "not started: its model is not ready (a download was too slow: model.gguf at 3 Mbit/s; the next run continues it)")
         self.assertEqual(self.verdict()["measured"], FIRST[:3])
         self.assertIn("3 of 7 planned steps are measured", self.shown)
-        self.assertEqual((self.command("--attended")[0], self.steps_run()), (0, FIRST[3:]))
+        self.assertEqual((self.command()[0], self.steps_run()), (0, FIRST[3:]))
 
     def test_nothing_is_measured_without_a_fit_machine_or_the_tools(self):
         for step in ("inventory", "tools"):
@@ -700,11 +707,11 @@ class PacketTests(PacketCase):
             if name == "strong-agent-native":
                 clock["timed_out"] = True
                 raise first.StageTimeout("")
-        self.command("--attended", during=out_of_time)
+        self.command(during=out_of_time)
         self.saved(spent_seconds=36000.0)
         reports = {name: data for name, data in self.archived().items() if "report" in name}
         for arguments in ([], ["--hours", "10"]):  # what the owner would try first
-            code, after = self.command("--attended", *arguments)
+            code, after = self.command(*arguments)
             self.assertEqual((code, self.ran, after["hours"], after["spent_seconds"]), (3, [], 10, 36000.0), "no time, no work, not even a look at the machine")
             self.assertIn("same command would do nothing", self.shown)
             self.assertEqual({name: data for name, data in self.archived().items() if "report" in name}, reports)
@@ -769,8 +776,8 @@ class PacketTests(PacketCase):
         self.assertEqual(self.verdict()["measured"], [])
         code, saved = self.command()
         self.assertEqual(code, 3)
-        self.assertEqual(self.steps_run(), FIRST[2:6])
-        self.assertEqual(self.verdict()["measured"], FIRST[2:6])
+        self.assertEqual(self.steps_run(), FIRST[2:])
+        self.assertEqual(self.verdict()["measured"], FIRST[2:])
         self.assertFalse(saved["passed"])
 
     def test_preparation_checks_both_deadlines_before_rounding_the_charge(self):
@@ -813,7 +820,7 @@ class PacketTests(PacketCase):
             code, saved = self.command(during=during)
         self.assertEqual(code, 3)
         self.assertGreaterEqual(saved["spent_seconds"], 1800)
-        self.assertEqual(self.steps_run()[3:], FIRST[3:6], "unrelated steps still get their own time")
+        self.assertEqual(self.steps_run()[3:], FIRST[3:], "unrelated steps still get their own time")
         verdict = self.verdict()
         for name in (alarm, delayed, before_regrade):
             self.assertIn("time limit", saved["steps"][name]["problem"])
@@ -1568,7 +1575,7 @@ class PacketTests(PacketCase):
         first = self.run_packet(attended=False)
         self.assertTrue(first["passed"])
         reports = {name: data for name, data in self.archived().items() if name.endswith("/report.json")}
-        self.assertEqual(len(reports), 6)
+        self.assertEqual(len(reports), 7)
         self.ran.clear()
         with mock.patch.dict(GPU, name="other GPU"):
             refused = self.run_packet(attended=False, second_night=True)
@@ -1581,7 +1588,7 @@ class PacketTests(PacketCase):
         self.ran.clear()
         with mock.patch.dict(GPU, driver_version="581.1"):
             self.assertTrue(self.run_packet(attended=False)["passed"])
-        self.assertEqual(self.steps_run(), [name for name in packet.SECOND_NIGHT if "-agent-" not in name])
+        self.assertEqual(self.steps_run(), list(packet.SECOND_NIGHT))
         self.assertTrue(self.verdict()["passed"])
 
     def test_new_inventory_must_still_describe_agents_measured_on_the_first_night(self):
@@ -1601,7 +1608,7 @@ class PacketTests(PacketCase):
         with mock.patch.dict(GPU, driver_version="581.1"):
             recovered = self.run_packet(attended=False)
             self.assertEqual(recovered["inventory"]["gpus"][0]["driver_version"], "581.1")
-        self.assertEqual(self.steps_run(), [name for name in packet.SECOND_NIGHT if "-agent-" not in name])
+        self.assertEqual(self.steps_run(), list(packet.SECOND_NIGHT))
         self.assertTrue(recovered["passed"])
         self.assertTrue(self.verdict()["passed"])
 
@@ -1619,7 +1626,7 @@ class PacketTests(PacketCase):
         self.assertEqual(self.ran, ["inventory", "tools"])
         self.assertIn("libraries", stopped["problem"])
         self.assertFalse(self.verdict()["passed"])
-        self.assertEqual(self.verdict()["measured"], FIRST[:-1])
+        self.assertEqual(self.verdict()["measured"], FIRST)
         library.unlink()
         self.assertTrue(self.run_packet(attended=False)["passed"])
         self.assertTrue(self.verdict()["passed"])
@@ -1688,7 +1695,7 @@ class PacketTests(PacketCase):
         self.ran.clear()
         with mock.patch.dict(GPU, driver_version="581.1"):
             self.assertTrue(self.run_packet(attended=False)["passed"])
-        self.assertEqual(self.steps_run(), [name for name in packet.SECOND_NIGHT if "-agent-" not in name])
+        self.assertEqual(self.steps_run(), list(packet.SECOND_NIGHT))
         self.assertTrue(self.verdict()["passed"])
 
     def test_reused_steps_must_still_match_the_saved_runtime_and_devices(self):
@@ -2110,10 +2117,12 @@ class StepTests(PacketCase):
         with mock.patch.object(lane, "default_cache", return_value=self.out / "cache"), \
                 mock.patch.object(lane, "prepare", side_effect=AssertionError("unbounded install")), \
                 mock.patch.object(packet, "fetch", side_effect=AssertionError("unexpected download")):
-            with self.assertRaisesRegex(packet.PacketError, "preinstalled"):
-                packet.fetch_tools(self.out, "cuda", ["small-mmlu-standard"])
-            with self.assertRaisesRegex(packet.PacketError, "attended"):
-                packet.fetch_tools(self.out, "cuda", ["strong-agent-native"])
+            with self.assertRaisesRegex(packet.PacketError, "must be installed before the night") as refused:
+                packet.fetch_tools(self.out, "cuda", ["small-mmlu-standard", "strong-agent-native"])
+            message = str(refused.exception)
+            self.assertIn("evalscope, inspect, harbor", message)
+            for command in ("python3 -m infergrade.cli public-benchmark prepare", "python3 -m infergrade.cli agent-tasks prepare"):
+                self.assertIn(command, message, "the refusal names both preparation commands")
             self.assertEqual(packet.received_bytes(self.out)["tools"], 0)
 
     def test_preinstalled_tools_reach_only_the_pinned_file_download(self):
@@ -2291,6 +2300,39 @@ class InterruptionTests(PacketCase):
         with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore"), contextlib.redirect_stdout(io.StringIO()):
             packet.measure(self.out, name, {"server": "/s", "server_sha256": SERVER}, "cuda", {"timed_out": False})
         self.assertEqual((seen, (self.out / (name + ".unfinished-1") / "run.json").is_file()), ([False], True), "a fresh start, the old one kept aside")
+
+
+class ModelCheckTests(PacketCase):
+    def check(self, replies, alive=True):
+        """The check against a stand-in server that answers with these (text, finish) pairs."""
+        self.out.mkdir(exist_ok=True)
+        answers = iter(replies)
+
+        def answer(url, payload=None, timeout=10):
+            if url.endswith("/tokenize"):
+                return {"tokens": [0] * (len(payload["content"]) // 3)}
+            text, finish = next(answers)
+            return {"choices": [{"message": {"content": text}, "finish_reason": finish}], "usage": {"prompt_tokens": 60100, "completion_tokens": 40}}
+
+        process = mock.Mock(poll=lambda: None if alive else 1)
+        with mock.patch.object(lane, "leashed", return_value=contextlib.nullcontext(process)), mock.patch.object(lane, "_wait_ready"), \
+                mock.patch.object(lane, "_free_port", return_value=5000), mock.patch.object(lane, "_http_json", side_effect=answer):
+            return packet.check_model(self.out, "strong", {"server": "/s"}, "cuda")
+
+    def test_a_working_model_passes_and_nothing_is_graded(self):
+        seen = self.check([("The largest is 29999.", "stop"), ("The sea is wide.", "stop"), ("A prime has two divisors.", "length")])
+        self.assertEqual((seen["passed"], seen["prompt_tokens"], [reply["finish"] for reply in seen["replies"]]), (True, 60100, ["stop", "stop", "length"]))
+        self.assertNotIn("29999", json.dumps(seen), "no reply text is kept")
+
+    def test_what_issue_34998_describes_is_noticed(self):
+        """Looping replies are cut off at the limit, and broken kernels write one character again and again."""
+        for replies, problem in (([("////////////////////", "stop"), ("ok", "stop"), ("ok", "stop")], "one repeated character"),
+                                 ([("the the the the", "length")] * 3, "every reply was cut off"),
+                                 ([("ok", "stop")] * 3, "the server stopped")):
+            with self.subTest(problem=problem):
+                seen = self.check(replies, alive=problem != "the server stopped")
+                self.assertEqual((seen["passed"], problem in seen["problem"]), (False, True))
+        self.assertEqual((packet.one_character("/ / /\n/ / / / /"), packet.one_character("aaab aaaa"), packet.one_character("....")), (True, False, False))
 
 
 class ForecastTests(unittest.TestCase):

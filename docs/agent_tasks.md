@@ -62,12 +62,15 @@ your router forwards a port to this machine, a task can reach that port like any
 outsider can. Docker is the only wall between a task and this machine, so use a machine
 that holds nothing sensitive.
 
-**Monitor traffic on Linux** with `"traffic_gb": 20` in `limits`. This optional threshold is for supervised
-runs. Runner reserves 2 GB before each image pull and charges the unpacked size of new images. It samples
-the task bridge about once a second. Docker retries and traffic between the final sample and teardown can
-escape measurement. Do not use this as a hard download quota. When the threshold is reached or the next
-reservation would exceed it, the run stops with `traffic_limit`. Unknown usage (including an interrupted pull
-or try, a missing network, or unreadable or reset counters) prevents completion even after resume.
+**Limit the traffic on Linux** with `"traffic_gb": 20` in `limits`. Runner reserves 2 GB before each image
+pull and charges the unpacked size of new images. A thread reads the task bridge's counters on this machine
+at least every 3 seconds; a longer gap, an unreadable or reset counter, or a network that does not appear
+makes the usage unknown, and the run stops with `traffic_cannot_be_counted` for good. When the limit is
+reached, the thread removes the task's containers at once (`traffic_limit`). What passes before that is at
+most 13 seconds at the line's speed (`overshoot_bytes`). A task that ended before any network existed and
+without an agent turn moved no task traffic: it is an ordinary try without a grade. An interrupted try is
+kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
+one more try.
 `free_disk_gb` is checked for the output folder and for the disk with Docker's images.
 
 Names are looked up through public DNS servers (1.1.1.1 and 8.8.8.8). Where a network

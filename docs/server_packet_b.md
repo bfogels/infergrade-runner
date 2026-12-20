@@ -6,27 +6,25 @@ model. It needs no Hub, pairing or account, and publishes nothing.
 
 **Run [packet A](server_packet_a.md) first, and this only after A has passed.**
 
-The default server run measures the text panels with preinstalled benchmark tools. It never
-installs packages or launches agent tasks. Both operations can transfer more data than the
-packet can measure. Only add `--attended` to `limits` and `run` if you can supervise those
-transfers. The explicit CPU rehearsal also exercises them. Neither mode establishes a network quota.
+You install the benchmark tools once, while you watch (a few minutes). Then one command runs the
+night unattended: text panels and agent tasks, with limits on time, tokens, disk and traffic.
 
 ## Before the evening
 
 | You need | Check it with |
 |---|---|
-| 33 GB of free disk for text panels, 63 GB with agent steps | `df -h .` |
-| For agent tasks, 30 GB free where Docker keeps its images, often the same disk | `df -h /var/lib/docker` |
+| 63 GB of free disk, on a fast disk if you have the choice | `df -h .` |
+| 30 GB free where Docker keeps its images, often the same disk | `df -h /var/lib/docker` |
 | A connection of 40 Mbit/s or more (25 GB in 84 minutes) | any speed test |
 | Both GPUs nearly empty: 18 GB free on each | `nvidia-smi` |
 | 16 GB of free memory | `free -g` |
-| Docker with Compose for supervised agent steps, without `sudo` | `docker run --rm hello-world && docker compose version` |
+| Docker with Compose, without `sudo`, and not rootless (the traffic is read from the host's network counters) | `docker run --rm hello-world && docker compose version` |
 | Python 3.12 or 3.13 with `venv` (packet A also takes 3.11, the agent tasks do not) | `python3.12 -m venv /tmp/venv-test` |
 
 - **"Permission denied" from Docker?** Join its group with `sudo usermod -aG docker $USER`, log out,
   log in again, and check again. Members of that group can control the whole machine.
 - **No Python 3.12?** Ubuntu 24.04 has it: `sudo apt install python3.12 python3.12-venv`.
-- Docker is optional for text panels. Use `--attended --skip agent` to supervise tool installation alone.
+- **No Docker?** Add `--skip agent`. That leaves out the most useful part.
 
 The agent tasks run commands that a model wrote. They run inside containers, with no home
 folder, credentials or Docker socket, but with Internet access. Docker is the only wall, so
@@ -42,15 +40,16 @@ git clone https://github.com/bfogels/infergrade-runner.git
 git -C infergrade-runner checkout <commit named in the handoff>
 ```
 
-Before an unattended run, prepare the tools under supervision from that checkout if they are
-not already verified. These two commands can download packages and benchmark data. They are
-outside the packet's download accounting. The server run fails before fetching its models if
-either installation is missing or damaged.
+Install the benchmark tools while you watch. Their installers retry downloads on their own and report
+nothing of it, so the packet cannot keep a hard limit on their traffic; that is why they are not part of the
+night. About 2 GB in a few minutes:
 
 ```bash
-PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade public-benchmark prepare --harness evalscope
-PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade public-benchmark prepare --harness inspect
+PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade.cli public-benchmark prepare
+PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade.cli agent-tasks prepare
 ```
+
+If you forget, the run stops within seconds and prints these two commands with your paths.
 
 Show every step and its limits without starting any work.
 
@@ -68,9 +67,8 @@ tmux new -s packet-b
 python3 infergrade-runner/scripts/server_packet_b.py run --output packet-b
 ```
 
-**Stay for about 20 minutes** to check the machine, tools and connection. Stay for the entire
-run if you choose `--attended`. A printed continuation command preserves this flag. A fresh
-command without it excludes agent steps even when the same folder was used under supervision.
+**Stay for about 20 minutes** if you can. By then it has checked the machine, measured your connection and
+told you how much agent traffic could pass its allowance on your line. Then go to bed.
 
 Keep `packet.json` together with all step folders and counters. Even before the first
 archive, the packet needs that checkpoint to know how much time remains. If it is missing
@@ -87,7 +85,7 @@ outside the server directory are outside this check.
 
 | You want to | Do this |
 |---|---|
-| Leave the default text run going | Press Ctrl-B, then D |
+| Leave it running and go | Press Ctrl-B, then D |
 | Come back | `tmux attach -t packet-b` |
 | See how far it is | Come back as above. Each step prints its progress |
 | Stop it | Ctrl-C once, then wait up to three minutes. It writes its archive |
@@ -104,18 +102,21 @@ even if the machine restarts in the night.
 | 2 | Small model, thinking off: IFBench 30, MMLU-Pro 28, BBEH mini 46 | 15, 15 and 30 minutes |
 | 3 | Fetch the strong model (21.7 GB) | about 75 minutes at 40 Mbit/s |
 | 4 | Strong model, the same three | 15, 15 and 60 minutes |
-| 5 | **Supervised only. Strong model, 12 Terminal-Bench 2.1 tasks** with Harbor and Terminus 2 | 5 hours |
+| 5 | A short check of the strong model (below) | 15 minutes |
+| 6 | **Strong model, 12 Terminal-Bench 2.1 tasks** with Harbor and Terminus 2 | 5 hours |
 
-Each step has 5 more minutes for checking files and grading again. **Including the optional supervised agent step, these limits fit within
+Each step has 5 more minutes for checking files and grading again. **These limits fit within
 10 hours,** so at 40 Mbit/s the first night fits even if every step needs all its time. It stops
 after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a measurement.
 
 - **A failed step does not stop the others.** If the strong model cannot be fetched, the small
   one is still measured.
 - **What breaks off is continued at most twice** by itself, over all runs. What has a grade is
-  never asked again. An interrupted agent try with unknown traffic cannot resume to completion.
-- **An agent step that was cut off still counts for cost.** Its finished tasks are reported, the others are
-  named, and the forecast says that it comes from a part.
+  never asked again. A task container that fails to start before any network exists is an ordinary try
+  without a grade, and gets its one more try.
+- **An agent step that was cut off still counts for cost,** also the usual stop by the 5-hour limit in the
+  middle of a task. The interrupted try's time and tokens are charged, its finished tasks are reported, the
+  others are named, and the forecast is marked "from a part".
 - **If time runs out,** the last lines say so and give the exact command with more hours. Repeating the old
   command would do nothing. `--hours` is the total for the folder and can only be raised.
 
@@ -146,13 +147,16 @@ New archives include the pinned file counters. Offline verification checks their
 and whether they fit within the file total. Older archives retain their aggregate checks.
 Neither format independently records the history of each download.
 
-With supervision or in a CPU rehearsal, installed tool sizes and sampled task traffic are
-estimates. Pip and Docker retries and the interval between the last sample and network removal
-can go unmeasured. The tool threshold is 8 GB and the server threshold for each agent step is
-20 GB. A task interrupted by a limit gets no failing grade. With a missing network, unreadable
-or reset counters, or an interrupted image pull, the packet cannot verify transfer usage and
-withholds forecasts. Even with valid accounting, partial forecasts can be low because longer
-tasks are more likely to be missing.
+**Agent traffic.** Each agent step stops at 20 GB of task traffic: images (counted at their unpacked size,
+more than what is downloaded) and everything the task containers send and receive. It is read from this
+machine's own counters for the task's network, in its own thread, at least every 3 seconds; a longer gap
+stops the step. When the allowance is used up, the running task is removed at once, which takes up to 10
+seconds. So the real total can be higher by what your line carries in 13 seconds: 1.6 GB at 1 Gbit/s,
+16 GB at 10 Gbit/s. `limits` and the start of the run print this for your link speed. A task stopped this
+way gets no grade and never counts as failed. If the network cannot be counted (no counter, a counter that
+goes backwards, a gap that is too long), traffic is unknown for the rest of the step, which then stops: it
+can no longer show that it kept its limit. A task that ended before any network existed and without an
+agent turn moved no task traffic and does not make it unknown.
 
 ## The second night
 
@@ -162,13 +166,14 @@ When the first night is done, its last lines give this command with your paths:
 python3 infergrade-runner/scripts/server_packet_b.py run --output packet-b --second-night --hours 20
 ```
 
-It adds the three panels with **thinking on** and the makers' own settings, for both models. Only a supervised
-run adds the 12 agent tasks with the small model. Replies may have 32,768 tokens. The limits are long (2 to 4.5 hours per panel), so
+It adds the three panels with **thinking on** and the makers' own settings, for both models, then the 12 agent
+tasks with the small model. Replies may have 32,768 tokens. The limits are long (2 to 4.5 hours per panel), so
 that even full-length replies end in time at 95 tokens per second. I expect 5 to 9 hours. A panel starts only
 if its whole limit still fits into the 20 hours, and what did not start is listed.
 
 `--skip` leaves steps out, in both nights: `--skip agent`, `--skip strong`, `--skip bbeh small-agent-native`.
-A step that failed stays on record as failed, also if you leave it out later.
+The last lines always give the command that measures what was left out. A step that failed stays on record
+as failed, also if you leave it out later.
 
 ## The two models
 
@@ -185,23 +190,32 @@ this hardware was known.
 - **Small:** the same file as in earlier runs on an Apple Silicon Mac. With thinking off, the
   settings and the reply limit are the same too, so the two machines can be compared later.
 - **Strong:** 35 billion weights, of which 3 billion work on each token, so a night should be enough.
-  Its makers publish a Terminal-Bench 2.1 score with the same agent, although with more time and context
-  than here.
+  Its makers publish a Terminal-Bench 2.1 score with Terminus 2, but **it is not comparable with ours:** they
+  used temperature 1.0 and top_p 1.0 (we use the general settings from the same card, 0.6 and 0.95), a changed
+  chat template, a modified Harbor, a 128K context, 4 hours per task and 32 CPUs.
 - **Why not the newer Qwen4-35B-A3B:** three open llama.cpp reports concern it: crashes and broken text on CUDA
   ([#33871](https://github.com/ggml-org/llama.cpp/issues/33871), one of them on two GPUs under Linux), repeated
   word parts in long chats ([#34331](https://github.com/ggml-org/llama.cpp/issues/34331)), and answers that vary more
   between machines ([#34491](https://github.com/ggml-org/llama.cpp/issues/34491)). It would also read 14 GB of its
   weights from disk while it works. An unattended night needs a model that works more than the newest one.
 - **Not free of reports either:** Ornith uses the same design as Qwen3.6, and
-  [#34998](https://github.com/ggml-org/llama.cpp/issues/34998) describes looping replies of that model in newer
-  builds, on Windows with a compressed cache that this packet does not use.
+  [#34998](https://github.com/ggml-org/llama.cpp/issues/34998) (open, no replies yet) reports Qwen3.6-35B-A3B falling
+  into repetition after about 2,000 tokens, then replies of 1 to 3 characters, on builds from b13171, which
+  includes our b13368. It was seen once, on Windows with a laptop RTX 3070 and a compressed (q8_0) cache, which
+  this packet does not use. Nobody has confirmed it for Linux, two cards or Ornith. It may apply.
+- **So the strong model is checked before its long steps:** load it on both cards as the agent step will, read
+  one prompt of about 60,000 tokens, write three replies, grade nothing. If the server dies, a reply is a run of
+  one repeated character, or every reply is cut off, the strong steps do not start and the reason is recorded;
+  the small model's steps are unaffected. This notices replies of one character and loops that run to the
+  limit. It would not notice a loop that ends before the limit, or one that starts only later in a long agent
+  session; that would show in the agent step as cut-off or unreadable replies.
 - **Not chosen:** Qwen3.8-27B and Muse-Glimmer-1.5-30B use all their weights on each token, and by my estimate
   would not fit in a night.
 
 ## What counts
 
-A step counts only if the server's own log shows at least the size of the model's layers on exactly the
-expected GPUs, `nvidia-smi` shows that much memory in use on each of them, every question or task has its
+A step counts only if the server's own log shows, for every time the server was started, at least the size
+of the model's layers on exactly the expected GPUs, `nvidia-smi` shows that much memory in use on each of them, every question or task has its
 grade, and the panels grade the same a second time. Running on the CPU cannot pass. If a model keeps
 thinking with thinking switched off, that is recorded as a finding.
 
@@ -210,11 +224,11 @@ The 104 questions and the optional 12 tasks measure cost. They are too few to sa
 **The forecast** is for the 30 reference tasks, of which the 12 are part, with a rough 95% range. Beside it stands
 the time if every task used all it is allowed. What was not measured is withheld.
 
-Both recorded tries of a repeated task count toward its time and tokens. The token
-limit also includes the allowance for unfinished replies. An unknown duration withholds
-the time total and the forecast. An interruption without a trial record leaves both time
-and token totals unknown, even if a later try earned a grade. A forecast based on just
-the graded part of a step counts only those tasks and their recorded retries.
+Every recorded try of a task counts toward its time and tokens, interrupted ones included. The token limit
+also includes the allowance for unfinished replies. An unknown duration withholds the time total and the
+forecast; only runs from an older Runner, which kept no record of interrupted tries, have one. A forecast from
+the graded part of a step is marked "from a part", charges the try that was cut off, and is rather too low,
+because long tasks are the likeliest to be cut off.
 
 SciCode is not part of this packet yet.
 
@@ -253,4 +267,5 @@ task), kills the packet in the middle, checks the archive it left, continues, an
 rehearsal is marked as one, forecasts nothing and never counts as GPU evidence.
 
 Not tested before the first real run: any NVIDIA GPU, both real models on this llama.cpp
-build with CUDA, the BBEH and thinking-on steps as part of the packet, and a run of several hours.
+build with CUDA, the check of the strong model on CUDA, the traffic counters on a machine other than GitHub's,
+the BBEH and thinking-on steps as part of the packet, and a run of several hours.
