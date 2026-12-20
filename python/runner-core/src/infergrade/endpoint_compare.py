@@ -33,6 +33,40 @@ def load(folder: Path) -> Dict[str, Any]:
     return report
 
 
+def _check_duration(report: Mapping[str, Any]) -> None:
+    elapsed = 0.0
+    for level in report["levels"]:
+        rows = level["requests"]
+        # Work relative to the first timestamp to preserve nanosecond
+        # differences. Partial replies can extend both ends of one load.
+        clocks = [row[key] for row in rows for key in ("started_ns", "ended_ns") if row.get(key)]
+        origin = min(clocks, default=0)
+        earliest, latest = 0.0, (max(clocks, default=0) - origin) / 1e9
+        unanchored = 0.0
+        for row in rows:
+            start, end = row.get("started_ns"), row.get("ended_ns")
+            if row["outcome"] != "answered" or (start is not None and end is not None):
+                continue
+            latency = max(row.get("first_answer_ms") or 0, row.get("total_ms") or 0) / 1000
+            if start is not None:
+                latest = max(latest, (start - origin) / 1e9 + latency)
+            elif end is not None:
+                earliest = min(earliest, (end - origin) / 1e9 - latency)
+            else:
+                unanchored = max(unanchored, latency)
+        span = max(latest - earliest, unanchored)
+        drain = level["summary"]["seconds_to_drain"]
+        if drain is not None and span > drain + perf.CLOCK_TOLERANCE_MS / 1000:
+            raise lane.HarnessError("the reported drain time is shorter than the recorded requests")
+        elapsed += max(span, drain or 0)
+    if "wall_seconds" in report:  # historical comparisons may omit the run clock
+        wall = report["wall_seconds"]
+        if type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0:
+            raise lane.HarnessError("a completed run needs a positive duration")
+        if elapsed > wall + perf.CLOCK_TOLERANCE_MS / 1000:
+            raise lane.HarnessError("the load levels took longer than the reported run")
+
+
 def check(report: Any) -> None:
     if not isinstance(report, dict) or report.get("report_version") != perf.REPORT_VERSION or report.get("state") != "complete":
         raise lane.HarnessError("only complete endpoint performance runs can be compared")
@@ -52,6 +86,7 @@ def check(report: Any) -> None:
             raise lane.HarnessError("a run does not hold every load level")
         for level in levels:
             endpoint_evidence.check_level(asked, level, require_clocks=False, stopped_here=False)
+        _check_duration(report)
         problem = card_readings.section_problem(report["card_readings"]) if "card_readings" in report else None
         if problem:
             raise lane.HarnessError(problem)

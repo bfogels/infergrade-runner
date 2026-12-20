@@ -88,6 +88,36 @@ def run_of(*during, before=(300, 10), after=(310, 10), **options):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_changing_process_ids_cannot_change_the_card_report(self):
+        # A live PID can also be a public value such as the 4090 in the card
+        # name. Vary only the PIDs and compare the entire serialized report.
+        def report(parent, child, neighbor):
+            other = f"GPU-bbbb, {neighbor}, 8700\n"
+            answers = {cards.CARDS: IDLE, cards.PROGRAMS: other,
+                       cards.PROCESSES: f"{child} {parent}\n{neighbor} 1\n"}
+            with mock.patch.object(cards, "time") as clock:
+                clock.time_ns.return_value = 10**18
+                clock.monotonic.return_value = 0
+                watch = cards.Watch()
+                with mock.patch.object(watch, "_ask", side_effect=answers.__getitem__), mock.patch.object(watch, "_thread"), watch:
+                    watch.follow(lambda: [parent])
+                    answers[cards.CARDS] = LOADED
+                    answers[cards.PROGRAMS] = other + f"GPU-aaaa, {child}, 15000\n"
+                    clock.monotonic.return_value = 1
+                    watch.mark("loaded")
+                    clock.monotonic.return_value = 2
+                    watch.mark("finished")
+                    answers[cards.CARDS], answers[cards.PROGRAMS] = IDLE, other
+                    clock.monotonic.return_value = 3
+                section = watch.report(on_cards=True)
+            self.assertIsNone(cards.section_problem(section))
+            first, second = section["cards"]
+            self.assertEqual(first["ours_peak_mib"], 15000)
+            self.assertEqual(second["not_attributable_because"], ["another_program_computing"])
+            return json.dumps(section, sort_keys=True)
+
+        self.assertEqual(report(310, 4090, 9010), report(1337098, 1337099, 1337100))
+
     def test_one_server_on_one_of_two_cards(self):
         section = run_of(sample(1, (15400, 10), (15000, 0)), sample(2, (15900, 10), (15500, 0)), sample(3, (15400, 10), (15000, 0)))
         first, second = section["cards"]
@@ -269,7 +299,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((second["used_by_this_run"], second["ours_peak_mib"], second["not_ours_peak_mib"], second["not_attributable_because"]), (False, 0, 9010, ["another_program_computing"]))
         self.assertEqual(first["power_watts"], {"mean": 410.5, "peak": 410.5})
         text = json.dumps(section)
-        for private in ("GPU-", str(child), str(neighbor.pid), str(self.work)):
+        for private in ("GPU-", str(self.work)):
             self.assertNotIn(private, text)
         self.assertEqual(set((self.work / "calls").read_text().split("\n")) - {""}, {cards.CARDS[1], cards.PROGRAMS[1]})
 
