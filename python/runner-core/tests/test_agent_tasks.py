@@ -1,5 +1,6 @@
 """Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
 import contextlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -166,7 +167,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -186,7 +187,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": True, "fetch_guard": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": cleaned, "fetch_guard": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -289,9 +290,9 @@ class AccountingTests(unittest.TestCase):
     def test_a_grade_that_arrives_together_with_a_stop_is_kept(self):
         calls = []
 
-        def pressure():  # calm at the start and before the first task, critical once it has ended
+        def pressure():  # calm at the start, before the guard image and before the first task, critical once it has ended
             calls.append(1)
-            return {"pressure_level": 1 if len(calls) in (1, 2) or len(calls) > 5 else 4}
+            return {"pressure_level": 1 if len(calls) in (1, 2, 3) or len(calls) > 6 else 4}
         ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"rewards": {"reward": 0}}], 2, pressure=pressure)
         self.assertEqual((reports[0]["stopped_by"], [row["passed"] for row in reports[0]["trials"]]), ("memory_pressure_critical", [False]))
         self.assertEqual((reports[1]["state"], reports[1]["summary"]["passed"], len(ran), reports[1]["summary"]["interrupted_tries"]), ("complete", 1, 2, 0))
@@ -459,7 +460,8 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_missing_network_never_becomes_a_completed_run_or_a_free_retry(self):
         for ending in ({}, {"error": "VerifierTimeoutError"}):
-            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder, mock.patch.object(agents, "image_bytes", return_value=60_000_000):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder, mock.patch.object(agents, "image_bytes", return_value=60_000_000), \
+                    mock.patch.object(agents.Traffic, "_networks", return_value=[]):  # never the machine's own Docker
                 self.work = Path(folder)
                 ran, reports = self.whole_runs(self.attached(traffic_gb=5), [ending], 3)
                 self.assertEqual(len(ran), 1)
@@ -538,11 +540,13 @@ class AccountingTests(unittest.TestCase):
                 (bridge / name).write_text("%d\n" % each)
         clock = [100.0]
         counted(1000)
-        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="0123456789abcdef\n"), \
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", side_effect=["", "0123456789abcdef\n"]), \
                 mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
             traffic = agents.Traffic(record, "run", 1)
-            clock[0] += 14  # the network appeared late: no gap yet, everything since it appeared is counted
-            self.assertEqual((traffic.look(), record["traffic"]["longest_gap_seconds"]), (None, 0.0))
+            clock[0] += 13.6
+            self.assertIsNone(traffic.look(), "not there yet")
+            clock[0] += 0.4  # the network appeared late, after a listing proved it absent: everything since then is counted
+            self.assertEqual((traffic.look(), record["traffic"]["longest_gap_seconds"]), (None, 0.4))
             clock[0] += agents.MAX_GAP
             counted(2000)
             self.assertEqual((traffic.look(), record["traffic"]["bytes"]), (None, 4000))
@@ -701,6 +705,109 @@ class AccountingTests(unittest.TestCase):
             watch._watch()
         self.assertEqual((watch.reason, record["traffic"].get("unknown")), ("traffic_cannot_be_counted", True))
 
+    def test_a_dead_watch_fails_closed(self):
+        record = {}
+        traffic = agents.Traffic(record, "run", 1)
+        traffic.look = mock.Mock(side_effect=RuntimeError("broken"))
+        watch = agents.TrafficWatch(traffic, "run")
+        watch._done.wait = lambda _seconds: False
+        watch._watch()
+        self.assertEqual((watch.reason, record["traffic"]["unknown"]), ("traffic_cannot_be_counted", True))
+
+    def test_the_time_of_a_reading_is_taken_before_the_counters_are_read(self):
+        """A pause after the counters were read must count as unread time, not as already counted."""
+        record, bridge, clock = {}, self.work / "br-x/statistics", [0.0]
+        bridge.mkdir(parents=True)
+        for side in ("tx_bytes", "rx_bytes"):
+            (bridge / side).write_text("0\n")
+        real = Path.read_text
+
+        def slow(path, *args, **kwargs):
+            value = real(path, *args, **kwargs)
+            if path.name == "rx_bytes":
+                clock[0] += 0.75
+            return value
+        listed = []
+
+        def listing(*_args, **_kwargs):
+            listed.append(1)
+            return "x\n" if len(listed) > 1 and bridge.exists() else ""
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", side_effect=listing), \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(agents, "rated_mbit", return_value=1000):
+            traffic = agents.Traffic(record, "run", 20)
+            self.assertIsNone(traffic.look())
+            clock[0] += 0.1
+            with mock.patch.object(Path, "read_text", slow):
+                self.assertIsNone(traffic.look())
+            self.assertEqual(traffic.read_at, 0.1, "the moment the reading began")
+            clock[0] += 0.2
+            shutil.rmtree(bridge.parent)
+            self.assertIsNone(traffic.look())
+        self.assertEqual(record["traffic"]["tails_seconds"], 0.95, "the 0.75 s pause after the reading began is unread time too")
+
+    def test_a_network_found_late_is_counted_from_the_last_listing_that_proved_it_absent(self):
+        record, bridge, clock = {}, self.work / "br-x/statistics", [0.0]
+
+        def listing(*_args, **_kwargs):
+            clock[0] += 0.6  # a slow listing: the network may appear right after it looked
+            if not bridge.exists():
+                bridge.mkdir(parents=True)
+                for side in ("tx_bytes", "rx_bytes"):
+                    (bridge / side).write_text("0\n")
+                return ""
+            return "x\n"
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", side_effect=listing), \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(agents, "rated_mbit", return_value=2500):
+            traffic = agents.Traffic(record, "run", 20)
+            self.assertIsNone(traffic.look())
+            self.assertEqual(traffic.look(), "traffic_cannot_be_counted", "1.2 s since absence was last proven: more than the bound allows")
+
+    def test_both_accounting_steps_happen_whatever_stopped_the_try(self):
+        """Memory pressure stops the try; the failed clean-up still makes the traffic unknown, and the end is still closed."""
+        request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
+        calls = []
+
+        def pressure():
+            calls.append(1)
+            return {"pressure_level": 1 if len(calls) <= 3 else 4}
+        with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "_networks", return_value=[]), \
+                mock.patch.object(agents.Traffic, "close", autospec=True, return_value=None) as closed:
+            ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}], 1, pressure=pressure, cleaned=False)
+        self.assertEqual(len(ran), 1)
+        self.assertIn(reports[0]["stopped_by"], ("memory_pressure_critical", "traffic_cannot_be_counted"))
+        self.assertTrue(reports[0]["traffic"].get("unknown"), "a clean-up Docker did not answer leaves nothing proven gone")
+        self.assertGreaterEqual(closed.call_count, 1)
+
+    def test_the_earlier_log_is_counted_once_even_without_its_last_line_end(self):
+        for ending in (True, False):
+            with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+                self.work = Path(folder)
+                request = agent_request(self.work, limits={"total_output_tokens": 520})
+                with self.assertRaises(SystemExit):
+                    self.whole_runs(request, [], 1, killed=True)
+                self.generate(request, 9)
+                log = self.work / "out/private/server.log"
+                if not ending:
+                    log.write_bytes(log.read_bytes().rstrip(b"\n"))
+                ran, _reports = self.whole_runs(request, [], 1, resumed=True)
+                record = lane._load(self.work / "out/run.json")
+                self.assertEqual((len(ran), record["output_tokens"]), (0, 9), "9 logged tokens leave no room for another task")
+
+    def test_the_guard_image_waits_for_the_limits_and_saves_while_it_comes(self):
+        calls = []
+
+        def fake(*words, **options):
+            calls.append((words[0], options.get("timeout"), options.get("tick")))
+            return "12345" if words[0] == "image" else ""
+        with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", side_effect=fake):
+            traffic, saved = agents.Traffic({}, "run", None), mock.Mock()
+            self.assertIsNone(agents.fetch_guard(traffic, saved, 120))
+            self.assertEqual(calls[0], ("pull", 120, saved))
+            calls.clear()
+            self.assertEqual((agents.fetch_guard(traffic, saved, 30), calls), ("wall_time_limit", []))
+        source = inspect.getsource(agents)
+        self.assertLess(source.index("reason = over(process, stop) or fetch_guard("), source.index("for task, trial in schedule:"))
+
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}
         traffic = agents.Traffic(record, "run", 1)
@@ -737,7 +844,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_task_with_turns_but_no_counted_network_leaves_traffic_unknown(self):
         request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
-        with mock.patch.object(agents, "image_bytes", return_value=0):
+        with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "_networks", return_value=[]):
             ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 3}, {}], 2)
         self.assertEqual([report["stopped_by"] for report in reports], ["traffic_cannot_be_counted"] * 2)
         self.assertEqual(len(ran), 1, "unknown stays unknown over every resume")

@@ -970,7 +970,8 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
             or rated != limits.get("assumed_mbit", rated) \
             or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) or stop < agent.overshoot_bytes(rated) \
-            or not _whole(moved, 1) or moved >= (limits["traffic_gb"] * 10**9 if cut_off else stop):
+            or not _whole(moved, 1) or moved >= (limits["traffic_gb"] * 10**9 if cut_off else stop) \
+            or tails_problem(report, tails, moved, rated):
         return "its traffic was not counted, or was more than allowed"
     trials, summary = report["trials"], report["summary"]
     graded = [row for row in trials if row["status"] == "graded"]
@@ -1042,6 +1043,15 @@ def step_problem(
     return text_problem(name, report, regrade or {}, accelerator, server_sha256)
 
 
+def tails_problem(report: Mapping[str, Any], tails: float, moved: int, rated: int) -> bool:
+    """Whether the recorded network ends are impossible: longer than every try could have had, or charged more
+    than all the traffic booked. The link's rate is known only for one attempt; earlier ones may have run slower."""
+    tries = len(report["trials"]) + len(report["set_aside"])
+    if tails > tries * (agent.CUT_SECONDS + 0.005) or tails > report["wall_seconds"]:
+        return True
+    return report["attempts"] == 1 and moved < math.floor((tails - 0.005 * tries) * rated * 1e6 / 8 * 2)
+
+
 def finished_tasks(
         name: str, record: Mapping[str, Any], report: Optional[Mapping[str, Any]], accelerator: str,
         server_sha256: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1051,7 +1061,9 @@ def finished_tasks(
             or agent_problem(name, report, accelerator, server_sha256, cut_off=True):
         return None
     trials = [row for row in report["trials"] if row["status"] == "graded"]
-    return {**report, "trials": trials} if trials else None
+    # Tries without a grade are not lost: their spend is charged once, beside the graded tasks.
+    others = [row for row in report["trials"] if row["status"] != "graded"]
+    return {**report, "trials": trials, "set_aside": [*report["set_aside"], *others]} if trials else None
 
 
 # Cost and forecast ---------------------------------------------------------------------------------
@@ -1148,14 +1160,17 @@ def forecast_finished(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     if len(rows) < 3 or None in times:
         known = len(times) - times.count(None)
         return {"withheld": "%d finished tasks with a known time are too few" % known}
-    # The try that was cut off is charged too, although its task has no grade.
+    # Every try of a task without a grade is charged once too: interrupted, set aside, or simply ungraded.
     finished = {(row["task"], row["trial"]) for row in rows}
-    cut = [old for old in report["set_aside"] if old.get("interrupted") and (old["task"], old["trial"]) not in finished]
-    spent = sum(times) + sum(old["agent_seconds"] for old in cut)
+    cut = [old for old in report["set_aside"] if (old["task"], old["trial"]) not in finished]
+    parts = [old.get(key) for old in cut for key in ("setup_seconds", "agent_seconds", "test_seconds")]
+    if any(type(part) not in (int, float) for part in parts) or any(type(old.get("server_output_tokens")) is not int for old in cut):
+        return {"withheld": "a try without a grade has no known time or token count"}
+    spent = sum(times) + sum(parts)
     hours = _scaled(project(times, 30 - len(rows), spent), 1 / 3600, 2)
     return {"partial": True, "from": "a part", "from_tasks": len(rows), "hours": hours,
             "gpu_hours": _scaled(hours, settings(name, "cuda")["gpus"], 2),
-            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens) + sum(old["server_output_tokens"] or 0 for old in cut)), 1, 0)}
+            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens) + sum(old["server_output_tokens"] for old in cut)), 1, 0)}
 
 
 def forecast(

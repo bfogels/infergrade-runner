@@ -932,8 +932,10 @@ class PacketTests(PacketCase):
         self.assertEqual((cost["tasks"], projected["from_tasks"]), (5, 5))
         self.assertEqual(cost["output_tokens_per_task"]["total"], 36000)
         self.assertEqual(cost["seconds_per_task"]["total"], 1880.0)
-        self.assertEqual(projected["output_tokens"]["expected"], 216000)
-        self.assertEqual(projected["hours"]["expected"], round(1880 * 6 / 3600, 2))
+        ungraded = report["trials"][-1]  # the sixth try has no grade, but its spend is known and charged once
+        self.assertEqual(projected["output_tokens"]["expected"], 216000 + ungraded["server_output_tokens"])
+        extra = ungraded["setup_seconds"] + ungraded["agent_seconds"] + ungraded["test_seconds"]
+        self.assertEqual(projected["hours"]["expected"], round((1880 * 6 + extra) / 3600, 2))
         report["summary"]["interrupted_tries"] = 1
         self.assertIn("withheld", packet.forecast_finished(name, report))
         report["trials"][-1]["server_output_tokens"] = -1
@@ -2470,6 +2472,41 @@ class HonestLimitTests(PacketCase):
         saved = self.run_packet(skip=["strong"])
         self.assertEqual((saved["passed"], saved["checks"]), (True, {}))
         self.assertTrue(self.verdict()["passed"])
+
+
+class UnmatchedTryTests(PacketCase):
+    def five(self, where, seconds=900.0):
+        name = "strong-agent-native"
+        sixth = dict(agent_report(name)["trials"][5], status="ungraded", passed=None, ending="error:RuntimeError", server_output_tokens=30000, agent_seconds=seconds)
+
+        def partial(report):
+            report["trials"][5:] = [sixth] if where == "trial" else []
+            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=2300.0 + (930.0 if where != "none" else 0))
+        report = agent_report(name, change=partial, set_aside=[sixth] if where == "set_aside" else [])
+        part = packet.finished_tasks(name, {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}, report, "cuda", SERVER)
+        return packet.forecast_finished(name, part)
+
+    def test_every_try_without_a_grade_is_charged_once(self):
+        base = self.five("none")
+        for where in ("trial", "set_aside"):
+            with self.subTest(where=where):
+                found = self.five(where)
+                self.assertEqual(found["output_tokens"]["expected"] - base["output_tokens"]["expected"], 30000)
+                self.assertAlmostEqual(found["hours"]["expected"] - base["hours"]["expected"], (900 + 30) / 3600, delta=0.011)
+        self.assertEqual(self.five("set_aside", seconds=None), {"withheld": "a try without a grade has no known time or token count"})
+
+
+class TailBoundTests(PacketCase):
+    def test_recorded_network_ends_must_fit_the_tries_and_the_traffic(self):
+        name = "strong-agent-native"
+        for tails, attempts, accepted in ((None, 1, True), (1.0, 1, True), (12 * 5.005, 3, True), (20.0, 1, False),
+                                         (12 * 5.005 + 0.1, 3, False), (100000.0, 3, False)):
+            with self.subTest(tails=tails, attempts=attempts):
+                def edit(report):
+                    report["attempts"] = attempts  # noqa: B023
+                    if tails is not None:  # noqa: B023
+                        report["traffic"]["tails_seconds"] = tails  # noqa: B023
+                self.assertEqual(self.problem(name, agent_report(name, change=edit)) == "accepted", accepted)
 
 
 class ForecastTests(unittest.TestCase):

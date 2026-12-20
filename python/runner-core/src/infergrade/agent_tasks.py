@@ -213,7 +213,7 @@ class Traffic:
             self.close()  # the last task's network must be seen gone, and its last unread moment charged
         self.bridge: Optional[Path] = None
         self.counted, self.reads, self.gone = (0, 0), 0, False
-        self.looked = self.started = self.read_at = time.monotonic()
+        self.looked = self.started = self.read_at = self.absent_at = time.monotonic()
 
     def book(self, count: int) -> None:
         self.kept["bytes"] += count
@@ -256,16 +256,20 @@ class Traffic:
             return self.over()  # the task's network is gone, and nothing moves over it any more
         try:
             if self.bridge is None:
+                asked = time.monotonic()
                 found = self._networks()
                 if not found and time.monotonic() - self.started < NETWORK_WAIT:
+                    self.absent_at = asked  # proven absent when this listing began, not when it answered
                     return None  # Harbor is still starting; the counters count from the network's creation
                 if len(found) != 1:
                     return self.unknown()
                 self.bridge = self.COUNTERS / ("br-" + found[0][:12]) / "statistics"
+                self.read_at = self.absent_at  # the network may have carried traffic since then
             elif not self.bridge.parent.exists() and not self._networks():
                 # Docker removed the network at the end of the task. What it moved after the last reading is
                 # within the gap only if that reading was recent; from then on there is nothing to count.
                 return self.charge_tail(MAX_GAP)
+            began = time.monotonic()  # what is counted is what had passed when the reading began
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
@@ -275,15 +279,13 @@ class Traffic:
         self.book(sent + received - sum(self.counted))  # booked before anything is judged
         self.counted = sent, received
         now = time.monotonic()
-        gap, self.read_at, self.looked = now - self.read_at, now, now
-        # The counters count from the network's creation, so the first reading misses nothing. Every later one,
-        # also after a reading of zero, must come within the gap.
-        if self.reads:
-            self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(gap, 2))
-            if gap > MAX_GAP:
-                self.reads += 1
-                return self.unknown()  # between readings this far apart, the limit could have been passed unseen
+        # From the start of the last reading (for the first one, of the last listing that proved the network absent)
+        # to the end of this one: everything in between may have passed before it was booked.
+        gap, self.read_at, self.looked = now - self.read_at, began, now
+        self.kept["longest_gap_seconds"] = max(self.kept["longest_gap_seconds"], round(gap, 2))
         self.reads += 1
+        if gap > MAX_GAP:
+            return self.unknown()  # between readings this far apart, the limit could have been passed unseen
         return self.over()
 
     def over(self) -> Optional[str]:
@@ -341,6 +343,12 @@ class TrafficWatch:
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
     def _watch(self) -> None:
+        try:
+            self._loop()
+        except Exception:  # a watch that dies can no longer show anything: fail closed
+            self.reason = self.traffic.unknown()
+
+    def _loop(self) -> None:
         while not self._done.wait(0.2):
             self.reason = self.traffic.look()
             if self.reason:
@@ -373,7 +381,7 @@ def guard_image() -> str:
     return re.search(r"^\s*image:\s*(\S+@sha256:[0-9a-f]{64})\s*$", text, re.M).group(1)
 
 
-def fetch_guard(traffic: "Traffic", save: Callable[[], None]) -> Optional[str]:
+def fetch_guard(traffic: "Traffic", save: Callable[[], None], seconds_left: float = 600) -> Optional[str]:
     """The guard's image before the first task. Normally already here from `agent-tasks prepare`; if not, it is
     fetched now and charged like a task image, so that Compose never fetches it unseen."""
     image = guard_image()
@@ -386,7 +394,9 @@ def fetch_guard(traffic: "Traffic", save: Callable[[], None]) -> Optional[str]:
             traffic.book(PULL_AHEAD)
             traffic.kept["pulling"] = True
             save()
-        docker("pull", "-q", "--platform", "linux/amd64", image, timeout=600)
+        if seconds_left < 60:
+            return "wall_time_limit"
+        docker("pull", "-q", "--platform", "linux/amd64", image, timeout=min(600, seconds_left), tick=save)
         if traffic.limit:
             traffic.book(int(docker("image", "inspect", "--format", "{{.Size}}", image)) - PULL_AHEAD)
             del traffic.kept["pulling"]
@@ -689,7 +699,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         record["wall_seconds"] = spent + time.monotonic() - started
         write_json_atomic(str(output / "run.json"), record)
 
-    read = {"offset": 0, "tokens": 0}
+    # The earlier attempts' log is counted once, whole, as `_server_evidence` counts it, even if a kill left its
+    # last line without an end. Only what this attempt appends is read incrementally.
+    read = {"offset": log_start, "tokens": sum(lane._server_evidence(log)["lengths"]) if managed else 0}
 
     def logged_tokens() -> int:
         with contextlib.suppress(OSError):
@@ -736,7 +748,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                        "listed_sha256": None if managed else _listed(base, request["server"])}
             record["sessions"].append(session)
             record["server"], env = {**seen, "context_tokens_for_the_agent": context}, environment(home, private / "home", record["run_id"])
-            reason = fetch_guard(traffic, save) if any((task["name"], trial) not in done for task, trial in schedule) else None
+            reason = None
+            if any((task["name"], trial) not in done for task, trial in schedule):
+                reason = over(process, stop) or fetch_guard(traffic, save, deadline - time.monotonic())
             if reason:
                 return reason
             for task, trial in schedule:
@@ -786,14 +800,19 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                             reason = watch.reason or over(process, stop)
                             save()
                         # Removed while the watch still reads, so that the network's last moment is charged too.
+                        # Both accounting steps happen whatever stopped the try.
                         if not clean_up(record["run_id"]) and traffic.limit:
-                            reason = reason or traffic.unknown()
+                            traffic.unknown()
                         waited = time.monotonic()
                         while traffic.limit and watch.running() and not traffic.gone and time.monotonic() - waited < CUT_SECONDS:
                             time.sleep(0.1)
-                    reason = reason or watch.reason or (traffic.close() if traffic.limit else None)
+                    closed = traffic.close() if traffic.limit else None
+                    reason = reason or watch.reason or closed
                 finally:
-                    clean_up(record["run_id"])
+                    if not clean_up(record["run_id"]) and traffic.limit:
+                        traffic.unknown()
+                    if traffic.limit:
+                        traffic.close()  # also after an interruption: the network must be seen gone, its end charged
                     put_back(record["image"])
                     note(None)
                 try:

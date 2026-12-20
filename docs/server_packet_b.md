@@ -152,8 +152,9 @@ Neither format independently records the history of each download.
 
 **Agent traffic.** Each agent step may use 20 GB of task traffic: images (counted at their unpacked size,
 more than what is downloaded) and everything the task containers send and receive. It is read from this
-machine's own counters for the task's network, in its own thread, at least every second; a longer gap
-makes the traffic unknown. A task's network may take up to 10 minutes to appear while Docker starts the
+machine's own counters for the task's network, in its own thread, at least every second, measured from the
+moment one reading begins to the end of the next; a longer gap makes the traffic unknown. The first reading of
+a task's network is measured the same way from the last listing that proved the network absent. A task's network may take up to 10 minutes to appear while Docker starts the
 containers; the wait costs the limit nothing, because the counters count from the network's creation and the
 first reading takes all of it. A task with no network after 10 minutes makes the traffic unknown. Each task's network also lives a moment after its last reading: that moment, from the last reading to the
 removal of the network that the packet sees, is charged as if the card ran at its full rated speed in both
@@ -166,7 +167,8 @@ even in that worst case: at 1 Gbit/s it stops at 18.5 GB, at 2 Gbit/s at 17 GB, 
 At 6,666 Mbit/s or more together, which includes a single 10 Gbit/s card and a plugged card that states no
 speed (then 10 Gbit/s is assumed), more than half the allowance would go to the reserve, so the agent steps do
 not start; `limits` and the closing lines say so, and that no command on this machine changes it. If the guard
-image is not here, the run fetches it before the first task and charges it like a task image. The speed and the stop
+image is not here, the run fetches it before the first task, after checking the limits and within the time
+left, and charges it like a task image. The speed and the stop
 are worked out again whenever a step starts or continues, so a resume on a faster card stops earlier. `limits`
 and the start of the run print the figures for your machine.
 
@@ -177,7 +179,8 @@ other programs on the machine) and traffic between containers on this machine ar
 reading comes late or a removal takes too long, the traffic is marked unknown and the step stops, but that
 mark cannot undo what already passed: it says the limit may have been passed, it does not prevent it.
 
-A task stopped this way gets no grade and never counts as failed. If the network cannot be counted (no
+A try without a grade, interrupted or not, is charged with its known time and tokens in the forecast; if
+they are not known, the forecast is withheld. A task stopped this way gets no grade and never counts as failed. If the network cannot be counted (no
 counter, a counter that goes backwards, a gap or a removal that is too long), traffic is unknown for the rest
 of the step, which then stops: it can no longer show that it kept its limit. A task that ended before any
 network existed and without an agent turn moved no task traffic and does not make it unknown.
