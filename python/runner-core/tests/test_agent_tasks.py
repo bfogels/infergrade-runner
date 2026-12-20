@@ -305,7 +305,7 @@ class AccountingTests(unittest.TestCase):
                 self.assertRaises(SystemExit):
             self.whole_runs(self.attached(), [], 1, killed=True)
         marked = next(json.loads(text) for text in reversed(on_disk) if json.loads(text)["trying"])
-        self.assertEqual(marked["trying"], {"task": TASK["name"], "trial": 0})
+        self.assertEqual({key: marked["trying"][key] for key in ("task", "trial")}, {"task": TASK["name"], "trial": 0})
         (out / "run.json").write_text(json.dumps(marked))  # what the disk holds if nothing ran after the kill
         ran, after = self.whole_runs_resumed()
         self.assertEqual((ran, after["state"], after["stopped_by"], after["summary"]["interrupted_tries"], after["summary"]["passed"]), ([], "incomplete", "output_tokens_unknown", 1, None))
@@ -333,9 +333,11 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((report["state"], summary["passed"], summary["interrupted_tries"]), ("complete", 1, 1))
         self.assertEqual(summary["unlogged_tokens_at_most"], 512)
         timing = summary["time_per_task"]
-        self.assertEqual((timing["timed"], timing["median_seconds"]), (1, 90.5))
-        self.assertIsNone(timing["total_seconds"])
-        self.assertTrue(timing["partial"])
+        killed = report["set_aside"][0]
+        self.assertEqual((killed["interrupted"], killed["ending"], killed["server_output_tokens"]), (True, "interrupted:killed", 0))
+        self.assertEqual((timing["timed"], timing["total_seconds"], "partial" in timing), (1, round(90.5 + killed["agent_seconds"], 1), False),
+                         "the killed try is charged, so the total stands")
+        self.assertEqual((summary["run_again"], summary["tries_used_up"]), (0, 0), "an interruption is no try of the task")
 
     def test_tokens_logged_just_before_a_kill_are_charged(self):
         request = agent_request(self.work, limits={"total_output_tokens": 6})
@@ -520,6 +522,50 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(ran, [])
         for report in reports:
             self.assertEqual((report["state"], report["stopped_by"], report["traffic"]["bytes"]), ("incomplete", "traffic_limit", 0))
+
+    def test_readings_too_far_apart_stop_the_count(self):
+        record, bridge = {}, self.work / "br-0123456789ab/statistics"
+        bridge.mkdir(parents=True)
+        for name in ("tx_bytes", "rx_bytes"):
+            (bridge / name).write_text("1000\n")
+        clock = [100.0]
+        with mock.patch.object(agents.Traffic, "COUNTERS", self.work), mock.patch.object(agents, "docker", return_value="0123456789abcdef\n"), \
+                mock.patch.object(agents.time, "monotonic", side_effect=lambda: clock[0]):
+            traffic = agents.Traffic(record, "run", 1)
+            self.assertIsNone(traffic.look())
+            clock[0] += agents.MAX_GAP + 0.5  # say, the machine was too busy
+            self.assertEqual((traffic.look(), record["traffic"]["unknown"]), ("traffic_cannot_be_counted", True))
+        self.assertEqual(agents.overshoot_bytes(1000), int(13 * 125e6), "3 s between readings and 10 s to remove, at 1 Gbit/s")
+
+    def test_the_watch_cuts_the_task_off_at_once(self):
+        removed, traffic = [], mock.Mock(limit=1)
+        traffic.look.side_effect = [None, None, "traffic_limit"]
+        with mock.patch.object(agents, "clean_up", side_effect=removed.append):
+            with agents.TrafficWatch(traffic, "run") as watch:
+                time.sleep(2.5)
+        self.assertEqual((watch.reason, removed, traffic.look.call_count), ("traffic_limit", ["run"], 3))
+
+    def test_a_task_that_never_started_is_an_ordinary_try_without_a_grade(self):
+        """CI run 50633655354: Harbor ended after 9 seconds, before any network and without a turn."""
+        request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
+        starts, real = [], agents.Traffic.new_task
+
+        def new_task(traffic):  # the second try gets as far as a network, as a task does that starts
+            real(traffic)
+            starts.append(1)
+            traffic.bridge = self.work if len(starts) > 1 else None
+        with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "new_task", new_task):
+            ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}, {}], 2)
+        first, second = reports
+        self.assertEqual((first["stopped_by"], first["trials"][0]["ending"], "unknown" in first["traffic"]), (None, "error:RuntimeError", False))
+        self.assertEqual((second["state"], second["summary"]["passed"], len(ran)), ("complete", 1, 2), "its one more try runs as usual")
+
+    def test_a_task_with_turns_but_no_counted_network_leaves_traffic_unknown(self):
+        request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
+        with mock.patch.object(agents, "image_bytes", return_value=0):
+            ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 3}, {}], 2)
+        self.assertEqual([report["stopped_by"] for report in reports], ["traffic_cannot_be_counted"] * 2)
+        self.assertEqual(len(ran), 1, "unknown stays unknown over every resume")
 
     def test_used_up_traffic_stops_the_run_and_costs_no_task_its_grade(self):
         request = {**self.attached(), "tasks": "sample_12"}

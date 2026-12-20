@@ -17,6 +17,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
@@ -236,6 +237,8 @@ class Traffic:
                 # Docker removed the network during normal teardown. Never suppress a missing
                 # counter on a live bridge, or wait indefinitely for Harbor to exit.
                 return None if time.monotonic() - self.looked < 15 else self.unknown()
+            if time.monotonic() - self.looked > MAX_GAP and self.counted != (0, 0):
+                return self.unknown()  # traffic between two readings too far apart could have passed the limit
             sent = int((self.bridge / "tx_bytes").read_text())
             received = int((self.bridge / "rx_bytes").read_text())
         except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
@@ -253,6 +256,46 @@ class Traffic:
         if self.limit and self.kept.get("unknown"):
             return "traffic_cannot_be_counted"
         return "traffic_limit" if self.limit and self.kept["bytes"] >= self.limit * 10**9 else None
+
+
+MAX_GAP = 3.0  # seconds between two readings of the counters; a longer gap stops the run
+CUT_SECONDS = 10.0  # Docker's time to remove the task's containers once traffic is used up
+
+
+def overshoot_bytes(line_mbit: float) -> int:
+    """The most that can pass after the allowance: one gap between readings and the removal, at full line speed."""
+    return int((MAX_GAP + CUT_SECONDS) * line_mbit * 1e6 / 8)
+
+
+class TrafficWatch:
+    """Reads the counters twice a second in its own thread, so that slow work elsewhere cannot widen the gap.
+
+    When the allowance is used up, or the counters cannot be read, it removes the task's containers at once.
+    """
+
+    def __init__(self, traffic: "Traffic", run_id: str) -> None:
+        self.traffic, self.run_id = traffic, run_id
+        self.reason: Optional[str] = None
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+
+    def _watch(self) -> None:
+        while not self._done.wait(0.5):
+            self.reason = self.traffic.look()
+            if self.reason:
+                with contextlib.suppress(lane.HarnessError, subprocess.SubprocessError):
+                    clean_up(self.run_id)
+                return
+
+    def __enter__(self) -> "TrafficWatch":
+        if self.traffic.limit:
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self._done.set()
+        if self._thread.is_alive():
+            self._thread.join()
 
 
 def image_bytes(task: Mapping[str, Any]) -> int:
@@ -395,9 +438,9 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
-                              "run_again": len(set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
+                              "run_again": sum(not row.get("interrupted") for row in set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
-    if interrupted_tries:  # No timing record survives for these tries, even if the retry earned a grade.
+    if interrupted_tries > sum(bool(row.get("interrupted")) for row in set_aside):  # an old run kept no time for some of them
         result["time_per_task"].update(partial=True, total_seconds=None)
     # Count a task once for its grade, but charge every recorded try.
     attempts = [*rows, *set_aside]
@@ -519,6 +562,11 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     done = {(row["task"], row["trial"]) for row in record["trials"]}
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         record["interrupted_tries"] += 1
+        trying = record["trying"]
+        if "wall_seconds" in trying:  # charged up to the last save, a second before the kill at most
+            logged = sum(lane._server_evidence(log)["lengths"]) if managed else None
+            record["set_aside"].append(interrupted_row(trying["task"], trying["trial"], record["wall_seconds"] - trying["wall_seconds"],
+                                                       None if logged is None else logged - trying["output_tokens"], "killed"))
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
         record["unlogged_tokens"] += limits["output_tokens_per_reply"]
         record["trying"] = None
@@ -604,15 +652,16 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                             traffic.unknown()
                         return stop.reason or "a_task_image_could_not_be_fetched"
                     traffic.new_task()
-                    session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial}
+                    started_at = record["wall_seconds"]
+                    session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial, "wall_seconds": started_at, "output_tokens": tokens_before}
                     save()  # before anything is asked, so that even a killed Runner leaves this try on record
-                    with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child:
+                    with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child, \
+                            TrafficWatch(traffic, record["run_id"]) as watch:
                         while child.poll() is None and reason is None:
                             time.sleep(1.0)
-                            reason = traffic.look() or over(process, stop)
+                            reason = watch.reason or over(process, stop)
                             save()
-                        if reason in ("traffic_limit", "traffic_cannot_be_counted"):
-                            clean_up(record["run_id"])  # at once, because Harbor takes its time to stop
+                    reason = reason or watch.reason
                 finally:
                     clean_up(record["run_id"])
                     put_back(record["image"])
@@ -631,10 +680,13 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     else:
                         record["output_tokens"] += outcome["output_tokens"]
                 interrupted = reason and outcome["status"] != "graded"
-                if traffic.limit and traffic.bridge is None:
+                if traffic.limit and traffic.bridge is None and (outcome.get("turns") or outcome["status"] == "graded"):
+                    # Without a network no task could move anything. A try with an agent turn had one, uncounted.
                     reason = traffic.unknown()
                 if interrupted:
                     record["interrupted_tries"] += 1
+                    record["set_aside"].append(interrupted_row(task["name"], trial, record["wall_seconds"] - started_at,
+                                                               record["output_tokens"] - tokens_before if managed else None, reason))
                     return reason
                 reason = over(process, stop) or reason  # graded in the same second as a stop: it counts, and is never run again
                 swapped = None if managed else _swapped(base, panel, request["server"], session)
@@ -706,8 +758,15 @@ def _reported_context(base: str, server: Mapping[str, Any]) -> int:
     raise lane.HarnessError("this server does not report its context size, which the agent needs")
 
 
+def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str]) -> Dict[str, Any]:
+    """An interrupted try, so that its time and tokens are charged. It is no try in the sense of MAX_TRIES."""
+    return {"task": task, "trial": trial, "status": "ungraded", "passed": None, "interrupted": True, "ending": "interrupted:%s" % (reason or "unknown"),
+            "agent_seconds": round(max(0.0, seconds), 1), "setup_seconds": 0.0, "test_seconds": 0.0, "server_output_tokens": tokens,
+            "input_tokens": None, "output_tokens": None, "turns": None, "unreadable_replies": 0}
+
+
 def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
-    return sum((old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
+    return sum(not old.get("interrupted") and (old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
 
 
 def _evidence_problem(panel: Mapping[str, Any], evidence: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
