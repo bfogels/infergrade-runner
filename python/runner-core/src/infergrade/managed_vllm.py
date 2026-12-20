@@ -49,7 +49,7 @@ FAILURES = {
     "image_missing": "the pinned image is not on this machine",
     "docker_unavailable": "Docker is missing or does not answer",
     "unsupported_architecture": "this vLLM release does not support the model's architecture",
-    "format_not_offered": "the weights are 4-bit floating-point numbers; NVIDIA reports wrong results for one such format, NVFP4, in this image's CUDA version, so none is offered",
+    "format_not_offered": "config.json names an FP4 format or describes 4-bit floating-point numbers; NVIDIA reports wrong results for one such format, NVFP4, in this image's CUDA version, so none is offered",
     "unsupported_option": "vLLM does not accept one of the options for this model",
     "context_longer_than_the_model_allows": "the model was not made for a context this long",
     "context_does_not_fit": "the memory left beside the weights cannot hold one full context",
@@ -251,6 +251,13 @@ def _quantizations(settings: Any) -> Iterator[Dict[str, Any]]:
             yield from _quantizations(value)
 
 
+def _four_bit_floats(part: Any) -> bool:
+    """Whether any level names an FP4 format, such as NVFP4 or MXFP4, or describes 4-bit floats."""
+    if isinstance(part, dict):
+        return str(part.get("type")).lower() == "float" and _number(part.get("num_bits")) == 4 or any(map(_four_bit_floats, (*part, *part.values())))
+    return any(map(_four_bit_floats, part)) if isinstance(part, list) else isinstance(part, str) and "fp4" in part.lower()
+
+
 def weight_format(model: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """How config.json says the weights are stored. None if it describes no quantization."""
     try:
@@ -260,14 +267,13 @@ def weight_format(model: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     if not sections:
         return None
     groups = [group for found in sections if isinstance(found.get("config_groups"), dict) for group in found["config_groups"].values() if isinstance(group, dict)]
-    schemes = [scheme for group in groups for scheme in (group.get("weights"), group.get("input_activations")) if isinstance(scheme, dict)]
 
     def name(value: Any) -> str:  # these words come from a stranger's file
         return value if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,40}", value) else "other"
     stored = [group["weights"] for group in groups if isinstance(group.get("weights"), dict)] or [{"num_bits": found["bits"]} for found in sections if "bits" in found]
     return {"methods": sorted({name(found.get("quant_method")) for found in sections}), "formats": sorted({name(part["format"]) for part in (*sections, *groups) if part.get("format")}),
             "weight_types": sorted({"%s%s" % (name(one.get("type", "int")), _number(one.get("num_bits")) or "?") for one in stored}),
-            "four_bit_floats": "nvfp4" in json.dumps(sections).lower() or any(scheme.get("type") == "float" and scheme.get("num_bits") == 4 for scheme in schemes)}
+            "four_bit_floats": _four_bit_floats(sections)}
 
 
 def check_machine(request: Mapping[str, Any], owner: str) -> List[Dict[str, Any]]:

@@ -142,8 +142,9 @@ infergrade endpoint-performance --prepare-vllm ORG/MODEL@FULL_COMMIT --output /m
 | `reasoning_parser` | Optional, the name of one of vLLM's own parsers, such as `qwen3`. Needed for `"thinking": true`. vLLM refuses a name it does not know |
 
 `compressed-tensors` covers many formats, so `reported_server.weight_format` names the real one, as
-`config.json` gives it. Weights stored as 4-bit floating-point numbers, such as NVFP4, are refused:
-NVIDIA says that the CUDA version in this image can compute NVFP4 wrongly.
+`config.json` gives it. A model is refused if `config.json` names an FP4 format, such as NVFP4 or
+MXFP4, or describes 4-bit floating-point numbers. NVIDIA says that the CUDA version in this image can
+compute NVFP4 wrongly.
 
 **What the container gets.** The model folder read-only, the chosen cards and one loopback port. It
 runs as an ordinary user without capabilities, credentials, proxies or Docker's socket. It has no
