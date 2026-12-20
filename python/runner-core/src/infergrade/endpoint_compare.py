@@ -65,7 +65,24 @@ def _check_duration(report: Mapping[str, Any]) -> None:
         if report["request"]["workload"] in perf.CHATS:
             turns = len(perf.KINDS)
             for first in range(0, len(rows), turns):
-                span = max(span, math.fsum(occupied[first:first + turns]))
+                stop = first + turns
+                span = max(span, math.fsum(occupied[first:stop]))
+                # A start bounds the turns before it. An end also includes
+                # its own turn. Check each gap, even if only its edges survived.
+                previous, boundary = None, first
+                for i in range(first, min(stop, len(rows))):
+                    for index, clock in ((i, rows[i].get("started_ns")), (i + 1, rows[i].get("ended_ns"))):
+                        if clock is None:
+                            continue
+                        needed = math.fsum(occupied[boundary:index])
+                        if previous is None:
+                            earliest = min(earliest, (clock - origin) / 1e9 - needed)
+                        elif (clock - previous) / 1e9 < round(needed, 9):  # compare at nanosecond precision
+                            raise lane.HarnessError("the recorded turns cannot fit between the request clocks")
+                        previous, boundary = clock, index
+                if previous is not None:
+                    latest = max(latest, (previous - origin) / 1e9 + math.fsum(occupied[boundary:stop]))
+            span = max(span, latest - earliest)
         drain = level["summary"]["seconds_to_drain"]
         if drain is not None and span > drain + perf.CLOCK_TOLERANCE_MS / 1000:
             raise lane.HarnessError("the reported drain time is shorter than the recorded requests")

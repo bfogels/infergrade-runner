@@ -63,6 +63,22 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("report digest in legacy regrade", result.unavailable)
         self.assertEqual((result.evidence_class, result.publishable), ("replayed", False))
 
+    def test_complete_history_must_not_contradict_its_recorded_attempts(self):
+        report = self.panel()
+        first, last = report["attempts"]
+
+        def replay(earlier, later):
+            return self.saved(dict(report, attempts=[dict(first, **earlier), dict(last, **later)]))
+
+        interrupted = {"outcome": "killed", "wall_seconds": 0, "started_unix": 5}
+        self.assertEqual(replay(interrupted, {"outcome": "finished", "started_unix": 5}).rows_checked, 2)
+        self.assertEqual(replay({}, {"wall_seconds": 1, "started_unix": 5}).rows_checked, 2)
+        for earlier, later in (({}, {"outcome": "killed"}), ({"wall_seconds": -1}, {}), ({}, {"wall_seconds": 0}),
+                               (interrupted, {"started_unix": 4}), ({}, {"started_unix": False}),
+                               ({"server": {"build": "one"}}, {"server": {"build": "two"}})):
+            with self.subTest(earlier=earlier, later=later), self.assertRaises(lane.HarnessError):
+                replay(earlier, later)
+
     def test_server_order_can_differ_from_panel_order_but_attempt_totals_must_match(self):
         report = self.panel((5, 7))
         self.assertEqual([item["output_tokens"] for item in report["items"]], [7, 5])
@@ -106,7 +122,7 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "binding"):
             self.saved(report)
 
-    def documents(self, conversations=1, prompt_tokens=None):
+    def documents(self, conversations=1, prompt_tokens=None, first=None):
         fixture = performance.AccountingTests()
         folder = fixture.folder = self.private / "load-1"
         folder.mkdir()
@@ -114,7 +130,10 @@ class HistoryTests(unittest.TestCase):
         usage = {"completion_tokens": 2}
         if prompt_tokens is not None:
             usage["prompt_tokens"] = prompt_tokens
-        fixture.rows(*[(fixture.ANSWER, {"usage": usage})] * count)
+        requests = [(fixture.ANSWER, {"usage": usage})] * count
+        if first is not None:
+            requests[0] = (fixture.ANSWER, first)
+        fixture.rows(*requests)
         request = dict(performance.REQUEST, server={"mode": "managed"}, workload=perf.DOCUMENTS,
                        first_answer_target_ms=2000, load={"concurrency": [1], "requests_per_level": count})
         request["body"] = perf.request_body(request)
@@ -138,6 +157,92 @@ class HistoryTests(unittest.TestCase):
                  "by_kind": perf.by_kind(rows, 2000, False), "unexpected_reuse": perf.unexpected_reuse(rows)}
         return {"state": "complete", "publishable": False, "evidence_tier": "managed_local_run", "report_version": perf.REPORT_VERSION,
                 "request": request, "levels": [level]}
+
+    def test_a_completed_document_pilot_cannot_have_a_context_failure(self):
+        report = self.documents(first={"error": {"code": 400, "message": "maximum context length exceeded"}})
+        with self.assertRaisesRegex(lane.HarnessError, "context"):
+            self.saved(report)
+
+    def test_an_ordinary_failed_request_stays_in_the_reproduction(self):
+        report = self.documents(first={"error": {"code": 500, "message": "generation failed"}})
+        self.assertEqual(self.saved(report).rows_checked, 3)
+
+    def test_rebuilding_the_totals_cannot_prove_an_answer_with_zero_tokens(self):
+        report = self.documents(first={"usage": {"completion_tokens": 0}})
+        with self.assertRaisesRegex(lane.HarnessError, "requests"):
+            self.saved(report)
+
+    def test_matching_exports_and_totals_cannot_establish_overlapping_turns(self):
+        report = self.documents(first={"seconds": 2})  # the second turn starts after one second
+        with self.assertRaisesRegex(lane.HarnessError, "requests"):
+            self.saved(report)
+
+    def test_supplied_request_clocks_must_agree_across_the_two_exports(self):
+        report = self.documents()
+        path = self.private / "load-1/profile_export_raw.jsonl"
+        rows = lane._jsonl(path)
+        metadata = rows[1]["metadata"]
+        for key in ("request_start_ns", "request_end_ns"):
+            before = metadata.pop(key)
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.assertEqual(self.saved(report).rows_checked, 3)
+            metadata[key] = before + 1
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.subTest(key=key), self.assertRaisesRegex(lane.HarnessError, key):
+                self.saved(report)
+            metadata[key] = before
+
+    def test_document_wall_must_cover_the_recorded_load(self):
+        report = self.documents()
+        self.assertEqual(self.saved(report).rows_checked, 3)
+        self.assertEqual(self.saved(dict(report, wall_seconds=4)).rows_checked, 3)
+        for wall in (True, None, "4", 0, -1, 3.5):
+            with self.subTest(wall=wall), self.assertRaises(lane.HarnessError):
+                self.saved(dict(report, wall_seconds=wall))
+
+    def test_client_elapsed_time_still_counts_without_request_clocks(self):
+        report = self.documents()
+        level = report["levels"][0]
+        for name in ("profile_export.jsonl", "profile_export_raw.jsonl"):
+            path = self.private / "load-1" / name
+            records = lane._jsonl(path)
+            for record in records:
+                record["metadata"].pop("request_start_ns")
+                record["metadata"].pop("request_end_ns")
+            path.write_text("".join(json.dumps(row) + "\n" for row in records))
+        for row in level["requests"]:
+            row.update(started_ns=None, ended_ns=None)
+        level["summary"] = perf.summarize(level["requests"], 2000, False, 4.0)
+        self.assertIsNone(level["summary"]["seconds_to_drain"])
+        self.assertEqual(self.saved(dict(report, wall_seconds=4)).rows_checked, 3)
+        with self.assertRaises(lane.HarnessError):
+            self.saved(dict(report, wall_seconds=3.5))
+
+    def test_document_clocks_only_in_the_raw_export_still_constrain_replay(self):
+        report = self.documents()
+        folder = self.private / "load-1"
+        measured, raw = folder / "profile_export.jsonl", folder / "profile_export_raw.jsonl"
+        records, exports = lane._jsonl(measured), lane._jsonl(raw)
+        for turn, key, field, invalid in (
+            (1, "request_start_ns", "started_ns", (True, "1", 0, 10**9, 2 * 10**9 + 1)),
+            (2, "request_end_ns", "ended_ns", (-1, 2 * 10**9, 5 * 10**9)),
+        ):
+            # Removing this clock from the metrics export does not change its summaries.
+            next(r for r in records if r["metadata"]["turn_index"] == turn)["metadata"].pop(key)
+            measured.write_text("".join(json.dumps(row) + "\n" for row in records))
+            report["levels"][0]["requests"][turn][field] = None
+            metadata = next(r for r in exports if r["metadata"]["turn_index"] == turn)["metadata"]
+            original = metadata[key]
+            for value in (original, None, *invalid):
+                metadata[key] = value
+                raw.write_text("".join(json.dumps(row) + "\n" for row in exports))
+                with self.subTest(key=key, value=value):
+                    if value in invalid:
+                        with self.assertRaises(lane.HarnessError):
+                            self.saved(report)
+                    else:
+                        self.assertEqual(self.saved(report).rows_checked, 3)
+            metadata[key] = original
 
     def test_retained_prompt_warnings_and_rounds_follow_the_exported_requests(self):
         report = self.documents(prompt_tokens=4)
@@ -274,6 +379,8 @@ class HistoryTests(unittest.TestCase):
                         self.saved(report)
                 else:
                     self.assertEqual(self.saved(report).rows_checked, 12)
+                    with self.assertRaisesRegex(lane.HarnessError, "longer"):
+                        self.saved(dict(report, wall_seconds=10))  # two 6 s loads
 
     def test_recorded_profiling_phase_must_match_the_requested_load(self):
         report = self.documents()
