@@ -32,6 +32,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Document questions at a chosen load (experimental)](document_questions.md)
 - [Endpoint performance (experimental)](endpoint_performance.md)
 - [Engine qualification (experimental)](engine_qualification.md)
+- [Endpoint tuner (experimental)](endpoint_tuner.md)
 - [Server packet A (experimental)](server_packet_a.md)
 - [Server packet B (experimental)](server_packet_b.md)
 - [Capability index components (draft rules, experimental)](index_components.md)

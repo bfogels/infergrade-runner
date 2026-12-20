@@ -51,6 +51,8 @@ def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documen
             return False
         if documents and row["kind"] != perf.KINDS[n % len(perf.KINDS)]:
             return False
+        if type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"]:
+            return False
         first, total = row.get("first_answer_ms"), row.get("total_ms")
         if row["outcome"] == "answered" and first is not None and total is not None and first > total + perf.CLOCK_TOLERANCE_MS:
             return False
@@ -60,7 +62,16 @@ def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documen
 def check(report: Any) -> None:
     if not isinstance(report, dict) or report.get("report_version") != perf.REPORT_VERSION or report.get("state") != "complete":
         raise lane.HarnessError("only complete endpoint performance runs can be compared")
-    if report.get("stopped_by") is not None or report.get("server_failure") or report.get("publishable", False) is not False or _nonmeasurement(report):
+    if report.get("stopped_by") is not None or report.get("server_failure"):
+        raise lane.HarnessError("a report is not a completed measurement")
+    check_measurement(report)
+    if [level["concurrency"] for level in report["levels"]] != report["request"]["load"]["concurrency"]:
+        raise lane.HarnessError("a run does not hold every load level")
+
+
+def check_measurement(report: Mapping[str, Any]) -> None:
+    """What a run got to, finished or not, must be a measurement whose figures follow from its own requests. The endpoint tuner uses this too."""
+    if report.get("publishable", False) is not False or _nonmeasurement(report):
         raise lane.HarnessError("a report is not a completed measurement")
     if not report.get("hardware"):
         raise lane.HarnessError("a run was made by an older Runner that did not record the hardware; run it again")
@@ -69,8 +80,6 @@ def check(report: Any) -> None:
         tier = {"managed": "managed_local_run", vllm.MODE: "managed_local_run", "attach": "community_observation"}.get(asked["server"]["mode"])
         if not tier or report["evidence_tier"] != tier:
             raise lane.HarnessError("a run's evidence tier contradicts its server mode")
-        if [level["concurrency"] for level in levels] != asked["load"]["concurrency"]:
-            raise lane.HarnessError("a run does not hold every load level")
         for level in levels:
             rows, target, thinking = level["requests"], asked["first_answer_target_ms"], asked["reply"]["thinking"]
             # The client's own duration is not in the requests. A recorded one shorter than them changes the result here.
@@ -233,8 +242,7 @@ def _read_alike(first: Mapping[str, Any], second: Mapping[str, Any]) -> Optional
 def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]:
     for report in (first, second):
         check(report)
-    # The requests are what was observed. Summaries, durations and notes are derived or added, so they cannot make a copy another run.
-    if lane._digest([level["requests"] for level in first["levels"]]) == lane._digest([level["requests"] for level in second["levels"]]):
+    if observed_sha256(first) == observed_sha256(second):
         raise lane.HarnessError("these are copies of one run")
     differ = unmatched(first, second)
     if differ:
@@ -266,6 +274,11 @@ def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, An
             "levels": [{"concurrency": a["concurrency"], "first": _side(a), "second": _side(b), "read_alike": same}
                        for a, b, same in zip(first["levels"], second["levels"], alike)],
             "winner": None, "winner_withheld": "one run of each setup cannot name a winner; repeat both in alternating order, each time on a fresh server"}
+
+
+def observed_sha256(report: Mapping[str, Any]) -> str:
+    """The requests are what was observed. Summaries, durations and notes are derived or added, so they cannot make a copy another run."""
+    return lane._digest([level["requests"] for level in report["levels"]])
 
 
 def run(first: Path, second: Path) -> Dict[str, Any]:
