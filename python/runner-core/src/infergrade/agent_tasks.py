@@ -257,8 +257,8 @@ class Traffic:
         try:
             if self.bridge is None:
                 found = self._networks()
-                if not found and time.monotonic() - self.started < 15:
-                    return None  # Harbor has only just started
+                if not found and time.monotonic() - self.started < NETWORK_WAIT:
+                    return None  # Harbor is still starting; the counters count from the network's creation
                 if len(found) != 1:
                     return self.unknown()
                 self.bridge = self.COUNTERS / ("br-" + found[0][:12]) / "statistics"
@@ -292,19 +292,35 @@ class Traffic:
         return "traffic_limit" if self.limit and self.kept["bytes"] >= self.kept["stop_at_bytes"] else None
 
 
+# How long Harbor may take before the task's network exists. Waiting costs the bound nothing, because a new
+# network's counters start at its creation and the first reading takes all of it. Compose starts the containers
+# from images that are already here (the task's, pulled and charged before, and the guard's, from preparation);
+# a slow disk or a busy Docker can still take minutes.
+NETWORK_WAIT = 600.0
 MAX_GAP = 1.0  # seconds between two readings of the counters; a longer gap makes the traffic unknown
 CUT_SECONDS = 5.0  # the most Docker may take to remove the task's containers; a longer removal makes it unknown
 ASSUMED_MBIT = 10000  # when no network card states its speed
 
 
 def rated_mbit() -> int:
-    """The fastest rated speed of this machine's network cards, as they state it. Unknown is taken as 10 Gbit/s."""
-    rated = []
+    """The rated speeds of this machine's plugged-in network cards, added up: bonded or side by side, they can carry
+    that much together. A plugged card that states no speed is taken as 10 Gbit/s, and so is a machine with none."""
+    total, plugged = 0, 0
     for card in Traffic.COUNTERS.glob("*"):
-        with contextlib.suppress(OSError, ValueError):
-            if (card / "device").exists():  # a real card, not a bridge or a virtual link
-                rated.append(int((card / "speed").read_text()))
-    return max([speed for speed in rated if speed > 0], default=ASSUMED_MBIT)
+        if not (card / "device").exists():  # a real card, not a bridge, a bond or a virtual link
+            continue
+        try:
+            if (card / "carrier").read_text().strip() != "1":
+                continue  # not plugged in
+        except (OSError, ValueError):
+            continue  # a card that is down reports no carrier
+        plugged += 1
+        try:
+            speed = int((card / "speed").read_text())
+        except (OSError, ValueError):
+            speed = -1
+        total += speed if speed > 0 else ASSUMED_MBIT
+    return total if plugged else ASSUMED_MBIT
 
 
 def overshoot_bytes(line_mbit: float) -> int:
@@ -349,6 +365,38 @@ class TrafficWatch:
         self._done.set()
         if self._thread.is_alive():
             self._thread.join()
+
+
+def guard_image() -> str:
+    """The pinned image of the network guard that Compose starts beside every task."""
+    text = (lane._resources() / "agent_tasks/network-guard.yaml").read_text(encoding="utf-8")
+    return re.search(r"^\s*image:\s*(\S+@sha256:[0-9a-f]{64})\s*$", text, re.M).group(1)
+
+
+def fetch_guard(traffic: "Traffic", save: Callable[[], None]) -> Optional[str]:
+    """The guard's image before the first task. Normally already here from `agent-tasks prepare`; if not, it is
+    fetched now and charged like a task image, so that Compose never fetches it unseen."""
+    image = guard_image()
+    try:
+        if _image_id(image) is not None:
+            return None
+        if traffic.limit:
+            if traffic.kept["bytes"] + PULL_AHEAD > traffic.kept["stop_at_bytes"]:
+                return "traffic_limit"
+            traffic.book(PULL_AHEAD)
+            traffic.kept["pulling"] = True
+            save()
+        docker("pull", "-q", "--platform", "linux/amd64", image, timeout=600)
+        if traffic.limit:
+            traffic.book(int(docker("image", "inspect", "--format", "{{.Size}}", image)) - PULL_AHEAD)
+            del traffic.kept["pulling"]
+            save()
+            return traffic.over()
+    except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
+        if traffic.limit:
+            return traffic.unknown()
+        return "the_network_guard_image_could_not_be_fetched"
+    return None
 
 
 def image_bytes(task: Mapping[str, Any]) -> int:
@@ -688,6 +736,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                        "listed_sha256": None if managed else _listed(base, request["server"])}
             record["sessions"].append(session)
             record["server"], env = {**seen, "context_tokens_for_the_agent": context}, environment(home, private / "home", record["run_id"])
+            reason = fetch_guard(traffic, save) if any((task["name"], trial) not in done for task, trial in schedule) else None
+            if reason:
+                return reason
             for task, trial in schedule:
                 if (task["name"], trial) in done:
                     continue
@@ -875,7 +926,12 @@ def command(args: argparse.Namespace) -> int:
         if args.agent_action == "prepare":
             home = lane.prepare(cache, args.python, "harbor")
             fetch_tasks(home, load_tasks()["source"])
-            print(json.dumps({"prepared": ["harbor"], "tasks": len(load_tasks()["tasks"])}))
+            try:  # the network guard's image, so that no run has to fetch it
+                docker("pull", "-q", "--platform", "linux/amd64", guard_image(), timeout=600)
+                guard = "pulled"
+            except (OSError, lane.HarnessError, subprocess.SubprocessError):
+                guard = "not pulled: Docker is not available"
+            print(json.dumps({"prepared": ["harbor"], "tasks": len(load_tasks()["tasks"]), "guard_image": guard}))
             return 0
         report = run(json.loads(Path(args.request_file).read_text(encoding="utf-8")), Path(args.output), cache, args.resume, say)
     except (lane.HarnessError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:

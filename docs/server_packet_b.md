@@ -14,7 +14,7 @@ night unattended: text panels and agent tasks, with limits on time, tokens, disk
 | You need | Check it with |
 |---|---|
 | 63 GB of free disk, on a fast disk if you have the choice | `df -h .` |
-| 30 GB free where Docker keeps its images, often the same disk | `df -h /var/lib/docker` |
+| 30 GB free where Docker keeps its images (task images and the small guard image), often the same disk | `df -h /var/lib/docker` |
 | A connection of 45 Mbit/s or more (25 GB in 74 minutes) | any speed test |
 | Both GPUs nearly empty: 18 GB free on each | `nvidia-smi` |
 | 16 GB of free memory | `free -g` |
@@ -42,7 +42,8 @@ git -C infergrade-runner checkout <commit named in the handoff>
 
 Install the benchmark tools while you watch. Their installers retry downloads on their own and report
 nothing of it, so the packet cannot keep a hard limit on their traffic; that is why they are not part of the
-night. About 2 GB in a few minutes:
+night. About 2 GB in a few minutes. The second command also fetches the small image of the network guard
+that runs beside every task (`gogost/gost`, pinned by its digest), so that no task has to fetch it:
 
 ```bash
 PYTHONPATH=infergrade-runner/python/runner-core/src python3 -m infergrade.cli public-benchmark prepare
@@ -152,15 +153,20 @@ Neither format independently records the history of each download.
 **Agent traffic.** Each agent step may use 20 GB of task traffic: images (counted at their unpacked size,
 more than what is downloaded) and everything the task containers send and receive. It is read from this
 machine's own counters for the task's network, in its own thread, at least every second; a longer gap
-makes the traffic unknown. Each task's network also lives a moment after its last reading: that moment, from the last reading to the
+makes the traffic unknown. A task's network may take up to 10 minutes to appear while Docker starts the
+containers; the wait costs the limit nothing, because the counters count from the network's creation and the
+first reading takes all of it. A task with no network after 10 minutes makes the traffic unknown. Each task's network also lives a moment after its last reading: that moment, from the last reading to the
 removal of the network that the packet sees, is charged as if the card ran at its full rated speed in both
 directions, for every task; a network that cannot be seen removed makes the traffic unknown, and so does a
 Docker that does not answer the removal. When the step is stopped, the running task is removed, which may take 5 seconds;
 a longer removal also makes the traffic unknown. Up to 6 seconds of traffic can therefore pass after the
-stop, in both directions at the full rated speed of your fastest network card. So the step stops earlier,
-by exactly that much, and the 20 GB hold even in that worst case: on a 1 Gbit/s card it stops at 18.5 GB,
-on 2.5 Gbit/s at 16.25 GB. On a 10 Gbit/s card, or one that states no speed (then 10 Gbit/s is assumed), less
-would be left than could pass, so the agent steps do not start and the reason says so. The speed and the stop
+stop, in both directions at the full rated speed of all your plugged-in network cards together (two 1 Gbit/s
+cards count as 2 Gbit/s, bonded or not). So the step stops earlier, by exactly that much, and the 20 GB hold
+even in that worst case: at 1 Gbit/s it stops at 18.5 GB, at 2 Gbit/s at 17 GB, at 2.5 Gbit/s at 16.25 GB.
+At 6,666 Mbit/s or more together, which includes a single 10 Gbit/s card and a plugged card that states no
+speed (then 10 Gbit/s is assumed), more than half the allowance would go to the reserve, so the agent steps do
+not start; `limits` and the closing lines say so, and that no command on this machine changes it. If the guard
+image is not here, the run fetches it before the first task and charges it like a task image. The speed and the stop
 are worked out again whenever a step starts or continues, so a resume on a faster card stops earlier. `limits`
 and the start of the run print the figures for your machine.
 

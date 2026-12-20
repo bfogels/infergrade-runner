@@ -235,13 +235,22 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
     if agents:
         allowance = settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]
         stop, beyond = agent_stop("strong-agent-native", accelerator)
-        lines += [
-            "Agent tasks: at most %d GB of task traffic per agent step, images included. The counters are read"
-            % allowance,
-            "at least every %.0f s and removing a task takes up to %.0f s, so up to %.1f GB can pass after the stop;"
-            % (agent.MAX_GAP, agent.CUT_SECONDS, math.ceil(beyond / 1e8) / 10),
-            "  each step therefore stops at %.2f GB: %s." % (max(0, stop) / 1e9, overshoot_text(
-                settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()))]
+        if stop < beyond:
+            lines += [
+                "AGENT TASKS WILL NOT RUN HERE: this machine's network cards are rated %d Mbit/s together, so %.1f GB"
+                % (settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit(), beyond / 1e9),
+                "  could pass after a stop, more than the %d GB allowance leaves. Nothing on this machine changes that;"
+                % allowance,
+                "  measure the agent steps on a machine whose cards are rated %d Mbit/s or less together, or add --skip agent."
+                % fastest_card_for_agents(allowance)]
+        else:
+            lines += [
+                "Agent tasks: at most %d GB of task traffic per agent step, images included. The counters are read"
+                % allowance,
+                "at least every %.0f s and removing a task takes up to %.0f s, so up to %.1f GB can pass after the stop;"
+                % (agent.MAX_GAP, agent.CUT_SECONDS, math.ceil(beyond / 1e8) / 10),
+                "  each step therefore stops at %.2f GB: %s." % (max(0, stop) / 1e9, overshoot_text(
+                    settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()))]
     lines.append("The benchmark tools must be installed before the night (see the guide); their installers retry on their own.")
     lines += [
         "Free disk needed: %d GB." % math.ceil(disk),
@@ -257,8 +266,16 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
 
 def overshoot_text(mbit: int) -> str:
     """The most that can pass beyond the stop, rounded up: both directions at the card's rated speed."""
-    return "at most %.1f GB, both directions at the %.0f Mbit/s your fastest network card is rated for%s" % (
+    return "at most %.1f GB, both directions at the %.0f Mbit/s your plugged-in network cards are rated for together%s" % (
         math.ceil(agent.overshoot_bytes(mbit) / 1e8) / 10, mbit, "" if mbit != agent.ASSUMED_MBIT else " (or assumed, if none says)")
+
+
+CARD_TOO_FAST = "this machine's network cards are"
+
+
+def fastest_card_for_agents(allowance_gb: int) -> int:
+    """The highest combined rated speed at which at least half the agent allowance is left before the stop."""
+    return int(allowance_gb * 10**9 / 2 * 8 / 1e6 / (2 * (agent.MAX_GAP + agent.CUT_SECONDS)))
 
 
 def agent_stop(name: str, accelerator: str) -> Tuple[int, int]:
@@ -1138,7 +1155,7 @@ def forecast_finished(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     hours = _scaled(project(times, 30 - len(rows), spent), 1 / 3600, 2)
     return {"partial": True, "from": "a part", "from_tasks": len(rows), "hours": hours,
             "gpu_hours": _scaled(hours, settings(name, "cuda")["gpus"], 2),
-            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens)), 1, 0)}
+            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens) + sum(old["server_output_tokens"] or 0 for old in cut)), 1, 0)}
 
 
 def forecast(
@@ -1654,7 +1671,7 @@ class Night:
         elif name not in self.steps:
             self.leave_out(name, record)
         elif "-agent-" in name and agent_stop(name, self.accelerator)[0] < agent_stop(name, self.accelerator)[1]:
-            self.not_started(name, record, "this machine's network card is rated %d Mbit/s, so %.1f GB could pass after "
+            self.not_started(name, record, CARD_TOO_FAST + " rated %d Mbit/s together, so %.1f GB could pass after "
                              "a stop, which leaves too little of the traffic allowance" % (
                                  agent.rated_mbit(), agent_stop(name, self.accelerator)[1] / 1e9))
         elif name in self.invalid_checkpoints:
@@ -1912,7 +1929,13 @@ def closing_words(night: Night) -> str:
         lines.append("Partial forecasts can be too low because longer tasks are more likely to be missing.")
     if packet["problem"]:
         lines.append("Stopped at %s" % packet["problem"])
-    if night.open_steps():
+    blocked = [name for name in night.open_steps() if CARD_TOO_FAST in ((steps.get(name) or {}).get("problem") or "")]
+    if blocked:
+        lines += ["%s cannot run on this machine, and no command here changes that: its network cards are rated too fast"
+                  % ", ".join(blocked),
+                  "for the traffic limit to hold. Measure them on a machine whose cards are rated %d Mbit/s or less together."
+                  % fastest_card_for_agents(settings(blocked[0], night.accelerator)["limits"]["traffic_gb"])]
+    if [name for name in night.open_steps() if name not in blocked]:
         more = None if any(map(night.fits, night.open_steps())) else min(MOST_HOURS, packet["hours"] + HOURS)
         if more:
             lines.append("The %d hours of this folder are used up, so the same command would do nothing."
@@ -1922,7 +1945,7 @@ def closing_words(night: Night) -> str:
         else:
             lines += ["What is measured is kept. To go on%s:" % (" with %d more hours" % HOURS if more else ""),
                       "  " + night.command(more)]
-    elif night.open_steps(include_blocked=True):
+    elif [name for name in night.open_steps(include_blocked=True) if name not in blocked]:
         lines.append("A step cannot safely resume. Keep this archive and use a new folder to repeat it.")
     elif not packet["second_night"]:
         lines += ["That was the first night. For the second one, with thinking on:",

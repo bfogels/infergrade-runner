@@ -186,7 +186,7 @@ class AccountingTests(unittest.TestCase):
             now[:] = [servers.pop(0)]
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
 
-        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": True, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
+        patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": True, "fetch_guard": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
                    lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
@@ -504,7 +504,9 @@ class AccountingTests(unittest.TestCase):
             traffic = agents.Traffic({}, "run", 1)
             self.assertIsNone(traffic.look())
             self.assertLessEqual(listed.call_args.kwargs["timeout"], 2)
-            now.return_value = 31
+            now.return_value = 1 + agents.NETWORK_WAIT - 1
+            self.assertIsNone(traffic.look(), "Compose may take minutes; the counters count from the network's creation")
+            now.return_value = 1 + agents.NETWORK_WAIT + 1
             self.assertEqual(traffic.look(), "traffic_cannot_be_counted")
             listed.side_effect = [subprocess.TimeoutExpired("docker", 1), "0123456789abcdef 23456789abcdef01"]
             for _ in range(2):
@@ -552,15 +554,20 @@ class AccountingTests(unittest.TestCase):
     def test_the_stop_keeps_room_for_the_worst_overshoot_of_both_directions(self):
         self.assertEqual(agents.overshoot_bytes(1000), 1_500_000_000, "1 s between readings and 5 s to remove, both directions at 1 Gbit/s")
         cards = self.work / "net"
-        for name, speed, real in (("eno1", "1000", True), ("enp2", "2500", True), ("br-abc", "10000", False), ("eno3", "-1", True)):
+        for name, speed, real, plugged in (("eno1", "1000", True, True), ("eno2", "1000", True, True), ("enp3", "2500", True, False),
+                                           ("br-abc", "10000", False, True), ("bond0", "2000", False, True)):
             (cards / name).mkdir(parents=True)
             (cards / name / "speed").write_text(speed + "\n")
+            (cards / name / "carrier").write_text("1\n" if plugged else "0\n")
             if real:
                 (cards / name / "device").mkdir()
         with mock.patch.object(agents.Traffic, "COUNTERS", cards):
-            self.assertEqual(self._real_rated(), 2500, "the fastest real card; bridges and unknown speeds do not count")
+            self.assertEqual(self._real_rated(), 2000, "two plugged 1 Gbit/s cards, bonded or side by side, carry 2 Gbit/s together; "
+                                                         "an unplugged card, bridges and bonds are not counted again")
+            (cards / "eno2" / "speed").write_text("-1\n")
+            self.assertEqual(self._real_rated(), 1000 + agents.ASSUMED_MBIT, "a plugged card that states no speed is taken as fast")
             for card in cards.iterdir():
-                (card / "speed").write_text("-1\n")
+                (card / "carrier").write_text("0\n")
             self.assertEqual(self._real_rated(), agents.ASSUMED_MBIT)
         with mock.patch.object(agents, "rated_mbit", return_value=2500):
             record = {}
@@ -668,6 +675,20 @@ class AccountingTests(unittest.TestCase):
             bridge = self._bridge_task(traffic, clock, "stays", 10)
             traffic.new_task()  # its network was never removed: what it carries next would go uncounted
             self.assertTrue(record["traffic"]["unknown"])
+
+    def test_the_guard_image_is_fetched_and_charged_only_when_it_is_not_here(self):
+        self.assertTrue(agents.guard_image().startswith("gogost/gost@sha256:"))
+        record = {}
+        traffic = agents.Traffic(record, "run", 20)
+        with mock.patch.object(agents, "_image_id", return_value="sha256:x"), mock.patch.object(agents, "docker") as called:
+            self.assertIsNone(agents.fetch_guard(traffic, lambda: None))
+        self.assertEqual((called.call_count, record["traffic"]["bytes"]), (0, 0))
+        with mock.patch.object(agents, "_image_id", return_value=None), \
+                mock.patch.object(agents, "docker", side_effect=lambda *words, **_: "30000000" if "inspect" in words else ""):
+            self.assertIsNone(agents.fetch_guard(traffic, lambda: None))
+        self.assertEqual((record["traffic"]["bytes"], "pulling" in record["traffic"]), (30_000_000, False))
+        with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", side_effect=lane.HarnessError("no")):
+            self.assertEqual(agents.fetch_guard(traffic, lambda: None), "traffic_cannot_be_counted")
 
     def test_a_clean_up_that_docker_does_not_answer_makes_the_traffic_unknown(self):
         record = {}

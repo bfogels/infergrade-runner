@@ -171,7 +171,7 @@ class PacketCase(unittest.TestCase):
 
     @contextlib.contextmanager
     def stand_ins(self, accelerator="cuda", reports=None, during=lambda name, clock: None, places=None, commit=COMMIT,
-                  fetched=lambda setup: None, checked=None):
+                  fetched=lambda setup: None, checked=None, rated=1000):
         """Everything but the packet's own logic. `self.ran` lists what would touch the machine or the network, in order."""
         elapsed = 0.0
         timer = mock.Mock(wraps=time)
@@ -209,7 +209,7 @@ class PacketCase(unittest.TestCase):
                           mock.patch.object(first, "inventory", side_effect=look), mock.patch.object(packet, "inventory_problem", return_value=None),
                           mock.patch.object(packet, "fetch_tools", side_effect=tools), mock.patch.object(packet, "fetch_model", side_effect=model),
                           mock.patch.object(packet, "measure", side_effect=measure), mock.patch.object(packet, "check_model", side_effect=check),
-                          mock.patch.object(agent, "rated_mbit", return_value=1000)):
+                          mock.patch.object(agent, "rated_mbit", return_value=rated)):
                 stack.enter_context(patch)
             try:
                 yield
@@ -2267,6 +2267,8 @@ class InterruptionTests(PacketCase):
         found = packet.forecast_finished(name, part)
         without = packet.forecast_finished(name, {**part, "set_aside": [{**row, "agent_seconds": 0.0} for row in part["set_aside"]]})
         self.assertEqual((found["from"], found["from_tasks"]), ("a part", 9))
+        doubled = packet.forecast_finished(name, {**part, "set_aside": [{**row, "server_output_tokens": 2 * row["server_output_tokens"]} for row in part["set_aside"]]})
+        self.assertGreater(doubled["output_tokens"]["expected"], found["output_tokens"]["expected"], "the cut try's tokens are part of what is known")
         self.assertAlmostEqual(found["hours"]["expected"] - without["hours"]["expected"], 0.5, places=2)
         self.assertIsNone(packet.cost(name, part)["seconds_per_task"].get("partial"))
 
@@ -2408,11 +2410,17 @@ class HonestLimitTests(PacketCase):
         with mock.patch.object(agent, "rated_mbit", return_value=10000):
             stop, beyond = packet.agent_stop("strong-agent-native", "cuda")
             self.assertEqual((stop, beyond), (5 * 10**9, 15 * 10**9))
-        with self.stand_ins():
-            with mock.patch.object(agent, "rated_mbit", return_value=10000):
-                saved = packet.run(self.out, "cuda")
+        code, saved = self.command(rated=10000)
         self.assertIn("rated 10000 Mbit/s", saved["steps"]["strong-agent-native"]["problem"])
         self.assertNotIn("strong-agent-native", self.steps_run())
+        closing = self.shown[self.shown.index("planned steps are measured"):]
+        self.assertIn("strong-agent-native cannot run on this machine, and no command here changes that", closing)
+        self.assertNotIn("To go on", closing, "the same command would do nothing for it")
+        self.assertNotIn("cannot safely resume", closing)
+        with mock.patch.object(agent, "rated_mbit", return_value=10000):
+            shown = packet.describe_limits("cuda", [], packet.HOURS, False)
+        self.assertIn("AGENT TASKS WILL NOT RUN HERE", shown)
+        self.assertNotIn("stops at", shown)
 
     def test_the_shown_overshoot_is_rounded_up_and_counts_both_directions(self):
         text = packet.overshoot_text(1000)
