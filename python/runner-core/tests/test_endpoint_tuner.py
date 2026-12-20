@@ -578,6 +578,17 @@ class SeparationTests(unittest.TestCase):
             tuner.performance_request(SPEC, run_of().proposal)
 
 
+def schedule(requests, sessions, began):
+    """Start and end times: each session takes the next conversation when it is free, and asks its questions one after another."""
+    free = [began] * sessions
+    for start in range(0, len(requests), 3):
+        session = free.index(min(free))
+        for row in requests[start:start + 3]:
+            if row["outcome"] != "missing":
+                row.update(started_ns=free[session], ended_ns=free[session] + int(row["total_ms"] * 10 ** 6))
+                free[session] = row["ended_ns"]
+
+
 def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens="known", stopped=None, missing=0, open_at_once=None, **changes):
     """A report with the fields and the arithmetic of endpoint_performance.run. The opt-in test checks a real one."""
     request, _ = tuner.performance_request(spec, proposal)
@@ -591,13 +602,7 @@ def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens="known", stopped=No
                          "finish_reason": "stop", "separate_thinking": False, "inline_thinking": False, "tokens": 100, "thinking_tokens": 0,
                          "prompt_tokens": round(1.05 * lengths[n % len(lengths)]) if prompt_tokens == "known" else prompt_tokens, "reused_prompt_tokens": 2400 if row.kind == "follow_up" else 10, "total_ms": row.first_answer_ms + 1000})
     # Every run at its own time, with all sessions busy: each takes the next conversation as soon as it is free, and asks its questions one after another.
-    free = [(1_766_000_000 + 10000 * proposal.number) * 10 ** 9] * (open_at_once or proposal.sessions)
-    for start in range(0, len(requests), 3):
-        session = free.index(min(free))
-        for row in requests[start:start + 3]:
-            if row["outcome"] != "missing":
-                row.update(started_ns=free[session], ended_ns=free[session] + int(row["total_ms"] * 10 ** 6))
-                free[session] = row["ended_ns"]
+    schedule(requests, open_at_once or proposal.sessions, (1_766_000_000 + 10000 * proposal.number) * 10 ** 9)
     target = request["first_answer_target_ms"]
     level = {"concurrency": proposal.sessions, "peak_pressure_level": None, "summary": perf.summarize(requests, target), "by_kind": perf.by_kind(requests, target, False), "by_round": perf.by_round(requests, target, False),
              "unexpected_reuse": perf.unexpected_reuse(requests), "shortened_prompts": perf.shortened_prompts(requests, request["workload"]), "requests": requests}
@@ -775,7 +780,8 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(trial.cannot_pass)
         level = report["levels"][0]
         for row in level["requests"][-90:]:
-            row.update(first_answer_ms=1600.0, total_ms=2600.0, ended_ns=row["started_ns"] + 2600 * 10 ** 6)
+            row.update(first_answer_ms=1600.0, total_ms=2600.0)
+        schedule(level["requests"], 4, level["requests"][0]["started_ns"])
         level.update(summary=perf.summarize(level["requests"], 2000), by_kind=perf.by_kind(level["requests"], 2000, False), by_round=perf.by_round(level["requests"], 2000, False))
         trial = tuner.trial_from_report(self.spec, proposal, report)
         self.assertIn("the last round was clearly slower than the first", trial.cannot_pass)
@@ -951,11 +957,30 @@ class ContradictionTests(unittest.TestCase):
             "99 slots": lambda report: report["reported_server"].update(slots=99),
             "16 tokens per slot": lambda report: report["reported_server"].update(context_tokens_per_slot=16),
             "another model label": lambda report: report.update(model_label="other"),
+            "a simulated flag hidden by a second spelling": lambda report: report.update(simulated=True, Simulated=False),
+            "client errors on a complete run": lambda report: report.update(client_errors=["TimeoutError"]),
+            "an answer cut off early": lambda report: rows_(report)[0].update(cut_off_early=True),
+            "a first token after the request ended": lambda report: rows_(report)[0].update(first_token_ms=50000.0),
+            "a reply longer than its request": lambda report: rows_(report)[0].update(total_ms=50000.0) and None or recount(report),
+            "negative thinking tokens": lambda report: rows_(report)[0].update(thinking_tokens=-111) or recount(report),
+            "more requests open than the client had sessions": lambda report: [row.update(started_ns=rows_(report)[0]["started_ns"] + n // 8 * 1500 * 10 ** 6,
+                                                                                             ended_ns=rows_(report)[0]["started_ns"] + (n // 8 + 1) * 1500 * 10 ** 6)
+                                                                                  for n, row in enumerate(rows_(report))] and recount(report),
+            "more thinking than the whole reply": lambda report: [row.update(thinking_tokens=9999) for row in rows_(report)] and recount(report),
         }
         self.assertEqual(self.outcome(lambda report: None), "meets_target")
         for name, change in cases.items():
             with self.subTest(name=name):
                 self.assertNotEqual(self.outcome(change), "meets_target")
+
+    def test_missing_optional_clock_readings_are_fine(self):
+        def drop(report):
+            for row in report["levels"][0]["requests"]:
+                row.pop("total_ms")
+                row["first_token_ms"] = None
+            recount(report)
+        self.assertEqual(self.outcome(drop), "meets_target")
+        self.assertEqual(self.outcome(lambda report: [row.update(first_token_ms=row["first_answer_ms"]) for row in report["levels"][0]["requests"]]), "meets_target")
 
     def test_a_reused_prompt_prefix_is_not_a_cached_reply(self):
         self.assertEqual(self.outcome(lambda report: report["levels"][0]["requests"][1].update(cached_tokens=2400)), "meets_target")

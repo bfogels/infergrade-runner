@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from infergrade import card_readings
 from infergrade import endpoint_compare
 from infergrade import endpoint_performance as perf
+from infergrade import measurement_provenance
 from infergrade import public_harness as lane
 from infergrade.atomic_json import write_json_atomic
 
@@ -445,44 +446,43 @@ def _check_request(expected: Mapping[str, Any], seen: Mapping[str, Any], session
 
 # These checks belong in a shared module that the integration engineer is writing for every reader of speed reports.
 # Until it exists they live here, and reuse the comparison's rules where it has them.
-CACHED = ("cached", "response_cached", "cached_response")  # a reply that the server did not make now; a reused prompt prefix (`cached_tokens`) is not one
 OVERRUN_SECONDS = 300  # past the time limit, while the client and server are shut down
 _COUNTS = ("slots", "context_tokens_per_slot", "gpu_layers_offloaded", "gpu_layers_total")
 
 
-def _not_measured(value: Any) -> bool:
-    """The comparison's provenance rule, and also cached replies and words with spaces around them."""
-    if isinstance(value, list):
-        return any(map(_not_measured, value))
-    if not isinstance(value, dict):
-        return False
-    tidy = {str(key).strip().lower(): item.strip().lower() if isinstance(item, str) else item for key, item in value.items()}
-    return endpoint_compare._nonmeasurement(tidy) or any(key in CACHED and item is not False for key, item in tidy.items()) \
-        or any(key in ("source", "evidence_source", "evidence") and item in CACHED for key, item in tidy.items()) or any(map(_not_measured, value.values()))
-
-
 def _answered(row: Mapping[str, Any], most_tokens: int) -> bool:
     """What `endpoint_performance.account` requires of an answered request: a normal ending, no more tokens than allowed,
-    no early cut-off, and a first answer inside its own time."""
+    no early cut-off, and a first answer inside its own time. Thinking counts towards the reply's tokens."""
     tokens, first, began, ended = row.get("tokens"), row.get("first_answer_ms"), row.get("started_ns"), row.get("ended_ns")
-    if row.get("finish_reason") not in ("stop", "length") or (tokens is not None and (type(tokens) is not int or tokens < 0)):
+    if row.get("finish_reason") not in ("stop", "length") or row.get("cut_off_early"):
+        return False
+    if any(row.get(name) is not None and (type(row[name]) is not int or row[name] < 0) for name in ("tokens", "thinking_tokens", "prompt_tokens", "reused_prompt_tokens")):
+        return False
+    if (row.get("thinking_tokens") or 0) > (tokens or 0) and row.get("thinking_tokens"):
         return False
     if (tokens or 0) > most_tokens or row["finish_reason"] == "length" and (tokens or 0) < most_tokens:
         return False
     if type(first) not in (int, float) or first < 0 or type(began) is not int or type(ended) is not int:
         return False
-    return first <= (ended - began) / 1e6 + perf.CLOCK_TOLERANCE_MS
+    took = (ended - began) / 1e6 + perf.CLOCK_TOLERANCE_MS
+    # The client's own clock readings are optional, but where recorded they lie inside the request, in order.
+    times = [row.get(name) for name in ("first_token_ms", "first_answer_ms", "total_ms")]
+    if any(time is not None and (type(time) not in (int, float) or not 0 <= time <= took) for time in times):
+        return False
+    first_token, total = times[0], times[2]
+    return first_token is None or first_token <= first + perf.CLOCK_TOLERANCE_MS and (total is None or first_token <= total + perf.CLOCK_TOLERANCE_MS)
 
 
 def check_report(report: Mapping[str, Any]) -> None:
     """A report, finished or not, must be a measurement whose fields agree with what was asked and with each other,
     and whose figures follow from its requests by the lane's own functions."""
-    if report.get("publishable", False) is not False or _not_measured(report):
+    if report.get("publishable", False) is not False or measurement_provenance.nonmeasurement(report):
         raise lane.HarnessError("a report is not a measurement")
     try:
         asked, levels, seen = report["request"], report["levels"], report.get("reported_server") or {}
         if not report.get("hardware") or "stopped_by" not in report or (report["state"] == "complete") != (report["stopped_by"] is None) \
-                or report.get("server_failure") and report["stopped_by"] != "server_exited":
+                or report.get("server_failure") and report["stopped_by"] != "server_exited" \
+                or report["stopped_by"] is None and report.get("client_errors") is not None:  # the lane names client errors only for a run that stopped
             raise lane.HarnessError("a report contradicts itself about how the run ended")
         if report["model_label"] != asked["model"]["label"]:
             raise lane.HarnessError("a report names another model than its request")
@@ -503,6 +503,8 @@ def check_report(report: Mapping[str, Any]) -> None:
                     or lane._digest([again, perf.by_kind(rows, target, thinking), perf.by_round(rows, target, thinking), level.get("shortened_prompts", shortened)]) \
                     != lane._digest([level["summary"], level["by_kind"], level.get("by_round"), shortened]) \
                     or not endpoint_compare._consistent(rows, level, asked["workload"] in perf.CHATS) \
+                    or any(row.get("cut_off_early") for row in rows if row["outcome"] != "failed") \
+                    or perf.peak_in_flight(rows) > level["concurrency"] \
                     or any(type(row.get("started_ns")) is int and type(row.get("ended_ns")) is int and row["ended_ns"] < row["started_ns"] for row in rows) \
                     or not all(_answered(row, asked["reply"]["max_tokens"]) for row in rows if row["outcome"] == "answered"):
                 raise lane.HarnessError("a run's figures do not follow from its requests")

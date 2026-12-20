@@ -180,7 +180,9 @@ before it ended. A report from a Mac is refused. A run counts for nothing if the
 confirm the sampler, or if nothing shows that every prompt was read whole (`shortened_prompts` must be 0).
 It cannot pass if, in any 90 of its requests, fewer than 75% of the planned sessions were busy on average
 over time. An honest run of four sessions averages about 3.75, because only the last conversations
-drain alone; two at a time with one burst of four averages about 2. A long run
+drain alone; two at a time with one burst of four averages about 2. When request times vary widely the
+rule can also block an honest run: with eight sessions and a log spread of 1.0, 42% of schedules fell
+below it. That costs an answer, never gives a false one. A long run
 cannot pass if its last round was clearly slower than its first (`slower_at_the_end`).
 
 ## The answer
@@ -232,7 +234,7 @@ never got its long run, so nothing was recommended.
 |---|---|---|---|---|---|---|
 | **Slow in 10 to 40% of starts** | 40% | **33%** | 55% | 2% | 8% | 2% |
 | **Fails in 5 to 30% of starts** | 44% | **27%** | 66% | 0.2% | 5% | 2% |
-| **Slows down by 30 to 80%, time constant 30 minutes** | 89% | **14%** | 7% | 0% | 53% | 26% |
+| **Slows down by 30 to 80%, time constant 30 minutes** | 89% | **about 15 to 20%** | 7% | 0% | 53% | 26% |
 | Late answers come 8 to 20 at a time | 34% | **3%** | 2% | 1% | 10% | 84% |
 | Slows down by 30 to 80%, time constant 15 minutes | 89% | **3%** | 4% | 0% | 57% | 36% |
 | Fails in 30 to 100% of starts | 4% | **1%** | 93% | 0.2% | 3% | 4% |
@@ -246,6 +248,8 @@ never got its long run, so nothing was recommended.
 | Caching hides slow first questions | 0% | **0%** | 93% | 4% | 3% | 1% |
 | Two engines | 0% | **0%** | 85% | 0.2% | 13% | 2% |
 | Nothing meets the target | 0% | **0%** | 8% | 0% | 0% | 93% |
+
+The 30-minute row varies with the seeds: three sets of 400 gave 14%, 17% and 20.5%.
 
 "Right" is a setup within 5% of the true best rate, or a correct statement that none meets the
 target. A server that slows down is judged fully warm. A time constant is the time for about two
