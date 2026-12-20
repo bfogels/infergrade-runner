@@ -290,6 +290,19 @@ class ServerTests(Host):
         self.assertEqual((seen["quantization_method"], seen["settings"]["format"]["effective"], [card["card"] for card in seen["placement"]]), ("auto_awq", "awq", [0, 1]))
         self.assertEqual((seen["settings"]["cards"]["effective"], seen["cards_reach_each_other"], seen["weights_gib_per_worker"]), (2, False, [9.02, 9.02]))
 
+    def test_every_worker_needs_a_card_that_fits(self):
+        request = vllm_request(self.work / "model", server={"cards": [0, 1], "format": "awq"})
+        seen = {"settings": {}, "chat_template_sha256": "a" * 64,
+                "placement": [{"card": 0, "memory_mib": 10240}, {"card": 1, "memory_mib": 8192}]}
+        for weights in ([7.5, 9.0], [9.0, 7.5]):
+            seen["weights_gib_per_worker"] = weights
+            vllm.check_settings(request, seen)
+        seen["placement"][0]["memory_mib"] = 8192
+        for weights in ([7.5, 9.0], [1.0, 100.0], [0.0, 7.5]):
+            seen["weights_gib_per_worker"] = weights
+            with self.subTest(weights=weights), self.assertRaises(vllm.ServerFailure):
+                vllm.check_settings(request, seen)
+
     def test_any_other_effective_setting_is_refused(self):
         """One good server. Then the same log or the same answers with one value changed or missing."""
         request, log, other = vllm_request(self.work / "model"), self.work / "server.log", self.work / "other.log"

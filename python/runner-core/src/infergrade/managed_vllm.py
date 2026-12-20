@@ -563,9 +563,13 @@ def check_settings(request: Mapping[str, Any], seen: Mapping[str, Any]) -> None:
             raise ServerFailure("setting_not_as_requested", "%s is %s, not %s" % (name, setting["effective"], setting["requested"]))
     if not seen["chat_template_sha256"]:
         raise ServerFailure("setting_not_as_requested", "nothing confirms the model's chat template")
-    weights = seen["weights_gib_per_worker"]
-    if [card["card"] for card in seen["placement"]] != request["server"]["cards"] or len(weights) != len(request["server"]["cards"]) \
-            or any((card["memory_mib"] or 0) < 1024 * min(weights) for card in seen["placement"]):
+    # Worker logs can arrive in either order. A feasible assignment exists
+    # only if matching each worker to a card by increasing size succeeds.
+    weights = sorted(seen["weights_gib_per_worker"])
+    memory = sorted(card["memory_mib"] or 0 for card in seen["placement"])
+    if ([card["card"] for card in seen["placement"]] != request["server"]["cards"]
+            or len(weights) != len(memory)
+            or any(not 0 < weight * 1024 <= available for weight, available in zip(weights, memory))):
         raise ServerFailure("cards_not_shown")
 
 
