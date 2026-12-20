@@ -106,7 +106,7 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
             "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "traffic": traffic_record(name, accelerator), "trials": trials, "experimental": True, "publishable": False,
             "benchmark": pins["benchmark"], "machine": {"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
-            "set_aside": list(set_aside), "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
+            "set_aside": list(set_aside), "attempts": 1, "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
     made["trials"] = [row for row in made["trials"] if row]
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
@@ -2507,6 +2507,41 @@ class TailBoundTests(PacketCase):
                     if tails is not None:  # noqa: B023
                         report["traffic"]["tails_seconds"] = tails  # noqa: B023
                 self.assertEqual(self.problem(name, agent_report(name, change=edit)) == "accepted", accepted)
+
+
+class RecordTypeTests(PacketCase):
+    def test_attempts_must_be_a_positive_whole_number(self):
+        name = "strong-agent-native"
+        for attempts, accepted in ((1, False), (2, True), (None, False), (0, False), (False, False), (-1, False), ("1", False), ([], False), (1.5, False)):
+            for cut in (False, True):
+                with self.subTest(attempts=attempts, cut=cut):
+                    def edit(report):
+                        if cut:  # noqa: B023
+                            report["trials"][9:] = []
+                            report.update(state="incomplete", stopped_by="wall_time_limit")
+                        report["attempts"] = attempts  # noqa: B023
+                        report["traffic"]["tails_seconds"] = 20  # more than 3 GB at 1 Gbit/s could carry: only one attempt can show it
+                    report = agent_report(name, change=edit)
+                    record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
+                    found = packet.finished_tasks(name, record, report, "cuda", SERVER) is not None if cut else self.problem(name, report) == "accepted"
+                    self.assertEqual(found, accepted)
+
+    def test_try_flags_counts_and_numbers_are_what_they_say(self):
+        name = "strong-agent-native"
+        for flag, count, accepted in ((True, 3, True), (True, 0, False), ("false", 3, False), (1, 3, False)):
+            with self.subTest(flag=flag, count=count):
+                def edit(report):
+                    report["attempts"] = 4
+                    for _ in range(3):
+                        row = agent.interrupted_row(report["trials"][0]["task"], 0, 1.0, 10, "stop")
+                        row["interrupted"] = flag  # noqa: B023
+                        report["set_aside"].append(row)
+                report = agent_report(name, change=edit)
+                report["summary"]["interrupted_tries"] = count
+                self.assertEqual(self.problem(name, report) == "accepted", accepted, self.problem(name, report))
+        for trial in (False, 0.0):
+            report = agent_report(name, change=lambda made: made["trials"][0].update(trial=trial))  # noqa: B023
+            self.assertIn("whole numbers", self.problem(name, report))
 
 
 class ForecastTests(unittest.TestCase):

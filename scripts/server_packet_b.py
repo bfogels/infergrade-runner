@@ -979,6 +979,13 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     seen = [(row["task"], row["trial"]) for row in trials]
     if not set(seen) <= scheduled or len(set(seen)) != len(seen) or (not cut_off and len(graded) != len(scheduled)):
         return "not every task was run and graded"
+    # Flags and counts must be what they say: a boolean, a whole number, a count covering every recorded interruption.
+    rows = [*trials, *report["set_aside"]]
+    if any(type(row["trial"]) is not int or row["trial"] < 0 or type(row.get("interrupted", False)) is not bool for row in rows) \
+            or type(report["attempts"]) is not int or report["attempts"] < 1 \
+            or type(summary["interrupted_tries"]) is not int \
+            or summary["interrupted_tries"] < sum(row.get("interrupted", False) for row in report["set_aside"]):
+        return "the tries are not recorded as whole numbers and booleans"
     # First tries that ended without a grade, once per task, and interrupted tries, as many as there were.
     again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted")]
     every = {(row["task"], row["trial"]) for row in report["set_aside"]}

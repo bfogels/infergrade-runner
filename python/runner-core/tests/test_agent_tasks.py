@@ -167,7 +167,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -177,7 +177,7 @@ class AccountingTests(unittest.TestCase):
             if killed:
                 raise SystemExit  # as a kill would: nothing after this line runs, not even the final save
             self.trial_into(log.parent / "job", **(endings.pop(0) if endings else {}))
-            yield mock.Mock(poll=lambda: 0)
+            yield mock.Mock(poll=mock.Mock(side_effect=list(polls))) if polls else mock.Mock(poll=lambda: 0)
 
         servers = list(seen or [self.IDENTIFIED] * times)
         now = []
@@ -355,7 +355,8 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_reply_cut_short_is_charged_at_its_maximum(self):
         for label, first, options in (("killed", [], {"killed": True}), ("out of time", [{"error": "AgentTimeoutError", "rewards": {"reward": 0}}], {}), ("container failed", [{"error": "VerifierTimeoutError"}], {})):
-            for limit, stopped in ((9 + 512, False), (9 + 511, True)):  # 9 tokens logged and one reply of at most 512 unaccounted for
+            # 9 tokens logged and one reply of at most 512 unaccounted for. At exactly 521 nothing is left to spend.
+            for limit, stopped in ((9 + 513, False), (9 + 512, True), (9 + 511, True)):
                 with self.subTest(label, limit=limit), tempfile.TemporaryDirectory() as folder:
                     self.work = Path(folder)
                     request = agent_request(self.work, trials=2, limits={"total_output_tokens": limit})
@@ -807,6 +808,122 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual((agents.fetch_guard(traffic, saved, 30), calls), ("wall_time_limit", []))
         source = inspect.getsource(agents)
         self.assertLess(source.index("reason = over(process, stop) or fetch_guard("), source.index("for task, trial in schedule:"))
+
+    def _graded(self, request, logged, won, stop=None):
+        """One try whose grade is read; the server has logged `logged` tokens by then. `stop` may end the Runner there."""
+        def trial(*args, read=agents.read_trial):
+            if logged:
+                self.generate(request, logged)
+            outcome = read(*args)
+            if stop:
+                raise stop
+            return outcome
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), mock.patch.object(agents, "read_trial", side_effect=trial):
+            try:
+                return self.whole_runs(request, [{"rewards": {"reward": int(won)}}], 1)
+            except (SystemExit, OSError):
+                return None
+
+    def _resumed(self, request, won):
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+            return self.whole_runs(request, [{"rewards": {"reward": int(won)}}], 1, resumed=True)
+
+    def test_a_grade_that_could_not_be_proven_is_final_and_never_run_again(self):
+        """WD-138: 5 tokens reported against 4 logged. A resume must not run the task again for the opposite grade."""
+        for won in (False, True):
+            with self.subTest(won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                _ran, (first,) = self._graded(request, 4, won)
+                self.assertEqual(first["stopped_by"], "server_log_does_not_account_for_every_reply")
+                kept = [row for row in first["set_aside"] if row.get("unproven")]
+                self.assertEqual([(row["status"], row["passed"]) for row in kept], [("graded", won)], "the first evidence is kept")
+                ran, (after,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), after["state"], after["stopped_by"], after["summary"]["passed"]), (0, "incomplete", "server_log_does_not_account_for_every_reply", None))
+
+    def test_a_grade_read_just_before_a_kill_is_final_but_an_empty_killed_try_runs_again(self):
+        for won in (False, True):
+            with self.subTest(won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed after the grade was read")))
+                ran, (after,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), after["state"]), (0, "incomplete"), "a readable grade may not be replaced")
+                self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [won])
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            request = agent_request(self.work)
+            with self.assertRaises(SystemExit):
+                self.whole_runs(request, [], 1, killed=True)
+            ran, (after,) = self._resumed(request, True)
+            self.assertEqual(len(ran), 1, "a killed try with nothing to read runs again: %s" % after["stopped_by"])
+
+    def test_a_proof_that_cannot_be_read_and_an_older_ambiguous_checkpoint_are_final_too(self):
+        request = agent_request(self.work)
+        real = Path.read_bytes
+        failed = []
+
+        def flaky(path):
+            if path.name == "server.log" and not failed and (self.work / "out/private").exists() and any((self.work / "out/private").glob("*/job")):
+                failed.append(1)
+                raise OSError("the log could not be read once")
+            return real(path)
+        with mock.patch.object(Path, "read_bytes", flaky):
+            _ran, (first,) = self._graded(request, 5, False)
+        self.assertEqual(first["stopped_by"], "server_log_could_not_be_read")
+        record = lane._load(self.work / "out/run.json")
+        record["set_aside"] = [row for row in record["set_aside"] if not row.get("unproven")]  # as an older Runner left it
+        (self.work / "out/run.json").write_text(json.dumps(record))
+        ran, (after,) = self._resumed(request, True)
+        self.assertEqual((len(ran), after["state"], after["stopped_by"]), (0, "incomplete", "a_graded_try_was_not_proven"))
+        self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [False])
+
+    def test_replies_logged_after_the_last_poll_belong_to_the_try(self):
+        """WD-137: 19 tokens written while the task is cleaned up, after the last poll."""
+        request = agent_request(self.work)
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}) as sample, mock.patch.object(agents.time, "sleep"):
+            def enter(watch):
+                sample.return_value = {"pressure_level": 4}  # the next poll stops the try
+                return watch
+
+            def leave(_watch, *_args):
+                self.generate(request, 19)
+            with mock.patch.object(agents.TrafficWatch, "__enter__", enter), mock.patch.object(agents.TrafficWatch, "__exit__", leave):
+                _ran, (first,) = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}], 1, polls=[None, 0])
+        self.assertEqual(first["stopped_by"], "memory_pressure_critical")
+        self.assertEqual([(row.get("interrupted"), row["server_output_tokens"]) for row in first["set_aside"]], [(True, 19)])
+
+    def test_late_tokens_found_at_resume_are_charged_to_the_last_try(self):
+        request = agent_request(self.work)
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+            _ran, (first,) = self.whole_runs(request, [{"error": "VerifierTimeoutError"}], 1)
+        self.generate(request, 19)  # as the server shut down, after the last save
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+            _ran, (after,) = self.whole_runs(request, [{}], 1, resumed=True)
+        self.assertEqual(after["set_aside"][0]["server_output_tokens"], 19)
+        self.assertEqual(after["summary"]["server_output_tokens"], lane._load(self.work / "out/run.json")["output_tokens"])
+
+    def test_a_used_up_budget_starts_no_task_but_a_last_task_may_meet_it_exactly(self):
+        request = agent_request(self.work, limits={"total_output_tokens": 521})
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+            with self.assertRaises(SystemExit):
+                self.whole_runs(request, [], 1, killed=True)
+            self.generate(request, 9)  # 9 logged and 512 reserved for the reply cut short: exactly 521
+            ran, (after,) = self.whole_runs(request, [], 1, resumed=True)
+        self.assertEqual((len(ran), after["stopped_by"]), (0, "output_token_limit"))
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            request = agent_request(self.work, limits={"total_output_tokens": 5})
+            _ran, (whole,) = self._graded(request, 5, True)
+            self.assertEqual((whole["state"], whole["summary"]["server_output_tokens"]), ("complete", 5))
+
+    def test_a_guard_pull_without_time_books_nothing(self):
+        record = {}
+        traffic = agents.Traffic(record, "run", 20, 1000)
+        with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", return_value="1000") as called:
+            self.assertEqual(agents.fetch_guard(traffic, lambda: None, 59), "wall_time_limit")
+        self.assertEqual((called.call_count, record["traffic"]["bytes"], record["traffic"].get("pulling")), (0, 0, None))
+        self.assertIsNone(agents.Traffic(record, "run", 20, 1000).over())
 
     def test_a_removal_slower_than_stated_makes_the_traffic_unknown(self):
         record = {}

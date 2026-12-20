@@ -388,14 +388,14 @@ def fetch_guard(traffic: "Traffic", save: Callable[[], None], seconds_left: floa
     try:
         if _image_id(image) is not None:
             return None
+        if seconds_left < 60:  # before anything is booked
+            return "wall_time_limit"
         if traffic.limit:
             if traffic.kept["bytes"] + PULL_AHEAD > traffic.kept["stop_at_bytes"]:
                 return "traffic_limit"
             traffic.book(PULL_AHEAD)
             traffic.kept["pulling"] = True
             save()
-        if seconds_left < 60:
-            return "wall_time_limit"
         docker("pull", "-q", "--platform", "linux/amd64", image, timeout=min(600, seconds_left), tick=save)
         if traffic.limit:
             traffic.book(int(docker("image", "inspect", "--format", "{{.Size}}", image)) - PULL_AHEAD)
@@ -556,7 +556,7 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
-                              "run_again": sum(not row.get("interrupted") for row in set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
+                              "run_again": sum(not row.get("interrupted") and not row.get("unproven") for row in set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
     if interrupted_tries > sum(bool(row.get("interrupted")) for row in set_aside):  # an old run kept no time for some of them
         result["time_per_task"].update(partial=True, total_seconds=None)
@@ -673,21 +673,55 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     deadline = started + limits["wall_seconds"] - spent
     log_start = log.stat().st_size if log.is_file() else 0
     schedule = [(task, trial) for trial in range(request["trials"]) for task in chosen_tasks(pins, request["tasks"])]
+    logged_now = None
+    if managed:
+        try:
+            logged_now = sum(lane._server_evidence(log)["lengths"])
+        except OSError:
+            record["tokens_unknown"] = True  # the earlier log cannot be read, so nothing can be charged from it
+    if not record["trying"] and logged_now is not None and logged_now > record["output_tokens"] and record.get("last_try"):
+        # Replies the server logged after the last save: while the task was cleaned up, or as the server shut down.
+        # They belong to the last try and are charged to it, before any row moves.
+        kind, index = record["last_try"]
+        late = logged_now - record["output_tokens"]
+        record[kind][index]["server_output_tokens"] = (record[kind][index]["server_output_tokens"] or 0) + late
+        record["output_tokens"] = logged_now
+    record.pop("last_try", None)  # rows move below; a later try sets it again
     # A trial without a grade says nothing yet, so resuming runs it again, once. Trying until it passes would bias the score.
     again = [row for row in record["trials"] if row["status"] != "graded" and tries(row, record["set_aside"]) + 1 < MAX_TRIES]
     record["trials"] = [row for row in record["trials"] if row not in again]
     record["set_aside"] += again
     done = {(row["task"], row["trial"]) for row in record["trials"]}
+    by_name = {task["name"]: task for task in chosen_tasks(pins, request["tasks"])}
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         record["interrupted_tries"] += 1
         trying = record["trying"]
         if "wall_seconds" in trying:  # charged up to the last save, a second before the kill at most
-            logged = sum(lane._server_evidence(log)["lengths"]) if managed else None
+            logged = logged_now if managed else None
             record["set_aside"].append(interrupted_row(trying["task"], trying["trial"], record["wall_seconds"] - trying["wall_seconds"],
                                                        None if logged is None else logged - trying["output_tokens"], "killed"))
+            record["last_try"] = ["set_aside", len(record["set_aside"]) - 1]
+            if trying.get("graded"):  # its grade had been read: whatever the folder shows now, it may not run again
+                record["set_aside"][-1]["unproven"] = "a_graded_try_was_not_proven"
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
         record["unlogged_tokens"] += limits["output_tokens_per_reply"]
         record["trying"] = None
+        if logged_now is not None and logged_now < record["output_tokens"]:
+            record["tokens_unknown"] = True  # the log is shorter than what was already counted from it
+        elif logged_now is not None:
+            record["output_tokens"] = logged_now  # the killed try took everything logged since its start
+    # A grade that was read but never proven is final: running the task again could give the opposite grade.
+    # This also finds it in a checkpoint an older Runner left, from the trial folder.
+    recorded = {(row["task"], row["trial"]) for row in [*record["trials"], *record["set_aside"]] if row["status"] == "graded"}
+    for name, trial in sorted({(task["name"], trial) for task, trial in schedule} - done - recorded):
+        found = graded_left_behind(private, by_name[name], trial)
+        if found:
+            record["set_aside"].append({**found, "task": name, "trial": trial, "unproven": "a_graded_try_was_not_proven"})
+    final = next((row["unproven"] for row in record["set_aside"] if row.get("unproven")), None)
+    if final:
+        record["complete"] = False
+        write_json_atomic(str(output / "run.json"), record)
+        return final
     if traffic.over():  # no server, task or retry can restore a missing measurement
         record["complete"] = False
         write_json_atomic(str(output / "run.json"), record)
@@ -701,7 +735,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
 
     # The earlier attempts' log is counted once, whole, as `_server_evidence` counts it, even if a kill left its
     # last line without an end. Only what this attempt appends is read incrementally.
-    read = {"offset": log_start, "tokens": sum(lane._server_evidence(log)["lengths"]) if managed else 0}
+    read = {"offset": log_start, "tokens": logged_now or 0}
 
     def logged_tokens() -> int:
         with contextlib.suppress(OSError):
@@ -713,13 +747,19 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             read["tokens"] += sum(int(n) for n in re.findall(rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens", whole))
         return read["tokens"]
 
-    def over(process: Any, stop: Any) -> Optional[str]:
+    def refresh() -> None:
         if managed:
             # The whole log, so that what was written just before a kill is charged too. It only ever grows, so
             # only what is new is read: reading all of it every second would hold up the traffic thread.
             logged = logged_tokens()
             record["tokens_unknown"] = record["tokens_unknown"] or logged < record["output_tokens"]
             record["output_tokens"] = logged
+
+    def over(process: Any, stop: Any, starting: bool = False) -> Optional[str]:
+        refresh()
+        # Before a task starts, a budget that is exactly used up leaves nothing it could spend.
+        if starting and record["output_tokens"] + record["unlogged_tokens"] >= limits["total_output_tokens"]:
+            return "output_token_limit"
         return stop.reason or ("server_exited" if managed and process.poll() is not None else None) or ("wall_time_limit" if time.monotonic() > deadline else None) \
             or ("output_tokens_unknown" if record["tokens_unknown"] else None) \
             or ("output_token_limit" if record["output_tokens"] + record["unlogged_tokens"] > limits["total_output_tokens"] else None) \
@@ -756,7 +796,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             for task, trial in schedule:
                 if (task["name"], trial) in done:
                     continue
-                reason = over(process, stop)
+                reason = over(process, stop, starting=True)
                 if reason:
                     return reason
                 say("%s (%d of %d)" % (task["name"], len(record["trials"]) + 1, len(schedule)))
@@ -791,7 +831,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                         return stop.reason or "a_task_image_could_not_be_fetched"
                     traffic.new_task()
                     started_at = record["wall_seconds"]
-                    session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial, "wall_seconds": started_at, "output_tokens": tokens_before}
+                    session["asked"], record["trying"] = True, {"task": task["name"], "trial": trial, "wall_seconds": started_at, "output_tokens": tokens_before,
+                                                            "folder": jobs.name}
                     save()  # before anything is asked, so that even a killed Runner leaves this try on record
                     with lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], env, jobs / "harbor.log", private) as child, \
                             TrafficWatch(traffic, record["run_id"]) as watch:
@@ -819,10 +860,13 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     outcome = read_trial(jobs / "job", task)
                 except (OSError, ValueError, KeyError, TypeError):  # cut off while it was being written
                     outcome = {"status": "ungraded", "passed": None, "ending": "no_result"}
+                if outcome["status"] == "graded":  # from now on this try may never run again, even after a kill
+                    record["trying"]["graded"] = True
+                    save()
+                refresh()  # replies logged while the task was cleaned up belong to this try
                 if managed and outcome["ending"] != "finished":
                     # The server handles one reply at a time and never logs one that was cut short, so charge the most it can have been.
                     record["unlogged_tokens"] += limits["output_tokens_per_reply"]
-                record["trying"] = None  # reaches the disk together with the outcome, never before it
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
                     if outcome.get("output_tokens") is None:
                         record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
@@ -836,18 +880,29 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     record["interrupted_tries"] += 1
                     record["set_aside"].append(interrupted_row(task["name"], trial, record["wall_seconds"] - started_at,
                                                                record["output_tokens"] - tokens_before if managed else None, reason))
+                    record["last_try"], record["trying"] = ["set_aside", len(record["set_aside"]) - 1], None
+                    save()
                     return reason
                 reason = over(process, stop) or reason  # graded in the same second as a stop: it counts, and is never run again
-                swapped = None if managed else _swapped(base, panel, request["server"], session)
-                if swapped:
-                    return swapped
                 row = {"task": task["name"], "trial": trial, **outcome, "unreadable_replies": unreadable_replies(jobs / "job"),
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None}
-                if managed and row["status"] == "graded":
-                    unproven = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
-                    if unproven:
-                        return unproven
+                try:
+                    problem = None if managed else _swapped(base, panel, request["server"], session)
+                    if not problem and managed and row["status"] == "graded":
+                        problem = _evidence_problem(panel, lane._server_evidence(log, log_start), row)
+                except (OSError, ValueError, lane.HarnessError):
+                    problem = "server_log_could_not_be_read"
+                if problem and row["status"] == "graded":
+                    # Kept, with the first evidence, and final: the run stops here for good.
+                    record["set_aside"].append({**row, "unproven": problem})
+                    record["last_try"], record["trying"] = ["set_aside", len(record["set_aside"]) - 1], None
+                    save()
+                    return problem
+                if problem:
+                    record["trying"] = None
+                    return problem
                 record["trials"].append(row)
+                record["last_try"], record["trying"] = ["trials", len(record["trials"]) - 1], None
                 save()
                 say("   %s, %s" % ("passed" if row["passed"] else "not passed" if row["status"] == "graded" else "no result", row["ending"]))
                 if reason:
@@ -905,6 +960,25 @@ def _reported_context(base: str, server: Mapping[str, Any]) -> int:
             if model["id"] == server.get("model_name") and type(model["max_model_len"]) is int:
                 return model["max_model_len"]
     raise lane.HarnessError("this server does not report its context size, which the agent needs")
+
+
+def graded_left_behind(private: Path, task: Mapping[str, Any], trial: int) -> Optional[Dict[str, Any]]:
+    """A readable grade in one of this task's trial folders, if any. An empty or unreadable folder has none."""
+    pattern = re.compile(r"^%s(-[0-9a-f]{32})?-%d$" % (re.escape(task["name"]), trial))
+    for folder in sorted(private.glob("%s-*" % glob_escape(task["name"]))) if private.is_dir() else ():
+        if not pattern.match(folder.name) or folder.is_symlink() or not (folder / "job").is_dir():
+            continue
+        try:
+            outcome = read_trial(folder / "job", task)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if outcome["status"] == "graded":
+            return outcome
+    return None
+
+
+def glob_escape(text: str) -> str:
+    return re.sub(r"([*?\[])", r"[\1]", text)
 
 
 def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str]) -> Dict[str, Any]:

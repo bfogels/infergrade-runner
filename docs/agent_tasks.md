@@ -70,7 +70,10 @@ reached, the thread removes the task's containers at once (`traffic_limit`); a r
 6 seconds at the card's rated speed carry in both directions (`overshoot_bytes`). The time from each task's
 last reading to the observed removal of its network is charged at that full rate too (`tails_seconds`);
 a network that is not seen removed, or a Docker that does not answer, makes the usage unknown. A task that ended before any network existed and
-without an agent turn moved no task traffic: it is an ordinary try without a grade. An interrupted try is
+without an agent turn moved no task traffic: it is an ordinary try without a grade. A try whose grade was read but could not be proven (the server log shows fewer tokens than the agent
+reports, the log cannot be read, or an attached server went away or changed) is kept in `set_aside` with its
+grade and `unproven`, and the run stops for good: running the task again could give the opposite grade. The
+same holds for a Runner killed after it read a grade, found from the trial folder at resume. An interrupted try is
 kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
 one more try.
 `free_disk_gb` is checked for the output folder and for the disk with Docker's images.
