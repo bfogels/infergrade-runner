@@ -38,6 +38,10 @@ or GPU reading, or after the archive included it, the command stops before it ca
 same questions again. Preserve the folder and check the original files before
 trying again.
 
+When resuming an incomplete panel, the command saves its old GPU reading as
+`panel-gpu.json.unfinished-1` (or the next free number). Only the new measurement
+can support the resumed panel.
+
 | Stage | What it does | Limit |
 |---|---|---|
 | `inventory` | Lists GPUs, driver, topology, memory, Docker readiness | seconds |

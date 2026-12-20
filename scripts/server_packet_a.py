@@ -400,6 +400,9 @@ def panel(work: Path, found: Mapping[str, str], accelerator: str) -> Dict[str, A
     else:
         if state != "incomplete":
             set_aside(folder)
+        elif measured.is_file():
+            # A crash after lane.run completes must not pair the new report with an old sample.
+            _preserve_unfinished(measured)
         with GpuWatch() as watch:
             report = on_gpus("0" if accelerator == "cuda" else None, lambda: lane.run(
                 request, folder, lane.default_cache(), resume=state == "incomplete", say=lambda line: print("   " + line)))
@@ -996,13 +999,17 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
     return {**fresh, "stages": kept, "active_seconds": earlier["active_seconds"], "files_ready": ready}
 
 
+def _preserve_unfinished(path: Path) -> None:
+    number = 1
+    while path.with_name("%s.unfinished-%d" % (path.name, number)).exists():
+        number += 1
+    path.rename(path.with_name("%s.unfinished-%d" % (path.name, number)))
+
+
 def set_aside(folder: Path) -> None:
     """A timed stage cannot be resumed, so an unfinished one moves out of the way."""
     if folder.is_dir() and any(folder.iterdir()):
-        number = 1
-        while folder.with_name("%s.unfinished-%d" % (folder.name, number)).exists():
-            number += 1
-        folder.rename(folder.with_name("%s.unfinished-%d" % (folder.name, number)))
+        _preserve_unfinished(folder)
 
 
 def portable(error: BaseException) -> str:

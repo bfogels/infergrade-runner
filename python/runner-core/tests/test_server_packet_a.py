@@ -805,6 +805,29 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(self.ran, [])
                 self.assertEqual([(self.out / name).read_bytes() for name in files], before)
 
+    def test_interrupted_resume_cannot_use_the_previous_panel_gpu_reading(self):
+        folder = self.out / "panel"
+        folder.mkdir(parents=True)
+        record = folder / "run.json"
+        record.write_text(json.dumps({"state": "incomplete"}))
+        measured = self.out / "panel-gpu.json"
+        measured.write_text('{"0": 1500}')
+        prior = self.out / "panel-gpu.json.unfinished-1"
+        prior.write_text("earlier reading")
+        found = {"server": "s", "server_sha256": SERVER, "model": "m"}
+
+        def interrupted(*args, **kwargs):
+            self.assertTrue(kwargs["resume"])
+            record.write_text(json.dumps({"state": "complete"}))
+            raise packet.PacketError("lost connection before new sample")
+
+        with mock.patch.object(lane, "run", side_effect=interrupted), mock.patch.object(packet, "GpuWatch"), \
+                self.assertRaisesRegex(packet.PacketError, "lost connection"):
+            packet.panel(self.out, found, "cuda")
+        self.assertFalse(measured.exists())
+        self.assertEqual(prior.read_text(), "earlier reading")
+        self.assertEqual((self.out / "panel-gpu.json.unfinished-2").read_text(), '{"0": 1500}')
+
     def test_panel_never_moves_observed_work_aside_if_run_json_was_lost(self):
         found = {"server": "s", "server_sha256": SERVER, "model": "m"}
         for relative in ("panel/report.json", "panel/rescore.json", "panel/private/server.log", "panel-gpu.json"):
