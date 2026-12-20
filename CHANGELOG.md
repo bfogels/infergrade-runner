@@ -25,6 +25,14 @@ incremental changes only — see the git history.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
+- Lets `endpoint-performance` start and stop a pinned vLLM container on Linux with NVIDIA cards,
+  and adds `--compare` for two finished runs. It has not run on a real card yet.
+- Adds memory, use, power and temperature of each NVIDIA card to `endpoint-performance` reports,
+  read with `nvidia-smi` about once per second, and says whose memory it is.
+- Adds four long document workloads to `endpoint-performance`, one each for 4K, 8K, 16K and 32K
+  context, made of whole public contracts, and lets document workloads run for
+  longer on one server start, with figures for every 90 requests. Run `public-benchmark prepare --harness aiperf --data cuad`
+  to get them.
 - Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
   and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
   move to v1.1.1, the last release llama.cpp built for them. The previous build

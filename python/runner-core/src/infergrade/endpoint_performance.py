@@ -13,6 +13,7 @@ import contextlib
 from datetime import datetime
 import json
 import math
+import os
 import uuid
 from pathlib import Path
 import re
@@ -21,6 +22,10 @@ import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from infergrade import __version__
+from infergrade import agent_tasks
+from infergrade import card_readings
+from infergrade import long_documents
+from infergrade import managed_vllm as vllm
 from infergrade import public_harness as lane
 from infergrade.atomic_json import write_json_atomic
 from infergrade.process_locks import file_lock
@@ -33,12 +38,16 @@ WORKLOADS = {"short-chat-30-v1": "ifbench-30-v1"}
 DOCUMENTS = "document-chat-30-v1"
 KINDS = ("first", "follow_up", "fresh")
 DOCUMENT_ROOM = 6144  # tokens for the longest request, 2,700 by one tokenizer, with room for wordier ones
+CHATS = {DOCUMENTS: DOCUMENT_ROOM, **long_documents.ROOM}  # every workload that asks in conversations, with the tokens to keep for its longest request
+ROUND = 90  # requests of all 30 conversations. A longer level asks them again without a pause, each time with new marks
 REUSED_TOO_MUCH = 0.25  # of a prompt that shares only the chat template with anything earlier
 LIMITS = {"wall_seconds": (30, 24 * 3600), "request_timeout_seconds": (1, 7200)}
 # AIPerf's first-answer time may differ from the raw stream events by at most this much.
 CLOCK_TOLERANCE_MS = 5.0
 _NS = 1_000_000
 OUTCOMES = ("answered", "no_answer", "failed", "missing", "timing_disagrees")
+# How llama.cpp and vLLM refuse a question that does not fit.
+_TOO_LONG = re.compile(r"maximum context length|context size")
 # Ways models mark thinking inside the answer text. Others exist; see the docs.
 THINKING_MARKERS = ("<think", "</think", "[think]", "[/think]", "<reasoning>", "<|channel|>", "<seed:think>", "\u25c1think\u25b7")
 
@@ -48,21 +57,21 @@ def validate_request(payload: Any) -> Dict[str, Any]:
                                                "load": dict, "reply": dict, "limits": dict}, {"first_answer_target_ms": int})
     if request["request_version"] != REQUEST_VERSION:
         raise lane.HarnessError("request_version must be %s" % REQUEST_VERSION)
-    documents = request["workload"] == DOCUMENTS
+    documents = request["workload"] in CHATS
     if not documents and request["workload"] not in WORKLOADS:
-        raise lane.HarnessError("workload must be one of: %s" % ", ".join(sorted([*WORKLOADS, DOCUMENTS])))
+        raise lane.HarnessError("workload must be one of: %s" % ", ".join(sorted([*WORKLOADS, *CHATS])))
     load = lane._exact(request["load"], "load", {"concurrency": list, "requests_per_level": int})
     levels = load["concurrency"]
     if not 1 <= len(levels) <= 8 or any(type(n) is not int or not 1 <= n <= 64 for n in levels) or sorted(set(levels)) != levels:
         raise lane.HarnessError("load.concurrency must be 1 to 8 increasing whole numbers from 1 to 64")
     if not max(levels) <= load["requests_per_level"] <= 10000:
         raise lane.HarnessError("load.requests_per_level must be at least the highest concurrency and at most 10000")
-    if documents and (load["requests_per_level"] % len(KINDS) or not max(levels) * len(KINDS) <= load["requests_per_level"] <= 90):
-        raise lane.HarnessError("%s asks 3 questions per conversation and has 30 conversations: load.requests_per_level must be a multiple of 3, "
-                                "from 3 times the highest concurrency to 90" % DOCUMENTS)
-    if documents and request["server"].get("mode") == "managed" and type(request["server"].get("context_tokens")) is int and type(request["reply"].get("max_tokens")) is int \
-            and request["server"]["context_tokens"] < DOCUMENT_ROOM + request["reply"]["max_tokens"]:
-        raise lane.HarnessError("%s needs server.context_tokens of at least %d plus reply.max_tokens" % (DOCUMENTS, DOCUMENT_ROOM))
+    if documents and (load["requests_per_level"] % (len(KINDS) if load["requests_per_level"] < ROUND else ROUND) or max(levels) * len(KINDS) > load["requests_per_level"]):
+        raise lane.HarnessError("%s asks 3 questions per conversation and has 30 conversations: load.requests_per_level must be a multiple of 3 up to 90, "
+                                "or a multiple of 90, and at least 3 times the highest concurrency" % request["workload"])
+    if documents and request["server"].get("mode") in ("managed", vllm.MODE) and type(request["server"].get("context_tokens")) is int and type(request["reply"].get("max_tokens")) is int \
+            and request["server"]["context_tokens"] < CHATS[request["workload"]] + request["reply"]["max_tokens"]:
+        raise lane.HarnessError("%s needs server.context_tokens of at least %d plus reply.max_tokens" % (request["workload"], CHATS[request["workload"]]))
     reply = lane._exact(request["reply"], "reply", {"max_tokens": int, "thinking": bool})
     if not 1 <= reply["max_tokens"] <= 65536:
         raise lane.HarnessError("reply.max_tokens is out of range")
@@ -74,6 +83,17 @@ def validate_request(payload: Any) -> Dict[str, Any]:
         raise lane.HarnessError("first_answer_target_ms must be above 0")
     if request["server"].get("mode") == "attach" and not str(request["server"].get("url", "")).rstrip("/").endswith("/v1"):
         raise lane.HarnessError("server.url must end in /v1")
+    if request["server"].get("mode") == vllm.MODE:
+        model, server = vllm.validate(request["model"], request["server"])
+        if server["max_sessions"] < max(levels):
+            raise lane.HarnessError("server.max_sessions must be at least the highest concurrency, or requests would wait for a free place")
+        if server["context_tokens"] < vllm.PROMPT_ROOM + reply["max_tokens"]:
+            raise lane.HarnessError("server.context_tokens must be at least %d plus reply.max_tokens" % vllm.PROMPT_ROOM)
+        if server["prefix_caching"] and not documents:
+            raise lane.HarnessError("%s repeats its prompts at every level, so server.prefix_caching must be false" % request["workload"])
+        if reply["thinking"] and "reasoning_parser" not in server:
+            raise lane.HarnessError("with reply.thinking, server.reasoning_parser must say how vLLM tells thinking from the answer")
+        return {**request, "model": model, "server": server}
     # Model and server follow the benchmark lane's rules, so check them with its own code.
     checked = lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": WORKLOADS.get(request["workload"], "ifbench-30-v1"),
                                      "protocol": "paired_v1", "model": request["model"], "server": request["server"],
@@ -86,7 +106,7 @@ def request_body(request: Mapping[str, Any]) -> Dict[str, Any]:
     """Settings added to every request. The same plain greedy sampling as the paired protocol."""
     plain = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}})
     extra = {**plain["extra_body"], "chat_template_kwargs": {"enable_thinking": request["reply"]["thinking"]}}
-    if request.get("workload") == DOCUMENTS:  # a follow-up may reuse what the server has already read
+    if request.get("workload") in CHATS:  # a follow-up may reuse what the server has already read
         extra["cache_prompt"] = True
     return {"temperature": 0.0, "seed": plain["seed"], "max_tokens": request["reply"]["max_tokens"], **extra}
 
@@ -120,7 +140,7 @@ def conversations(spec: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], co
 def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: Path, output: Path, concurrency: int) -> List[str]:
     """AIPerf's own command line. Only public options."""
     name, size = model_name(request), request["load"]["requests_per_level"]
-    if request["workload"] == DOCUMENTS:  # whole requests, sent as they are; a conversation's next question waits for the last answer
+    if request["workload"] in CHATS:  # whole requests, sent as they are; a conversation's next question waits for the last answer
         data = ["--input-file", str(prompts), "--custom-dataset-type", "inputs_json", "--num-conversations", str(size // len(KINDS))]
     else:
         data = ["--input-file", str(prompts), "--custom-dataset-type", "single_turn", "--request-count", str(size),
@@ -133,9 +153,10 @@ def client_command(home: Path, request: Mapping[str, Any], root: str, prompts: P
             "--ui-type", "none", "--no-gpu-telemetry", "--no-server-metrics"]
 
 
-def write_conversations(path: Path, request: Mapping[str, Any], spec: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> List[List[Dict[str, str]]]:
+def write_conversations(path: Path, request: Mapping[str, Any], spec: Mapping[str, Any], rows: Any) -> List[List[Dict[str, str]]]:
     """Write one level's requests for the client, each complete with its settings. Returns the messages in order."""
-    chats = conversations(spec, rows, request["load"]["requests_per_level"] // len(KINDS), uuid.uuid4().hex)
+    build, size = long_documents.conversations if request["workload"] in long_documents.WINDOWS else conversations, request["load"]["requests_per_level"]
+    chats = [chat for start in range(0, size, ROUND) for chat in build(spec, rows, min(ROUND, size - start) // len(KINDS), uuid.uuid4().hex)]
     fixed = {"model": model_name(request), "stream": True, "stream_options": {"include_usage": True}, **request_body(request)}
     path.write_text(json.dumps({"data": [{"session_id": "chat-%d" % number, "payloads": [{**fixed, "messages": messages} for messages in chat]}
                                          for number, chat in enumerate(chats)]}), encoding="utf-8")
@@ -192,7 +213,7 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
 
     `planned` holds the messages of every request in order, and repeats if there are fewer of them.
     """
-    turns = len(KINDS) if request.get("workload") == DOCUMENTS else 1
+    turns = len(KINDS) if request.get("workload") in CHATS else 1
     scheduled, sent = request["load"]["requests_per_level"], {"model": model_name(request), **request_body(request)}
     timeout_ns = request["limits"]["request_timeout_seconds"] * 1_000_000_000
     records = _by_request(output / "profile_export.jsonl", scheduled, turns)
@@ -213,6 +234,8 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
         row.update(started_ns=started, ended_ns=ended)
         if error or metadata.get("was_cancelled"):
             row["outcome"] = "failed"
+            if isinstance(error, dict) and error.get("code") == 400 and _TOO_LONG.search(str(error.get("message"))):
+                row["context_too_small"] = True
             continue
         if not raw:
             continue
@@ -336,6 +359,19 @@ def by_kind(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: b
             for kind, part in parts.items()} or None
 
 
+def by_round(rows: List[Mapping[str, Any]], target_ms: Optional[int], thinking: bool) -> Optional[List[Dict[str, Any]]]:
+    """The same figures for each 90 requests of a long level, in the order they were planned, so that a server that slows down shows. None for a short one."""
+    if len(rows) <= ROUND or not rows[0].get("kind"):
+        return None
+    found = []
+    for start in range(0, len(rows), ROUND):
+        part = rows[start:start + ROUND]
+        begun, ended = ([row[key] for row in part if row.get(key)] for key in ("started_ns", "ended_ns"))
+        figures = {key: value for key, value in summarize(part, target_ms, thinking).items() if key not in ("peak_in_flight", "seconds_to_drain", "on_time_per_second")}
+        found.append({"started_ns": min(begun, default=None), "ended_ns": max(ended, default=None), **figures})
+    return found
+
+
 def unexpected_reuse(rows: List[Mapping[str, Any]]) -> Optional[int]:
     """First questions and new documents that the server had partly read before. Their times are then too good. None if the server did not say."""
     new = [row for row in rows if row.get("kind") in ("first", "fresh")]
@@ -353,26 +389,37 @@ def level_problem(summary: Mapping[str, Any], exit_code: int) -> Optional[str]:
     return "client_failed" if exit_code and summary["failed"] < summary["scheduled"] else None
 
 
+def hardware() -> Dict[str, Any]:
+    """What decides speed. A card is only called "named" if its number is not nvidia-smi's: chosen by serial number, or in CUDA's own order."""
+    found, as_listed = agent_tasks.this_machine(), os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID"
+    visible = found["visible_gpus"]
+    return {**found, "visible_gpus": visible and ",".join(card.strip() if card.strip().isdigit() and as_listed else "named" for card in visible.split(","))}
+
+
 def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
     request = validate_request(payload)
     output = output.resolve()
     if output.exists() and any(output.iterdir()):
         raise lane.HarnessError("the output folder is not empty; a performance run cannot be resumed")
-    pins, documents = lane.load_pins(), request["workload"] == DOCUMENTS
+    pins, documents = lane.load_pins(), request["workload"] in CHATS
     spec = lane.harness_pins(pins, "aiperf")
     home = lane.harness_home(spec, cache)
     client = lane.verify_prepared(home, spec)
     if documents:
-        workload = lane._load(lane._resources() / "workloads" / (DOCUMENTS + ".json"))
+        workload = lane._load(lane._resources() / "workloads" / (request["workload"] + ".json"))
+        texts = long_documents.read(home, workload) if request["workload"] in long_documents.WINDOWS else lane._jsonl(home / "scorers" / workload["source"] / workload["file"])
     else:
         panel = lane.load_panel(WORKLOADS[request["workload"]])
         source = lane.harness_pins(pins, panel["harness"])
         lane.verify_prepared(lane.harness_home(source, cache), source)
-    managed, slots = request["server"]["mode"] == "managed", max(request["load"]["concurrency"])
-    if managed:
+    managed, container = request["server"]["mode"] != "attach", request["server"]["mode"] == vllm.MODE
+    slots = request["server"]["max_sessions"] if container else max(request["load"]["concurrency"])
+    if managed and not container:
         lane.check_files(request)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Another public benchmark run is active."):
+        owner = vllm.owner_of(cache) if container else ""
+        cards = vllm.check_machine(request, owner) if container else []
         before = lane.machine_sample()
         problem = lane.readiness_problem(before, lane.competing_benchmark(servers=managed))
         if problem:
@@ -389,23 +436,36 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         log, started, reason, seen = private / "server.log", time.monotonic(), None, None
         deadline, levels, confirmed = started + request["limits"]["wall_seconds"], [], False
         with lane._Stop() as stop, contextlib.ExitStack() as stack:
-            process = None
-            if managed:
-                process = stack.enter_context(lane.leashed(lane.server_command(request, port, slots),
-                                                           lane._base_env({"HOME": str(private / "home")}), log, private))
+            process, log_start, count = None, 0, ""
+            watch = stack.enter_context(card_readings.Watch())  # first in, so it leaves last and sees the server gone
+            if container:
+                process = stack.enter_context(vllm.container(request, cards, port, log, owner))
+                watch.follow(lambda: vllm._docker("top", process.name, "-eo", "pid").stdout.split()[1:])
                 say("loading the model")
-            lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop,
-                             min(deadline, time.monotonic() + (600 if managed else 10)), lambda: None)
-            seen = lane.observe_server(base, request, log if managed else None)
-            problem = lane.setting_problem(request, seen, slots)
-            if problem:
-                raise lane.HarnessError(problem)
+                vllm.wait_ready(base, process, stop, min(deadline, time.monotonic() + vllm.LOAD_SECONDS), log)
+                seen = vllm.observe(base, request, process, log)
+                vllm.check_settings(request, seen)
+                log_start, count = log.stat().st_size, vllm.metrics(base[:-3])
+            else:
+                if managed:
+                    process = stack.enter_context(lane.leashed(lane.server_command(request, port, slots),
+                                                               lane._base_env({"HOME": str(private / "home")}), log, private))
+                    watch.follow(lambda: [process.pid])
+                    say("loading the model")
+                lane._wait_ready(base[:-3] + "/health" if managed else base + "/models", process, stop,
+                                 min(deadline, time.monotonic() + (600 if managed else 10)), lambda: None)
+                seen = lane.observe_server(base, request, log if managed else None)
+                problem = lane.setting_problem(request, seen, slots)
+                if problem:
+                    raise lane.HarnessError(problem)
+            first_count = count
+            watch.mark("loaded")
             for concurrency in request["load"]["concurrency"]:
                 say("%d at a time" % concurrency)
                 folder, pressure = private / ("load-%d" % concurrency), 0
                 if documents:
                     prompts = private / ("conversations-%d.json" % concurrency)
-                    planned = write_conversations(prompts, request, workload, lane._jsonl(home / "scorers" / workload["source"] / workload["file"]))
+                    planned = write_conversations(prompts, request, workload, texts)
                 with lane.leashed(client_command(home, request, base[:-3], prompts, folder, concurrency),
                                   lane.harness_env(home, private / "home", client_settings(home, private / "home")),
                                   private / "client.log", private) as child:
@@ -419,7 +479,15 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 summary = summarize(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"], client_seconds(folder))
                 levels.append({"concurrency": concurrency, "peak_pressure_level": pressure or None, "summary": summary,
                                "by_kind": by_kind(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
+                               "by_round": by_round(requests, request.get("first_answer_target_ms"), request["reply"]["thinking"]),
                                "unexpected_reuse": unexpected_reuse(requests) if documents else None, "requests": requests})
+                if container:
+                    count, earlier = vllm.metrics(base[:-3]), count
+                    levels[-1]["preemptions"] = vllm.preemptions(earlier, count)
+                if container and reason is None and (process.poll() is not None or not vllm.alive(base[:-3])):
+                    reason = "server_exited"  # its web server can outlive the engine and fail every request politely
+                if reason is None and (container or documents) and any(row.get("context_too_small") for row in requests):
+                    reason = "context_too_small"
                 reason = reason or level_problem(summary, child.returncode)
                 if not managed and reason is None:
                     try:  # a dead server must not read as a server at its limit
@@ -427,45 +495,72 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                     except Exception:  # noqa: BLE001 - any failure means the same thing here
                         reason = "server_gone"
                 if managed and reason is None:
-                    sent = [{"model_reply": True, "output_tokens": row["tokens"]} for level in levels for row in level["requests"]
-                            if row["outcome"] in ("answered", "no_answer")]
-                    if sent:  # nothing to prove if the server refused every request
-                        reason = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(log), sent)
+                    replies = [row for level in levels for row in level["requests"] if row["outcome"] in ("answered", "no_answer")]
+                    if replies:  # nothing to prove if the server refused every request
+                        reason = vllm.evidence_problem(request, vllm._text(log, log_start), first_count, count, replies) if container else lane.evidence_problem(
+                            {"protocol": "paired_v1"}, lane._server_evidence(log), [{"model_reply": True, "output_tokens": row["tokens"]} for row in replies])
                         confirmed = reason is None
                 if reason:
                     break
-            after = lane.observe_server(base, request, log if managed else None) if reason is None else None
-            if after and lane._replaced(seen, after):
+            watch.mark("finished")
+            after = None
+            if reason is None:
+                after = vllm.observe(base, request, process, log) if container else lane.observe_server(base, request, log if managed else None)
+            if after and (lane._replaced(seen, after) or container and not vllm.still_as_requested(request, after)):
                 reason = "server_changed_during_the_run"
+        if container and not process.stopped:
+            reason = reason or "server_could_not_be_removed"
         report = {
             "report_version": REPORT_VERSION, "experimental": True, "publishable": False,
+            "engine": "vllm" if container else "llama.cpp" if managed else None,
+            "hardware": hardware(), "card_readings": watch.report(on_cards=container or managed and request["server"]["gpu_layers"] > 0),
             "state": "complete" if reason is None else "incomplete", "stopped_by": reason,
             "evidence_tier": "managed_local_run" if managed else "community_observation", "model_label": request["model"]["label"],
             "request": {**{key: request[key] for key in ("workload", "load", "reply", "limits")},
                         "first_answer_target_ms": request.get("first_answer_target_ms"), "body": request_body(request),
-                        "model": {key: value for key, value in request["model"].items() if key != "path"},
+                        "model": {key: value for key, value in request["model"].items() if key not in ("path", "folder")},
                         "server": {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")},
                         "model_name_sha256": lane._digest(request["server"]["model_name"]) if not managed else None,
                         "slots": slots if managed else None},
             "sampler_confirmed_by_server_log": confirmed and reason is None,
             "workload_sha256": lane._digest(workload) if documents else panel["rows_sha256"], "client": client, "reported_server": seen,
-            "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
+            "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__)), "card_readings_sha256": lane._sha256_file(Path(card_readings.__file__)),
+                       **({"long_documents_sha256": lane._sha256_file(Path(long_documents.__file__))} if request["workload"] in long_documents.WINDOWS else {}),
+                       **({"managed_vllm_sha256": lane._sha256_file(Path(vllm.__file__))} if container else {})},
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
             "client_errors": client_errors(private) if reason else None}
+        if container:  # only where they say something
+            pin = vllm.load_pin()
+            report.update(engine_image={key: pin[key] for key in ("image", "digest", "engine_version", "cuda")}, server_removed=process.stopped,
+                          server_failure=vllm.diagnose(vllm._text(log, log_start), loading=False) if reason == "server_exited" else None,
+                          settings_not_used_by_the_engine=vllm.NOT_USED_BY_VLLM)
         write_json_atomic(str(output / "report.json"), report)
         return report
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--request-file", required=True)
-    parser.add_argument("--output", required=True, help="A new folder.")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--request-file", help="Time the server this file describes.")
+    action.add_argument("--compare", nargs=2, metavar=("FIRST", "SECOND"), help="Put two finished runs side by side. Takes their output folders and asks no model.")
+    action.add_argument("--prepare-vllm", metavar="ORG/MODEL@COMMIT", help="Download the pinned vLLM image and one model. The only step that uses the network.")
+    parser.add_argument("--output", help="A new folder for the run, or for the model files with --prepare-vllm.")
 
 
 def command(args: argparse.Namespace) -> int:
+    say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
+        if not args.compare and not args.output:
+            raise lane.HarnessError("--output is required")
+        if args.prepare_vllm:
+            print(json.dumps({"model": vllm.prepare(args.prepare_vllm, Path(args.output), say)}, indent=2))
+            return 0
+        if args.compare:
+            from infergrade import endpoint_compare  # here, because it builds on this module
+            print(json.dumps(endpoint_compare.run(*map(Path, args.compare)), indent=2))
+            return 0
         payload = lane._load(Path(args.request_file))
-        report = run(payload, Path(args.output), lane.default_cache(), lambda line: print(line, file=sys.stderr, flush=True))
+        report = run(payload, Path(args.output), lane.default_cache(), say)
     except (lane.HarnessError, RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
@@ -474,7 +569,7 @@ def command(args: argparse.Namespace) -> int:
         return 2
     if report["state"] != "complete":
         print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
-    print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "evidence_tier": report["evidence_tier"],
+    print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "server_failure": report.get("server_failure"), "evidence_tier": report["evidence_tier"],
                       "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {})}
                                  for level in report["levels"]]}, indent=2))
     return lane.EXIT_CODES[report["state"]]

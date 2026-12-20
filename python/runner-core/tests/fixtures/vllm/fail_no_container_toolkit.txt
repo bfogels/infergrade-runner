@@ -1,0 +1,4 @@
+# Not from InferGrade hardware. No InferGrade machine has run this image yet.
+# Written from the message of Docker's daemon (moby) when no GPU driver is registered.
+# Values are made up. Replace this file with a recorded log after the first real run.
+docker: Error response from daemon: could not select device driver "" with capabilities: [[gpu]]

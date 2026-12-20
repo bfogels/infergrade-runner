@@ -213,6 +213,20 @@
         }
       }
     },
+    "cuad": {
+      "harness": "aiperf",
+      "repository": "https://huggingface.co/datasets/theatticusproject/cuad",
+      "commit": "a3c393f5d103fd0c516374e4fdff676c8176dcb1",
+      "license": "CC-BY-4.0",
+      "base_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/",
+      "on_request": true,
+      "files": {
+        "CUAD_v1.json": {
+          "sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+          "size_bytes": 40128638
+        }
+      }
+    },
     "mt_rag": {
       "harness": "aiperf",
       "repository": "https://github.com/IBM/mt-rag-benchmark",
