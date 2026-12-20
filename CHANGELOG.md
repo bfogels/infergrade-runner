@@ -20,6 +20,9 @@ incremental changes only — see the git history.
   Its comparison shows gained and lost answers, time and length per question, whether
   cut-off replies could change the result, and the noise of a repeat. `reference_v1`
   requests can name a seed, and runs with several seeds are compared together.
+  Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
+  a setup still answers well at the load it was chosen for. `check-load` judges the change
+  on questions that took no part in choosing the settings.
 - Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
   tool conversations, graded by the unmodified harness, with a tool for auditing how often its
   checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.

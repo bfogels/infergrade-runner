@@ -23,6 +23,7 @@ too small to compare models.
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
 comparison says so. Nothing combines results of several benchmarks yet. Code that does so later has to use
 `public_harness.headline_reports`, which refuses both by default.
+| `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 
 ## Use it
 

@@ -42,6 +42,7 @@ import zipfile
 
 from infergrade import __version__
 from infergrade import public_harness_bfcl as bfcl
+from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_scicode as scicode
@@ -70,6 +71,7 @@ SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1
 SEED = 1  # for paired_v1, and for reference_v1 when the request names none
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
+           documents.BENCHMARK: ("accuracy",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), "scicode": ("subproblems", "main_problem")}
 _OWN = {bfcl.BENCHMARK: bfcl, "scicode": scicode}  # Inspect tasks that are more than one question and one reply
 # An item here is many replies. Time and tokens are totals over all of them, so nothing may be
@@ -83,8 +85,8 @@ MANY_REPLIES = set(MULTI_TIMING)
 DIAGNOSTIC = {bfcl.BENCHMARK: "its checker's error rate has not been measured, see docs/bfcl_multi_turn.md",
               "super_gpqa": "its answer reader marks correct replies wrong, see docs/public_harness_lane.md"}
 # EvalScope benchmarks: the row field that names an item, and the one that splits the logs into files.
-_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend"}
-_ROW_SUBSET = {"super_gpqa": "field"}
+_ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string_to_prepend", documents.BENCHMARK: "_id"}
+_ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}
 _CONTINUOUS = {"mrcr_score"}  # anything from 0 to 1, not only wrong or right
 _NON_BINARY = _CONTINUOUS | {scicode.STEPS}
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
@@ -153,7 +155,7 @@ def _exact(value: Any, where: str, required: Mapping[str, type], optional: Mappi
 def validate_request(payload: Any) -> Dict[str, Any]:
     """Return a checked copy. Unknown fields are refused, never ignored."""
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
     if request["protocol"] not in PROTOCOLS:
@@ -162,6 +164,8 @@ def validate_request(payload: Any) -> Dict[str, Any]:
         raise HarnessError("sampler is required for reference_v1 and not allowed otherwise")
     if "sampler" in request:
         _check_sampler(request["sampler"])
+    if not 1 <= request.get("concurrency", 1) <= documents.MAX_CONCURRENCY:
+        raise HarnessError("concurrency must be between 1 and %d" % documents.MAX_CONCURRENCY)
     if "seed" in request:
         if request["protocol"] != "reference_v1" or request["sampler"]["settings"]["temperature"] == 0:
             raise HarnessError("seed is only for reference_v1 with a temperature above 0; otherwise nothing is drawn at random")
@@ -252,7 +256,7 @@ def load_panel(panel_id: str) -> Dict[str, Any]:
         whole, count = load_panel(panel["first_of"]), panel["count"]
         if not 0 < count < len(whole["item_ids"]):
             raise HarnessError("panel %s is not a part of %s" % (panel_id, panel["first_of"]))
-        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256")
+        listed = ("item_ids", "strata", "steps", "item_sha256", "sent_sha256", "prompt_tokens")
         panel = {**whole, **{key: whole[key][:count] for key in listed if key in whole}, **panel}
     if len(set(panel["item_ids"])) != len(panel["item_ids"]) or not panel["item_ids"]:
         raise HarnessError("panel %s has repeated or no item ids" % panel_id)
@@ -282,10 +286,12 @@ def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
     path = home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
     if not path.is_file():
         raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
-    if path.suffix != ".parquet":
+    if path.suffix == ".jsonl":
         return panel_rows(panel, path.read_bytes())
     if _sha256_file(path) != load_pins()["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]]["sha256"]:
         raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+    if path.suffix == ".json":
+        return panel_rows(panel, *documents.records(path, panel["item_ids"]))
     done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
     count, _, rows = done.stdout.partition(b"\n")
@@ -736,6 +742,7 @@ def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     return {"temperature": temperature, "seed": request.get("seed", SEED), "max_tokens": limits["output_tokens_per_item"],
             "timeout": limits["request_timeout_seconds"],
             "extra_body": {"chat_template_kwargs": {"enable_thinking": PROTOCOLS[request["protocol"]]["thinking"]}, **chosen,
+                           **({"cache_prompt": request["prompt_cache"]} if "prompt_cache" in request else {}),
                            # vLLM's name for the same setting. llama-server ignores it.
                            "repetition_penalty": chosen["repeat_penalty"],
                            # A file can also replace the sampler order. Without temperature in it,
@@ -753,7 +760,7 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
                "--dataset-args", json.dumps({panel["benchmark"]: {"local_path": str(dataset)}}),
-               "--eval-batch-size", "1", "--generation-config", json.dumps(generation_config(request)),
+               "--eval-batch-size", str(request.get("concurrency", 1)), "--generation-config", json.dumps(generation_config(request)),
                "--work-dir", str(work), "--no-timestamp"]
     if reuse:
         command += ["--use-cache", str(work)]
@@ -830,6 +837,8 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
     if benchmark == "openai_mrcr":  # a whole conversation, with the model's reply after it
         wanted = [(message["role"], message["content"]) for message in json.loads(row["prompt"])]
         return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
+    if benchmark == documents.BENCHMARK:
+        return not documents.asked_whole(row, _split(question)[0])
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
@@ -940,6 +949,8 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
             item = _item(item_id, choice["message"]["content"], choice.get("stop_reason"), usage.get("input_tokens"),
                          usage.get("output_tokens"), output.get("time"), output.get("error"),
                          score.get("value") if score.get("status") == "success" else None, metrics, token_cap)
+            if benchmark == documents.BENCHMARK:
+                item.update(documents.notes(usage, score))
             if "strata" in panel:
                 item["stratum"] = panel["strata"][index]
         items.append(item)
@@ -1042,8 +1053,9 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key != "path"}
-    code = [__file__, inspect_log.__file__, *([_OWN[panel["benchmark"]].__file__] if panel["benchmark"] in _OWN else [])]
-    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), "generation": generation_config(request),
+    adapter = documents if panel["benchmark"] == documents.BENCHMARK else _OWN.get(panel["benchmark"])
+    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
+    return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in code])}}
@@ -1141,6 +1153,10 @@ def check_files(request: Mapping[str, Any]) -> None:
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
                 say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
+    request, problem = documents.with_load(request, panel)
+    if problem:
+        raise HarnessError(problem)
+    slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
     harness = _verified(home, spec, panel, cache)
@@ -1213,20 +1229,23 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 log_start = server_log.stat().st_size if server_log.is_file() else 0
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
-                process = stack.enter_context(leashed(server_command(request, port), _base_env({"HOME": str(private / "home")}),
+                process = stack.enter_context(leashed(server_command(request, port, slots), _base_env({"HOME": str(private / "home")}),
                                                       server_log, private))
                 say("loading the model")
                 _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
             seen = observe_server(base, request, server_log if managed else None, log_start)
-            problem = setting_problem(request, seen) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
+            if documents.load_of(request) and not managed:
+                with contextlib.suppress(Exception):
+                    seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
+            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
             if problem:
                 raise HarnessError(problem)
             if time.monotonic() > deadline:
                 raise HarnessError("the wall time limit was reached before the first question")
             # On disk before the first question, so replies always have a recorded author.
-            attempt.update(server=seen, asked=True)
+            attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
             extra = _inspect_env(home, panel, base, private) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
@@ -1235,7 +1254,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", private))
-            shown, carried, checked = -1, progress(work, label, panel)[0], not managed
+            own_check = panel["benchmark"] == documents.BENCHMARK
+            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
                 answered, tokens = progress(work, label, panel)
@@ -1244,7 +1264,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if not checked and answered - carried >= 2:  # do not spend an hour to find out
-                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start))
+                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed else None
+                    if own_check and reason is None:
+                        reason = documents.run_problem(request, panel, ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]), None)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
@@ -1281,6 +1303,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
+    load = None
+    if panel["benchmark"] == documents.BENCHMARK:
+        load = documents.load_seen(request, panel, items, server_log if managed else None, record["attempts"])
+        if reason == "finished":
+            reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
         reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request)) or reason
@@ -1296,9 +1323,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
-                                         "server": {**request["server"], "binary": "<llama-server>"}}, port)},
+                                         "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
         "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
-        "summary": summary, "items": items, "attempts": record["attempts"],
+        "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": record["attempts"],
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
@@ -1337,7 +1364,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
     logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
     if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
-            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))):
+            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
+            or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
@@ -1424,7 +1452,7 @@ def _replay(replies: Mapping[str, Mapping[str, Any]], key: Callable[[List[Mappin
 
 def _asked(identity: Mapping[str, Any]) -> Dict[str, Any]:
     """The finished run's request, as far as its settings depend on it."""
-    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"]}
+    return {**{key: identity[key] for key in ("protocol", "sampler", "limits", "model", "server")}, "seed": identity["generation"]["seed"], **documents.load_of(identity)}
 
 
 def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
@@ -1488,13 +1516,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     ready.add_argument("--scicode", action="store_true", help="Also fetch SciCode (1 GB) and build its test container. Needs Docker.")
-    ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr",), help="Also fetch this large dataset (MRCR: 191 MB).")
+    ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", documents.BENCHMARK), help="Also fetch this large dataset (MRCR: 191 MB, LongBench v2: 466 MB).")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)
     execute.add_argument("--output", required=True, help="A new folder, or the folder of the run to resume.")
     execute.add_argument("--resume", action="store_true", help="Continue an interrupted run with identical settings.")
     regrade = actions.add_parser("rescore", help="Regrade a finished run offline, without a model server.")
     regrade.add_argument("--output", required=True)
+    load = actions.add_parser("check-load", help="Compare one setup's document answers asked one at a time with those asked at a load. Asks no model.")
+    load.add_argument("--alone", required=True, metavar="RUN", help="Folder of the run at concurrency 1.")
+    load.add_argument("--loaded", required=True, metavar="RUN", help="Folder of the run of the same setup at the chosen load.")
+    load.add_argument("--margin", type=float, required=True, help="The loss you accept, as a fraction, chosen before the runs.")
+    load.add_argument("--alpha", type=float, default=0.05, help="Error rate. Divide 0.05 by the number of planned claims.")
     pair = actions.add_parser("compare", help="Compare two finished and regraded runs question by question. Asks no model.")
     pair.add_argument("--comparator", "--reference", nargs="+", required=True, metavar="RUN", help="Folder of the run to compare against, such as Q8. With several seeds, one folder for each.")
     pair.add_argument("--candidate", nargs="+", required=True, metavar="RUN", help="Folder of the other run, such as Q4, with the same seeds.")
@@ -1528,6 +1561,10 @@ def command(args: argparse.Namespace) -> int:
             result = rescore(Path(args.output), cache)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result["harness_regrade_identical"] and result["authors_scorer_identical"] is not False else 4
+        if args.harness_action == "check-load":
+            from . import public_harness_load  # here, because it builds on this module
+            print(json.dumps(public_harness_load.run(Path(args.alone), Path(args.loaded), args.margin, args.alpha), indent=2, sort_keys=True))
+            return 0
         if args.harness_action in ("compare", "check-curve"):
             from . import public_harness_compare  # here, because it builds on this module
             found = (public_harness_compare.run(args.comparator, args.candidate, args.margin, args.alpha, args.repeat) if args.harness_action == "compare"
@@ -1545,5 +1582,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", "summary", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]

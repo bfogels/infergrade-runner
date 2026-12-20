@@ -213,6 +213,20 @@
         }
       }
     },
+    "longbench_v2": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+      "commit": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+      "license": "Apache-2.0",
+      "base_url": "https://huggingface.co/datasets/zai-org/LongBench-v2/resolve/2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9/",
+      "on_request": true,
+      "files": {
+        "data.json": {
+          "sha256": "15d61c22d92c96900b3c4948b6aeea218d3214b676a65df48e7b8555604c7fe2",
+          "size_bytes": 465490535
+        }
+      }
+    },
     "mt_rag": {
       "harness": "aiperf",
       "repository": "https://github.com/IBM/mt-rag-benchmark",

@@ -29,6 +29,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Paired difference (experimental)](paired_difference.md)
 - [Public benchmark lane (experimental)](public_harness_lane.md)
 - [BFCL multi-turn and the audit of its checker (experimental)](bfcl_multi_turn.md)
+- [Document questions at a chosen load (experimental)](document_questions.md)
 - [Endpoint performance (experimental)](endpoint_performance.md)
 - [Engine qualification (experimental)](engine_qualification.md)
 - [Server packet A (experimental)](server_packet_a.md)

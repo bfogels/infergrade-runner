@@ -191,8 +191,9 @@ class PinTests(unittest.TestCase):
         panels = lane.list_panels()
         self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
-                          "bfcl-multi-turn-40-v1": 40, "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
-                          "scicode-6-v1": 6, "scicode-59-v1": 59})
+                          "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
+                          "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
+                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
@@ -224,10 +225,10 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence"})
+                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents"})
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
-                                (lane.public_harness_evidence, set())):
+                                (lane.public_harness_evidence, set()), (lane.documents, set())):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
@@ -362,6 +363,14 @@ class RunTests(unittest.TestCase):
         logged = report["attempts"][0]["server_logged"]
         self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
         self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")
+        # What one panel needs must not change the reports of the others: the server packets read them strictly.
+        self.assertEqual([sorted(part) for part in (report, report["identity"], report["attempts"][0], report["items"][0])], [
+            ["attempts", "evidence_tier", "experimental", "identity", "identity_sha256", "items", "model_label", "native_logs", "observed", "publishable", "report_version",
+             "reported_server", "requested_server", "state", "summary", "thinking"],
+            ["generation", "harness", "limits", "model", "panel_id", "panel_sha256", "port", "protocol", "request_version", "runner", "sampler", "server"],
+            ["asked", "items_already_answered", "machine_after", "machine_before", "machine_peak", "number", "outcome", "server", "server_logged", "started_unix", "wall_seconds"],
+            ["empty_answer", "finish_reason", "hit_token_cap", "inline_think_tag", "input_tokens", "item_id", "model_reply", "output_tokens", "reasoning_characters",
+             "reply_sha256", "scores", "seconds", "status"]])
         text = (self.out / "report.json").read_text() + (self.out / "run.json").read_text()
         for private in ("question", str(self.work), "s3cret"):
             self.assertNotIn(private, text)
