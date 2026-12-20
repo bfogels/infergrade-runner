@@ -502,7 +502,17 @@ class RunTests(unittest.TestCase):
                     lane.rescore(self.out, self.work / "cache")
             self.assertFalse((self.out / "rescore.json").exists())
             older = {key: value for key, value in honest.items() if key != "observed"}
-            for report in (honest, older):  # a report from before that section was added is still regraded
+            # Made on another machine: the last digit of an interval can differ. Anything larger is an edit.
+            def nudged(by):
+                report = copy.deepcopy(honest)
+                for score in report["summary"]["scores"].values():
+                    score["wilson_95"] = [end + by for end in score["wilson_95"]]
+                return report
+            path.write_text(json.dumps(nudged(1e-6)))
+            with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                lane.rescore(self.out, self.work / "cache")
+            self.assertNotEqual(nudged(2e-16)["summary"], honest["summary"])
+            for report in (honest, older, nudged(2e-16)):  # a report from before that section was added is still regraded
                 path.write_text(json.dumps(report))
                 self.assertTrue(lane.rescore(self.out, self.work / "cache")["harness_regrade_identical"])
 
