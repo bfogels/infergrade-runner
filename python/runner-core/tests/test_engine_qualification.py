@@ -363,6 +363,11 @@ class RuleTests(unittest.TestCase):
         cut = step(True)
         cut["thinking"] = {"sum": dict(thought, finish="length", content="")}
         self.assertEqual(gate.check_thinking(step(True), cut)["status"], "unproven", "the end of thinking was never seen")
+        leaky = step(True)
+        leaky["answers"] = {"q": dict(thought, reasoning="", content="<think>hm</think>109")}
+        self.assertEqual(gate.check_thinking(step(True), leaky)["newly_leaked"], 1)
+        self.assertEqual([gate.check_thinking(*both)["status"] for both in ((step(True), leaky), (leaky, step(True)), (leaky, leaky))], ["fail", "pass", "pass"],
+                         "the same tokens with thinking now in the answer is a fault; a leak the build in use has too is not new")
 
 
 class SpeedTests(unittest.TestCase):
