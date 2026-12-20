@@ -299,14 +299,28 @@ def harness_home(spec: Mapping[str, Any], cache: Path) -> Path:
     return cache / ("%s-%s-%s" % (spec["name"], spec["packages"][0]["version"], _digest(spec)[:12]))
 
 
+def _transient_download_error(error: OSError) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        error.close()
+        # Leave any server-directed backoff to a later prepare, never retry sooner.
+        return error.code in (408, 429, 500, 502, 503, 504) and (error.headers or {}).get("Retry-After") is None
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionAbortedError)) or (
+        isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN)
+
+
 def _download(url: str, sha256: str, limit: int) -> bytes:
     if urllib.parse.urlsplit(url).scheme != "https":
         raise HarnessError("downloads must use https")
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read(limit + 1)
-    except (urllib.error.URLError, OSError) as error:
-        raise HarnessError("could not download %s: %s" % (url, error)) from None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                data = response.read(limit + 1)
+            break
+        except OSError as error:
+            if not _transient_download_error(error) or attempt == 2:
+                raise HarnessError("could not download %s: %s" % (url, error)) from None
+            time.sleep(2 ** attempt)
     if len(data) > limit or hashlib.sha256(data).hexdigest() != sha256:
         raise HarnessError("%s is not the pinned file" % url)
     return data
