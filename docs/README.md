@@ -28,6 +28,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Capability Benchmarks](capability_benchmarks.md)
 - [Paired difference (experimental)](paired_difference.md)
 - [Public benchmark lane (experimental)](public_harness_lane.md)
+- [Document questions at a chosen load (experimental)](document_questions.md)
 - [Endpoint performance (experimental)](endpoint_performance.md)
 - [Server packet A (experimental)](server_packet_a.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)

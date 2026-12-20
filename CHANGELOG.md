@@ -17,6 +17,8 @@ incremental changes only — see the git history.
   panels) against a local model server,
   can be interrupted and resumed, and regrades saved replies offline with both the
   harness and the benchmark authors' scorer. Results stay local and feed no score.
+  Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
+  a setup still answers well at the load it was chosen for; `check-load` shows the change.
 - Adds the experimental `endpoint-performance` command. It times a local model
   server with unmodified NVIDIA AIPerf, separates the first answer from the first
   token, and counts every request that failed or never answered. Besides short prompts it

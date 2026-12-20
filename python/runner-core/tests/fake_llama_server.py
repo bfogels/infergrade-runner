@@ -8,6 +8,7 @@ import hashlib
 import http.server
 import json
 import os
+import queue
 import sys
 import time
 
@@ -21,15 +22,18 @@ BEHAVIOR = json.loads(open(MODEL, encoding="utf-8").read())
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
+FREE_SLOTS = queue.Queue()
+for number in range(SLOTS):
+    FREE_SLOTS.put(number)
 
 
-SAMPLER = """0.00.881.345 I slot launch_slot_: id  0 | task -1 | sampler chain: {chain}
-0.00.881.354 I slot launch_slot_: id  0 | task -1 | sampler params:\x20
+SAMPLER = """0.00.881.345 I slot launch_slot_: id {slot:2d} | task -1 | sampler chain: {chain}
+0.00.881.354 I slot launch_slot_: id {slot:2d} | task -1 | sampler params:\x20
 \trepeat_last_n = {repeat_last_n}, repeat_penalty = {repeat_penalty:.3f}, frequency_penalty = {frequency_penalty:.3f}, presence_penalty = {presence_penalty:.3f}
 \tdry_multiplier = {dry_multiplier:.3f}, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
 \ttop_k = {top_k}, top_p = {top_p:.3f}, min_p = {min_p:.3f}, xtc_probability = {xtc_probability:.3f}, xtc_threshold = 0.100, typical_p = 1.000, temp = {temperature:.3f}
 \tmirostat = {mirostat}, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
-0.00.881.355 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0"""
+0.00.881.355 I slot launch_slot_: id {slot:2d} | task 0 | processing task, is_child = 0"""
 
 
 def reply_to(prompt):
@@ -47,19 +51,19 @@ def reply_to(prompt):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def log_generation(self, body, tokens):
+    def log_generation(self, body, tokens, slot=0):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+        print(SAMPLER.format(slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}))
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
         if not BEHAVIOR.get("silent"):
             print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
-        print("0.01.070.938 I slot      release: id  0 | task 0 | stop processing: n_tokens = 26, truncated = 0", flush=True)
+        print("0.01.070.938 I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % slot, flush=True)
 
     def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
@@ -118,20 +122,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"prompt": "<think>" if on else ""})
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
-        time.sleep(BEHAVIOR.get("delay", 0))
+        if body.get("stream"):
+            time.sleep(BEHAVIOR.get("delay", 0))
+            return self.stream(body)
+        slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
+        try:
+            print("0.00.881.300 I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % slot, flush=True)
+            time.sleep(BEHAVIOR.get("delay", 0))
+            self.reply(body, slot)
+        finally:
+            FREE_SLOTS.put(slot)
+
+    def reply(self, body, slot):
+        prompt = body["messages"][-1]["content"]
+        read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else 5
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
-        if body.get("stream"):
-            return self.stream(body)
-        prompt = body["messages"][-1]["content"]
+        if read >= CONTEXT:  # the words of llama-server b13368
+            return self.answer({"error": {"code": 400, "type": "exceed_context_size_error", "n_prompt_tokens": read, "n_ctx": CONTEXT, "message":
+                                "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (read, CONTEXT)}}, 400)
         message = {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
         if BEHAVIOR.get("thinks"):
             message["reasoning_content"] = "hidden"
-        self.log_generation(body, tokens or 60)
+        self.log_generation(body, tokens or 60, slot)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "stop"), "message": message}],
-            **({"usage": {"prompt_tokens": 5, "completion_tokens": tokens, "total_tokens": 5 + tokens}} if tokens else {})})
+            **({"usage": {"prompt_tokens": read, "completion_tokens": tokens, "total_tokens": read + tokens,
+                          "prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}}} if tokens else {})})
 
     def log_message(self, *_args):
         pass

@@ -17,6 +17,7 @@ too small to compare models.
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 
 ## Use it
 
