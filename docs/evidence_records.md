@@ -38,8 +38,8 @@ the first three.
   and of the file, and no room for anything else. It is `parsed` if the build read the file, and `inspected` if it
   refused. `parsed` does not mean that the model loads.
 - An evidence class outside a fact is refused.
-- **Only listed keys are allowed.** A report has no key for a score, a speed, a fit or a recommendation, and a new key
-  must be added here first. Values under `state`, `status` and `finding` must come from a fixed list. Other text, such
+- **Only listed keys are allowed.** A report has no key for a score, a speed or a recommendation, and a new key must
+  be added here first. The only fit it holds is an estimate's word for each machine, such as `within_estimate`. Values under `state`, `status` and `finding` must come from a fixed list. Other text, such
   as file names, is not checked.
 - The summary must equal the highest level among the facts, with the fixed sentence for that level.
 

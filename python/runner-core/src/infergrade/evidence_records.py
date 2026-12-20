@@ -54,7 +54,9 @@ REPORT_KEYS = frozenset((
     "source", "sources", "state", "stated_by", "statement", "status", "switch", "switch_changes_prompt",
     "template_is_not_the_makers", "tested", "tokenizer", "tokenizer_rules", "total", "trained_context", "unread_files",
     "unset", "unset_is_like", "url", "value", "width"))
-_FREE_NAMES_UNDER = ("sources", "machines")
+# The two places where names are free: the report's sources, and the machines an estimate is set against.
+_FREE_NAMES_AT = re.compile(r"report\.sources|report\.memory\.estimates\[[0-9]+\]\.machines")
+MACHINE_WORDS = ("within_estimate", "tight_by_estimate", "over_by_estimate", "unknown")
 # A test in which an engine build read a file's metadata. It may hold these keys and nothing else.
 TESTED_FACT_KEYS = frozenset(("level", "evidence_class", "source", "tested", "build", "engine", "platform", "finding",
                               "engine_sha256", "file_sha256"))
@@ -215,10 +217,12 @@ def validate_readiness_report(report: Any) -> Dict[str, Any]:
         if not isinstance(source, dict) or not is_web_address(source.get("url")) or not is_time(source.get("retrieved_at")):
             raise RecordRefused("source %s has no address or date" % name)
     for path, item in _dicts(report):
-        free = path.rsplit(".", 1)[-1] in _FREE_NAMES_UNDER
+        free = bool(_FREE_NAMES_AT.fullmatch(path))
         for key in item:
-            if not (is_name(key, 80, 1) if free else key in REPORT_KEYS):
+            if not (is_name(key, 80, 1) and not set(key) & set(".[]") if free else key in REPORT_KEYS):
                 raise RecordRefused("a report may not say: " + str(key)[:40])
+        if path.endswith(".machines") and any(value not in MACHINE_WORDS for value in item.values()):
+            raise RecordRefused("%s holds more than an estimate's word for each machine" % path)
         for key in ("state", "status", "finding"):
             if key in item and (not isinstance(item[key], str) or item[key] not in STATE_WORDS):
                 raise RecordRefused("%s.%s is not one of the allowed words" % (path, key))

@@ -11,8 +11,8 @@ EXAMPLES_FILE = HERE / "evidence_records_v1.examples.json"
 EXAMPLES = json.loads(EXAMPLES_FILE.read_text(encoding="utf-8"))
 CHECKS = {"readiness": records.validate_readiness_report, "external_observation": records.validate_external_observation}
 # The Hub's tests hold the same two digests for its copies. Change a file, and both repositories must change together.
-EXAMPLES_SHA256 = "f76dc72ee06839673baf7061934bedacffd469fa08521fe1b7c0ac91716a640c"
-RULES_SHA256 = "cf60fe91d6d55c97b1fa74bbd3064d02a33074a3ad1199a390859d8586ba6398"
+EXAMPLES_SHA256 = "62cc5a708e1990dcc971f91326d7c933e291857ef455425ff6f1b844976eafdf"
+RULES_SHA256 = "e2508ade4d4ab87f4f2e9e748d5d3e8f7031bf70e28229ab4201ce2a16069968"
 
 
 class SharedExamples(unittest.TestCase):

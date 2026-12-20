@@ -104,7 +104,11 @@
        "status": "estimated",
        "cache_bytes": 352321536,
        "low_bytes": 2182075360,
-       "high_bytes": 2987381728
+       "high_bytes": 2987381728,
+       "machines": {
+        "apple_m1_pro_16": "within_estimate",
+        "apple_m4_pro_24": "unknown"
+       }
       },
       {
        "status": "unknown",
@@ -234,7 +238,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -293,7 +301,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -352,7 +364,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -411,7 +427,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -470,7 +490,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -529,7 +553,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -587,7 +615,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -646,7 +678,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -709,7 +745,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -770,7 +810,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -829,7 +873,11 @@
         "status": "measured",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -888,7 +936,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -948,7 +1000,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1007,7 +1063,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1068,7 +1128,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1126,7 +1190,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1185,7 +1253,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1243,7 +1315,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1302,7 +1378,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1355,7 +1435,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1407,7 +1491,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1466,7 +1554,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -1522,7 +1614,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2073,7 +2169,11 @@
        {
         "status": "estimated",
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2129,7 +2229,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2188,7 +2292,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2247,7 +2355,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2306,7 +2418,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2794,6 +2910,270 @@
     }
    },
    {
+    "why": "a machine with more than an estimate's word",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown",
+         "m4_16gb": "fits; measured 55 tokens/s, recommended"
+        }
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "free names in a place that is not the sources",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072,
+      "sources": {
+       "points": 91.2
+      }
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
+    "why": "machines outside an estimate",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files.",
+     "machines": {
+      "apple_m1_pro_16": "within_estimate"
+     }
+    }
+   },
+   {
+    "why": "a source name that opens another place",
+    "record": {
+     "schema_version": "infergrade.experimental.model_readiness.v1",
+     "experimental": true,
+     "generated_at": "2026-12-20T03:00:00Z",
+     "model": {
+      "id": "Maker/New-3B",
+      "state": "available"
+     },
+     "sources": {
+      "page": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "a.machines": {
+       "url": "https://huggingface.co/Maker/New-3B",
+       "retrieved_at": "2026-12-20T03:00:00Z",
+       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     },
+     "published": {
+      "level": "discovered",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "state": "published"
+     },
+     "not_tested": [
+      "loaded",
+      "executed",
+      "benchmarked",
+      "qualified"
+     ],
+     "file_metadata": {
+      "level": "inspected",
+      "evidence_class": "externally_reported",
+      "source": "page",
+      "architecture": "llama",
+      "context_tokens": 131072
+     },
+     "memory": {
+      "level": "inspected",
+      "evidence_class": "estimated",
+      "source": "page",
+      "estimates": [
+       {
+        "status": "estimated",
+        "cache_bytes": 352321536,
+        "low_bytes": 2182075360,
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
+       },
+       {
+        "status": "unknown",
+        "reasons": [
+         "cache_type_outside_policy"
+        ]
+       }
+      ]
+     },
+     "highest_level": "inspected",
+     "statement": "The published metadata was read. No engine build has been tested on these files."
+    }
+   },
+   {
     "why": "a state that is not a word",
     "record": {
      "schema_version": "infergrade.experimental.model_readiness.v1",
@@ -2838,7 +3218,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2897,7 +3281,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -2952,7 +3340,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3016,7 +3408,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3075,7 +3471,11 @@
         "status": "estimated",
         "cache_bytes": 0,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3134,7 +3534,11 @@
         "status": "estimated",
         "cache_bytes": true,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3193,7 +3597,11 @@
         "status": "estimated",
         "cache_bytes": 0.5,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3253,7 +3661,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3313,7 +3725,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3373,7 +3789,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3433,7 +3853,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3493,7 +3917,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3553,7 +3981,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3613,7 +4045,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3673,7 +4109,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3733,7 +4173,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3793,7 +4237,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3853,7 +4301,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3913,7 +4365,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -3973,7 +4429,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4033,7 +4493,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4093,7 +4557,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4153,7 +4621,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4213,7 +4685,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4273,7 +4749,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4333,7 +4813,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4393,7 +4877,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4453,7 +4941,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4513,7 +5005,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4573,7 +5069,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4633,7 +5133,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4693,7 +5197,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4753,7 +5261,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4813,7 +5325,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4873,7 +5389,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4933,7 +5453,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -4993,7 +5517,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -5053,7 +5581,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
@@ -5113,7 +5645,11 @@
         "status": "estimated",
         "cache_bytes": 352321536,
         "low_bytes": 2182075360,
-        "high_bytes": 2987381728
+        "high_bytes": 2987381728,
+        "machines": {
+         "apple_m1_pro_16": "within_estimate",
+         "apple_m4_pro_24": "unknown"
+        }
        },
        {
         "status": "unknown",
