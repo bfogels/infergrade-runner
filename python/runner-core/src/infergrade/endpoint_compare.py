@@ -43,18 +43,29 @@ def _check_duration(report: Mapping[str, Any]) -> None:
         origin = min(clocks, default=0)
         earliest, latest = 0.0, (max(clocks, default=0) - origin) / 1e9
         unanchored = 0.0
-        for row in rows:
+        occupied = [0.0] * len(rows)
+        for index, row in enumerate(rows):
             start, end = row.get("started_ns"), row.get("ended_ns")
-            if row["outcome"] != "answered" or (start is not None and end is not None):
+            if row["outcome"] != "answered":
+                continue
+            if start is not None and end is not None:
+                occupied[index] = (end - start) / 1e9
                 continue
             latency = max(row.get("first_answer_ms") or 0, row.get("total_ms") or 0) / 1000
+            occupied[index] = max(0.0, latency - perf.CLOCK_TOLERANCE_MS / 1000)
             if start is not None:
                 latest = max(latest, (start - origin) / 1e9 + latency)
             elif end is not None:
                 earliest = min(earliest, (end - origin) / 1e9 - latency)
             else:
                 unanchored = max(unanchored, latency)
-        span = max(latest - earliest, unanchored)
+        # Even without timestamps, answers consume one slot each. The turns
+        # of a single chat also run in sequence, however many slots are free.
+        span = max(latest - earliest, unanchored, math.fsum(occupied) / level["concurrency"])
+        if report["request"]["workload"] in perf.CHATS:
+            turns = len(perf.KINDS)
+            for first in range(0, len(rows), turns):
+                span = max(span, math.fsum(occupied[first:first + turns]))
         drain = level["summary"]["seconds_to_drain"]
         if drain is not None and span > drain + perf.CLOCK_TOLERANCE_MS / 1000:
             raise lane.HarnessError("the reported drain time is shorter than the recorded requests")
