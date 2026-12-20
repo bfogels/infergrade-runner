@@ -14,6 +14,7 @@ from unittest import mock
 
 from infergrade import endpoint_performance as perf, long_documents as long, public_harness as lane
 from test_endpoint_performance import performance_request
+from test_managed_vllm import Host, vllm_request
 
 FILES = lane._resources() / "workloads"
 
@@ -179,6 +180,19 @@ class RealTests(unittest.TestCase):
         report = perf.run(long_request(self.work, requests=6, levels=(1, 2), rejects="request (8300 tokens) exceeds the available context size (8192 tokens), try increasing it"),
                           self.work / "out", lane.default_cache())
         self.assertEqual((report["state"], report["stopped_by"], len(report["levels"]), report["levels"][0]["summary"]["failed"]), ("incomplete", "context_too_small", 1, 6))
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class ReuseTests(Host):
+    def test_a_server_that_keeps_prompts_reuses_only_the_follow_up(self):
+        with mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False):
+            report = perf.run(vllm_request(self.work / "model", workload="contract-chat-30-8k-v1", levels=(1, 2)), self.work / "out", lane.default_cache())
+        self.assertEqual((report["state"], report["stopped_by"]), ("complete", None))
+        for level in report["levels"]:
+            kinds = level["by_kind"]
+            self.assertEqual((level["unexpected_reuse"], kinds["first"]["reused_prompt_tokens"]), (0, 0))
+            self.assertLess(kinds["fresh"]["reused_prompt_tokens"], 0.01 * kinds["fresh"]["prompt_tokens"])
+            self.assertGreater(kinds["follow_up"]["reused_prompt_tokens"], 0.9 * kinds["follow_up"]["prompt_tokens"])
 
 
 if __name__ == "__main__":
