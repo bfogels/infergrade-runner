@@ -188,17 +188,23 @@ class LoadCheckTests(unittest.TestCase):
     setUp, made, seal = finished.CompareTests.setUp, finished.CompareTests.made, finished.CompareTests.seal
 
     def run_at(self, name, concurrency, wrong=(), cached=False, panel=WHOLE, identity=(), **options):
-        body = {"seed": 1, "temperature": 0.0, "max_tokens": 4096, "extra_body": {"cache_prompt": cached, "samplers": ["temperature"]}}
-        known = {"concurrency": concurrency, "prompt_cache": cached, "generation": body, "server": {"context_tokens": 32768}, **dict(identity)}
+        known = {"concurrency": concurrency, "prompt_cache": cached, "server": {"context_tokens": 32768}, **dict(identity)}
         size = len(lane.load_panel(panel)["item_ids"])
         load = {"concurrency": concurrency, "prompt_cache": cached, "model_mb_by_device": {"CUDA0": 1.0}, "reused_input_tokens": 88 * 20 * cached, **dict(options.pop("load", {}))}
         rows = options.pop("items", [])
         options["items"] = [{"answer_read": True, **row} for row in [*rows, *[{}] * (size - len(rows))]]
-        options["server"] = {"slots": concurrency, **options.get("server", {})}
+        options["server"] = {"slots": concurrency, "context_tokens_per_slot": 32768, **options.get("server", {})}
         return self.made(name, set(range(58, size)) | set(wrong), panel=panel, identity=known, load=load, **options)
 
     def check(self, alone, loaded, margin=0.1):
         return public_harness_load.run(alone, loaded, margin, 0.05)
+
+    def test_observed_slots_must_confirm_the_recorded_concurrency(self):
+        for asked, slots in ((4, 4), (1, 1)):
+            pair.load(self.run_at("matched", asked, server={"slots": slots}))
+        for asked, slots in ((4, 1), (4, None), (True, 1), (4.0, 4), (documents.MAX_CONCURRENCY + 1, documents.MAX_CONCURRENCY + 1)):
+            with self.subTest(asked=asked, slots=slots), self.assertRaisesRegex(lane.HarnessError, "concurrency"):
+                pair.load(self.run_at("mismatch", asked, server={"slots": slots}))
 
     def test_results(self):
         alone = self.run_at("alone", 1)
@@ -329,7 +335,7 @@ class LoadCheckTests(unittest.TestCase):
         alone = self.run_at("alone", 1)
         for label, loaded, message in (
                 ("no load", self.run_at("same", 1), "same load"), ("another file", self.run_at("file", 4, model="b"), "differ in: model"), ("limits", self.run_at("limits", 4, identity={"limits": {"output_tokens_per_item": 4096, "x": 2}}), "differ in: limits"),
-                ("sampler", self.run_at("sampler", 4, identity={"generation": {"seed": 1, "temperature": 0.5, "extra_body": {}}}), "differ in: generation"), ("less context", self.run_at("context", 4, server={"context_tokens_per_slot": 4096}), "context_tokens_per_slot"),
+                ("sampler", self.run_at("sampler", 4, identity={"protocol": "reference_v1"}, temperature=0.5), "differ in: generation"), ("less context", self.run_at("context", 4, server={"context_tokens_per_slot": 4096}), "context_tokens_per_slot"),
                 ("another build", self.run_at("build", 4, server={"build": "b2"}), "build"), ("another panel", self.made("other"), "only document panels"), ("itself", alone, "with itself"),
                 ("other devices", self.run_at("metal", 4, load={"model_mb_by_device": {"MTL0": 1.0}}), "different devices"), ("copied replies", self.run_at("copy", 4, attempts=lane._load(alone / "report.json")["attempts"]), "copies of one run")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):

@@ -435,14 +435,17 @@ class ReportTests(unittest.TestCase):
         for item_id, steps, passing in zip(panel["item_ids"], panel["steps"], grades):
             parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False, "in_doubt": None} for n in range(steps)]
             rows.append({"item_id": item_id, "status": "graded", "model_reply": True, "scores": {"subproblems": steps * passing, "main_problem": float(passing)}, "steps": parts,
-                         "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
+                         "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 1, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
                          "reply_sha256": str(started), "reply_tokens": [1] * steps})
-        identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "protocol": "paired_v1", "model": {"label": "m", "sha256": str(started % 2)},
-                    "generation": {"seed": seed}, "limits": {"output_tokens_per_item": 256}}
+        identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "protocol": "reference_v1", "model": {"label": "m", "sha256": str(started % 2)},
+                    "sampler": {"settings": {"temperature": 1.0}, "source": "https://huggingface.co/org/model/blob/" + "a" * 40 + "/README.md"},
+                    "server": {"mode": "managed"}, "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 120}}
+        identity["generation"] = lane.generation_config({**identity, "seed": seed})
         report = {"report_version": lane.REPORT_VERSION, "state": "complete", "identity": identity, "identity_sha256": lane._digest(identity), "items": rows,
-                  "evidence_tier": "managed_local_run", "thinking": {"requested": "off"}, "attempts": [{"started_unix": started, "wall_seconds": 1.0}], "summary": lane.summarize(rows, lane.METRICS["scicode"])}
+                  "evidence_tier": "managed_local_run", "thinking": {"requested": "on"}, "attempts": [{"started_unix": started, "wall_seconds": 1.0}], "summary": lane.summarize(rows, lane.METRICS["scicode"])}
         counts = {name: int(sum(row["scores"][name] for row in rows)) for name in lane.METRICS["scicode"]}
-        again = {"report_sha256": lane._digest(report), "identity_sha256": report["identity_sha256"], "items": len(rows), "harness_regrade_identical": True,
+        again = {"rescore_version": lane.RESCORE_VERSION, "model_server_used": False, "authors_scorer_commit": None,
+                 "report_sha256": lane._digest(report), "identity_sha256": report["identity_sha256"], "items": len(rows), "harness_regrade_identical": True,
                  "authors_scorer_identical": None, "metrics": {name: {"run": count, "harness_regrade_mismatches": []} for name, count in counts.items()}}
         folder.mkdir()
         for name, value in (("report", report), ("rescore", again)):

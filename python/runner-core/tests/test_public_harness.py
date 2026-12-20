@@ -701,6 +701,10 @@ class RunTests(unittest.TestCase):
         (self.out / "run.json").write_text(json.dumps(record))
         report = self.run_lane(request, resume=True)
         self.assertEqual([(a["outcome"], a["wall_seconds"] >= 100) for a in report["attempts"]], [("killed", True), ("finished", False)])
+        saved = lane._load(self.out / "run.json")["attempts"]
+        for attempt, checkpoint in zip(report["attempts"], saved):
+            self.assertNotIn("server_log_start", attempt)
+            self.assertIn("server_log_start", checkpoint)
         record["attempts"][0]["wall_seconds"] = 120.0
         (self.out / "run.json").write_text(json.dumps(record))
         with self.assertRaisesRegex(lane.HarnessError, "already used up"):
@@ -888,6 +892,32 @@ class AccountingTests(unittest.TestCase):
         items = lane.ingest(self.work, "m", {"benchmark": "ifbench", "harness": "evalscope", "item_ids": ["a", "b"]}, self.rows, 10)
         self.assertTrue(lane.summarize(items, lane.METRICS["ifbench"])["scores"] is None or {i["status"] for i in items} == {"graded"})
         return [item["status"] for item in items]
+
+    def test_killed_attempt_recovers_only_its_server_generations(self):
+        request, out = make_request(self.work), self.work / "out"
+        out.mkdir()
+        server_log = out / "private/server.log"
+        write = lane.write_json_atomic
+
+        def interrupt(path, value):
+            write(path, value)
+            raise KeyboardInterrupt  # after saving the running attempt, before launching any process
+
+        with contextlib.ExitStack() as stack:
+            for name, value in (("_verified", {}), ("_free_port", 8080), ("read_rows", []), ("machine_sample", {"pressure_level": 1, "swap_used_mb": 0}),
+                                ("competing_benchmark", False), ("readiness_problem", None), ("ingest", [])):
+                stack.enter_context(mock.patch.object(lane, name, return_value=value))
+            stack.enter_context(mock.patch.object(lane, "write_json_atomic", side_effect=interrupt))
+            for n in range(3):
+                with self.assertRaises(KeyboardInterrupt):
+                    lane._run_locked(request, out, self.work, bool(n), print, 1)
+                attempts = lane._load(out / "run.json")["attempts"]
+                for previous in attempts[:-1]:
+                    self.assertEqual(previous["outcome"], "killed")
+                    self.assertEqual(previous["server_logged"]["generations"], 1)
+                    self.assertEqual(previous["server_logged"]["output_tokens"], previous["number"])
+                with server_log.open("ab") as log:
+                    log.write(("print_timing: slot | eval time = 150 ms / %d tokens\n" % (n + 1)).encode())
 
     def test_anything_but_one_graded_reply_per_item_is_counted_and_never_scores(self):
         p, r = self.prediction, self.review

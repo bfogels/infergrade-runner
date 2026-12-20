@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from . import __version__
+from . import measurement_provenance as provenance
 from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_evidence as evidence
@@ -36,22 +37,47 @@ Folders = Union[str, Path, Sequence[Union[str, Path]]]
 
 def load(folder: Path) -> Dict[str, Any]:
     """A complete run, exactly as it was regraded. Everything that can be recomputed from its items is."""
+    return load_with_parity(folder)[0]
+
+
+def load_with_parity(folder: Path) -> Tuple[Dict[str, Any], Optional[bool]]:
+    """Return the report and authors' parity from the same verified regrade."""
     try:
         report, again = lane._load(folder / "report.json"), lane._load(folder / "rescore.json")
     except (OSError, ValueError):
         raise lane.HarnessError("each folder needs a finished run and its regrade; run `rescore` first") from None
+    return report, check_parity(report, again)
+
+
+def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
+    """Validate a report and its offline regrade, also when read from a server packet."""
     if report.get("report_version") != lane.REPORT_VERSION or report["state"] != "complete":
         raise lane.HarnessError("only complete runs can be compared")
-    if again.get("report_sha256") != lane._digest(report):
+    if not isinstance(again, dict) or again.get("report_sha256") != lane._digest(report):
         raise lane.HarnessError("the report is not the one that was regraded; run `rescore` again")
+    # A matching digest binds the files but cannot resolve conflicting top-level labels.
+    for document, other_kind in ((report, "rescore_version"), (again, "report_version")):
+        if (other_kind in document or "compare_version" in document or "curve_check_version" in document
+                or document.get("publishable", False) is not False or document.get("stopped_by") is not None
+                or document.get("server_failure")):
+            raise lane.HarnessError("the run or regrade contains conflicting document or completion labels")
+    if provenance.nonmeasurement(report) or provenance.nonmeasurement(again):
+        raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
+    server = report["identity"].get("server")
+    if report["evidence_tier"] == "managed_local_run":
+        if not isinstance(server, dict) or server.get("mode") != "managed":
+            raise lane.HarnessError("a managed run requires a managed server in the recorded settings")
+        _check_server_counts(report["identity"], report.get("reported_server"))
     panel = lane.load_panel(report["identity"]["panel_id"])
     metrics, items = lane.METRICS[panel["benchmark"]], report["items"]
     if report["identity_sha256"] != lane._digest(report["identity"]) or report["identity"]["panel_sha256"] != lane._digest(panel):
         raise lane.HarnessError("a run's settings or panel are not the recorded ones")
+    _check_protocol(report)
     if any(item.get("status") == "graded" and not _ITEM_FIELDS <= item.keys() for item in items):
         raise lane.HarnessError("an older Runner made this report and left out what a comparison needs; run it again")
+    cap = None if panel["benchmark"] in lane.MANY_REPLIES else report["identity"]["limits"]["output_tokens_per_item"]
     if [item["item_id"] for item in items] != panel["item_ids"] or not all(
-            item["status"] == "graded" and item["model_reply"] and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
+            item["status"] == "graded" and _valid_reply(item, cap) and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
         raise lane.HarnessError("a run does not hold one valid grade for every question, in the panel's order")
     if not evidence.same(lane.summarize(items, metrics), report["summary"]):
         raise lane.HarnessError("a run's summary does not match its items")
@@ -59,12 +85,107 @@ def load(folder: Path) -> Dict[str, Any]:
         problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, multi_timing=lane.MULTI_TIMING.get(panel["benchmark"]))
         if problem:
             raise lane.HarnessError("a run cannot be compared: " + problem)
-    totals = {name: sum(item["scores"][name] for item in items) / (len(items) if name in lane._CONTINUOUS else 1) for name in metrics}
-    if again.get("identity_sha256") != report["identity_sha256"] or again.get("items") != len(items) or not again.get("harness_regrade_identical") \
-            or again.get("authors_scorer_identical") is False or any(
-                again["metrics"][name]["harness_regrade_mismatches"] or not evidence.same(float(again["metrics"][name]["run"]), float(totals[name])) for name in metrics):
+    return _check_regrade(again, report, panel["benchmark"], metrics)
+
+
+def _check_server_counts(identity: Mapping[str, Any], seen: Any) -> None:
+    """Check each managed run independently. Only require settings the identity records."""
+    if seen is None:
+        seen = {}
+    if not isinstance(seen, dict):
+        raise lane.HarnessError("invalid managed server counts")
+    for key, minimum in (("slots", 1), ("context_tokens_per_slot", 1), ("gpu_layers_offloaded", 0), ("gpu_layers_total", 0)):
+        value = seen.get(key)
+        if value is not None and (type(value) is not int or value < minimum):
+            raise lane.HarnessError("invalid managed server count: " + key)
+    if seen.get("slots") is not None and seen["slots"] > lane.documents.MAX_CONCURRENCY:
+        raise lane.HarnessError("managed server slots exceed the benchmark concurrency limit")
+    offloaded, total = seen.get("gpu_layers_offloaded"), seen.get("gpu_layers_total")
+    if offloaded is not None and total is not None and offloaded > total:
+        raise lane.HarnessError("managed server count exceeds the model's total layers")
+
+    server = identity["server"]
+    if "context_tokens" in server:
+        context = server["context_tokens"]
+        if type(context) is not int or not 512 <= context <= 1_048_576 or seen.get("context_tokens_per_slot") != context:
+            raise lane.HarnessError("context_tokens_per_slot does not confirm the requested context_tokens")
+    if "concurrency" in identity:
+        slots = identity["concurrency"]
+        if type(slots) is not int or not 1 <= slots <= lane.documents.MAX_CONCURRENCY or seen.get("slots") != slots:
+            raise lane.HarnessError("server slots do not confirm the requested concurrency")
+    if "gpu_layers" in server:
+        requested = server["gpu_layers"]
+        if type(requested) is not int or not 0 <= requested <= 999:
+            raise lane.HarnessError("invalid requested gpu_layers")
+        if requested and (not offloaded or not total or offloaded < min(requested, total)):
+            raise lane.HarnessError("the server did not confirm the requested gpu_layers")
+
+
+def _valid_reply(item: Mapping[str, Any], cap: Optional[int]) -> bool:
+    """Check the receipt against the writer's rules before trusting the cut-off and thinking counts."""
+    if item["model_reply"] is not True or any(type(item[key]) is not bool for key in ("hit_token_cap", "empty_answer", "inline_think_tag")):
+        return False
+    if type(item["reasoning_characters"]) is not int or item["reasoning_characters"] < 0:
+        return False
+    if cap is None:  # Conversation and problem totals can span several replies.
+        return True
+    tokens, stop = item["output_tokens"], item.get("finish_reason")
+    return (type(tokens) is int and 0 < tokens <= cap and stop in lane._ANSWERED
+            and item["hit_token_cap"] == (stop == "max_tokens" or tokens == cap))
+
+
+def _check_protocol(report: Report) -> None:
+    """A shared mismatch survives pairwise checks. Rebuild each run's effective settings first."""
+    identity = report["identity"]
+    protocol, sampler = identity.get("protocol"), identity.get("sampler")
+    if not isinstance(protocol, str) or protocol not in lane.PROTOCOLS:
+        raise lane.HarnessError("unknown generation protocol")
+    if protocol == "reference_v1":
+        lane._check_sampler(sampler)
+    elif sampler is not None:
+        raise lane.HarnessError("the paired protocol does not take a sampler")
+    thinking = report.get("thinking")
+    expected = "on" if lane.PROTOCOLS[protocol]["thinking"] else "off"
+    if not isinstance(thinking, dict) or thinking.get("requested") != expected:
+        raise lane.HarnessError("the requested thinking mode contradicts the protocol")
+    if not isinstance(identity.get("generation"), dict):
+        raise lane.HarnessError("the run has no generation settings")
+    seed = _seed(report)
+    if not 1 <= seed <= lane.MAX_SEED or (seed != lane.SEED and lane.sampler(identity)["temperature"] == 0):
+        raise lane.HarnessError("the seed contradicts the generation protocol")
+    limits = identity.get("limits")
+    for name in ("output_tokens_per_item", "request_timeout_seconds"):
+        low, high = lane.LIMITS[name]
+        value = limits.get(name) if isinstance(limits, dict) else None
+        if type(value) is not int or not low <= value <= high:
+            raise lane.HarnessError("invalid generation limit: " + name)
+    if "prompt_cache" in identity and type(identity["prompt_cache"]) is not bool:
+        raise lane.HarnessError("invalid prompt cache setting")
+    generated = lane.generation_config({**identity, "seed": seed})
+    if lane._digest(generated) != lane._digest(identity["generation"]):
+        raise lane.HarnessError("generation settings contradict the recorded protocol, sampler or limits")
+
+
+def _check_regrade(again: Mapping[str, Any], report: Report, benchmark: str, metrics: Sequence[str]) -> Optional[bool]:
+    """Mirror rescore's parity contract. A top-level flag alone cannot attest to the individual metrics."""
+    items = report["items"]
+    scorer = lane.load_pins()["scorers"].get(benchmark, {})
+    official = "run_eval.py" in scorer.get("files", {})
+    expected = {}
+    for name in metrics:
+        scores = [item["scores"][name] for item in items]
+        # An integer expected value makes evidence.same reject floats, even within rounding tolerance.
+        total = math.fsum(scores) / len(items) if name in lane._CONTINUOUS else int(sum(scores))
+        expected[name] = {"run": total, "harness_regrade_mismatches": []}
+        if official:
+            expected[name].update(authors_scorer=total, authors_scorer_mismatches=[])
+    if (again.get("rescore_version") != lane.RESCORE_VERSION or again.get("model_server_used") is not False
+            or again.get("identity_sha256") != report["identity_sha256"] or not evidence.same(len(items), again.get("items"))
+            or again.get("harness_regrade_identical") is not True or not evidence.same(expected, again.get("metrics"))
+            or again.get("authors_scorer_commit") != (scorer["commit"] if official else None)
+            or again.get("authors_scorer_identical") is not (True if official else None)):
         raise lane.HarnessError("a run's regrade is missing or disagrees with it")
-    return report
+    return again.get("authors_scorer_identical")
 
 
 def _valid(score: Any, metric: str) -> bool:
@@ -275,7 +396,7 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
 def _analysis(*own: str) -> Dict[str, str]:
     """Which code worked this out. The runs record their own code separately."""
     return {"runner_version": __version__, "code_sha256": lane._digest([lane._sha256_file(Path(name)) for name in (
-        __file__, evidence.__file__, paired.__file__, lane.__file__, *own)])}
+        __file__, evidence.__file__, provenance.__file__, paired.__file__, lane.__file__, *own)])}
 
 
 def _document_rules(sides: Mapping[str, Sequence[Report]], before: evidence.Items, after: evidence.Items, limit: int, margin: float, alpha: float,

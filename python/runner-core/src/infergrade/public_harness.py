@@ -412,7 +412,13 @@ def _install(cache: Path, python: Optional[str], name: str) -> Path:
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
         if home.exists():
-            shutil.rmtree(home)  # an unfinished earlier preparation: ready.json was never written
+            # A competing preparation may have finished between the fast path and the lock.
+            if (home / "ready.json").is_file():
+                with contextlib.suppress(HarnessError):
+                    verify_prepared(home, spec)
+                    return home
+            with file_lock(cache / "benchmark.lock", blocking=False, busy_message="Cannot replace a harness during a benchmark."):
+                shutil.rmtree(home)  # does not follow the shared venv link
         home.mkdir(mode=0o700)
         wanted = [(home / "scorers" / name / rel, scorer["base_url"] + rel, pin["sha256"], pin["size_bytes"])
                   for name, scorer in spec["scorers"].items() if not scorer.get("on_request") for rel, pin in scorer["files"].items()]
@@ -426,31 +432,78 @@ def _install(cache: Path, python: Optional[str], name: str) -> Path:
                 if target.suffix == ".zip":
                     with zipfile.ZipFile(str(target)) as archive:
                         archive.extractall(str(target.parent))
-        venv = home / "venv"
         env = {key: value for key, value in os.environ.items() if not key.startswith(("PIP_", "UV_", "PYTHON"))}
-        uv = shutil.which("uv")
-        locked = lock.read_text(encoding="utf-8")
-        if uv:
-            install = [uv, "pip", "install", "-q", "--no-config", "--no-deps", "--require-hashes", "--python", str(venv / "bin/python")]
-            steps = [[uv, "venv", "-q", "--no-config", "--python", chosen, str(venv)]]
-        else:
-            install = [str(venv / "bin/python"), "-m", "pip", "install", "-q", "--isolated", "--no-deps", "--require-hashes"]
-            steps = [[chosen, "-m", "venv", str(venv)]]
-        if spec.get("builds_from_source"):
-            tools = home / "build-tools.txt"
-            tools.write_text(_lock_entry(locked, "setuptools"), encoding="utf-8")
-            steps += [install + ["-r", str(tools)], install + ["--no-build-isolation", "-r", str(lock)]]
-        else:
-            steps += [install + ["--only-binary", ":all:", "-r", str(lock)]]
-        for step in steps:
-            done = subprocess.run(step, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-            if done.returncode:
-                raise HarnessError("installing the locked harness failed: %s" % done.stderr.strip()[-600:])
-        _verify_files(home, spec, datasets=False)
+        slot = _package_environment(cache, spec, chosen, lock, env)
+        (home / "venv").symlink_to(os.path.relpath(slot / "venv", home), target_is_directory=True)
+        _verify_data(home, spec, datasets=False)  # the environment was verified under its own lock
         for repository, pin in spec.get("datasets", {}).items():
             _fetch_dataset(home, repository, pin, env)
-        write_json_atomic(str(home / "ready.json"), {"pins_sha256": _digest(spec)})
+        ready = {"pins_sha256": _digest(spec), "environment": slot.name, "environment_sha256": _digest(_load(slot / "ready.json"))}
+        write_json_atomic(str(home / "ready.json"), ready)
     return home
+
+
+def _package_root(cache: Path, spec: Mapping[str, Any]) -> Path:
+    # Exclude only data. A new installation setting must invalidate the environment by default.
+    packages = {k: v for k, v in spec.items() if k not in ("datasets", "files", "nltk_data", "scorers")}
+    return cache / "packages" / _digest(packages)
+
+
+def _interpreter_identity(python: Path) -> str:
+    """Bind both path and bytes. A venv may contain a copy or a link to its base interpreter."""
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise HarnessError("the package environment has no executable Python")
+    target = python.resolve(strict=True)
+    return _digest([str(target), _sha256_file(target), platform.machine()])
+
+
+def _package_environment(cache: Path, spec: Mapping[str, Any], chosen: str, lock: Path, env: Mapping[str, str]) -> Path:
+    """Return an immutable installation. Other homes can still be running its scripts."""
+    root = _package_root(cache, spec)
+    if root.is_symlink() or root.parent.is_symlink():
+        raise HarnessError("refusing a linked package cache")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identity = {"packages": root.name, "python": _interpreter_identity(Path(chosen))}
+    with file_lock(root / "install.lock", blocking=False, busy_message="Another harness preparation is running."):
+        for marker in sorted(root.glob("install-*/ready.json")):
+            slot = marker.parent
+            if slot.is_symlink() or marker.is_symlink() or (slot / "venv").is_symlink():
+                continue
+            try:
+                if _load(marker) != {**identity, "installed_python": _interpreter_identity(slot / "venv/bin/python")}:
+                    continue
+                _verified_packages(slot, spec)
+                return slot
+            except (HarnessError, OSError, ValueError, csv.Error):
+                continue  # leave the damaged generation alone, even if another home uses it
+        # Absolute paths appear in console scripts. Never rename the environment after building.
+        slot = Path(tempfile.mkdtemp(prefix="install-", dir=root))
+        _build_environment(slot, spec, chosen, lock, env)
+        _verified_packages(slot, spec)
+        write_json_atomic(str(slot / "ready.json"), {**identity, "installed_python": _interpreter_identity(slot / "venv/bin/python")})
+        return slot
+
+
+def _build_environment(home: Path, spec: Mapping[str, Any], chosen: str, lock: Path, env: Mapping[str, str]) -> None:
+    venv = home / "venv"
+    uv = shutil.which("uv")
+    locked = lock.read_text(encoding="utf-8")
+    if uv:
+        install = [uv, "pip", "install", "-q", "--no-config", "--no-deps", "--require-hashes", "--python", str(venv / "bin/python")]
+        steps = [[uv, "venv", "-q", "--no-config", "--python", chosen, str(venv)]]
+    else:
+        install = [str(venv / "bin/python"), "-m", "pip", "install", "-q", "--isolated", "--no-deps", "--require-hashes"]
+        steps = [[chosen, "-m", "venv", str(venv)]]
+    if spec.get("builds_from_source"):
+        tools = home / "build-tools.txt"
+        tools.write_text(_lock_entry(locked, "setuptools"), encoding="utf-8")
+        steps += [install + ["-r", str(tools)], install + ["--no-build-isolation", "-r", str(lock)]]
+    else:
+        steps += [install + ["--only-binary", ":all:", "-r", str(lock)]]
+    for step in steps:
+        done = subprocess.run(step, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if done.returncode:
+            raise HarnessError("installing the locked harness failed: %s" % done.stderr.strip()[-600:])
 
 
 def _fetch_dataset(home: Path, repository: str, pin: Mapping[str, Any], env: Mapping[str, str]) -> None:
@@ -493,9 +546,35 @@ def _site_packages(home: Path) -> Path:
 
 
 def verify_prepared(home: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
-    if not (home / "ready.json").is_file():
+    ready = home / "ready.json"
+    if not ready.is_file():
         raise HarnessError("the harness is not prepared; run `infergrade public-benchmark prepare` first")
-    return _verify_files(home, spec)
+    venv = home / "venv"
+    try:
+        saved = _load(ready)
+        if not isinstance(saved, dict):
+            raise HarnessError("invalid harness preparation record")
+        if venv.is_symlink() or "environment" in saved:
+            root = _package_root(home.parent.resolve(), spec)
+            target = venv.resolve(strict=True)
+            slot = target.parent
+            marker = slot / "ready.json"
+            if (saved.get("pins_sha256") != _digest(spec) or not venv.is_symlink()
+                    or slot.parent != root or slot.name != saved.get("environment") or not slot.name.startswith("install-")
+                    or target.name != "venv" or marker.is_symlink()):
+                raise HarnessError("the package environment does not match this harness")
+            built = _load(marker)
+            if (_digest(built) != saved.get("environment_sha256") or built["packages"] != root.name
+                    or built["installed_python"] != _interpreter_identity(venv / "bin/python")):
+                raise HarnessError("the package environment changed after preparation")
+        return _verify_files(home, spec)
+    except (OSError, ValueError, TypeError, KeyError, csv.Error) as error:
+        raise HarnessError("incomplete harness environment; run prepare again") from error
+
+
+def _verified_packages(home: Path, spec: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    site = _site_packages(home)
+    return [_verify_package(site, package) for package in spec["packages"]]
 
 
 def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) -> Dict[str, Any]:
@@ -503,8 +582,12 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
 
     Covers those two only. Their dependencies were digest-checked when downloaded.
     """
-    site = _site_packages(home)
-    packages = [_verify_package(site, package) for package in spec["packages"]]
+    packages = _verified_packages(home, spec)
+    _verify_data(home, spec, datasets)
+    return {"name": spec["name"], "packages": packages, "lock_sha256": spec["lock_sha256"]}
+
+
+def _verify_data(home: Path, spec: Mapping[str, Any], datasets: bool) -> None:
     for name, scorer in spec["scorers"].items():
         for rel, pin in scorer["files"].items():
             path = home / "scorers" / name / rel
@@ -518,7 +601,6 @@ def _verify_files(home: Path, spec: Mapping[str, Any], datasets: bool = True) ->
     for repository, pin in spec.get("datasets", {}).items():
         if datasets:
             _verify_dataset(home, repository, pin)
-    return {"name": spec["name"], "packages": packages, "lock_sha256": spec["lock_sha256"]}
 
 
 def _verify_package(site: Path, spec: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1177,8 +1259,16 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
     attempts = list(previous["attempts"]) if previous else []
+    server_log = output / "private" / "server.log"
+    log_start = server_log.stat().st_size if managed and server_log.is_file() else 0
     for attempt in attempts:  # a killed Runner left its last saved time behind; that time was used
         if attempt["outcome"] == "running":
+            if managed:
+                # SIGKILL skips the final counter write. Only the last attempt can own the tail of the append-only log.
+                offset = attempt.get("server_log_start")
+                if attempt is not attempts[-1] or type(offset) is not int or not 0 <= offset <= log_start or (attempt.get("asked") and not server_log.is_file()):
+                    raise HarnessError("cannot recover the killed attempt's server log")
+                attempt["server_logged"] = _without_lengths(_server_evidence(server_log, offset))
             attempt["outcome"] = "killed"
     spent = sum(attempt["wall_seconds"] for attempt in attempts)
     if spent >= request["limits"]["wall_seconds"]:
@@ -1205,11 +1295,12 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
     started, reason, seen = time.monotonic(), None, None
     deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
-    server_log, log_start = private / "server.log", 0
     peak = {"pressure_level": before["pressure_level"], "swap_used_mb": before["swap_used_mb"]}
     # Recorded first, so even a killed Runner leaves a resumable record.
     attempt: Dict[str, Any] = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0,
                                "outcome": "running", "items_already_answered": done_before, "machine_before": before}
+    if managed:
+        attempt["server_log_start"] = log_start
     record = {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete",
               "attempts": attempts + [attempt]}
     write_json_atomic(str(record_path), record)
@@ -1226,7 +1317,6 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         with _Stop() as stop, contextlib.ExitStack() as stack:
             process = None
             if managed:
-                log_start = server_log.stat().st_size if server_log.is_file() else 0
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
                 process = stack.enter_context(leashed(server_command(request, port, slots), _base_env({"HOME": str(private / "home")}),
@@ -1317,6 +1407,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
         summary["scores"] = None
+    # Keep recovery offsets in run.json. Only document loads use them for offline concurrency checks.
+    reported_attempts = [attempt.copy() for attempt in record["attempts"]]
+    for entry in reported_attempts:
+        if not load or not entry.get("asked"):
+            entry.pop("server_log_start", None)
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
         "evidence_tier": "managed_local_run" if managed else "community_observation",
@@ -1325,7 +1420,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
         "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
-        "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": record["attempts"],
+        "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": reported_attempts,
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,

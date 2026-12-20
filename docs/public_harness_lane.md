@@ -17,13 +17,13 @@ too small to compare models.
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
 comparison says so. Nothing combines results of several benchmarks yet. Code that does so later has to use
 `public_harness.headline_reports`, which refuses both by default.
-| `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
 
 ## Use it
 
@@ -36,9 +36,11 @@ infergrade public-benchmark rescore --output runs/one
 
 `prepare` is the only step that uses the network. It installs both locked harnesses
 (about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
-`INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. When a release changes a
-harness's pins, that harness is installed again beside the old copy. Delete the old copy
-only if you no longer need to resume or regrade runs made with it.
+`INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. A change to a dataset or scorer gets its own folder.
+New preparations can reuse a verified Python environment under `packages/` when
+the interpreter, package pins, lock and build settings match. Older standalone
+installs still work. Keep the shared package folders while any prepared harness
+links to them. An incomplete or damaged environment is never rebuilt in place.
 
 MRCR needs a 191 MB dataset that is fetched only on request:
 `infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
@@ -237,9 +239,17 @@ These times are **indicative**. They come from quality runs, on a machine that o
 programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
 other machines, but only compare them between files of one model.
 
-A SciCode problem is many replies. Its time and tokens cover the whole problem, while the token
-limit applies to each reply. So its reports leave the per-item limit and the token curve empty and
-record the limit per reply, and `check-curve` refuses its panels.
+BFCL conversations and SciCode problems span multiple replies. Their time and token
+totals cover the whole item. The token cap applies to each reply, so these reports
+leave the per-item limit and token curve null and record the per-reply limit.
+`check-curve` refuses these panels. SciCode step counts have no binary success label.
+Step changes stay grouped by problem across all seeds. In these comparisons, `items`
+counts distinct problems or conversations and `items_per_side` includes each seed.
+`reply_counts` counts individual replies on each side. `replies_per_side` is null if
+the counts differ or are unknown. A changed hash identifies a changed item. The number of
+changed replies within it is unknown. BFCL timing uses elapsed conversation time
+including tool calls. SciCode uses cumulative model response time and reports
+elapsed problem time separately.
 
 `correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
 questions that were correct and finished in fewer than N tokens. It stops at the run's own

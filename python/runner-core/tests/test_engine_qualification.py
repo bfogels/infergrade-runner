@@ -726,7 +726,7 @@ class GradedTests(unittest.TestCase):
         self.assertEqual(self.settled(control), "unproven")
 
     def test_a_weak_run_settles_nothing(self):
-        cut = [{"hit_token_cap": True}] * 60
+        cut = [{"hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}] * 60
         self.assertEqual(self.settled({"problem": None, **self.compare(range(100), items=cut)}), "unproven")
 
 
