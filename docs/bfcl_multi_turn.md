@@ -7,8 +7,9 @@ and grades.
 
 **It has weight 0.** The harness authors say their checker may fail good conversations,
 and we found cases ourselves (below). Every report, regrade and comparison carries
-`"diagnostic": {"headline_weight": 0}`, in the file and on screen. Nothing in Runner combines results of
-several benchmarks yet. Code that does so later has to pass its reports through
+`"diagnostic": {"headline_weight": 0}`, in the file and on screen. `index-components` shows it
+beside the components of a capability index but never judges it, and refuses rules that try.
+Code that combines results of several benchmarks has to pass its reports through
 `public_harness.headline_reports`, which refuses this one by default.
 Comparing two setups of one model stays possible, because both meet the same checker.
 

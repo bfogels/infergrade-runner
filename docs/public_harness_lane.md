@@ -22,8 +22,9 @@ too small to compare models.
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
-comparison says so. Nothing combines results of several benchmarks yet. Code that does so later has to use
-`public_harness.headline_reports`, which refuses both by default.
+comparison says so. `index-components` shows them beside the components of a capability index but never judges
+them. Code that combines results of several benchmarks has to use `public_harness.headline_reports`,
+which refuses both by default.
 
 ## Use it
 

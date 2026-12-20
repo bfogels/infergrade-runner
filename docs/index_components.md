@@ -14,7 +14,11 @@ a combined number wait for a benchmark outside the components.
 The rules are data: `runtime/index_components/capability-index-v1.json`. Every threshold has a
 reason and a source, every open question a recommendation and an empty decision, and the file
 carries its own digest. An edit without a new digest is refused. Once reviewed, a decision that
-differs from what the rules do is refused too.
+differs from what the rules do is refused too. Six questions (reply limits, the MRCR panel, the
+SciCode protocol, the floor without answer choices, IFBench claims and Runner versions) have
+free-text decisions that settle no rule: the code does not check that anyone follows them.
+A component whose benchmark the lane marks as a diagnostic, such as BFCL multi-turn or
+SuperGPQA, is refused unless the rules call it a diagnostic too.
 
 | Component | Category | Status | Planned panel | Can be run today |
 |---|---|---|---|---|
@@ -51,7 +55,8 @@ infergrade index-components report --evidence evidence.json --registry registry.
 **Runs are found, not listed.** Every `public-benchmark` run under the folder is either used or
 named with the reason it was not. That includes unfinished runs, copies, runs without a valid
 regrade, runs of a model that is not listed, and panels with kept-back questions. A listed setup
-without a run is named as missing. A run that somebody removed from the folder beforehand cannot
+without a run is named as missing. Finished runs at another panel or reply limit than the one
+shown are listed per component under "not shown". A run that somebody removed from the folder beforehand cannot
 be found in a pilot. A confirmation finds the gap, because its runs are planned.
 
 `registry.json` says which model families are for the pilot and which are kept back:
@@ -113,8 +118,10 @@ chance, the component is flagged for a person to look at. A flag does not fail t
 
 **Records and openings share one log per machine** (`index-openings.jsonl` in Runner's output
 folder). A new record is refused with "ALREADY SEEN, NOT FRESH" if it needs anything that an
-earlier record has opened. Each line holds the digest of the one before, so edits show. Nothing
-protects against deleting the log or moving to another machine, so keep a copy. The code also
+earlier record has opened, also if the family has a new name but the same checkpoints or model
+files. Each line holds the digest of the one before, so edits show. Nothing protects against
+deleting the log or moving to another machine, and another `INFERGRADE_RUNNER_OUTPUT_ROOT` gives
+an empty log, so keep a copy. The code also
 cannot stop someone from starting a model early. It only refuses to count the run.
 
 ```json

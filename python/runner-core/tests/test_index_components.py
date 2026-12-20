@@ -78,7 +78,8 @@ class SpecificationTests(unittest.TestCase):
         with self.assertRaisesRegex(index.RuleError, "digest"):
             index.check_spec(changed)
         for edit in (lambda spec: spec["rules"]["margins"]["cross_model"].update(reason=""), lambda spec: part_of(spec, "super_gpqa").update(weight_percent=5),
-                     lambda spec: part_of(spec, "ifbench").update(weight_percent=20), lambda spec: spec["rules"].pop("evidence")):
+                     lambda spec: part_of(spec, "ifbench").update(weight_percent=20), lambda spec: spec["rules"].pop("evidence"),
+                     lambda spec: part_of(spec, "bfcl_multi_turn").update(status="candidate", weight_percent=25)):
             changed = copy.deepcopy(self.spec)
             edit(changed)
             with self.assertRaises(index.RuleError):
@@ -128,7 +129,7 @@ class GateTests(unittest.TestCase):
             runs = self.eight(right)
             return index.headroom_and_separation(field_of(self.spec, runs + ([made_run(0, right=again)] if again is not None else []), pairs), self.part, MODE)
         self.assertEqual(result(lambda model: 60 + 20 * model, 60)["result"], index.PASS)
-        self.assertEqual(result(lambda model: 60 + 20 * model)["because"], ["no repeat of any setup, so the run-to-run noise is unknown"])
+        self.assertEqual(result(lambda model: 60 + 20 * model)["because"], ["no repeat of any setup on this panel at this reply limit, so the run-to-run noise is unknown"])
         # The plan flags a ceiling or a floor for a person. It does not fail the benchmark for it.
         high, low = (result(lambda model: strong if model < 4 else other, strong, ((0, 6), (1, 7))) for strong, other in ((280, 100), (10, 100)))
         self.assertEqual((high["result"], low["result"]), (index.PASS, index.PASS))
@@ -548,6 +549,26 @@ class FileTests(unittest.TestCase):
         for bad in ({}, {"reply_tokens": []}, {"reply_tokens": "123"}):
             with self.assertRaises(index.RuleError):
                 index.check_generations(attempts, [bad], many_replies=True)
+
+    def test_a_time_or_count_that_cannot_be_true_is_refused(self):
+        setups = [self.setup_of("ash", "Ash", "a")]
+        for change in ({"input_tokens": 10 ** 400}, {"seconds": 1e308}, {"seconds": float("inf")}):
+            found = self.evaluate(setups, [self.folder("a", items=[change])], [])
+            self.assertIn("cannot be true", found["not_counted"][0]["because"], change)
+            self.assertEqual(found["components"]["mmlu_pro"]["modes"]["paired_v1"]["setups"], {})
+
+    def test_runs_of_another_panel_or_limit_are_named(self):
+        setups = [self.setup_of("ash", "Ash", "a"), self.setup_of("beech", "Beech", "b")]
+        runs = [self.folder("a"), self.folder("a"), self.folder("b"), self.folder("b", limit=8192), self.folder("a", panel="mmlu-pro-compare-350-v1")]
+        found = self.evaluate(setups, runs, [])
+        part = found["components"]["mmlu_pro"]["modes"]["paired_v1"]
+        self.assertEqual((part["label"].split(",")[0], sorted(part["not_shown"])), ("mmlu-pro-28-v1", sorted(runs[3:])))
+        self.assertNotIn("no repeat", "; ".join(part["gates"]["headroom_and_separation"]["because"]))  # ash was run twice here
+        text = "\n".join(index.overview(found))
+        for name in runs[3:]:
+            self.assertIn("not shown: another panel or reply limit: " + name, text)
+        alone = self.evaluate(setups, [self.folder("a"), self.folder("b", limit=8192)], [])["components"]["mmlu_pro"]["modes"]["paired_v1"]
+        self.assertIn('missing: ash has no run of mmlu-pro-28-v1 at 8,192 tokens (its other runs are under "not shown")', alone["missing_for_every_gate"])
 
     def test_a_missing_time_stays_missing(self):
         setups = [self.setup_of("ash", "Ash", "a")]
