@@ -197,9 +197,10 @@ class WatchTests(unittest.TestCase):
         os.replace(self.work / "next.json", self.work / "world.json")
 
     def start(self, *command):
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)  # it reads nothing, so it stays until it is killed
         self.addCleanup(process.wait)
         self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stdin.close)
         self.addCleanup(process.kill)
         return process
 
