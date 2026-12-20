@@ -195,7 +195,9 @@ for example that the servers counted different prompt lengths for the same quest
 - There is no warm-up, so the first level includes a cold start. `short-chat-30-v1` repeats the
   same prompts at every level. A managed server does not reuse them, but an attached one may
   answer later levels faster because of it.
-- A managed server keeps only what is still in its slots. It stores no earlier prompts in
+- Requests to vLLM pass through Docker's port forwarding. Those to llama.cpp do not.
+- The [experimental worker](experimental_worker.md) does not accept vLLM setups yet.
+- A managed llama.cpp server keeps only what is still in its slots. It stores no earlier prompts in
   memory, unlike llama-server's default, so someone who returns to an older document waits longer.
 - No GPU memory, use or power is recorded during the load. For vLLM, `placement` has the memory on
   each card once the model was loaded.

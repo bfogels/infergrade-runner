@@ -54,7 +54,8 @@ LIMITS = {"download_bytes": 2_500_000_000, "free_disk_gb": 12, "download_seconds
 SHARED_FIELDS = {"report_version", "state", "experimental", "evidence_tier", "publishable", "model_label", "reported_server"}
 PANEL_FIELDS = SHARED_FIELDS | {"identity", "identity_sha256", "requested_server", "thinking", "summary", "items", "attempts", "native_logs"}
 SPEED_FIELDS = SHARED_FIELDS | {"stopped_by", "wall_seconds", "request", "sampler_confirmed_by_server_log", "workload_sha256", "client", "runner",
-                                "levels", "machine_before", "machine_after", "client_errors"}
+                                "levels", "machine_before", "machine_after", "client_errors",
+                                "hardware", "engine", "engine_image", "server_failure", "server_removed", "settings_not_used_by_the_engine"}
 # A CPU is far slower, so a rehearsal shortens the replies. Every step is still real.
 REHEARSAL = {"panel_tokens": 96, "requests": 6, "tokens": 32}
 STAGES = ("inventory", "assets", "gpu0", "gpu1", "split", "panel", "speed")
