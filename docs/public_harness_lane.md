@@ -223,9 +223,12 @@ experimental worker to a Hub, the Hub can queue this panel, but only after you p
 
 **What differs from the other panels**
 
-- A problem counts once. Its time and tokens are totals over all its replies. Inside it is one entry per step:
-  reply length, time, how the reply ended, and whether it passed. An interrupted problem is asked again from its
-  first step, and finished ones are kept.
+- A problem counts once. Inside it is one entry per step: reply length, time, how the reply ended, and whether it
+  passed. An interrupted problem is asked again from its first step, and finished ones are kept.
+- A problem has two times. `seconds` is model response time, added up over its replies. `problem_seconds` is how long
+  the whole problem took: replies, tests and harness work, but not starting the container and copying the data.
+  Tokens are added up like `seconds`. If one reply's time or count is missing, the problem's total is unknown, never
+  smaller. Its grade stays.
 - `rescore` runs the saved replies through the whole benchmark again. It asks no model, but the tests need
   the container, so `rescore.json` says `test_container_used`. No separate authors' scorer is pinned.
 - The total-token limit is checked after each problem, not after each reply.

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +30,10 @@ STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors
 # No background text, as in the authors' standard setup, and the harness's own time limit per step.
 TASK_ARGS = {"provide_scientific_background": False, "timeout": 300}
 PREPARE = "run `infergrade public-benchmark prepare --scicode`"
+TIME_LABELS = {
+    "generation_seconds": "model response time, added up over all replies. It is not how long the problems took",
+    "problem_seconds": "how long the problems took, as the harness logged it: replies, tests and harness work, "
+                       "without starting the container and copying the test data into it"}
 _LABEL = "infergrade.scicode"
 _CPUS = 2  # as in compose.yaml
 # Every installed file except compiled copies, which hold build times. Equal for every build of one definition.
@@ -233,6 +238,17 @@ def _whole(value: Any, attachments: Mapping[str, str]) -> Any:
     return {key: _whole(part, attachments) for key, part in value.items()} if isinstance(value, dict) else value
 
 
+def _measured(value: Any) -> Optional[float]:
+    """A time or count of zero, below zero or without an end was not measured."""
+    return value if type(value) in (int, float) and 0 < value < math.inf else None
+
+
+def _total(values: List[Any]) -> Optional[float]:
+    """Unknown as soon as one part is. The sum of the rest would make a problem look faster or shorter than it was."""
+    known = [_measured(value) for value in values]
+    return None if not known or None in known else sum(known)  # type: ignore[arg-type]
+
+
 def ingest(logs: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[str, Any]]:
     """One outcome per scheduled problem, in panel order."""
     logged: Dict[str, List[Dict[str, Any]]] = {}
@@ -279,7 +295,7 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
         grade = grades.get(step["step_number"])
         row = lane._item(step["step_number"], reply["content"], choice.get("stop_reason"), used.get("input_tokens"), used.get("output_tokens"),
                          output.get("time"), event.get("error") or output.get("error"), None if grade is None else {"passed": grade}, ("passed",), token_cap)
-        rows.append({**row, "tests": len(step["test_cases"])})
+        rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"])})
     graded = all(row["status"] == "graded" for row in rows)
     passed = sum(int(row["scores"]["passed"]) for row in rows) if graded else 0
     endings = {row["finish_reason"] for row in rows}
@@ -288,7 +304,9 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
             "finish_reason": "stop" if endings == {"stop"} else "max_tokens" if endings <= {"stop", "max_tokens"} else "mixed",
             "hit_token_cap": any(row["hit_token_cap"] for row in rows), "empty_answer": any(row["empty_answer"] for row in rows),
             "inline_think_tag": any(row["inline_think_tag"] for row in rows),
-            **{name: sum(row[name] or 0 for row in rows) for name in ("input_tokens", "output_tokens", "seconds", "reasoning_characters")},
+            "reasoning_characters": sum(row["reasoning_characters"] for row in rows),
+            # `seconds` is model response time only, as in every panel. `problem_seconds` also holds the tests and the harness's work.
+            **{name: _total([row[name] for row in rows]) for name in ("input_tokens", "output_tokens", "seconds")}, "problem_seconds": _measured(sample.get("total_time")),
             "reply_sha256": lane._digest([row["reply_sha256"] for row in rows]), "reply_tokens": [row["output_tokens"] for row in rows], "steps": rows,
             # Depends on this machine's speed, so it is counted apart from code that gave a wrong answer.
             "tests_out_of_time": sum(line == "execution timed out" for line in (verdicts[0].get("explanation") or "").split("\n")) if graded else None}
@@ -309,6 +327,14 @@ def rate(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
     return {"headline": True, "passed": passed, "steps": len(steps), "rate": passed / len(steps), "interval_95_by_problem": interval,
             "steps_without_a_test": sum(not step["tests"] for step in steps),
             "passed_without_a_test": sum(not step["tests"] and step["scores"]["passed"] == 1 for step in steps)}
+
+
+def totals(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Time and tokens of the answered problems. Replaces the lane's sums, which count a missing value as zero."""
+    done = [item for item in items if "steps" in item]
+    values = {"generation_seconds": "seconds", "problem_seconds": "problem_seconds", "input_tokens": "input_tokens", "output_tokens": "output_tokens"}
+    return {**{name: _total([item.get(field) for item in done]) for name, field in values.items()},
+            "problems_without_response_time": sum(_measured(item.get("seconds")) is None for item in done), "time_labels": TIME_LABELS}
 
 
 def step_changes(reference: List[Mapping[str, Any]], candidate: List[Mapping[str, Any]]) -> Dict[str, List[float]]:

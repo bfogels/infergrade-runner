@@ -248,6 +248,8 @@ class RealScicodeTests(unittest.TestCase):
         by_step = {step["item_id"]: step["scores"]["passed"] for item in second["items"] for step in item["steps"]}
         self.assertEqual((by_step["22.2"], by_step["55.1"], by_step["64.1"]), (0.0, 0.0, 1.0))
         self.assertEqual((scores["subproblems"]["steps"], scores["subproblems"]["passed"]), (23, sum(by_step.values())))
+        for item in second["items"]:  # the stand-in answers at once, so nearly all of the time is tests
+            self.assertTrue(0 < item["seconds"] < item["problem_seconds"], (item["seconds"], item["problem_seconds"]))
         self.assertEqual(second["identity"]["harness"]["container"]["definition_sha256"], scicode.definition_sha256())
 
         regraded = lane.rescore(out, self.cache)

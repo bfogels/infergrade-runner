@@ -7,6 +7,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -58,7 +59,7 @@ def sample(number, grades=(1.0, 1.0), untested=(), **changes):
                                                     "usage": {"input_tokens": 10 * (n + 1), "output_tokens": 20 + n}, "time": 0.5}})
     value = {"%s.%d" % (number, n + 1): grade for n, grade in enumerate(grades)}
     return dict({"id": number, "input": number, "target": "", "metadata": meta, "messages": messages, "events": events, "attachments": attachments,
-                 "output": events[-1]["output"], "model_usage": {"m": {"output_tokens": sum(20 + n for n in range(len(grades)))}},
+                 "output": events[-1]["output"], "model_usage": {"m": {"output_tokens": sum(20 + n for n in range(len(grades)))}}, "total_time": 9.5,
                  "scores": {"verify": {"value": value, "explanation": "The following code was executed:\n"}}}, **changes)
 
 
@@ -212,6 +213,50 @@ class LogTests(unittest.TestCase):
         self.assertTrue(self.ingest(self.samples[0], cap=21)[1]["hit_token_cap"])
         self.assertEqual(self.ingest(self.samples[0], cap=20)[1]["status"], "ungraded", "longer than its cap: the cap was ignored")
 
+    def test_a_missing_reply_time_never_makes_a_problem_look_fast(self):
+        def in_time(item, deadline=10):
+            return item["seconds"] is not None and item["seconds"] <= deadline
+
+        slow = copy.deepcopy(self.samples[1])
+        slow["events"][0]["output"]["time"] = 12.0
+        item = self.ingest(slow, self.samples[0])[0]
+        self.assertEqual((item["seconds"], in_time(item), in_time(item, 13)), (13.0, False, True))
+        for broken in (None, 0, 0.0, -12.0, math.nan, math.inf, "12", True):
+            slow["events"][0]["output"]["time"] = broken
+            with self.subTest(broken):
+                items = self.ingest(slow, self.samples[0])
+                # The other two replies took one second. That is not the time of the problem.
+                self.assertEqual((items[0]["seconds"], in_time(items[0], 10**9), items[0]["steps"][0]["seconds"]), (None, False, None))
+                self.assertEqual((items[0]["status"], items[0]["scores"]), ("graded", {"subproblems": 3, "main_problem": 1.0}), "grades do not depend on the clock")
+                self.assertEqual(items[1]["seconds"], 1.0)
+                summary = lane.summarize(items, lane.METRICS["scicode"])
+                self.assertEqual((summary["generation_seconds"], summary["problems_without_response_time"], summary["scores"]["subproblems"]["passed"]), (None, 1, 4))
+        del slow["events"][0]["output"]["time"]
+        self.assertIsNone(self.ingest(slow)[0]["seconds"])
+
+    def test_response_time_and_the_time_of_a_problem_are_kept_apart(self):
+        items = self.ingest(*self.samples)
+        self.assertEqual([(item["seconds"], item["problem_seconds"]) for item in items], [(1.5, 9.5), (1.0, 9.5)])
+        summary = lane.summarize(items, lane.METRICS["scicode"])
+        self.assertEqual((summary["generation_seconds"], summary["problem_seconds"], summary["problems_without_response_time"]), (2.5, 19.0, 0))
+        self.assertEqual(set(summary["time_labels"]), {"generation_seconds", "problem_seconds"})
+        unknown = copy.deepcopy(self.samples[0])
+        del unknown["total_time"]
+        summary = lane.summarize(self.ingest(self.samples[1], unknown), lane.METRICS["scicode"])
+        self.assertEqual((summary["generation_seconds"], summary["problem_seconds"]), (2.5, None))
+
+    def test_a_missing_token_count_leaves_no_total(self):
+        short = copy.deepcopy(self.samples[0])
+        short["events"][0]["output"]["usage"]["input_tokens"] = None
+        items = self.ingest(self.samples[1], short)
+        summary = lane.summarize(items, lane.METRICS["scicode"])
+        self.assertEqual((items[1]["input_tokens"], items[1]["output_tokens"], items[1]["status"]), (None, 41, "graded"))
+        self.assertEqual((summary["input_tokens"], summary["output_tokens"]), (None, 104))
+        short["events"][0]["output"]["usage"]["output_tokens"] = None
+        items = self.ingest(self.samples[1], short)
+        summary = lane.summarize(items, lane.METRICS["scicode"])
+        self.assertEqual((items[1]["output_tokens"], items[1]["status"], summary["output_tokens"], summary["scores"]), (None, "ungraded", None, None))
+
     def test_tests_stopped_by_the_clock_are_counted(self):
         slow = copy.deepcopy(self.samples[0])
         slow["scores"]["verify"]["explanation"] = "The following code was executed:\nexecution timed out\nexecution timed out"
@@ -305,7 +350,7 @@ class ReportTests(unittest.TestCase):
         for item_id, steps, passing in zip(panel["item_ids"], panel["steps"], grades):
             parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False} for n in range(steps)]
             rows.append({"item_id": item_id, "status": "graded", "model_reply": True, "scores": {"subproblems": steps * passing, "main_problem": float(passing)}, "steps": parts,
-                         "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0,
+                         "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
                          "reply_sha256": str(started), "reply_tokens": [1] * steps})
         identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "protocol": "paired_v1", "model": {"label": "m", "sha256": str(started)},
                     "generation": {"seed": 1}, "limits": {"output_tokens_per_item": 256}}
