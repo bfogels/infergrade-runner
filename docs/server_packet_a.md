@@ -33,7 +33,10 @@ Keep the whole folder together. The command stops before testing or replacing th
 archive if `packet.json` is missing beside earlier work, finished reports disagree with
 it, or an interrupted speed report shows more time than its checkpoint covers.
 If the archive is present, the checkpoint must also cover its completed stages and
-active time. Preserve the folder and check the original files before trying again.
+active time. If `panel/run.json` disappears after the panel left a report, server log
+or GPU reading, or after the archive included it, the command stops before it can ask the
+same questions again. Preserve the folder and check the original files before
+trying again.
 
 | Stage | What it does | Limit |
 |---|---|---|

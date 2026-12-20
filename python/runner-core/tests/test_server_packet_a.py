@@ -787,6 +787,52 @@ class PacketTests(unittest.TestCase):
         self.assertTrue(self.run_packet(results)["passed"])
         self.assertTrue(packet.verify(self.out / "packet-a.tar.gz")["passed"])
 
+    def test_a_failed_regrade_cannot_restart_an_answered_panel_without_its_checkpoint(self):
+        for state in (None, "unknown"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
+                self.out = Path(directory) / "packet"
+                results = good_results()
+                results["panel"] = panel_result(regrade={"authors_scorer_identical": False})
+                self.assertEqual(self.run_packet(results)["failed_stage"], "panel")
+                if state:
+                    (self.out / "panel/run.json").write_text(json.dumps({
+                        "state": state, "attempts": results["panel"]["report"]["attempts"]}))
+                files = ["packet.json", "packet-a.tar.gz", "panel/report.json", "panel/rescore.json"]
+                before = [(self.out / name).read_bytes() for name in files]
+                self.ran.clear()
+                with self.assertRaisesRegex(packet.PacketError, "panel/run.json"):
+                    self.run_packet(good_results())
+                self.assertEqual(self.ran, [])
+                self.assertEqual([(self.out / name).read_bytes() for name in files], before)
+
+    def test_panel_never_moves_observed_work_aside_if_run_json_was_lost(self):
+        found = {"server": "s", "server_sha256": SERVER, "model": "m"}
+        for relative in ("panel/report.json", "panel/rescore.json", "panel/private/server.log", "panel-gpu.json"):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                receipt = work / relative
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text("prior work")
+                with mock.patch.object(packet, "GpuWatch", side_effect=AssertionError("started another panel")), \
+                        self.assertRaisesRegex(packet.PacketError, "panel/run.json"):
+                    packet.panel(work, found, "cuda")
+                self.assertEqual(receipt.read_text(), "prior work")
+                self.assertFalse((work / "panel.unfinished-1").exists())
+
+    def test_rebuilding_a_passed_packet_cannot_discard_an_archived_panel_checkpoint(self):
+        results = good_results()
+        self.assertTrue(self.run_packet(results)["passed"])
+        checkpoint = self.out / "panel/run.json"
+        checkpoint.write_text(json.dumps({"state": "complete", "attempts": results["panel"]["report"]["attempts"]}))
+        archive = packet.write_archive(self.out)
+        before = archive.read_bytes()
+        checkpoint.unlink()
+        self.ran.clear()
+        with self.assertRaisesRegex(packet.PacketError, "panel/run.json"):
+            self.run_packet(results)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(archive.read_bytes(), before)
+
     def test_a_timeout_charges_cleanup_and_allows_a_budgeted_retry(self):
         def late(name):
             if name == "gpu0":
