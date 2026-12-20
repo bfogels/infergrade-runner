@@ -502,7 +502,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                         "slots": slots if managed else None},
             "sampler_confirmed_by_server_log": confirmed and reason is None,
             "workload_sha256": lane._digest(workload) if documents else panel["rows_sha256"], "client": client, "reported_server": seen,
-            "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__))},
+            "runner": {"version": __version__, "performance_sha256": lane._sha256_file(Path(__file__)),
+                       **({"managed_vllm_sha256": lane._sha256_file(Path(vllm.__file__))} if container else {})},
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
             "client_errors": client_errors(private) if reason else None}
