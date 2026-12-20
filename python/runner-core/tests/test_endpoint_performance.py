@@ -421,6 +421,38 @@ class AccountingTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "twice, or one that was never scheduled"):
                 self.rows((self.ANSWER, {}), (self.ANSWER, {}), **options)
 
+    def test_the_two_exports_must_identify_one_request_and_agree_on_its_clocks(self):
+        for key, value in (("x_request_id", "id-1"), ("x_request_id", " "), ("x_request_id", False),
+                           ("request_start_ns", True), ("request_start_ns", 2_000_000_000), ("request_end_ns", 900_000_000)):
+            with self.subTest(key=key, value=value), self.assertRaises(lane.HarnessError):
+                def edit(raw, measured):
+                    raw["metadata"][key] = value
+                    if key == "x_request_id":
+                        measured["metadata"][key] = value
+                self._edited_stream(edit)
+
+        def crossed_clocks(raw, measured):
+            raw["metadata"].pop("request_end_ns")
+            measured["metadata"].pop("request_start_ns")
+            raw["metadata"]["request_start_ns"] = measured["metadata"]["request_end_ns"] + 1
+
+        with self.assertRaises(lane.HarnessError):
+            self._edited_stream(crossed_clocks)
+
+        def older_export(raw, measured):
+            raw["metadata"].pop("request_start_ns")
+            measured["metadata"].pop("request_end_ns")
+            for record in (raw, measured):
+                record["metadata"].pop("x_request_id")
+        self.assertEqual([row["outcome"] for row in self._edited_stream(older_export)], ["answered", "answered"])
+
+    def test_exported_stream_settings_cannot_contradict_the_single_reply_request(self):
+        for change in ({"stream": False}, {"stream_options": {"include_usage": False}}, {"n": 2}, {"n": True}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
+                self.rows((self.ANSWER, {"payload": change}))
+        valid = {"stream": True, "stream_options": {"include_usage": True}, "n": 1}
+        self.assertEqual(self.rows((self.ANSWER, {"payload": valid}))[0]["outcome"], "answered")
+
     def test_only_known_error_names_leave_the_client(self):
         (self.folder / "client.log").write_text("--model-names '/Users/someone/AcmeSecretError'\nProjectFalconTimeout?\nConnectionError: x\n")
         level = self.folder / "load-1"

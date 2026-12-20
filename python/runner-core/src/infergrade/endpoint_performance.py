@@ -246,6 +246,21 @@ def _by_request(path: Path, scheduled: int, turns: int = 1) -> Dict[int, Dict[st
     return found
 
 
+def _check_request_clocks(measured: Mapping[str, Any], raw: Mapping[str, Any], number: int) -> None:
+    """Check the timestamps supplied by either export without filling in missing measurements."""
+    def clock(key: str) -> Optional[int]:
+        metric, exported = measured.get(key), raw.get(key)
+        if any(t is not None and (type(t) is not int or t <= 0) for t in (metric, exported)):
+            raise lane.HarnessError("invalid %s for request %d" % (key, number))
+        if metric is not None and exported is not None and metric != exported:
+            raise lane.HarnessError("the client's two records of request %d disagree on %s" % (number, key))
+        return metric if metric is not None else exported
+
+    start, end = clock("request_start_ns"), clock("request_end_ns")
+    if start is not None and end is not None and end < start:
+        raise lane.HarnessError("request %d ends before it starts" % number)
+
+
 def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) -> List[Dict[str, Any]]:
     """One row per scheduled request. Anything without a complete, visible answer stays in the count.
 
@@ -256,6 +271,7 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
     timeout_ns = request["limits"]["request_timeout_seconds"] * 1_000_000_000
     records = _by_request(output / "profile_export.jsonl", scheduled, turns)
     raws = _by_request(output / "profile_export_raw.jsonl", scheduled, turns)
+    request_ids = set()
     rows = []
     for number in range(scheduled):
         record, raw = records.get(number), raws.get(number)
@@ -270,8 +286,13 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
         if started and isinstance(error, dict) and error.get("type") == "TimeoutError" and not error.get("code"):
             ended = max(ended or 0, started + timeout_ns)  # the client logs the last event, not the time it gave up
         row.update(started_ns=started, ended_ns=ended)
-        if raw and raw["metadata"].get("x_request_id") != metadata.get("x_request_id"):
+        request_id = metadata.get("x_request_id")
+        if raw and raw["metadata"].get("x_request_id") != request_id:
             raise lane.HarnessError("the client's two records of request %d are for different requests" % number)
+        if request_id is not None:
+            if not isinstance(request_id, str) or not request_id.strip() or request_id in request_ids:
+                raise lane.HarnessError("invalid or repeated client request ID at request %d" % number)
+            request_ids.add(request_id)
         # The two exports can carry different parts of a failure. Preserve a
         # context stop even when the metrics record only shows cancellation.
         seen = _events(raw) if raw else None
@@ -284,8 +305,12 @@ def account(output: Path, request: Mapping[str, Any], planned: Sequence[Any]) ->
             continue
         if not raw or seen is None:
             continue
+        _check_request_clocks(metadata, raw["metadata"], number)
         payload = raw.get("payload") or {}
-        if any(payload.get(key) != wanted for key, wanted in sent.items()) \
+        options, count = payload.get("stream_options", {}), payload.get("n", 1)
+        if payload.get("stream", True) is not True or type(count) is not int or count != 1 \
+                or not isinstance(options, dict) or options.get("include_usage", True) is not True \
+                or any(payload.get(key) != wanted for key, wanted in sent.items()) \
                 or payload.get("messages") != planned[number % len(planned)]:
             raise lane.HarnessError("request %d was not sent as requested" % number)
         metrics = record.get("metrics") or {}
