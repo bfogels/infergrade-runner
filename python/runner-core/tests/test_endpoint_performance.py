@@ -220,6 +220,25 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual([row["first_answer_ms"] for row in rows][:3], [200, 3000, None])
         self.assertTrue(rows[1]["separate_thinking"])
 
+    def test_context_error_from_the_client_stops_only_some_short_workloads(self):
+        from infergrade import endpoint_compare
+        from test_endpoint_compare import report
+
+        error = {"code": 400, "message": "maximum context length exceeded"}
+        rows = self.rows((self.ANSWER, {}), ([], {"error": error}))
+        self.assertTrue(rows[1]["context_too_small"])
+        self.assertEqual(rows[1]["outcome"], "failed")
+        for engine in ("llama.cpp", "vllm"):
+            made = report(rows, engine)
+            made["request"]["workload"] = REQUEST["workload"]
+            made["request"]["body"] = perf.request_body(REQUEST)
+            made["levels"][0]["unexpected_reuse"] = None
+            if engine == "llama.cpp":
+                endpoint_compare.check(made)
+            else:
+                with self.assertRaisesRegex(lane.HarnessError, "context error"):
+                    endpoint_compare.check(made)
+
     def test_a_two_second_target_fails_an_answer_at_three_seconds(self):
         summary = perf.summarize(self.rows((self.ANSWER, {}), ([(300, "reasoning_content", "hm"), (3000, "content", "Blue")], {})), 2000)
         self.assertEqual((summary["on_time"], summary["on_time_share"], summary["first_answer_ms"]), (1, 0.5, {"p50": 200, "p95": 3000}))
