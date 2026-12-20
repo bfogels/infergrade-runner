@@ -66,7 +66,7 @@ files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messag
 def make_request(work, **behavior):
     model = work / "model.gguf"
     model.write_text(json.dumps(behavior))
-    binary = work / "llama-server"
+    binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
     binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
     binary.chmod(0o755)
 
@@ -267,6 +267,16 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("another", lane.readiness_problem(calm, True))
         for level in (2, 4, None):
             self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
+
+    def test_the_stand_in_does_not_block_a_run_but_a_second_server_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            command = lane.server_command(make_request(Path(folder)), 8000)
+            # A shebang script can appear as the interpreter or as the script itself.
+            for program, args in (("python3", "python3 " + " ".join(command)), (command[0], " ".join(command))):
+                with self.subTest(program=program), mock.patch.object(lane, "_output", side_effect=[
+                        program, args, program + "\n/bin/llama-server", args + "\n/bin/llama-server -m real.gguf"]):
+                    self.assertFalse(lane.competing_benchmark())
+                    self.assertTrue(lane.competing_benchmark())
 
     def test_a_hostile_command_line_cannot_stall_the_check(self):
         started = time.monotonic()
