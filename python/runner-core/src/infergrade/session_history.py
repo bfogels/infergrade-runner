@@ -6,6 +6,7 @@ from typing import Any, Mapping, Sequence, Set, Tuple
 
 from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
+from infergrade import public_harness_compare as compare
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,13 @@ def _benchmark(folder: Path, report: Mapping[str, Any]) -> Reproduction:
     attempts = report.get("attempts")
     if not isinstance(attempts, list) or not attempts:
         raise lane.HarnessError("missing historical attempts")
+    # Older pilots did not keep every clock. Check what survives without
+    # treating an omitted time as zero or requiring a modern regrade.
+    compare._check_managed_attempts(report)
+    compare._attempt_times(report, allow_missing=True)
+    dated = [attempt for attempt in attempts if "started_unix" in attempt]
+    if dated:
+        compare._attempt_starts({"attempts": dated})
     log = _local(private / "server.log")
     if not log.is_file():
         raise lane.HarnessError("missing server log")

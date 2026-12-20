@@ -63,6 +63,22 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("report digest in legacy regrade", result.unavailable)
         self.assertEqual((result.evidence_class, result.publishable), ("replayed", False))
 
+    def test_complete_history_must_not_contradict_its_recorded_attempts(self):
+        report = self.panel()
+        first, last = report["attempts"]
+
+        def replay(earlier, later):
+            return self.saved(dict(report, attempts=[dict(first, **earlier), dict(last, **later)]))
+
+        interrupted = {"outcome": "killed", "wall_seconds": 0, "started_unix": 5}
+        self.assertEqual(replay(interrupted, {"outcome": "finished", "started_unix": 5}).rows_checked, 2)
+        self.assertEqual(replay({}, {"wall_seconds": 1, "started_unix": 5}).rows_checked, 2)
+        for earlier, later in (({}, {"outcome": "killed"}), ({"wall_seconds": -1}, {}), ({}, {"wall_seconds": 0}),
+                               (interrupted, {"started_unix": 4}), ({}, {"started_unix": False}),
+                               ({"server": {"build": "one"}}, {"server": {"build": "two"}})):
+            with self.subTest(earlier=earlier, later=later), self.assertRaises(lane.HarnessError):
+                replay(earlier, later)
+
     def test_server_order_can_differ_from_panel_order_but_attempt_totals_must_match(self):
         report = self.panel((5, 7))
         self.assertEqual([item["output_tokens"] for item in report["items"]], [7, 5])
