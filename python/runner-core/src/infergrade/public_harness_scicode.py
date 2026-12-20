@@ -17,8 +17,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
 import urllib.error
 import urllib.request
 
@@ -31,15 +32,21 @@ STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors
 # With the scientists' background text in the prompt, and the harness's own time limit per step.
 TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
 # The harness appends its tests to the model's code and looks only at how the program ended. Code that ends it
-# first passes untested. This finds the usual ways to do that. It can miss one, and can flag a harmless one.
-_ENDS_EARLY = re.compile(r"\b(?:exit|quit|_exit|abort)\s*\(|\bSystemExit\b|\bos\.(?:kill|exec\w+)\b")
+# first passes untested, and so does every later step, because it runs the earlier code again. Our container's
+# sitecustomize.py prints this line when the tests begin. Grades never depend on it.
+_BEGIN = "infergrade: the tests begin"
+# An exit can also hide in a function that a test calls. Only the text can hint at that. It can miss one or flag a harmless one.
+_EXIT_CALL = re.compile(r"\b(?:exit|quit|_exit|abort)\s*\(|\bSystemExit\b|\bunittest\.main\b|\bos\.(?:kill|exec\w+)\b")
+NO_SIGN, EXIT_CALL = "no sign that its tests began", "its code holds a call that ends the program"
+CHECK = ("InferGrade's own check, not part of the benchmark. It counts passed steps whose tests may not have run, "
+         "and gives the figure as if they had failed")
 PREPARE = "run `infergrade public-benchmark prepare --scicode`"
 TIME_LABELS = {
     "generation_seconds": "model response time, added up over all replies. It is not how long the problems took",
     "problem_seconds": "how long the problems took, as the harness logged it: replies, tests and harness work, "
                        "without starting the container and copying the test data into it"}
 _LABEL = "infergrade.scicode"
-_CPUS = 2  # as in compose.yaml
+_CPUS, _MEMORY = 2, 8 * 2**30  # as in compose.yaml
 # Every installed file except compiled copies, which hold build times. Equal for every build of one definition.
 _CONTENTS = (
     "import hashlib,os\nfound=[]\n"
@@ -110,9 +117,9 @@ def _fetch(pin: Mapping[str, Any], target: Path) -> None:
 
 
 def _context(target: Path, harness: Path) -> None:
-    """The build's input: our two files, the harness's own two test helpers, and the authors' comparison module."""
+    """The build's input: our own files, the harness's own two test helpers, and the authors' comparison module."""
     pins = load_pins()
-    for name in ("Dockerfile", "requirements.lock.txt"):
+    for name in ("Dockerfile", "requirements.lock.txt", "sitecustomize.py"):
         shutil.copyfile(_resources() / name, target / name)
     for name, sha256 in pins["harness_modules"].items():
         shutil.copyfile(lane._site_packages(harness) / "inspect_evals/scicode" / name, target / name)
@@ -160,6 +167,8 @@ def verified(cache: Path) -> Dict[str, Any]:
     offered = json.loads(_docker("info", "--format", "{{json .}}"))
     if (offered.get("NCPU") or 0) < _CPUS:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
+    if (offered.get("MemTotal") or 0) < _MEMORY:  # right code could then fail for lack of memory
+        raise lane.HarnessError("SciCode's test container needs 8 GB of memory, and Docker has %d MB" % ((offered.get("MemTotal") or 0) // 2**20))
     return {"task_args": TASK_ARGS, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
@@ -167,20 +176,24 @@ def verified(cache: Path) -> Dict[str, Any]:
 
 def _remove_containers(run_id: str) -> None:
     """Only those of this run folder. The harness removes its own, unless it was killed."""
-    with contextlib.suppress(lane.HarnessError):
+    try:
         found = _docker("ps", "-aq", "--filter", "label=%s=%s" % (_LABEL, run_id)).split()
         if found:
             _docker("rm", "-f", "-v", *found)
+    except lane.HarnessError as error:
+        print("warning: a SciCode test container may still be running; see `docker ps --filter label=%s` (%s)" % (_LABEL, error), file=sys.stderr, flush=True)
 
 
 @contextlib.contextmanager
-def bench(private: Path, cache: Path) -> Iterator[Dict[str, str]]:
+def bench(private: Path, cache: Path, owner: Optional[Path] = None) -> Iterator[Dict[str, str]]:
     """The environment for one start of the harness. Leaves no container behind.
+
+    If this process is killed, one can stay. The next start for the same `owner` folder removes it.
 
     The harness checks the digest of the problem file and then edits that same file. The next
     start no longer recognizes it and tries to download it again. So each start gets a new copy.
     """
-    run_id = hashlib.sha256(str(private.resolve()).encode()).hexdigest()[:16]
+    run_id = hashlib.sha256(str((owner or private).resolve()).encode()).hexdigest()[:16]
     scratch, home = private / "scicode", folder(cache)
     shutil.rmtree(str(scratch), ignore_errors=True)
     data = scratch / "cache/scicode/data"
@@ -270,6 +283,19 @@ def ingest(logs: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[st
     return items
 
 
+def _tests_began(sample: Mapping[str, Any]) -> Set[str]:
+    """Steps whose last test run printed our container's line. Silence is never read as a good sign."""
+    said: Dict[str, bool] = {}
+    for event in sample.get("events") or []:
+        if event.get("event") == "sandbox" and event.get("action") == "exec":
+            words, output = (_whole(event.get(name), sample.get("attachments") or {}) or "" for name in ("cmd", "output"))
+            # The harness's own line comes after the model's code. Inspect logs the command quoted for a shell.
+            named = re.findall(r"targets = process_hdf5_to_tuple\('([\d.]+)'", words.replace("'\"'\"'", "'"))
+            if named:
+                said[named[-1]] = _BEGIN in output
+    return {step for step, began in said.items() if began}
+
+
 def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, token_cap: int) -> Dict[str, Any]:
     item_id = sample["id"]
     if record_digest(sample) != record_sha256:
@@ -289,7 +315,7 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
     grades = verdicts[0].get("value") if len(verdicts) == 1 else None
     if not isinstance(grades, dict) or set(grades) != {step["step_number"] for step in steps}:
         grades = {}
-    rows, may_end_early = [], False
+    rows, exit_call, began = [], False, _tests_began(sample)
     for step, reply in zip(steps, replies):
         event = made.get(reply.get("id")) or {}
         output = event.get("output") or {"choices": [{"message": {"content": None}}]}
@@ -300,8 +326,9 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
         row = lane._item(step["step_number"], reply["content"], choice.get("stop_reason"), used.get("input_tokens"), used.get("output_tokens"),
                          output.get("time"), event.get("error") or output.get("error"), None if grade is None else {"passed": grade}, ("passed",), token_cap)
         # The code of every step so far runs before this step's tests.
-        may_end_early = may_end_early or bool(_ENDS_EARLY.search(lane._split(reply["content"])[0]))
-        rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"]), "may_end_early": may_end_early})
+        exit_call = exit_call or bool(_EXIT_CALL.search(lane._split(reply["content"])[0]))
+        doubt = None if grade != 1 else NO_SIGN if step["step_number"] not in began else EXIT_CALL if exit_call else None
+        rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"]), "in_doubt": doubt})
     graded = all(row["status"] == "graded" for row in rows)
     passed = sum(int(row["scores"]["passed"]) for row in rows) if graded else 0
     endings = {row["finish_reason"] for row in rows}
@@ -332,9 +359,29 @@ def rate(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
         interval = None
     return {"headline": True, "passed": passed, "steps": len(steps), "rate": passed / len(steps), "interval_95_by_problem": interval,
             "steps_without_a_test": sum(not step["tests"] for step in steps),
-            "passed_without_a_test": sum(not step["tests"] and step["scores"]["passed"] == 1 for step in steps),
-            # A hint for the reader. It changes no grade.
-            "passed_that_may_have_ended_before_the_tests": sum(step["may_end_early"] and step["scores"]["passed"] == 1 for step in steps)}
+            "passed_without_a_test": sum(not step["tests"] and step["scores"]["passed"] == 1 for step in steps)}
+
+
+def check(scores: Dict[str, Any], items: List[Mapping[str, Any]]) -> None:
+    """Beside each score: how it was asked, and how much of it rests on steps whose tests may not have run."""
+    steps = [step for item in items for step in item["steps"]]
+    sure = _sure(items)
+    for name, scheduled in ((STEPS, len(steps)), (PROBLEMS, len(items))):
+        scores[name].update(scientific_background=TASK_ARGS["provide_scientific_background"], infergrade_check={
+            "note": CHECK, "in_doubt": scores[name]["passed"] - sure[name], "passed_without_them": sure[name], "rate_without_them": sure[name] / scheduled})
+    scores[STEPS]["infergrade_check"]["reasons"] = {reason: sum(step["in_doubt"] == reason for step in steps) for reason in (NO_SIGN, EXIT_CALL)}
+
+
+def _sure(items: List[Mapping[str, Any]]) -> Dict[str, int]:
+    """Passed steps and solved problems if every step in doubt had failed."""
+    kept = [[step["scores"]["passed"] == 1 and step["in_doubt"] is None for step in item["steps"]] for item in items]
+    return {STEPS: sum(map(sum, kept)), PROBLEMS: sum(map(all, kept))}
+
+
+def comparison(sides: Mapping[str, List[Mapping[str, Any]]]) -> Dict[str, Any]:
+    """What a comparison shows beside its verdicts, which rest on the harness's grades alone."""
+    return {"scientific_background": TASK_ARGS["provide_scientific_background"],
+            "infergrade_check": {"note": CHECK, "passed_without_steps_in_doubt": {name: _sure(items) for name, items in sides.items()}}}
 
 
 def totals(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -394,7 +441,9 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
     (scratch / ".env").write_text("")
     before = ingest(private / "harness", panel, cap)
     allowed = sum(len(item["steps"]) for item in before) * (TASK_ARGS["timeout"] + 60) + 900 * len(before)
-    with bench(scratch, cache) as extra, lane._replay(_saved_replies(private / "harness"), sent_digest) as base:
+    # One at a time: a second regrade of this run would take the first one's container for a forgotten one.
+    with file_lock(private / "scicode.lock", blocking=False, busy_message="This run is being regraded already."), \
+            bench(scratch, cache, private) as extra, lane._replay(_saved_replies(private / "harness"), sent_digest) as base:
         lane._offline(command(home / "venv/bin/python", panel, label, lane.generation_config(request), logs),
                       lane.harness_env(home, scratch, {**inspect_log.environment(base, home), **extra}), scratch,
                       "the harness could not regrade the saved replies", timeout=allowed)

@@ -924,6 +924,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
             passed = int(sum(item["scores"][name] for item in items))
             low, high = wilson_score_interval(passed, len(items), 0.95)
             result["scores"][name] = {"passed": passed, "rate": passed / len(items), "wilson_95": [low, high]}
+        if scicode.STEPS in metrics:
+            scicode.check(result["scores"], items)
     return result
 
 

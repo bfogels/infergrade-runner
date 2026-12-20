@@ -150,7 +150,8 @@ class RealScicodeTests(unittest.TestCase):
                 self.assertEqual(self.inside(code).stdout.strip(), expected)
 
     def test_why_the_harness_own_container_is_not_used(self):
-        """The numbers in the guide. On 19 December 2026 a run in that container failed on exactly these steps with import errors."""
+        """The numbers in the guide. On 19 December 2026 these 21 problems ran in that container, and exactly these steps failed with
+        import errors. The other 44 problems give no reason to expect one, and were not run there."""
         upstream = lane._site_packages(self.home) / "inspect_evals/scicode"
         self.assertEqual((upstream / "docker-requirements.txt").read_text().split(), ["numpy", "scipy", "sympy", "h5py"])  # no versions, matplotlib or scicode
         self.assertIn("FROM python:3.11-slim\n", (upstream / "Dockerfile").read_text())
@@ -210,6 +211,23 @@ class RealScicodeTests(unittest.TestCase):
                          {"74": 0.0, "5": 0.0, "8": 0.0, "9": 1.0})
         self.assertIn("execution timed out", samples["5"]["scores"]["verify"]["explanation"].split("\n"))
 
+    def doubts(self, sample):
+        item = scicode._problem(sample, scicode.record_digest(sample), scicode.sent_digest(sample["messages"]), 256)
+        return item["scores"], [step["in_doubt"] for step in item["steps"]]
+
+    def test_code_that_ends_the_program_passes_and_is_found(self):
+        """Every function here is wrong. Upstream still counts each of these problems as solved."""
+        def wrong(item, first):
+            return [fenced(first)] + [fenced("def wrong(): pass")] * (len(self.steps[item]) - 1)
+
+        at_once = {"21": "exit()", "22": "import sys\ndef main(): pass\nif __name__ == '__main__': sys.exit(main())", "26": "import unittest\nunittest.main()", "39": "import os\nos._exit(0)"}
+        name = re.search(r"def (\w+)", self.steps["74"][0]["function_header"])[1]
+        samples = self.ask({**{item: wrong(item, code) for item, code in at_once.items()}, "74": [fenced("def %s(*args):\n    raise SystemExit(0)" % name)]})
+        for item in at_once:
+            with self.subTest(at_once[item]):
+                self.assertEqual(self.doubts(samples[item]), ({"subproblems": 3, "main_problem": 1.0}, [scicode.NO_SIGN] * 3))
+        self.assertEqual(self.doubts(samples["74"]), ({"subproblems": 1, "main_problem": 1.0}, [scicode.EXIT_CALL]), "the tests began, and the first one ended them")
+
     def test_the_whole_lane_interrupted_resumed_and_regraded(self):
         panel = lane.load_panel("scicode-6-v1")
         special = {"22.2": fenced("def wrong(): pass"), "55.1": fenced("def wrong(): pass"), "56.4": fenced("raise SystemExit(0)")}
@@ -249,7 +267,8 @@ class RealScicodeTests(unittest.TestCase):
         by_step = {step["item_id"]: step["scores"]["passed"] for item in second["items"] for step in item["steps"]}
         self.assertEqual((by_step["22.2"], by_step["55.1"], by_step["64.1"]), (0.0, 0.0, 1.0))
         self.assertEqual((scores["subproblems"]["steps"], scores["subproblems"]["passed"]), (23, sum(by_step.values())))
-        self.assertEqual((by_step["56.4"], scores["subproblems"]["passed_that_may_have_ended_before_the_tests"]), (1.0, 1), "passed without a test, and counted")
+        self.assertEqual({step["item_id"]: step["in_doubt"] for item in second["items"] for step in item["steps"] if step["in_doubt"]}, {"56.4": scicode.NO_SIGN})
+        self.assertEqual((by_step["56.4"], [scores[name]["infergrade_check"]["in_doubt"] for name in ("subproblems", "main_problem")]), (1.0, [1, 1]), "passed untested, and counted")
         self.assertTrue(second["identity"]["harness"]["task_args"]["provide_scientific_background"])
         for item in second["items"]:  # the stand-in answers at once, so nearly all of the time is tests
             self.assertTrue(0 < item["seconds"] < item["problem_seconds"], (item["seconds"], item["problem_seconds"]))

@@ -11,6 +11,8 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -34,8 +36,9 @@ if now.get("down"): sys.exit("Cannot connect to the Docker daemon")
 if words[:2] == ["image", "inspect"]:
     if not now["image"]: sys.exit("No such image")
     print(now["image"] + (" amd64" if "Architecture" in words[3] else ""))
-elif words[0] == "info": print(json.dumps({"NCPU": now.get("cpus", 4)}))
+elif words[0] == "info": print(json.dumps({"NCPU": now.get("cpus", 4), "MemTotal": now.get("memory", 16 * 2**30)}))
 elif words[0] == "context": print("unix:///var/run/docker.sock")
+elif words[0] == "ps" and now.get("stuck"): sys.exit("timeout")
 elif words[0] == "ps": print("\n".join(now.get("running", [])))
 elif words[0] == "run": print("c" * 64)
 '''
@@ -45,6 +48,12 @@ def record(number, steps=2, untested=()):
     return {"problem_id": number, "required_dependencies": "import numpy as np", "sub_steps": [
         {"step_number": "%s.%d" % (number, n + 1), "function_header": "def f%d():" % n, "test_cases": [] if n in untested else ["assert f%d() == target" % n]}
         for n in range(steps)]}
+
+
+def tested(step, says="infergrade: the tests begin\n", code="def f(): pass"):
+    """One test run as Inspect logs it: the command quoted for a shell, and what it printed."""
+    words = ["python", "-c", code + "\nfrom process_data import process_hdf5_to_tuple\ntargets = process_hdf5_to_tuple('%s', 1)" % step]
+    return {"event": "sandbox", "action": "exec", "cmd": " ".join(map(shlex.quote, words)), "output": says, "result": 0}
 
 
 def sample(number, grades=(1.0, 1.0), untested=(), **changes):
@@ -58,8 +67,9 @@ def sample(number, grades=(1.0, 1.0), untested=(), **changes):
         events.append({"event": "model", "output": {"choices": [{"message": {"id": "m%d" % n, "content": "attachment://h%d" % n}, "stop_reason": "stop"}],
                                                     "usage": {"input_tokens": 10 * (n + 1), "output_tokens": 20 + n}, "time": 0.5}})
     value = {"%s.%d" % (number, n + 1): grade for n, grade in enumerate(grades)}
+    events += [{"event": "sandbox", "action": "write_file", "file": "test_data.h5"}] + [tested(step) for step in value]
     return dict({"id": number, "input": number, "target": "", "metadata": meta, "messages": messages, "events": events, "attachments": attachments,
-                 "output": events[-1]["output"], "model_usage": {"m": {"output_tokens": sum(20 + n for n in range(len(grades)))}}, "total_time": 9.5,
+                 "output": events[len(grades) - 1]["output"], "model_usage": {"m": {"output_tokens": sum(20 + n for n in range(len(grades)))}}, "total_time": 9.5,
                  "scores": {"verify": {"value": value, "explanation": "The following code was executed:\n"}}}, **changes)
 
 
@@ -100,6 +110,17 @@ class DefinitionTests(unittest.TestCase):
         text = "\n".join(lines)
         for word in ("volumes", "privileged", "cap_add", "environment", "env_file", "secrets", "devices", "ports", "docker.sock", "unsafe"):
             self.assertNotIn(word, text)
+
+    def test_the_sign_that_tests_begin_changes_no_ending(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "process_data.py").write_text("x = 1")
+            places = {"PYTHONPATH": "%s:%s" % (scicode._resources(), temporary), "PYTHONDONTWRITEBYTECODE": "1"}
+            for code, status, said in (("from process_data import x", 0, True), ("exit()", 0, False), ("import unittest\nunittest.main(argv=['x', '-h'])", 0, False),
+                                       ("import os\nos._exit(0)", 0, False), ("exit(3)", 3, False), ("from process_data import x\nassert False", 1, True),
+                                       ("import os\nos.close(1)\nfrom process_data import x", 0, False)):
+                with self.subTest(code):
+                    done = subprocess.run([sys.executable, "-c", code], env=places, capture_output=True, text=True)
+                    self.assertEqual((done.returncode, scicode._BEGIN in done.stdout, scicode._BEGIN in done.stderr), (status, said, False))
 
     def test_any_change_to_the_definition_gives_another_container(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -268,26 +289,58 @@ class LogTests(unittest.TestCase):
         got = lane.summarize(self.ingest(free), lane.METRICS["scicode"])["scores"]["subproblems"]
         self.assertEqual((got["passed"], got["steps_without_a_test"], got["passed_without_a_test"]), (1, 1, 1))
 
-    def test_replies_that_may_end_the_program_before_its_tests_are_counted_not_regraded(self):
+    def check(self, changed):
+        items = self.ingest(changed, self.samples[0])
+        scores = lane.summarize(items, lane.METRICS["scicode"])["scores"]
+        self.assertEqual((scores["subproblems"]["passed"], scores["main_problem"]["passed"]), (4, 1), "the grades stay the harness's")
+        return [step["in_doubt"] for step in items[0]["steps"]], scores["subproblems"], scores["main_problem"]
+
+    def test_passed_steps_whose_tests_never_began_are_shown_beside_both_scores(self):
+        """Step 1 ended the program. That passes every step of the problem, and so solves it."""
+        for says in ("", "some output\n", None):
+            early = copy.deepcopy(self.samples[1])
+            for event in early["events"]:
+                if event.get("action") == "exec":
+                    event["output"] = says
+            with self.subTest(says):
+                doubts, steps, problems = self.check(early)
+                self.assertEqual(doubts, [scicode.NO_SIGN] * 3)
+                self.assertEqual({name: steps["infergrade_check"][name] for name in ("in_doubt", "passed_without_them", "rate_without_them")}, {"in_doubt": 3, "passed_without_them": 1, "rate_without_them": 0.2})
+                self.assertEqual({name: problems["infergrade_check"][name] for name in ("in_doubt", "passed_without_them", "rate_without_them")}, {"in_doubt": 1, "passed_without_them": 0, "rate_without_them": 0.0})
+                self.assertEqual(steps["infergrade_check"]["reasons"], {scicode.NO_SIGN: 3, scicode.EXIT_CALL: 0})
+                self.assertIn("not part of the benchmark", steps["infergrade_check"]["note"])
+                self.assertTrue(steps["scientific_background"] and problems["scientific_background"])
+        gone = copy.deepcopy(self.samples[1])
+        gone["events"] = [event for event in gone["events"] if event.get("action") != "exec"]
+        self.assertEqual(self.check(gone)[0], [scicode.NO_SIGN] * 3, "no record is not a good sign")
+        self.assertEqual(self.check(self.samples[1])[0], [None] * 3)
+
+    def test_the_last_run_of_a_steps_own_tests_decides(self):
+        twice = copy.deepcopy(self.samples[1])
+        twice["events"] += [tested("9.2", says="")]  # the code quotes another step's line before its own
+        twice["events"] += [tested("9.3", code="# targets = process_hdf5_to_tuple('9.1', 1)")]
+        self.assertEqual(self.check(twice)[0], [None, scicode.NO_SIGN, None])
+        stored = copy.deepcopy(self.samples[1])  # long texts sit in the attachments
+        for number, event in enumerate(event for event in stored["events"] if event.get("action") == "exec"):
+            stored["attachments"]["c%d" % number], event["cmd"] = event["cmd"], "attachment://c%d" % number
+        self.assertEqual(self.check(stored)[0], [None] * 3)
+
+    def test_an_exit_call_that_a_test_could_reach_is_a_doubt_too(self):
         def replying(place, text):
             changed = copy.deepcopy(self.samples[1])
             changed["attachments"]["h%d" % place] = changed["messages"][3 + 2 * place]["content"] = text
-            items = self.ingest(changed)
-            return [step["may_end_early"] for step in items[0]["steps"]], scicode.rate(items[:1])
+            return self.check(changed)[0]
 
-        for text in ("raise SystemExit(0)", "import sys\nsys.exit()", "exit(0)", "quit ()", "os._exit(0)", "os.kill(os.getpid(), 9)"):
+        for text in ("def f(): raise SystemExit", "def f(): sys.exit()", "def f(): quit ()", "def f(): os._exit(0)", "def f(): unittest.main()", "def f(): os.kill(1, 9)"):
             with self.subTest(text):
-                flags, found = replying(1, text)  # the code of step 2 also runs before the tests of step 3
-                self.assertEqual((flags, found["passed_that_may_have_ended_before_the_tests"]), ([False, True, True], 2))
-                self.assertEqual((found["passed"], found["steps"]), (3, 3), "the grades are the harness's")
+                self.assertEqual(replying(1, text), [None, scicode.EXIT_CALL, scicode.EXIT_CALL], "later steps run this code too")
         for text in ("def exit_pupil(x): return x", "existence(1)", "wait_exited(2)", ""):
             with self.subTest(text):
-                flags, found = replying(0, text)
-                self.assertEqual((flags, found["passed_that_may_have_ended_before_the_tests"]), ([False] * 3, 0))
-        self.assertTrue(replying(0, "# light leaves at the exit (right)")[0][0], "harmless, and flagged: better one too many")
+                self.assertEqual(replying(0, text), [None] * 3)
+        self.assertEqual(replying(0, "# light leaves at the exit (right)")[0], scicode.EXIT_CALL, "harmless, and flagged: better one too many")
         failed = copy.deepcopy(self.samples[0])  # its second step failed, so there is nothing to doubt
         failed["attachments"]["h1"] = failed["messages"][5]["content"] = "exit(1)"
-        self.assertEqual(scicode.rate(self.ingest(failed)[1:])["passed_that_may_have_ended_before_the_tests"], 0)
+        self.assertEqual([step["in_doubt"] for step in self.ingest(failed)[1]["steps"]], [None, None])
 
     def test_every_step_needs_its_own_generation_in_the_server_log(self):
         items = self.ingest(*self.samples)
@@ -345,7 +398,7 @@ class LogTests(unittest.TestCase):
 class IntervalTests(unittest.TestCase):
     def items(self, grades):
         return [{"item_id": str(n), "scores": {"subproblems": int(sum(steps)), "main_problem": float(all(steps))},
-                 "steps": [{"scores": {"passed": step}, "tests": 1, "may_end_early": False} for step in steps]} for n, steps in enumerate(grades)]
+                 "steps": [{"scores": {"passed": step}, "tests": 1, "in_doubt": None} for step in steps]} for n, steps in enumerate(grades)]
 
     def test_whole_problems_are_resampled_never_steps(self):
         # 40 problems of 10 steps that all pass or all fail hold 40 facts, not 400.
@@ -369,7 +422,7 @@ class ReportTests(unittest.TestCase):
         panel = lane.load_panel("scicode-59-v1")
         rows = []
         for item_id, steps, passing in zip(panel["item_ids"], panel["steps"], grades):
-            parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False, "may_end_early": False} for n in range(steps)]
+            parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False, "in_doubt": None} for n in range(steps)]
             rows.append({"item_id": item_id, "status": "graded", "model_reply": True, "scores": {"subproblems": steps * passing, "main_problem": float(passing)}, "steps": parts,
                          "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
                          "reply_sha256": str(started), "reply_tokens": [1] * steps})
@@ -391,6 +444,13 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(compare.unfair(report, other))
         other["identity"]["harness"]["task_args"]["provide_scientific_background"] = False
         self.assertIn("harness", compare.unfair(report, other))
+
+    def test_a_comparison_shows_the_background_setting_and_what_is_in_doubt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            shown = compare.run(self.report(work / "a", [1] * 40 + [0] * 19, 1), self.report(work / "b", [1] * 40 + [0] * 19, 2), 0.03, 0.05)["scicode"]
+        self.assertTrue(shown["scientific_background"])
+        self.assertEqual(shown["infergrade_check"]["passed_without_steps_in_doubt"]["candidate"], {"subproblems": sum(lane.load_panel("scicode-59-v1")["steps"][:40]), "main_problem": 40})
 
     def test_comparisons_use_problems_as_the_unit(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -471,12 +531,30 @@ class BenchTests(unittest.TestCase):
         with scicode.bench(self.work, self.cache) as other:
             self.assertNotEqual(other["INFERGRADE_SCICODE_RUN"], environment["INFERGRADE_SCICODE_RUN"], "another run's containers are not ours to remove")
 
+    def test_a_killed_regrade_is_cleaned_up_by_the_next_one(self):
+        self.prepare()
+        names = set()
+        for folder in ("rescore-a1", "rescore-b2"):  # a new random name each time
+            (self.private / folder).mkdir()
+            with scicode.bench(self.private / folder, self.cache, self.private) as environment:
+                names.add(environment["INFERGRADE_SCICODE_RUN"])
+        self.assertEqual(len(names), 1)
+
+    def test_a_failed_clean_up_is_said_aloud(self):
+        self.prepare()
+        self.docker(image="sha256:abc", stuck=True)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), scicode.bench(self.private, self.cache):
+            pass
+        self.assertIn("a SciCode test container may still be running", errors.getvalue())
+
     def test_only_the_checked_container_is_used(self):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
         self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
-        for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors")):
+        for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors"),
+                               ({"image": "sha256:abc", "memory": 8 * 2**30 - 1}, "8 GB of memory"), ({"image": "sha256:abc", "memory": None}, "8 GB of memory")):
             self.docker(**state)
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
                 scicode.verified(self.cache)
