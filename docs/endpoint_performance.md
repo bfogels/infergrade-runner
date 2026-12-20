@@ -293,6 +293,11 @@ comparison cannot be `controlled`.
   or `length`, replies over the token limit, empty replies and replies that only think
   are misses. If the 95th percentile falls on one of them it is null, not quietly
   computed from the rest.
+- **One reply per request.** An error event or conflicting finish reasons count as a
+  miss even if the stream also contains text and a normal stop. When chunks supply
+  completion IDs, they must agree. We confirmed this behavior on llama.cpp only.
+  A live vLLM stream remains unverified. A gateway that sends an empty ID first and
+  a different ID later, or changes IDs for every chunk, will produce a miss.
 - **Finished** replies ended by themselves. `finished_ms` is the time to their last piece of
   text. Failed replies and those that ran into `max_tokens` are misses. So `on_time` says how
   fast an answer began, and `finished_ms` how long the whole task took. It depends on how much
