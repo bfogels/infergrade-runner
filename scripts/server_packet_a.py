@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python/runner-core/src"))
 from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
+from infergrade import public_harness_evidence as evidence  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
@@ -52,7 +53,7 @@ LIMITS = {"download_bytes": 2_500_000_000, "free_disk_gb": 12, "download_seconds
           "panel_wall_seconds": 900, "panel_output_tokens": 61440, "speed_wall_seconds": 420, "check_wall_seconds": 120}
 # Every field the two kinds of report have. One more or one fewer means another program wrote it.
 SHARED_FIELDS = {"report_version", "state", "experimental", "evidence_tier", "publishable", "model_label", "reported_server"}
-PANEL_FIELDS = SHARED_FIELDS | {"identity", "identity_sha256", "requested_server", "thinking", "summary", "items", "attempts", "native_logs"}
+PANEL_FIELDS = SHARED_FIELDS | {"identity", "identity_sha256", "requested_server", "thinking", "summary", "items", "observed", "attempts", "native_logs"}
 SPEED_FIELDS = SHARED_FIELDS | {"stopped_by", "wall_seconds", "request", "sampler_confirmed_by_server_log", "workload_sha256", "client", "runner",
                                 "levels", "machine_before", "machine_after", "client_errors"}
 # A CPU is far slower, so a rehearsal shortens the replies. Every step is still real.
@@ -393,6 +394,9 @@ def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: O
         return "a panel item has no valid measurements"
     if not _same(lane.summarize(items, metrics), report["summary"]) or lane.reasoning_verdict(report["reported_server"], report["summary"]) != report["thinking"]["verdict"]:
         return "the panel's summary does not match its items"
+    problem = evidence.observed_problem(report, metrics, lane._CONTINUOUS)
+    if problem:
+        return problem
     if report["attempts"][-1]["outcome"] != "finished" or not _positive(*(attempt["wall_seconds"] for attempt in report["attempts"][-1:])):
         return "the panel's last attempt did not finish"
     passed = {name: report["summary"]["scores"][name]["passed"] for name in metrics}
