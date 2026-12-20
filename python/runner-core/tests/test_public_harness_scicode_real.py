@@ -189,9 +189,9 @@ class RealScicodeTests(unittest.TestCase):
         samples = self.ask({item: [fenced(step["ground_truth_code"]) for step in steps] for item, steps in solved.items()}, solved=solved)
         print("authors' solutions that fail:", json.dumps(self.failures(samples)), file=sys.stderr)
         self.assertEqual(len(self.grades(samples)), 50)
-        # Two stored answers cannot be reached, and no choice of packages changes that. The last test of 70.8 takes the sine
-        # of about 1e10, so the last digits decide it. 78.3 picks its step size by the time it measured, and its answer
-        # needs a clock that shows zero for a short calculation.
+        # Two miss their stored answers, and the packages are not the reason. The last test of 70.8 takes the sine of about
+        # 1e10, so rounding decides it, and NumPy 1.26 misses by the same amount. 78.3 picks its step size by the time it
+        # measured, and its answer needs a clock that shows zero for a short calculation.
         self.assertEqual(set(self.failures(samples)), {"70.8", "78.3"})
 
     def test_problems_that_the_harness_own_container_cannot_run_can_be_passed(self):
