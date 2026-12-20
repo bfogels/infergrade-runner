@@ -154,11 +154,19 @@ slowdown it would have rejected, and how many questions were left out. On a mach
 spread of 8% hardly any build can qualify, which the baseline shows beforehand.
 
 **What is streamed is checked too,** because people read streams. A short reply that was streamed
-must be the one the same build gave without streaming, with the same length and ending. So a
+must be the one the same build gave without streaming, with the same length and ending. If the
+stream stops at the 128-token limit, its text must equal the text of the first 128 tokens of
+that answer, token by token. An answer with thinking cannot be cut that way, so it is left out. So a
 harmless different word does not count here, and a stream that is cut, garbled or mixed with
 thinking does. Replies to long prompts carry a random mark, so there only the kind of thinking
 and, over all pairs, earlier endings are compared. Follow-up questions are not part of the 5%
 rule. They count if the new build reuses less of the conversation, or takes over 1.5 times as long.
+
+**The middle value of 15 questions hides a slowdown in fewer than half of them,** and long rows
+give their first token only. So two coarse checks stand beside the 5% rule. Summed over all
+short questions, writing and first tokens must not take over 10% longer. Writing after a long
+prompt must not either. Both use the average over the pairs and no interval, so they catch large
+changes only; 7 of 15 questions taking twice as long is one.
 
 A pair that is interrupted or disturbed by memory pressure is thrown away whole and measured
 again, and so is one in which the build in use failed; the record counts these. If the new
