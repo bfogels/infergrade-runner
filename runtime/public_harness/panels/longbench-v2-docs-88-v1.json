@@ -9,7 +9,7 @@
     "rows": 503,
     "published_as": "zai-org/LongBench-v2@2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9"
   },
-  "selection_rule": "Every item of the domains Single-Document QA and Multi-Document QA whose whole prompt, as EvalScope sends it, has fewer than 28,672 tokens (o200k_base). Groups are domain, sub-domain and prompt length, split at 16,384 tokens. Within a group, items are ranked by the sha256 of 'longbench-v2-docs-v1:<_id>'. The panel's order is by (rank + 0.5) / group size, counting ranks from 0, then by that sha256, so any first part holds the groups in proportion. Fixed before any model was run on this panel.",
+  "selection_rule": "Every item of the domains Single-Document QA and Multi-Document QA whose whole prompt, as EvalScope sends it, has fewer than 28,672 tokens (o200k_base). Groups are domain, sub-domain and prompt length, split at 16,384 tokens. Within a group, items are ranked by the sha256 of 'longbench-v2-docs-v1:<_id>'. The panel's order is by (rank + 0.5) / group size, counting ranks from 0, then by that sha256, so any first part holds the groups in proportion. Fixed before any model was run on this panel. The first 24, which are also the panel longbench-v2-docs-24-v1, serve to choose settings. Only the other 64 may confirm a choice.",
   "item_ids": [
     "66ebcc1e5a08c7b9b35df87d",
     "66f55d66821e116aacb33734",
@@ -281,5 +281,7 @@
     25092
   ],
   "same_letter_passes": 32,
+  "selection_items": 24,
+  "same_letter_passes_after_selection": 21,
   "rows_sha256": "5e737d086f3fb48e0509a16f29d9f05510e5941519714fbb315f27cdb9a86231"
 }

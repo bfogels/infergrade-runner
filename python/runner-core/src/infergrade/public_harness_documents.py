@@ -62,14 +62,23 @@ def load_of(settings: Mapping[str, Any]) -> Dict[str, Any]:
     return {name: settings[name] for name in _LOAD if name in settings}
 
 
+def attached_context(seen: Mapping[str, Any], models: Any, name: str) -> Optional[int]:
+    """Tokens of context for each question, from llama-server's own report or vLLM's list of models."""
+    listed = [model for model in (models or {}).get("data") or [] if model.get("id") == name]
+    told = seen["context_tokens_per_slot"] if seen["context_tokens_per_slot"] is not None else listed[0].get("max_model_len") if listed else None
+    return told if type(told) is int else None
+
+
 def attached_problem(request: Mapping[str, Any], seen: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
-    """What a server started by someone else says about itself. vLLM says neither."""
+    """Why a server started by someone else cannot be used for documents."""
     if "concurrency" not in request or request["server"]["mode"] == "managed":
         return None
     if seen["slots"] is not None and seen["slots"] < request["concurrency"]:
         return "the server works on %d at a time, so %d questions would queue" % (seen["slots"], request["concurrency"])
     room = max(panel["prompt_tokens"]) + request["limits"]["output_tokens_per_item"]
-    if seen["context_tokens_per_slot"] is not None and seen["context_tokens_per_slot"] < room:
+    if seen["context_tokens_per_slot"] is None:
+        return "the server does not say how much context each question gets, so it could cut documents without a word"
+    if seen["context_tokens_per_slot"] < room:
         return "the server has %d tokens of context for each question, and %d are needed" % (seen["context_tokens_per_slot"], room)
     return None
 
@@ -79,22 +88,36 @@ def notes(usage: Mapping[str, Any], score: Mapping[str, Any]) -> Dict[str, Any]:
     return {"reused_input_tokens": usage.get("input_tokens_cache_read"), "answer_read": bool(score.get("extracted_prediction")) if score else None}
 
 
-def most_at_once(log: bytes, starts: Sequence[int]) -> int:
-    """The most questions llama-server worked on at the same moment. `starts` is where each attempt begins in its log."""
-    most = 0
+def work_at_once(log: bytes, starts: Sequence[int], full: int) -> Dict[str, Any]:
+    """From llama-server's log: the most questions in progress at the same moment, and how much of its working time `full` were.
+
+    `starts` is where each attempt begins. The share is null if the log's clock did not move.
+    """
+    most, working, loaded = 0, 0, 0
     for begin, end in zip(starts, [*starts[1:], len(log)]):
-        busy = set()
-        for event, slot in re.findall(rb"slot +(launch_slot_|release): id +(\d+) \|", log[begin:end]):
+        busy, last = set(), None
+        for clock, event, slot in re.findall(rb"(?m)^(?:(\d+\.\d\d\.\d{3}\.\d{3}) )?.*?slot +(launch_slot_|release): id +(\d+) \|", log[begin:end]):
+            minutes, seconds, thousandths, millionths = map(int, (clock or b"0.0.0.0").split(b"."))
+            now = ((minutes * 60 + seconds) * 1000 + thousandths) * 1000 + millionths
+            if busy and last is not None:
+                working += now - last
+                loaded += (now - last) * (len(busy) >= full)
+            last = now
             (busy.add if event == b"launch_slot_" else busy.discard)(slot)
             most = max(most, len(busy))
-    return most
+    return {"most_at_once": most, "share_of_time_at_full_load": round(loaded / working, 3) if working > 0 else None}
 
 
-def load_seen(request: Mapping[str, Any], panel: Mapping[str, Any], items: Sequence[Mapping[str, Any]], at_once: Optional[int]) -> Dict[str, Any]:
-    """The report's account of the load. Null means nothing showed it."""
+def load_seen(request: Mapping[str, Any], panel: Mapping[str, Any], items: Sequence[Mapping[str, Any]], log: Optional[Path], attempts: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The report's account of the load, from the items and a managed server's log. Null means nothing showed it."""
+    text = log.read_bytes() if log and log.is_file() else b""
+    at_once = work_at_once(text, [one["server_log_start"] for one in attempts if one.get("asked")], request["concurrency"]) if log else {
+        "most_at_once": None, "share_of_time_at_full_load": None}
+    weights = dict(re.findall(r"(\S+?)(?:_Mapped)? model buffer size = +([\d.]+) MiB", text.decode("utf-8", errors="replace")))
     answered = [item for item in items if item.get("model_reply")]
     reused = [item["reused_input_tokens"] for item in answered]
-    return {**load_of(request), "most_at_once": at_once, "reused_input_tokens": sum(reused) if reused and None not in reused else None,
+    return {**load_of(request), **at_once, "model_mb_by_device": {name: float(size) for name, size in weights.items()} or None,
+            "reused_input_tokens": sum(reused) if reused and None not in reused else None,
             "answers_not_read": sum(item["answer_read"] is False for item in answered), "same_letter_passes": panel["same_letter_passes"]}
 
 
@@ -110,6 +133,8 @@ def run_problem(request: Mapping[str, Any], panel: Mapping[str, Any], items: Seq
             return "server_did_not_show_that_it_read_a_whole_document"
         if not request["prompt_cache"] and item["reused_input_tokens"]:
             return "server_reused_prompts_although_told_not_to"
+        if not request["prompt_cache"] and item["reused_input_tokens"] is None and request["server"]["mode"] == "managed":
+            return "server_did_not_say_whether_it_reused_prompts"
     if at_once is not None and at_once < request["concurrency"]:
         return "load_was_not_reached"
     return None

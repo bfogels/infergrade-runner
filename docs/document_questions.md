@@ -21,7 +21,7 @@ and graded by unmodified EvalScope 1.16.0.
 
 | Panel | Items | Tokens read in all | Longest question |
 |---|---|---|---|
-| `longbench-v2-docs-24-v1` | The first 24 of the 88, to test the machinery and the cost | 422,525 | 25,931 |
+| `longbench-v2-docs-24-v1` | The first 24 of the 88, to choose settings and see the cost | 422,525 | 25,931 |
 | `longbench-v2-docs-88-v1` | Every question about one or several documents that fits | 1,650,570 | 28,307 |
 
 Papers, contracts, government and financial reports, news and stories. Counts are `o200k_base`
@@ -30,7 +30,8 @@ ran, and is in the panel files: every item under 28,672 tokens, ordered so that 
 holds each document type and length in proportion.
 
 Of the 503 questions, 118 have fewer than 32,768 tokens, and 88 of those are about documents and leave
-room for a reply. Only 14 would leave such room in 16,384 tokens, and none in 8,192. **A setup with
+room for a reply. Only 8 would leave the same 4,096 tokens
+of room in a context of 16,384, and none in 8,192. **A setup with
 less than about 31,000 tokens of context per session cannot be checked here, so make no claim
 about its document answers.**
 
@@ -80,18 +81,23 @@ Beside the lane's own checks, a run gets no score if:
 - the server reports reading under three quarters of the expected tokens, or does not say. Some servers cut long
   prompts without a word;
 - a reply ended because the context was full, not because the model or the limit ended it;
-- the server's log never shows `concurrency` questions in progress at the same time. Towards the end
-  of every run fewer are left, so the last answers come at a lower load;
-- the server reused prompts although `prompt_cache` was off.
+- the server's log never shows `concurrency` questions in progress at the same time;
+- the server reused prompts although `prompt_cache` was off, or a managed one does not say.
 
-The report's `load` section holds `most_at_once` (null on an attached server), `reused_input_tokens`, and
-two figures to read beside the score:
+An attached server is refused unless it states how much context each question gets, as llama-server
+and vLLM do. Otherwise it could cut long documents by a fifth and nothing would show it.
+
+The report's `load` section holds `most_at_once` and `share_of_time_at_full_load` (null on an attached server),
+where the model's weights were, `reused_input_tokens`, and two figures to read beside the score. Towards the end of every run fewer
+questions are left, so the share is always under 1 with several at once.
 
 - **`answers_not_read`**: replies in which EvalScope found no answer. They count as wrong. The
   prompt asks for a last line `ANSWER: C`. The reader takes the last such marker and is not
   confused by what follows, so "I hope this helps!" does no harm, unlike in SuperGPQA. But "The correct answer is C.", `ANSWER: c` and
   `ANSWER: "C"` are not read. If this number is high, the score is about format.
-- **`same_letter_passes`**: what naming one letter every time would pass, 32 of 88 and 11 of 24.
+  `check-load` treats these replies like cut-off ones.
+- **`same_letter_passes`**: what naming one letter every time would pass, 32 of 88 and 11 of 24. Over
+  the 64 it is 21, and a model needs 29 of the 64 to be clearly better.
   A model near that number shows nothing.
 
 There is no second scorer. The authors' own script expects another prompt than EvalScope's, so
@@ -121,15 +127,41 @@ infergrade public-benchmark check-load --alone runs/alone --loaded runs/loaded -
 ```
 
 The first comparison shows how much changes when nothing was changed. `check-load` is the only
-command that compares two loads. It refuses two runs that differ in anything else, and reports gained and lost
-answers with the verdicts of [`compare`](public_harness_lane.md#compare-two-runs). It withholds "no damage" when
-the model is not shown to do better than naming one letter, because a loss might then not show.
+command that compares two loads. `--alone` must be a run with concurrency 1 and `prompt_cache` false, because any other baseline could
+hide what the load does. Two runs that differ in anything else are refused, also if the model's weights
+were spread differently over the hardware. Use one machine for both: nothing proves that.
 
-**88 questions see only large losses.** With 4 gained and 4 lost, the 95% interval is 7.3 points either
-way: enough to rule out a loss of 10 points, not one of 5. With 24 questions and no change at
-all it is 13.8 points, so the small panel can never clear a margin of 10.
+**Choose on 24, confirm on 64.** Choose settings with the small panel, then run the large one once for
+each load. `check-load` takes its result from the 64 questions that are only in the large panel. It
+shows the 24 under `selection` and never adds the two, because a gain on questions that helped to choose
+would hide a loss on the others. If you look at the 64 and then change a setting, they confirm nothing
+any more. The command cannot tell.
 
-Keep the last 64 questions of the large panel unseen while you choose settings with the small one.
+| `result` | Meaning, for the 64 questions |
+|---|---|
+| `no_loss_beyond_margin` | A loss larger than the margin is ruled out |
+| `loss_beyond_margin` | The loss is larger than the margin |
+| `holds_only_as_graded` | One of the two above, but not if every cut-off or unread reply in either run is counted as lost, or as won. If they were cut off, it holds only at this output limit, so raise it |
+| `unresolved` | Neither. `confirmation.outcome` still says if some loss was detected |
+| `withheld` | A run is too weak to judge by the [comparison's rules](public_harness_lane.md#compare-two-runs), counted over the 64; or EvalScope could not read over 10% of the replies; or the model does not beat naming one letter clearly and by at least the margin, so a loss might not show; or only the small panel was run |
+
+**64 questions see only large losses.** The table shows the largest loss that is still possible, at 95%:
+
+| Gained | Lost | Loss still possible |
+|---|---|---|
+| 0 | 0 | 5.7 points |
+| 1 | 1 | 7.0 points |
+| 2 | 2 | 8.1 points |
+| 4 | 4 | 9.9 points |
+| 0 | 1 | 8.3 points |
+| 0 | 2 | 10.7 points |
+
+So a margin of 10 points can be met if few answers change, at best just with 4 gained and 4 lost, and a
+margin of 5 can never be met. Two answers lost and none gained already leave 10 points open. The output gives this
+number for your runs as `loss_still_possible`, at its worst over the three ways of counting cut-off and unread replies.
+
+**"No loss" with the cache on says almost nothing about caching,** because each document is asked about
+once. The output repeats this beside the number of reused tokens.
 
 ## Why this benchmark
 

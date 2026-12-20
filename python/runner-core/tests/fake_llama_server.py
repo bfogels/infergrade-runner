@@ -22,18 +22,25 @@ BEHAVIOR = json.loads(open(MODEL, encoding="utf-8").read())
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
+STARTED = time.monotonic()
 FREE_SLOTS = queue.Queue()
 for number in range(SLOTS):
     FREE_SLOTS.put(number)
 
 
-SAMPLER = """0.00.881.345 I slot launch_slot_: id {slot:2d} | task -1 | sampler chain: {chain}
-0.00.881.354 I slot launch_slot_: id {slot:2d} | task -1 | sampler params:\x20
+SAMPLER = """{clock} I slot launch_slot_: id {slot:2d} | task -1 | sampler chain: {chain}
+{clock} I slot launch_slot_: id {slot:2d} | task -1 | sampler params:\x20
 \trepeat_last_n = {repeat_last_n}, repeat_penalty = {repeat_penalty:.3f}, frequency_penalty = {frequency_penalty:.3f}, presence_penalty = {presence_penalty:.3f}
 \tdry_multiplier = {dry_multiplier:.3f}, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
 \ttop_k = {top_k}, top_p = {top_p:.3f}, min_p = {min_p:.3f}, xtc_probability = {xtc_probability:.3f}, xtc_threshold = 0.100, typical_p = 1.000, temp = {temperature:.3f}
 \tmirostat = {mirostat}, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
-0.00.881.355 I slot launch_slot_: id {slot:2d} | task 0 | processing task, is_child = 0"""
+{clock} I slot launch_slot_: id {slot:2d} | task 0 | processing task, is_child = 0"""
+
+
+def clock():
+    """The time since the start as llama-server writes it: minutes, seconds, thousandths, millionths."""
+    now = int((time.monotonic() - STARTED) * 1e6)
+    return "%d.%02d.%03d.%03d" % (now // 60_000_000, now // 1_000_000 % 60, now // 1000 % 1000, now % 1000)
 
 
 def reply_to(prompt):
@@ -57,13 +64,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}))
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
         if not BEHAVIOR.get("silent"):
             print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
-        print("0.01.070.938 I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % slot, flush=True)
+        print("%s I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot), flush=True)
 
     def stream(self, body):
         """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
@@ -127,7 +134,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.stream(body)
         slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
         try:
-            print("0.00.881.300 I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % slot, flush=True)
+            print("%s I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % (clock(), slot), flush=True)
             time.sleep(BEHAVIOR.get("delay", 0))
             self.reply(body, slot)
         finally:

@@ -82,6 +82,7 @@ class RealDocumentTests(unittest.TestCase):
         self.assertEqual((arguments[arguments.index("-c") + 1], arguments[arguments.index("-np") + 1]), ("196608", "4"))
         load = second["load"]
         self.assertEqual((load["concurrency"], load["prompt_cache"], load["most_at_once"], load["reused_input_tokens"]), (4, True, 4, 0))
+        self.assertTrue(0.3 < load["share_of_time_at_full_load"] <= 1, load)
         self.assertEqual({body["cache_prompt"] for body in sent}, {True})
 
         again = lane.rescore(out, self.cache)
@@ -105,7 +106,7 @@ class RealDocumentTests(unittest.TestCase):
                 " row=json.loads(b''.join(part)+b'}'); total+=1\n"
                 " if row['domain'] not in ('Single-Document QA','Multi-Document QA') or len(row['context'])>400000: continue\n"
                 " text=bench.format_prompt_template(bench.record_to_sample(row)); size=len(enc.encode(text,disallowed_special=()))\n"
-                " if size<28672: groups[' / '.join((row['domain'],row['sub_domain'],'under 16K' if size<16384 else '16K to 28K'))].append((digest(row['_id']),row['_id'],size,text))\n"
+                " if size<28672: groups[' / '.join((row['domain'],row['sub_domain'],'under 16K' if size<16384 else '16K to 28K'))].append((digest(row['_id']),row['_id'],size,text,row['answer']))\n"
                 "order=sorted(((rank+0.5)/len(found),*item,name) for name,found in groups.items() for rank,item in enumerate(sorted(found)))\n"
                 "print(json.dumps([total,[o[1:] for o in order]]))")
         done = subprocess.run([str(self.home / "venv/bin/python"), "-I", "-c", code, str(self.home / "scorers/longbench_v2/data.json")],
@@ -113,8 +114,10 @@ class RealDocumentTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         total, order = json.loads(done.stdout.splitlines()[-1])
         self.assertEqual((total, [item for _, item, *_ in order]), (503, panel["item_ids"]))
-        self.assertEqual([[size, name] for _, _, size, _, name in order], [list(pair) for pair in zip(panel["prompt_tokens"], panel["strata"])])
-        self.assertEqual({hashlib.sha256(text.encode()).hexdigest() for text in ours}, {hashlib.sha256(text.encode()).hexdigest() for *_, text, _ in order})
+        for name, answers in (("same_letter_passes", [item[4] for item in order]), ("same_letter_passes_after_selection", [item[4] for item in order[24:]])):
+            self.assertEqual(panel[name], max(map(answers.count, answers)))
+        self.assertEqual([[size, name] for _, _, size, _, _, name in order], [list(pair) for pair in zip(panel["prompt_tokens"], panel["strata"])])
+        self.assertEqual({hashlib.sha256(text.encode()).hexdigest() for text in ours}, {hashlib.sha256(text.encode()).hexdigest() for _, _, _, text, *_ in order})
 
     def test_a_document_that_does_not_fit_gets_no_score(self):
         # This server counts more tokens than o200k_base, so the check before the run cannot see it.
@@ -130,13 +133,27 @@ class RealDocumentTests(unittest.TestCase):
         self.assertEqual((report["state"], report["summary"]["graded"], report["summary"]["scores"], report["attempts"][0]["outcome"]),
                          ("incomplete", 24, None, "server_did_not_show_that_it_read_a_whole_document"))
 
+    def test_an_attached_server_that_hides_its_context_is_not_asked(self):
+        request = self.request(behavior={"identifies": False})
+        port = lane._free_port()
+        with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "server.log", self.work):
+            attached = dict(request, model={"label": "m"}, server={"mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "fake"})
+            with self.assertRaisesRegex(lane.HarnessError, "cut documents without a word"):
+                lane.run(attached, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertFalse(Path(request["model"]["path"] + ".requests").exists())
+
     def test_one_at_a_time_and_at_load_are_compared_on_purpose(self):
         for name, load in (("alone", {}), ("loaded", {"concurrency": 4, "prompt_cache": True})):
             report = lane.run(self.request(name, behavior={"delay": 0.1}, **load), self.work / ("out-" + name), self.cache, poll_seconds=0.1)
             self.assertEqual(report["state"], "complete", report["attempts"])
             self.assertTrue(lane.rescore(self.work / ("out-" + name), self.cache)["harness_regrade_identical"])
         found = public_harness_load.run(self.work / "out-alone", self.work / "out-loaded", 0.3, 0.05)
-        self.assertEqual((found["gains"], found["losses"], found["replies_that_differ"]), (0, 0, 0))
+        self.assertEqual((found["selection"]["answers"]["lost"], found["selection"]["replies_that_differ"], found["result"]), (0, 0, "withheld"))
+        edited = lane._load(self.work / "out-loaded/report.json")
+        edited["load"]["most_at_once"] = 8
+        (self.work / "out-loaded/report.json").write_text(json.dumps(edited))
+        with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+            lane.rescore(self.work / "out-loaded", self.cache)
         self.assertEqual([found["load"][name]["most_at_once"] for name in ("alone", "loaded")], [1, 4])
 
 

@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from infergrade import cli
+from infergrade import paired_difference as paired
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as pair
 from infergrade import public_harness_documents as documents
@@ -62,6 +63,7 @@ class DocumentTests(unittest.TestCase):
             self.assertLess(max(panel["prompt_tokens"]), 28672)
             for size, stratum in zip(panel["prompt_tokens"], panel["strata"]):
                 self.assertEqual(stratum.endswith("under 16K"), size < 16384)
+        self.assertEqual((whole["selection_items"], len(small["item_ids"])), (24, 24))
         for key in ("item_ids", "strata", "prompt_tokens"):
             self.assertEqual(whole[key][:24], small[key])
         # In proportion: no group is more than one item away from its share.
@@ -120,36 +122,44 @@ class LoadTests(unittest.TestCase):
         self.assertNotEqual(after[0], before[0])
         self.assertEqual(after[1:], before[1:])
 
-    def test_an_attached_server_may_not_contradict_the_load(self):
+    def test_an_attached_server_must_say_that_the_documents_fit(self):
         asked = dict(request(concurrency=4), server={"mode": "attach"})
         panel = lane.load_panel(SMALL)
-        for slots, context, problem in ((4, 32768, None), (None, None, None), (2, 32768, "would queue"), (4, 16384, "16384 tokens of context")):
+        for slots, context, problem in ((4, 32768, None), (None, 32768, None), (None, None, "cut documents without a word"), (2, 32768, "would queue"), (4, 16384, "16384 tokens of context")):
             found = documents.attached_problem(asked, {"slots": slots, "context_tokens_per_slot": context}, panel)
             with self.subTest(slots=slots, context=context):
                 self.assertTrue(found is None if problem is None else problem in found, found)
+        silent, vllm = {"context_tokens_per_slot": None}, {"data": [{"id": "other", "max_model_len": 9}, {"id": "m", "max_model_len": 40960}]}
+        self.assertEqual([documents.attached_context(seen, models, "m") for seen, models in (({"context_tokens_per_slot": 8192}, vllm), (silent, vllm), (silent, {"data": [{"id": "m"}]}), (silent, {}), (silent, None))],
+                         [8192, 40960, None, None, None])
 
-    def test_the_log_shows_how_many_questions_ran_at_once(self):
-        def line(event, slot):
-            return "0.00.1 I slot %12s: id %2d | task 7 | x\n" % (event, slot)
+    def test_the_log_shows_how_many_questions_ran_at_once_and_for_how_long(self):
+        def line(event, slot, at):
+            return "0.%02d.500.000 I slot %12s: id %2d | task 7 | x\n" % (at, event, slot)
 
-        up, down = (lambda *slots: "".join(line("launch_slot_", slot) * 3 for slot in slots)), (lambda *slots: "".join(line("release", slot) for slot in slots))
-        log = (up(0, 1) + down(0) + up(0, 2) + down(0, 1, 2)).encode()
-        self.assertEqual(documents.most_at_once(log, [0]), 3)
-        killed = up(0, 1).encode()  # ended without a release, then a new server started
-        self.assertEqual(documents.most_at_once(killed + up(2).encode() + down(2).encode(), [0, len(killed)]), 2)
-        self.assertEqual((documents.most_at_once(b"", [0]), documents.most_at_once(log, [])), (0, 0))
+        def work(*events):
+            return "".join(line("launch_slot_" if slot >= 0 else "release", abs(slot) - 1, at) * 3 for at, slot in events).encode()  # 2 starts slot 1, -2 ends it
+
+        found = documents.work_at_once(work((0, 1), (1, 2), (5, -1), (7, -2)), [0], 2)
+        self.assertEqual(found, {"most_at_once": 2, "share_of_time_at_full_load": round(4 / 7, 3)})
+        killed = work((0, 1), (1, 2))  # ended without a release, then a new server started with its clock at zero
+        found = documents.work_at_once(killed + work((0, 3), (1, -3)), [0, len(killed)], 3)
+        self.assertEqual(found, {"most_at_once": 2, "share_of_time_at_full_load": 0.0})
+        self.assertEqual(documents.work_at_once(work((0, 1), (0, -1)).replace(b"0.00.500.000 ", b""), [0], 1), {"most_at_once": 1, "share_of_time_at_full_load": None})
+        self.assertEqual(documents.work_at_once(b"", [0], 1)["most_at_once"], 0)
 
     def test_a_run_that_did_not_read_whole_documents_at_its_load_gets_no_score(self):
         asked, _ = documents.with_load(request(concurrency=4), lane.load_panel(SMALL))
         panel = dict(lane.load_panel(SMALL), prompt_tokens=[1000, 1000])
         good = {"model_reply": True, "finish_reason": "stop", "input_tokens": 1100, "output_tokens": 50, "reused_input_tokens": 0, "answer_read": True}
         for label, change, at_once, problem in (
-                ("fine", {}, 4, None), ("cut off at the limit", {"finish_reason": "max_tokens", "output_tokens": 2048}, 4, None), ("attached, nothing known", {"reused_input_tokens": None}, None, None),
+                ("fine", {}, 4, None), ("cut off at the limit", {"finish_reason": "max_tokens", "output_tokens": 2048}, 4, None), ("reuse unknown", {"reused_input_tokens": None}, 4, "did_not_say_whether"),
                 ("context full", {"finish_reason": "max_tokens", "output_tokens": 900}, 4, "context_was_full"), ("half a document", {"input_tokens": 500}, 4, "whole_document"),
                 ("length unknown", {"input_tokens": None}, 4, "whole_document"), ("reused", {"reused_input_tokens": 30}, 4, "reused_prompts"), ("three at once", {}, 3, "load_was_not_reached")):
             with self.subTest(label):
                 found = documents.run_problem(asked, panel, [good, dict(good, **change)], at_once)
                 self.assertTrue(found is None if problem is None else problem in found, found)
+        self.assertIsNone(documents.run_problem(dict(asked, server={"mode": "attach"}), panel, [dict(good, reused_input_tokens=None)] * 2, None))
         self.assertIsNone(documents.run_problem(dict(asked, prompt_cache=True), panel, [dict(good, reused_input_tokens=900)] * 2, 4))
 
     def test_the_report_counts_unread_answers_and_never_guesses_reuse(self):
@@ -158,57 +168,134 @@ class LoadTests(unittest.TestCase):
         self.assertIsNone(documents.notes({}, {})["answer_read"])
         asked, _ = documents.with_load(request(concurrency=4), lane.load_panel(SMALL))
         items = [{"model_reply": True, "reused_input_tokens": 7, "answer_read": True}, {"model_reply": True, "reused_input_tokens": 0, "answer_read": False}, {"status": "missing"}]
-        seen = documents.load_seen(asked, lane.load_panel(SMALL), items, 4)
-        self.assertEqual(seen, {"concurrency": 4, "prompt_cache": False, "most_at_once": 4, "reused_input_tokens": 7, "answers_not_read": 1, "same_letter_passes": 11})
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "server.log"
+            log.write_text("load_tensors:   CPU_Mapped model buffer size =   10.50 MiB\nload_tensors:        CUDA0 model buffer size =  2000.00 MiB\n"
+                           + "".join("I slot launch_slot_: id %2d | task 1 | x\n" % slot for slot in range(4)))
+            seen = documents.load_seen(asked, lane.load_panel(SMALL), items, log, [{"asked": True, "server_log_start": 0}, {"number": 2}])
+            log.unlink()
+            self.assertEqual(documents.load_seen(asked, lane.load_panel(SMALL), items, log, [])["most_at_once"], 0)
+        self.assertEqual(seen, {"concurrency": 4, "prompt_cache": False, "most_at_once": 4, "share_of_time_at_full_load": None,
+                                "model_mb_by_device": {"CPU": 10.5, "CUDA0": 2000.0}, "reused_input_tokens": 7, "answers_not_read": 1, "same_letter_passes": 11})
         items[0]["reused_input_tokens"] = None
         for partly in (items, []):
-            self.assertIsNone(documents.load_seen(asked, lane.load_panel(SMALL), partly, 4)["reused_input_tokens"])
+            attached = documents.load_seen(asked, lane.load_panel(SMALL), partly, None, [])
+            self.assertEqual((attached["reused_input_tokens"], attached["most_at_once"]), (None, None))
 
 
 class LoadCheckTests(unittest.TestCase):
+    """The last 30 questions are wrong everywhere, so 34 of the 64 confirmation questions are right."""
     setUp, made, seal = finished.CompareTests.setUp, finished.CompareTests.made, finished.CompareTests.seal
 
     def run_at(self, name, concurrency, wrong=(), cached=False, panel=WHOLE, identity=(), **options):
         body = {"seed": 1, "temperature": 0.0, "max_tokens": 4096, "extra_body": {"cache_prompt": cached, "samplers": ["temperature"]}}
         known = {"concurrency": concurrency, "prompt_cache": cached, "generation": body, "server": {"context_tokens": 32768}, **dict(identity)}
         size = len(lane.load_panel(panel)["item_ids"])
-        load = {"concurrency": concurrency, "prompt_cache": cached, "same_letter_passes": lane.load_panel(panel)["same_letter_passes"]}
+        load = {"concurrency": concurrency, "prompt_cache": cached, "model_mb_by_device": {"CUDA0": 1.0}, "reused_input_tokens": 88 * 20 * cached, **dict(options.pop("load", {}))}
+        rows = options.pop("items", [])
+        options["items"] = [{"answer_read": True, **row} for row in [*rows, *[{}] * (size - len(rows))]]
         options["server"] = {"slots": concurrency, **options.get("server", {})}
-        return self.made(name, set(range(size - 30, size)) | set(wrong), panel=panel, identity=known, load=load, **options)
+        return self.made(name, set(range(58, size)) | set(wrong), panel=panel, identity=known, load=load, **options)
 
-    def test_verdicts(self):
+    def check(self, alone, loaded, margin=0.1):
+        return public_harness_load.run(alone, loaded, margin, 0.05)
+
+    def test_results(self):
         alone = self.run_at("alone", 1)
-        for label, wrong, verdict, counts in (("same answers", (), "no_damage_beyond_margin", (0, 0)), ("a collapse", range(40), "damage_beyond_margin", (0, 40)),
-                                              ("a few lost", range(8), "unresolved", (0, 8))):
+        for label, wrong, result, lost in (("same answers", (), "no_loss_beyond_margin", 0), ("a collapse", range(24, 54), "loss_beyond_margin", 30), ("a few lost", range(24, 27), "unresolved", 3)):
             with self.subTest(label):
-                found = public_harness_load.run(alone, self.run_at("loaded", 4, wrong, cached=True), 0.1, 0.05)
-                self.assertEqual((found["verdict"], (found["gains"], found["losses"]), found["passed"]["alone"]), (verdict, counts, 58))
-                self.assertEqual((found["load"]["loaded"]["concurrency"], found["publishable"], len(found["changed_items"])), (4, False, sum(counts)))
+                found = self.check(alone, self.run_at("loaded", 4, wrong, cached=True))
+                part = found["confirmation"]
+                self.assertEqual((found["result"], part["items"], part["answers"]["gained"], part["answers"]["lost"]), (result, 64, 0, lost))
+                self.assertEqual((part["passed"], len(part["changed_items"])), ({"alone": 34, "loaded": 34 - lost}, lost))
+                self.assertEqual((found["load"]["loaded"]["concurrency"], found["publishable"]), (4, False))
 
-    def test_no_damage_means_nothing_if_the_model_was_guessing(self):
-        alone, loaded = (self.run_at(name, load, range(20)) for name, load in (("alone", 1), ("loaded", 4)))  # 38 of 88, where one letter alone gives 32
-        found = public_harness_load.run(alone, loaded, 0.1, 0.05)
-        self.assertEqual(found["verdict"], "withheld")
-        self.assertIn("32 of 88", found["weak_spots"]["alone"][0])
+    def test_gains_on_the_questions_used_for_choosing_cannot_hide_losses_on_the_others(self):
+        found = self.check(self.run_at("alone", 1, range(4)), self.run_at("loaded", 4, range(32, 36)))  # level over all 88
+        self.assertEqual((found["selection"]["answers"]["gained"], found["selection"]["answers"]["lost"], found["selection"]["items"]), (4, 0, 24))
+        self.assertEqual((found["confirmation"]["answers"]["gained"], found["confirmation"]["answers"]["lost"]), (0, 4))
+        self.assertEqual((found["result"], found["confirmation"]["outcome"]), ("unresolved", "loss_detected"))
+        self.assertNotIn("passed", found, "no total over both parts may be shown")
+        self.assertNotIn("items", found)
+        # And the other way round: a loss while choosing does not count against the confirmed setup.
+        self.assertEqual(self.check(self.run_at("plain", 1), self.run_at("busy", 4, range(8)))["result"], "no_loss_beyond_margin")
+
+    def test_cut_off_replies_that_could_change_the_result_limit_it(self):
+        cut = {"hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}
+        alone = self.run_at("alone", 1)
+        for count, result in ((1, "no_loss_beyond_margin"), (5, "holds_only_as_graded"), (8, "withheld")):
+            with self.subTest(count=count):
+                found = self.check(alone, self.run_at("loaded", 4, items=[{}] * 24 + [cut] * count))
+                part = found["confirmation"]
+                self.assertEqual((found["result"], part["cut_off_or_unread_check"]["cut_off"]["loaded"]), (result, count))
+                self.assertAlmostEqual(part["loss_still_possible"], -paired.score_interval(0, count, 64)[0])
+        self.assertIn("8 of 64 replies were cut off", part["weak_spots"]["loaded"])  # under a tenth of all 88
+        early = self.check(alone, self.run_at("early", 4, items=[cut] * 8))
+        self.assertEqual((early["result"], early["confirmation"]["cut_off_or_unread_check"]["in_either_run"]), ("no_loss_beyond_margin", 0))
+
+    def test_the_baseline_must_be_one_at_a_time_without_the_cache(self):
+        proper, cached = self.run_at("proper", 1), self.run_at("cached", 1, range(24, 39), cached=True)
+        loaded = self.run_at("loaded", 4, range(24, 39), cached=True)
+        self.assertEqual(self.check(proper, loaded)["result"], "loss_beyond_margin")
+        self.assertEqual(self.check(proper, cached)["result"], "loss_beyond_margin")
+        for first, second in ((cached, loaded), (cached, proper), (loaded, proper)):  # a hidden loss, and swapped roles
+            with self.assertRaisesRegex(lane.HarnessError, "needs concurrency 1 and prompt_cache false"):
+                self.check(first, second)
+
+    def test_replies_that_could_not_be_read_limit_the_result_like_cut_off_ones(self):
+        unread, rest = {"answer_read": False}, [{}] * 24
+        found = self.check(self.run_at("alone", 1, items=rest + [{}] * 34 + [unread] * 30), self.run_at("loaded", 4, items=rest + [{}] * 34 + [unread] * 30))
+        self.assertEqual(found["result"], "withheld")
+        self.assertIn("in 30 of 64 replies EvalScope could not read an answer", found["confirmation"]["weak_spots"]["alone"])
+        # Five unread when alone are read and right under load: they hide five real losses.
+        alone = self.run_at("hidden", 1, range(24, 29), items=rest + [unread] * 5)
+        found = self.check(alone, self.run_at("hiding", 4, range(30, 35)), margin=0.12)
+        self.assertEqual((found["confirmation"]["answers"]["gained"], found["confirmation"]["answers"]["lost"]), (5, 5))
+        self.assertEqual((found["result"], found["confirmation"]["cut_off_or_unread_check"]["not_read"]), ("holds_only_as_graded", {"alone": 5, "loaded": 0}))
+
+    def test_a_wide_margin_needs_a_model_that_could_lose_that_much(self):
+        alone, loaded = self.run_at("alone", 1), self.run_at("loaded", 4, range(24, 28))  # 34 of 64: 20 points above naming one letter
+        self.assertEqual([self.check(alone, loaded, margin)["result"] for margin in (0.18, 0.25)], ["no_loss_beyond_margin", "withheld"])
+
+    def test_the_output_says_that_caching_was_hardly_tested(self):
+        alone = self.run_at("alone", 1)
+        notes = " ".join(self.check(alone, self.run_at("cached", 4, cached=True))["notes"])
+        self.assertIn("caching was hardly tested", notes)
+        self.assertIn("reused 1760 of 8800 prompt tokens", notes)
+        self.assertNotIn("caching", " ".join(self.check(alone, self.run_at("plain", 4))["notes"]))
+
+    def test_the_small_panel_confirms_nothing(self):
+        found = self.check(self.run_at("alone", 1, panel=SMALL), self.run_at("loaded", 4, panel=SMALL))
+        self.assertEqual((found["result"], found["confirmation"], found["selection"]["items"]), ("withheld", None, 24))
+
+    def test_the_guide_and_the_output_say_what_64_questions_can_rule_out(self):
+        found = self.check(self.run_at("alone", 1), self.run_at("loaded", 4), margin=0.05)
+        self.assertEqual(found["result"], "unresolved", "no panel of 64 can clear 5 points")
+        self.assertIn("a loss of up to 5.7 points is still possible; without a single changed answer it would be 5.7", found["says"])
+        guide = (lane.runner_root() / "docs/document_questions.md").read_text(encoding="utf-8")
+        needed = next(passed for passed in range(65) if lane.wilson_score_interval(passed, 64, 0.95)[0] > 21 / 64)
+        self.assertIn("needs %d of the 64" % needed, guide)
+        for gained, lost in ((0, 0), (0, 1), (0, 2), (1, 1), (2, 2), (4, 4)):
+            low = -100 * paired.score_interval(gained, lost, 64)[0]
+            self.assertIn("| %d | %d | %.1f points |" % (gained, lost, low), guide)
+
+    def test_no_loss_means_nothing_if_the_model_was_guessing(self):
+        alone, loaded = (self.run_at(name, load, range(24, 32)) for name, load in (("alone", 1), ("loaded", 4)))  # 26 of 64, where one letter alone gives 21
+        found = self.check(alone, loaded)
+        self.assertEqual(found["result"], "withheld")
+        self.assertIn("passed 26 of 64. Always naming the same letter passes 21", found["confirmation"]["weak_spots"]["alone"][0])
         # A loss that does show is still reported.
-        self.assertEqual(public_harness_load.run(alone, self.run_at("worse", 4, range(50)), 0.1, 0.05)["verdict"], "damage_beyond_margin")
-
-    def test_a_weak_run_carries_no_verdict(self):
-        loaded = self.run_at("loaded", 4, items=[{"hit_token_cap": True}] * 20)
-        found = public_harness_load.run(self.run_at("alone", 1), loaded, 0.1, 0.05)
-        self.assertEqual((found["verdict"], found["change_detected"]), ("withheld", None))
+        self.assertEqual(self.check(alone, self.run_at("worse", 4, range(24, 58)))["result"], "loss_beyond_margin")
 
     def test_anything_but_the_load_must_be_the_same(self):
         alone = self.run_at("alone", 1)
         for label, loaded, message in (
-                ("no load", self.run_at("same", 1), "same load"), ("another file", self.run_at("file", 4, model="b"), "differ in: model"), ("limits", self.run_at("limits", 4, identity={"limits": {"x": 2}}), "differ in: limits"),
-                ("sampler", self.run_at("sampler", 4, identity={"generation": {"temperature": 0.5, "extra_body": {}}}), "differ in: generation"), ("less context", self.run_at("context", 4, server={"context_tokens_per_slot": 4096}), "context_tokens_per_slot"),
-                ("another build", self.run_at("build", 4, server={"build": "b2"}), "build"), ("another panel", self.made("other"), "only document panels"),
-                ("copied replies", self.run_at("copy", 4, attempts=lane._load(alone / "report.json")["attempts"]), "copies of one run")):
+                ("no load", self.run_at("same", 1), "same load"), ("another file", self.run_at("file", 4, model="b"), "differ in: model"), ("limits", self.run_at("limits", 4, identity={"limits": {"output_tokens_per_item": 4096, "x": 2}}), "differ in: limits"),
+                ("sampler", self.run_at("sampler", 4, identity={"generation": {"seed": 1, "temperature": 0.5, "extra_body": {}}}), "differ in: generation"), ("less context", self.run_at("context", 4, server={"context_tokens_per_slot": 4096}), "context_tokens_per_slot"),
+                ("another build", self.run_at("build", 4, server={"build": "b2"}), "build"), ("another panel", self.made("other"), "only document panels"), ("itself", alone, "with itself"),
+                ("other hardware", self.run_at("metal", 4, load={"model_mb_by_device": {"MTL0": 1.0}}), "hardware"), ("copied replies", self.run_at("copy", 4, attempts=lane._load(alone / "report.json")["attempts"]), "copies of one run")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
-                public_harness_load.run(alone, loaded, 0.1, 0.05)
-        with self.assertRaisesRegex(lane.HarnessError, "asked 2 questions at once"):
-            public_harness_load.run(self.run_at("two", 2), self.run_at("four", 4), 0.1, 0.05)
+                self.check(alone, loaded)
 
     def test_the_ordinary_comparison_refuses_two_loads(self):
         with self.assertRaisesRegex(lane.HarnessError, "concurrency"):
@@ -220,7 +307,7 @@ class LoadCheckTests(unittest.TestCase):
         with contextlib.redirect_stdout(shown), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(command + ["0.1"]), 0)
             self.assertEqual((cli.main(command + ["5"]), cli.main([*command[:3], str(loaded), *command[4:], "0.1"])), (2, 2))
-        self.assertEqual(json.loads(shown.getvalue())["verdict"], "no_damage_beyond_margin")
+        self.assertEqual(json.loads(shown.getvalue())["result"], "no_loss_beyond_margin")
 
 
 if __name__ == "__main__":
