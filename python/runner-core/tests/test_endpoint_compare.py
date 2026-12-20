@@ -259,9 +259,11 @@ class CompareTests(unittest.TestCase):
         for key, index in (("started_ns", 0), ("ended_ns", -1)):
             requests = rows()
             requests[index].pop(key)
-            pair.check(report(requests, wall_seconds=6))
+            made = report(requests, wall_seconds=6)
+            made["levels"][0]["summary"] = perf.summarize(requests, 2000, False, 6)
+            pair.check(made)
             with self.assertRaises(lane.HarnessError):
-                pair.check(report(requests, wall_seconds=5.5))
+                pair.check(dict(made, wall_seconds=5.5))
         requests[-1]["started_ns"] += 100_000_000_000
         with self.assertRaises(lane.HarnessError):
             pair.check(report(requests, wall_seconds=6))
@@ -270,9 +272,29 @@ class CompareTests(unittest.TestCase):
         requests = rows(start=10**18)
         requests[0].pop("started_ns")
         requests[-1].pop("ended_ns")
-        pair.check(report(requests, wall_seconds=5.995))
+        made = report(requests, wall_seconds=5.995)
+        made["levels"][0]["summary"] = perf.summarize(requests, 2000, False, 6)
+        pair.check(made)
         with self.assertRaises(lane.HarnessError):
-            pair.check(report(requests, wall_seconds=5.994))
+            pair.check(dict(made, wall_seconds=5.994))
+
+    def test_a_partial_clock_cannot_inflate_the_on_time_rate(self):
+        for omit in (1, 2, 3):
+            requests = rows()
+            if omit & 1:
+                requests[0].pop("started_ns")
+            if omit & 2:
+                requests[-1].pop("ended_ns")
+            for wall in ({}, {"wall_seconds": 10}):
+                for drain in (4, 5.994, 5.995, 6, 7):
+                    with self.subTest(omit=omit, wall=wall, drain=drain):
+                        made = report(requests, **wall)
+                        made["levels"][0]["summary"] = perf.summarize(requests, 2000, False, drain)
+                        if drain >= 5.995:
+                            pair.check(made)
+                        else:
+                            with self.assertRaises(lane.HarnessError):
+                                pair.check(made)
 
     def test_without_client_clocks_a_single_reply_still_has_to_fit(self):
         requests = rows()

@@ -34,13 +34,6 @@ def load(folder: Path) -> Dict[str, Any]:
 
 
 def _check_duration(report: Mapping[str, Any]) -> None:
-    if "wall_seconds" not in report:  # historical comparisons
-        return
-    wall = report["wall_seconds"]
-    if type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0:
-        raise lane.HarnessError("a completed run needs a positive duration")
-    # Each validated drain covers the observed request span. A reply with partial
-    # timestamps may provide a longer lower bound. Only load levels are sequential.
     elapsed = 0.0
     for level in report["levels"]:
         rows = level["requests"]
@@ -62,9 +55,16 @@ def _check_duration(report: Mapping[str, Any]) -> None:
             else:
                 unanchored = max(unanchored, latency)
         span = max(latest - earliest, unanchored)
-        elapsed += max(span, level["summary"]["seconds_to_drain"] or 0)
-    if elapsed > wall + perf.CLOCK_TOLERANCE_MS / 1000:
-        raise lane.HarnessError("the load levels took longer than the reported run")
+        drain = level["summary"]["seconds_to_drain"]
+        if drain is not None and span > drain + perf.CLOCK_TOLERANCE_MS / 1000:
+            raise lane.HarnessError("the reported drain time is shorter than the recorded requests")
+        elapsed += max(span, drain or 0)
+    if "wall_seconds" in report:  # historical comparisons may omit the run clock
+        wall = report["wall_seconds"]
+        if type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0:
+            raise lane.HarnessError("a completed run needs a positive duration")
+        if elapsed > wall + perf.CLOCK_TOLERANCE_MS / 1000:
+            raise lane.HarnessError("the load levels took longer than the reported run")
 
 
 def check(report: Any) -> None:
