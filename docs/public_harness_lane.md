@@ -199,8 +199,8 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
   table for that setup, which the authors call standard. Scores with background are closer, but Artificial
   Analysis uses the authors' prompt, which is not this harness's prompt.
 - **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
-  has to pass, is always shown beside it. The authors rank by the second. With background, the best model in their paper solved 12.3% of the problems and 35.4% of the steps,
-  and the weakest one problem in 65. So for small local models only the steps can show a difference.
+  has to pass, is always shown beside it. The authors rank by the second. With background, the best model in
+  their paper solved 12.3% of the problems and 35.4% of the steps, and the weakest one problem in 65. So for small local models only the steps can show a difference.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
   gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
   and follows the same rule. A passed step never counts as a solved problem.
@@ -211,8 +211,9 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
 **Why Runner builds its own container.** The one that comes with the harness installs whatever is
 newest. At least 40 of the 291 steps, in 21 of the 65 problems, could not pass in it on 19 December 2026, however good
 the model's code was. Those 21 problems ask for something that is missing there. We ran them in it, and 40 of their
-118 steps failed with import errors. The other 44 problems were not run in it. Newer SciPy has no `simps` (problems 2 and 28), matplotlib is missing (problem 80), and 31 tests
-import the authors' `scicode` module, which is not installed. So a SciCode score from this harness with its own
+118 steps failed with import errors. The other 44 problems were not run in it. Newer SciPy has no `simps`
+(problems 2 and 28), matplotlib is missing (problem 80), and 31 tests import the authors' `scicode` module, which is
+not installed. So a SciCode score from this harness with its own
 container is too low. Runner uses Inspect's public `--sandbox` option to swap the container. Prompts,
 tests and grading stay as they are. Ours has a fixed base image, hash-locked packages with SciPy 1.13.1, and the
 authors' own comparison module. `prepare` checks every installed file against a pinned digest.
@@ -222,7 +223,7 @@ the other on a clock that shows zero for a short calculation.
 
 **Model-written code runs only in there:** no network, no folder of yours, no Docker
 socket, no root, no credentials. It gets 2 processors, 8 GB of memory (3 GB of it for files), 512 processes,
-and 5 minutes per step, the harness's default. Steps are tested one after another. Each
+and 5 minutes per step, the harness's default. Runner refuses to start if Docker itself has less than that. Steps are tested one after another. Each
 problem starts in a new container. Docker itself is the wall, so keep it up to date. If you connected an
 experimental worker to a Hub, the Hub can queue this panel, but only after you prepared it here.
 
@@ -244,9 +245,10 @@ experimental worker to a Hub, the Hub can queue this panel, but only after you p
 - **One reply that ends the program early can solve a whole problem.** The harness puts its tests after the model's
   code and looks only at how the program ended. Code such as `exit()`, `sys.exit(main())` or `unittest.main()` passes
   its own step untested, and every later step too, because their tests run the earlier code again. We do not change
-  those grades. Our container notes when the tests begin, and `infergrade_check` beside each score counts the passed
-  steps and solved problems without that sign, or whose code holds a call that ends the program. It also gives both
-  figures as if those steps had failed. This is our check, not the benchmark's. It can flag harmless code.
+  those grades. Our container notes when the harness's test module is loaded, just before the first test.
+  `infergrade_check` beside each score counts the passed steps and solved problems without that note, or whose code
+  holds a call that ends the program. It also gives both figures as if those steps had failed. This is our hint, not the
+  benchmark's. It can flag harmless code, and a step that is not counted is no proof that all its tests ran.
 - **The stored answers are within reach of the model's code.** They are in the same program, so
   `def f(x): return target` passes. That is upstream's design, and nothing in the report flags it.
   Read the saved replies before you trust a surprising score.

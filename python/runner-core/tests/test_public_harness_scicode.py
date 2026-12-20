@@ -50,7 +50,7 @@ def record(number, steps=2, untested=()):
         for n in range(steps)]}
 
 
-def tested(step, says="infergrade: the tests begin\n", code="def f(): pass"):
+def tested(step, says=scicode._LOADED + "\n", code="def f(): pass"):
     """One test run as Inspect logs it: the command quoted for a shell, and what it printed."""
     words = ["python", "-c", code + "\nfrom process_data import process_hdf5_to_tuple\ntargets = process_hdf5_to_tuple('%s', 1)" % step]
     return {"event": "sandbox", "action": "exec", "cmd": " ".join(map(shlex.quote, words)), "output": says, "result": 0}
@@ -111,7 +111,7 @@ class DefinitionTests(unittest.TestCase):
         for word in ("volumes", "privileged", "cap_add", "environment", "env_file", "secrets", "devices", "ports", "docker.sock", "unsafe"):
             self.assertNotIn(word, text)
 
-    def test_the_sign_that_tests_begin_changes_no_ending(self):
+    def test_the_sign_that_tests_were_reached_changes_no_ending(self):
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / "process_data.py").write_text("x = 1")
             places = {"PYTHONPATH": "%s:%s" % (scicode._resources(), temporary), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -120,7 +120,7 @@ class DefinitionTests(unittest.TestCase):
                                        ("import os\nos.close(1)\nfrom process_data import x", 0, False)):
                 with self.subTest(code):
                     done = subprocess.run([sys.executable, "-c", code], env=places, capture_output=True, text=True)
-                    self.assertEqual((done.returncode, scicode._BEGIN in done.stdout, scicode._BEGIN in done.stderr), (status, said, False))
+                    self.assertEqual((done.returncode, scicode._LOADED in done.stdout, scicode._LOADED in done.stderr), (status, said, False))
 
     def test_any_change_to_the_definition_gives_another_container(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -33,13 +33,14 @@ STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors
 TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
 # The harness appends its tests to the model's code and looks only at how the program ended. Code that ends it
 # first passes untested, and so does every later step, because it runs the earlier code again. Our container's
-# sitecustomize.py prints this line when the tests begin. Grades never depend on it.
-_BEGIN = "infergrade: the tests begin"
+# sitecustomize.py prints this line when the harness's module is loaded, just before the first test. Its absence shows
+# that the program ended earlier. Its presence does not show that all tests ran. Grades never depend on it.
+_LOADED = "infergrade: the harness's process_data is loaded"
 # An exit can also hide in a function that a test calls. Only the text can hint at that. It can miss one or flag a harmless one.
 _EXIT_CALL = re.compile(r"\b(?:exit|quit|_exit|abort)\s*\(|\bSystemExit\b|\bunittest\.main\b|\bos\.(?:kill|exec\w+)\b")
-NO_SIGN, EXIT_CALL = "no sign that its tests began", "its code holds a call that ends the program"
-CHECK = ("InferGrade's own check, not part of the benchmark. It counts passed steps whose tests may not have run, "
-         "and gives the figure as if they had failed")
+NO_SIGN, EXIT_CALL = "no sign that the program got as far as its tests", "its code holds a call that ends the program"
+CHECK = ("InferGrade's own hint, not part of the benchmark. It counts passed steps whose tests may not have run, "
+         "and gives the figure as if they had failed. A step that is not counted is no proof that all its tests ran")
 PREPARE = "run `infergrade public-benchmark prepare --scicode`"
 TIME_LABELS = {
     "generation_seconds": "model response time, added up over all replies. It is not how long the problems took",
@@ -283,8 +284,8 @@ def ingest(logs: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[st
     return items
 
 
-def _tests_began(sample: Mapping[str, Any]) -> Set[str]:
-    """Steps whose last test run printed our container's line. Silence is never read as a good sign."""
+def _got_to_tests(sample: Mapping[str, Any]) -> Set[str]:
+    """Steps whose last run got as far as loading the harness's test module. Silence is never read as a good sign."""
     said: Dict[str, bool] = {}
     for event in sample.get("events") or []:
         if event.get("event") == "sandbox" and event.get("action") == "exec":
@@ -292,8 +293,8 @@ def _tests_began(sample: Mapping[str, Any]) -> Set[str]:
             # The harness's own line comes after the model's code. Inspect logs the command quoted for a shell.
             named = re.findall(r"targets = process_hdf5_to_tuple\('([\d.]+)'", words.replace("'\"'\"'", "'"))
             if named:
-                said[named[-1]] = _BEGIN in output
-    return {step for step, began in said.items() if began}
+                said[named[-1]] = _LOADED in output
+    return {step for step, loaded in said.items() if loaded}
 
 
 def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, token_cap: int) -> Dict[str, Any]:
@@ -315,7 +316,7 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
     grades = verdicts[0].get("value") if len(verdicts) == 1 else None
     if not isinstance(grades, dict) or set(grades) != {step["step_number"] for step in steps}:
         grades = {}
-    rows, exit_call, began = [], False, _tests_began(sample)
+    rows, exit_call, reached = [], False, _got_to_tests(sample)
     for step, reply in zip(steps, replies):
         event = made.get(reply.get("id")) or {}
         output = event.get("output") or {"choices": [{"message": {"content": None}}]}
@@ -327,7 +328,7 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
                          output.get("time"), event.get("error") or output.get("error"), None if grade is None else {"passed": grade}, ("passed",), token_cap)
         # The code of every step so far runs before this step's tests.
         exit_call = exit_call or bool(_EXIT_CALL.search(lane._split(reply["content"])[0]))
-        doubt = None if grade != 1 else NO_SIGN if step["step_number"] not in began else EXIT_CALL if exit_call else None
+        doubt = None if grade != 1 else NO_SIGN if step["step_number"] not in reached else EXIT_CALL if exit_call else None
         rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"]), "in_doubt": doubt})
     graded = all(row["status"] == "graded" for row in rows)
     passed = sum(int(row["scores"]["passed"]) for row in rows) if graded else 0
