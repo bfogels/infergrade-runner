@@ -52,35 +52,22 @@ def load(folder: Path) -> Dict[str, Any]:
     if [item["item_id"] for item in items] != panel["item_ids"] or not all(
             item["status"] == "graded" and item["model_reply"] and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
         raise lane.HarnessError("a run does not hold one valid grade for every question, in the panel's order")
-    if not _same(lane.summarize(items, metrics), report["summary"]):
+    if not evidence.same(lane.summarize(items, metrics), report["summary"]):
         raise lane.HarnessError("a run's summary does not match its items")
     if "observed" in report:  # older reports have none, and it can be worked out from the same items
-        shown, limit = report["observed"], report["identity"]["limits"]["output_tokens_per_item"]
-        if not isinstance(shown, dict) or shown.get("observed_version") != evidence.OBSERVED_VERSION:
-            raise lane.HarnessError("a run's lengths and times were worked out by another Runner version; compare it with that one")
-        if not _same(evidence.observed(items, metrics, lane._CONTINUOUS, limit), shown):
-            raise lane.HarnessError("a run's lengths and times do not match its items")
+        problem = evidence.observed_problem(report, metrics, lane._CONTINUOUS)
+        if problem:
+            raise lane.HarnessError("a run cannot be compared: " + problem)
     totals = {name: sum(item["scores"][name] for item in items) / (len(items) if name in lane._CONTINUOUS else 1) for name in metrics}
     if again.get("identity_sha256") != report["identity_sha256"] or again.get("items") != len(items) or not again.get("harness_regrade_identical") \
             or again.get("authors_scorer_identical") is False or any(
-                again["metrics"][name]["harness_regrade_mismatches"] or not _same(float(again["metrics"][name]["run"]), float(totals[name])) for name in metrics):
+                again["metrics"][name]["harness_regrade_mismatches"] or not evidence.same(float(again["metrics"][name]["run"]), float(totals[name])) for name in metrics):
         raise lane.HarnessError("a run's regrade is missing or disagrees with it")
     return report
 
 
 def _valid(score: Any, metric: str) -> bool:
     return type(score) in (int, float) and (0 <= score <= 1 if metric in lane._CONTINUOUS else score in (0, 1))
-
-
-def _same(a: Any, b: Any) -> bool:
-    """Equal, except that two machines may round the last digits of a fraction differently."""
-    if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_same(a[key], b[key]) for key in a)
-    if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(map(_same, a, b))
-    if isinstance(a, float) and type(b) in (int, float):
-        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
-    return a == b
 
 
 def _settings(report: Report, free: Collection[str]) -> Dict[str, Any]:

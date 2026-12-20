@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from test_public_harness import FAKE_HARNESS, make_request
+
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("server_packet_a", ROOT / "scripts/server_packet_a.py")
 packet = importlib.util.module_from_spec(SPEC)
@@ -19,7 +21,7 @@ with mock.patch.object(sys, "path", list(sys.path)):
 
 GPU = {"name": "NVIDIA GeForce RTX 4090", "memory.free": "24000"}
 COMMIT, SERVER = "c" * 40, "5" * 64
-perf, lane = packet.perf, packet.lane
+perf, lane, evidence = packet.perf, packet.lane, packet.evidence
 
 
 def shared(fields, version, accelerator, context, slots, **values):
@@ -62,7 +64,8 @@ def panel_result(accelerator="cuda", regrade=None, change=lambda report: None, *
     identity.update(report.pop("identity", {}))
     items = [dict(lane._item(item, "reply", "stop", 100, 60, 1.5, None, dict.fromkeys(metrics, float(n < 12)), metrics, 10**6)) for n, item in enumerate(pinned["item_ids"])]
     made = shared(packet.PANEL_FIELDS, lane.REPORT_VERSION, accelerator, 8192, 1, identity=identity, identity_sha256=lane._digest(identity), items=items,
-                  attempts=[{"outcome": "finished", "wall_seconds": 60.0}], summary=lane.summarize(items, metrics))
+                  attempts=[{"outcome": "finished", "wall_seconds": 60.0}], summary=lane.summarize(items, metrics),
+                  observed=evidence.observed(items, metrics, (), limits["output_tokens_per_item"]))
     made["thinking"] = {"requested": "off", "verdict": lane.reasoning_verdict(made["reported_server"], made["summary"])}
     again = {"identity_sha256": made["identity_sha256"], "items": 30, "harness_regrade_identical": True, "authors_scorer_identical": True,
              "metrics": {name: {"run": 12, "authors_scorer": 12} for name in metrics}}
@@ -317,6 +320,47 @@ class PacketTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     packet.panel(self.out, found, "cuda")
                 self.assertEqual(asked.call_args.kwargs["resume"], resume)
+
+    def test_a_report_the_lane_really_wrote_meets_the_contract(self):
+        """Not a fixture made from the field list: only the lane's own code can show that the two have drifted apart (WD-032)."""
+        pinned, work = lane.load_panel("ifbench-30-v1"), self.out
+        work.mkdir()
+        python, request = work / "home/venv/bin/python", make_request(work, build="b13368-7b923e60")
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_HARNESS % sys.executable)
+        python.chmod(0o755)
+        model, server = request["model"], request["server"]
+        ready = {"name": "evalscope", "lock_sha256": lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]}
+
+        def authors(_home, private, *_args):  # the stand-in harness comes without the authors' script
+            rows = [json.loads(line) for line in (private / "harness/reviews" / packet.MODEL["label"] / "ifbench_default.jsonl").read_text().splitlines()]
+            return {metric: [row["sample_score"]["score"]["value"][metric] for row in rows] for metric in lane.METRICS["ifbench"]}
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            for patch in (mock.patch.dict(packet.MODEL, sha256=model["sha256"]), mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(work / "cache")),
+                          mock.patch.object(lane, "harness_home", return_value=work / "home"), mock.patch.object(lane, "verify_prepared", return_value=ready),
+                          mock.patch.object(lane, "read_rows", return_value=[{"key": item, "prompt": "ask %s" % item} for item in pinned["item_ids"]]),
+                          mock.patch.object(lane, "readiness_problem", return_value=None), mock.patch.object(lane, "competing_benchmark", return_value=False),
+                          mock.patch.object(lane, "_authors_grades", side_effect=authors)):
+                stack.enter_context(patch)
+            result = packet.panel(work, {"server": server["binary"], "server_sha256": server["binary_sha256"], "model": model["path"]}, "cpu")
+
+            def judged(**change):
+                return packet.stage_problem("panel", {**result, "report": {**result["report"], **change}}, "cpu", server["binary_sha256"])
+
+            self.assertIsNone(judged())
+            saved = json.loads((work / "panel/report.json").read_text())
+            self.assertEqual((set(saved), saved), (packet.PANEL_FIELDS, result["report"]))
+            self.assertIsNone(packet.stage_problem("panel", {**result, "report": saved}, "cpu", server["binary_sha256"]), "as read back from an archive")
+            observed = saved["observed"]
+            for label, change, message in (("a new field", {"extra": 1}, "expected fields"), ("no lengths and times", {"observed": None}, "another Runner version"),
+                                           ("another version", {"observed": {**observed, "observed_version": "v9"}}, "another Runner version"),
+                                           ("faster than it was", {"observed": {**observed, "seconds": {**observed["seconds"], "median": 0.01}}}, "do not match its items"),
+                                           ("more finished replies", {"observed": {**observed, "finished": 31}}, "do not match its items")):
+                with self.subTest(label):
+                    self.assertIn(message, judged(**change))
+            result["report"].pop("observed")
+            self.assertIn("expected fields", judged(), "a report from before this field was added")
 
     def edited(self, change):
         files = {}

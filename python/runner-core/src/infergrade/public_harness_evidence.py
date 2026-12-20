@@ -83,6 +83,26 @@ def observed(items: Items, metrics: Sequence[str], continuous: Collection[str], 
     return result
 
 
+def same(a: Any, b: Any) -> bool:
+    """Equal, except that two machines may round the last digits of a fraction differently."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[key], b[key]) for key in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, float) and type(b) in (int, float):
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+    return type(a) is type(b) and a == b
+
+
+def observed_problem(report: Mapping[str, Any], metrics: Sequence[str], continuous: Collection[str]) -> Optional[str]:
+    """Why the `observed` section of a complete report cannot stand: it is worked out again from the report's items."""
+    shown = report["observed"]
+    if not isinstance(shown, dict) or shown.get("observed_version") != OBSERVED_VERSION:
+        return "another Runner version worked out its lengths and times"
+    limit = report["identity"]["limits"]["output_tokens_per_item"]
+    return None if same(observed(report["items"], metrics, continuous, limit), shown) else "its lengths and times do not match its items"
+
+
 def both(before: Sequence[bool], after: Sequence[bool], names: Sequence[str]) -> Dict[str, int]:
     """Counts of (yes, yes), (no, no), (no, yes) and (yes, no), under the given names."""
     counted = Counter(zip(before, after))
