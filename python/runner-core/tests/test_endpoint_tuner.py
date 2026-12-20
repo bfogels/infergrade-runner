@@ -1020,6 +1020,10 @@ class ContradictionTests(unittest.TestCase):
         trial, verdict = warm(drain)
         self.assertLess(trial.loaded_seconds, 200)
         self.assertIn("the long run lasted only 2 minutes", verdict.reason)
+        shown = tuner.answer(spec, [trial])
+        self.assertEqual(round(shown["long_runs"][0]["minutes_under_load"]), 2, "the drain is not time under load")
+        self.assertIn("2 minutes under load", tuner.render(shown))
+        self.assertGreater(trial.seconds, 1000, "elapsed time still counts for rates and the budget")
         for seconds in (1100, 650, 11):
             trial, verdict = warm(gap(seconds))
             self.assertIn("no request was open for %d seconds" % seconds, verdict.reason)

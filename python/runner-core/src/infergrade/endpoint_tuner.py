@@ -1066,7 +1066,7 @@ def _describe(book: Book, setup: Setup, cell: Cell) -> Dict[str, Any]:
         by_kind[kind] = {"on_time_share": sum(bool(row.on_time) for row in group) / len(group),
                          "first_answer_ms_at_share": perf.percentile([row.first_answer_ms for row in group], share)}
     free = {card["index"]: min(c["lowest_free_mb"] for trial in runs for c in trial.cards if c["index"] == card["index"]) for card in book.spec["cards"]} if runs else {}
-    seconds = sorted(trial.seconds for trial in runs if trial.seconds)
+    seconds = sorted(trial.loaded_seconds for trial in runs if trial.loaded_seconds)  # with requests open; rates and budget use the elapsed time
     return {"setup": asdict(setup), "name": setup.name, "cards": cards_for(book.spec, setup), "context_tokens": cell[0], "sessions": cell[1],
             "state": book.verdict(setup, cell).state, "reason": book.verdict(setup, cell).reason, "confirmed": confirmed, "reliability": _starts(book, setup, cell),
             "runs": [trial.proposal.number for trial in runs], "by_kind": by_kind,
@@ -1115,7 +1115,7 @@ def _long_run(book: Book, trial: Trial) -> Dict[str, Any]:
                                          for kind in dict.fromkeys(row.kind for row in rows)}
     return {"run": where.number, "name": where.setup.name, "context_tokens": where.context_tokens, "sessions": where.sessions, "outcome": trial.outcome,
             "cards": [{"card": card["index"], "temperatures_c": card.get("temperatures_c", []), "shared_activity": card.get("shared_activity")} for card in trial.cards],
-            "minutes_under_load": (trial.seconds or 0) / 60, "met_the_target": trial.outcome == "ran" and verdict is None, "reason": verdict.reason if verdict else trial.reason, **sides}
+            "minutes_under_load": (trial.loaded_seconds or 0) / 60, "met_the_target": trial.outcome == "ran" and verdict is None, "reason": verdict.reason if verdict else trial.reason, **sides}
 
 
 def _trade_off(best: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
@@ -1128,8 +1128,8 @@ def _trade_off(best: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
 
 def _not_covered(spec: Mapping[str, Any], trials: Sequence[Trial]) -> List[str]:
     """What no run of this search can show. Always part of the answer."""
-    seconds = [trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose != "long"]
-    longest_run = max((trial.seconds for trial in trials if trial.seconds and trial.proposal.purpose == "long"), default=0)
+    seconds = [trial.loaded_seconds for trial in trials if trial.loaded_seconds and trial.proposal.purpose != "long"]
+    longest_run = max((trial.loaded_seconds for trial in trials if trial.loaded_seconds and trial.proposal.purpose == "long"), default=0)
     found = [("Only setups with a long run were tested for slowdown from heat or long use, and only for %d minutes. A slowdown that settles more"
               " slowly is missed: on invented servers that settle over 30 minutes, a 20-minute run gave 69%%%% false answers.%s" % (longest_run / 60, "%s") if longest_run
               else "Slowdown from heat or long use was not tested.%s") % (" Each short test kept the server under load for about %d seconds (the longest for %d)." % (median(seconds), max(seconds)) if seconds else ""),
