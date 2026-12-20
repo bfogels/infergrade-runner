@@ -94,7 +94,7 @@ class RealScicodeTests(unittest.TestCase):
         steps = solved or self.steps
         request = make_request(self.work, replies=[[step["function_header"], reply] for item, texts in replies.items() for step, reply in zip(steps[item], texts)])
         panel = {"benchmark": "scicode", "harness": "inspect", "task": "inspect_evals/scicode", "item_ids": list(replies),
-                 "task_args": {"provide_scientific_background": False, "timeout": timeout, "include_dev_set": solved is not None}}
+                 "task_args": {**scicode.TASK_ARGS, "timeout": timeout, "include_dev_set": solved is not None}}
         port, logs = lane._free_port(), Path(tempfile.mkdtemp(dir=str(self.work)))
         base = "http://127.0.0.1:%d/v1" % port
         with lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "server.log", self.work), scicode.bench(self.work / "bench", self.cache) as extra:
@@ -212,7 +212,8 @@ class RealScicodeTests(unittest.TestCase):
 
     def test_the_whole_lane_interrupted_resumed_and_regraded(self):
         panel = lane.load_panel("scicode-6-v1")
-        replies = [[step["function_header"], echo(step) if step["step_number"] not in ("22.2", "55.1") else fenced("def wrong(): pass")] for item in panel["item_ids"] for step in self.steps[item]]
+        special = {"22.2": fenced("def wrong(): pass"), "55.1": fenced("def wrong(): pass"), "56.4": fenced("raise SystemExit(0)")}
+        replies = [[step["function_header"], special.get(step["step_number"]) or echo(step)] for item in panel["item_ids"] for step in self.steps[item]]
         request = dict(make_request(self.work, delay=0.2, replies=replies), panel="scicode-6-v1")
         request["limits"] = dict(request["limits"], wall_seconds=3600)
         out, asked, stopped = self.work / "out", Path(request["model"]["path"] + ".requests"), threading.Event()
@@ -248,6 +249,8 @@ class RealScicodeTests(unittest.TestCase):
         by_step = {step["item_id"]: step["scores"]["passed"] for item in second["items"] for step in item["steps"]}
         self.assertEqual((by_step["22.2"], by_step["55.1"], by_step["64.1"]), (0.0, 0.0, 1.0))
         self.assertEqual((scores["subproblems"]["steps"], scores["subproblems"]["passed"]), (23, sum(by_step.values())))
+        self.assertEqual((by_step["56.4"], scores["subproblems"]["passed_that_may_have_ended_before_the_tests"]), (1.0, 1), "passed without a test, and counted")
+        self.assertTrue(second["identity"]["harness"]["task_args"]["provide_scientific_background"])
         for item in second["items"]:  # the stand-in answers at once, so nearly all of the time is tests
             self.assertTrue(0 < item["seconds"] < item["problem_seconds"], (item["seconds"], item["problem_seconds"]))
         self.assertEqual(second["identity"]["harness"]["container"]["definition_sha256"], scicode.definition_sha256())
@@ -258,6 +261,7 @@ class RealScicodeTests(unittest.TestCase):
         sent = [json.loads(line) for line in asked.read_text().splitlines()]
         self.assertEqual({tuple(message["role"] for message in body["messages"][:3]) for body in sent}, {("system", "user", "user")})
         self.assertFalse([body for body in sent if "stop" in body])
+        self.assertTrue(all("SCIENTIFIC BACKGROUND:" in body["messages"][2]["content"] for body in sent))
 
 
 if __name__ == "__main__":

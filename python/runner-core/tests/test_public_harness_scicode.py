@@ -64,13 +64,13 @@ def sample(number, grades=(1.0, 1.0), untested=(), **changes):
 
 
 def panel_of(samples):
-    return {"panel_id": "scicode-6-v1", "benchmark": "scicode", "harness": "inspect", "task": "inspect_evals/scicode", "task_args": {"provide_scientific_background": False, "timeout": 300},
+    return {"panel_id": "scicode-6-v1", "benchmark": "scicode", "harness": "inspect", "task": "inspect_evals/scicode", "task_args": scicode.TASK_ARGS,
             "item_ids": [s["id"] for s in samples], "item_sha256": [scicode.record_digest(s) for s in samples], "sent_sha256": [scicode.sent_digest(s["messages"]) for s in samples]}
 
 
 def log_of(samples, **evaluation):
     used = {"sandbox": {"type": "docker", "config": str(scicode._resources() / "compose.yaml")},
-            "task_args": {"provide_scientific_background": False, "timeout": 300, "include_dev_set": False}}
+            "task_args": {"provide_scientific_background": True, "timeout": 300, "include_dev_set": False}}
     values = [list(s["scores"]["verify"]["value"].values()) for s in samples if s["scores"]]
     return {"status": "success", "eval": dict(used, **evaluation), "samples": samples, "results": {"scores": [{"metrics": {
         "total_subproblems_solved": {"value": sum(map(sum, values))}, "total_main_problems_solved": {"value": sum(min(v) == 1 for v in values)}}}]}}
@@ -268,6 +268,27 @@ class LogTests(unittest.TestCase):
         got = lane.summarize(self.ingest(free), lane.METRICS["scicode"])["scores"]["subproblems"]
         self.assertEqual((got["passed"], got["steps_without_a_test"], got["passed_without_a_test"]), (1, 1, 1))
 
+    def test_replies_that_may_end_the_program_before_its_tests_are_counted_not_regraded(self):
+        def replying(place, text):
+            changed = copy.deepcopy(self.samples[1])
+            changed["attachments"]["h%d" % place] = changed["messages"][3 + 2 * place]["content"] = text
+            items = self.ingest(changed)
+            return [step["may_end_early"] for step in items[0]["steps"]], scicode.rate(items[:1])
+
+        for text in ("raise SystemExit(0)", "import sys\nsys.exit()", "exit(0)", "quit ()", "os._exit(0)", "os.kill(os.getpid(), 9)"):
+            with self.subTest(text):
+                flags, found = replying(1, text)  # the code of step 2 also runs before the tests of step 3
+                self.assertEqual((flags, found["passed_that_may_have_ended_before_the_tests"]), ([False, True, True], 2))
+                self.assertEqual((found["passed"], found["steps"]), (3, 3), "the grades are the harness's")
+        for text in ("def exit_pupil(x): return x", "existence(1)", "wait_exited(2)", ""):
+            with self.subTest(text):
+                flags, found = replying(0, text)
+                self.assertEqual((flags, found["passed_that_may_have_ended_before_the_tests"]), ([False] * 3, 0))
+        self.assertTrue(replying(0, "# light leaves at the exit (right)")[0][0], "harmless, and flagged: better one too many")
+        failed = copy.deepcopy(self.samples[0])  # its second step failed, so there is nothing to doubt
+        failed["attachments"]["h1"] = failed["messages"][5]["content"] = "exit(1)"
+        self.assertEqual(scicode.rate(self.ingest(failed)[1:])["passed_that_may_have_ended_before_the_tests"], 0)
+
     def test_every_step_needs_its_own_generation_in_the_server_log(self):
         items = self.ingest(*self.samples)
         request = {"protocol": "paired_v1"}
@@ -278,7 +299,7 @@ class LogTests(unittest.TestCase):
 
     def test_another_container_setting_or_count_is_noticed(self):
         for change, expected in (({}, None), ({"sandbox": {"type": "docker", "config": "Dockerfile"}}, "harness_used_other_settings"), ({"sandbox": {"type": "local"}}, "harness_used_other_settings"),
-                                 ({"task_args": {"provide_scientific_background": True, "timeout": 300, "include_dev_set": False}}, "harness_used_other_settings")):
+                                 ({"task_args": {"provide_scientific_background": False, "timeout": 300, "include_dev_set": False}}, "harness_used_other_settings")):
             items = self.ingest(*self.samples, **change)
             with self.subTest(change):
                 self.assertEqual(scicode.log_problem(self.logs, items, True), expected)
@@ -303,7 +324,7 @@ class LogTests(unittest.TestCase):
         command = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
         self.assertEqual(command[command.index("--sandbox") + 1], "docker:%s" % (scicode._resources() / "compose.yaml"))
         self.assertEqual(command[command.index("--max-subprocesses") + 1], "1")
-        self.assertIn("provide_scientific_background=false", command)
+        self.assertIn("provide_scientific_background=true", command)
         self.assertFalse({"--system-message", "--solver", "--prompt", "--no-score", "--limit"} & set(command))
         self.ingest(self.samples[0])
         again = scicode.command(Path("py"), self.panel, "m", generation, self.logs)
@@ -324,7 +345,7 @@ class LogTests(unittest.TestCase):
 class IntervalTests(unittest.TestCase):
     def items(self, grades):
         return [{"item_id": str(n), "scores": {"subproblems": int(sum(steps)), "main_problem": float(all(steps))},
-                 "steps": [{"scores": {"passed": step}, "tests": 1} for step in steps]} for n, steps in enumerate(grades)]
+                 "steps": [{"scores": {"passed": step}, "tests": 1, "may_end_early": False} for step in steps]} for n, steps in enumerate(grades)]
 
     def test_whole_problems_are_resampled_never_steps(self):
         # 40 problems of 10 steps that all pass or all fail hold 40 facts, not 400.
@@ -348,7 +369,7 @@ class ReportTests(unittest.TestCase):
         panel = lane.load_panel("scicode-59-v1")
         rows = []
         for item_id, steps, passing in zip(panel["item_ids"], panel["steps"], grades):
-            parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False} for n in range(steps)]
+            parts = [{"item_id": "%s.%d" % (item_id, n + 1), "scores": {"passed": float(passing)}, "tests": 1, "hit_token_cap": False, "may_end_early": False} for n in range(steps)]
             rows.append({"item_id": item_id, "status": "graded", "model_reply": True, "scores": {"subproblems": steps * passing, "main_problem": float(passing)}, "steps": parts,
                          "hit_token_cap": False, "empty_answer": False, "reasoning_characters": 0, "inline_think_tag": False, "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "problem_seconds": 2.0,
                          "reply_sha256": str(started), "reply_tokens": [1] * steps})
@@ -363,6 +384,13 @@ class ReportTests(unittest.TestCase):
         for name, value in (("report", report), ("rescore", again)):
             (folder / (name + ".json")).write_text(json.dumps(value))
         return folder
+
+    def test_runs_with_and_without_background_are_never_compared(self):
+        report = {"identity": {"model": {"sha256": "a"}, "harness": {"task_args": scicode.TASK_ARGS}}, "evidence_tier": "managed_local_run"}
+        other = copy.deepcopy(report)
+        self.assertIsNone(compare.unfair(report, other))
+        other["identity"]["harness"]["task_args"]["provide_scientific_background"] = False
+        self.assertIn("harness", compare.unfair(report, other))
 
     def test_comparisons_use_problems_as_the_unit(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -447,7 +475,7 @@ class BenchTests(unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "prepare --scicode"):
             scicode.verified(self.cache)
         home = self.prepare()
-        self.assertEqual(scicode.verified(self.cache), {"container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
+        self.assertEqual(scicode.verified(self.cache), {"task_args": scicode.TASK_ARGS, "container": {"definition_sha256": scicode.definition_sha256(), "contents_sha256": "c" * 64, "architecture": "amd64"}})
         for state, message in (({"image": "sha256:other"}, "replaced"), ({}, "not available"), ({"image": "sha256:abc", "down": True}, "not available"), ({"image": "sha256:abc", "cpus": 1}, "2 processors")):
             self.docker(**state)
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):

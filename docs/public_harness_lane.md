@@ -189,14 +189,18 @@ That fetches 1 GB of test data and builds a container on your machine. Nothing i
 
 **What is scored, and why**
 
-- **Scientific background is off.** The authors call this their standard setup, and their
-  leaderboard uses it: the model gets no background text and builds on its own earlier steps.
-  It is also the harness's default. With background on, they say, the test is more about coding and
-  following instructions. Many published scores use background on. Do not compare those with these.
+- **Scientific background is on.** Each question carries the scientists' own background text, where they wrote
+  one: 83 of the 291 steps have none, 6 of the 23 in the small panel. The authors say this makes the test more about
+  coding and following instructions. Widely used scores, such as those of Artificial Analysis, were made with it.
+  It is the harness's own option (`provide_scientific_background`). It changes only the wording of the questions,
+  and it is part of a run's identity.
+- **Scores without background are not comparable.** That includes the authors' leaderboard: they call background off
+  their standard setup, and all their models scored lower there. Scores with background are closer, but Artificial
+  Analysis uses the authors' prompt, which is not this harness's prompt.
 - **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
-  has to pass, is always shown beside it. The authors rank by the second. In their paper the best model
-  solved 3 of 65 problems and 26% of the steps, so for small local models only the steps can show a
-  difference.
+  has to pass, is always shown beside it. The authors rank by the second, on their leaderboard without
+  background. With background, the best model in their paper solved 12.3% of the problems and 35.4% of the steps,
+  and the weakest one problem in 65. So for small local models only the steps can show a difference.
 - **Whole problems are resampled, never steps,** because steps build on each other. The report
   gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
   and follows the same rule. A passed step never counts as a solved problem.
@@ -237,7 +241,9 @@ experimental worker to a Hub, the Hub can queue this panel, but only after you p
   for them and passes any code that runs. `steps_without_a_test` and `passed_without_a_test` show them. None is
   among the 6.
 - **A reply that ends the program early, for example with `exit()`, passes its step,** because the harness's tests
-  come after the model's code. Nothing in the report flags it. Read the saved replies before you trust a surprising score.
+  come after the model's code. `passed_that_may_have_ended_before_the_tests` counts passed steps where this step's reply
+  or an earlier one holds such a call. It is a text search that changes no grade. It can miss a case or flag a harmless
+  one, so read those replies.
 - Give the server room for the whole conversation: up to 10,000 tokens of questions (4,000 for the 6 problems)
   plus all replies. With 4,096 output tokens per reply, that is 32,768 for the 6. A conversation that does not fit
   gets no score.

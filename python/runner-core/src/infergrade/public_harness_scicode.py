@@ -14,6 +14,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,8 +28,11 @@ from infergrade.paired_difference import TooFewChanges, clustered_interval
 from infergrade.process_locks import file_lock
 
 STEPS, PROBLEMS = "subproblems", "main_problem"  # the headline, and the authors' stricter count
-# No background text, as in the authors' standard setup, and the harness's own time limit per step.
-TASK_ARGS = {"provide_scientific_background": False, "timeout": 300}
+# With the scientists' background text in the prompt, and the harness's own time limit per step.
+TASK_ARGS = {"provide_scientific_background": True, "timeout": 300}
+# The harness appends its tests to the model's code and looks only at how the program ended. Code that ends it
+# first passes untested. This finds the usual ways to do that. It can miss one, and can flag a harmless one.
+_ENDS_EARLY = re.compile(r"\b(?:exit|quit|_exit|abort)\s*\(|\bSystemExit\b|\bos\.(?:kill|exec\w+)\b")
 PREPARE = "run `infergrade public-benchmark prepare --scicode`"
 TIME_LABELS = {
     "generation_seconds": "model response time, added up over all replies. It is not how long the problems took",
@@ -156,7 +160,7 @@ def verified(cache: Path) -> Dict[str, Any]:
     offered = json.loads(_docker("info", "--format", "{{json .}}"))
     if (offered.get("NCPU") or 0) < _CPUS:
         raise lane.HarnessError("SciCode's test container needs %d processors, and Docker offers %s" % (_CPUS, offered.get("NCPU")))
-    return {"container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+    return {"task_args": TASK_ARGS, "container": {"definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
 
 
 # One start of the harness ----------------------------------------------------------------
@@ -285,7 +289,7 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
     grades = verdicts[0].get("value") if len(verdicts) == 1 else None
     if not isinstance(grades, dict) or set(grades) != {step["step_number"] for step in steps}:
         grades = {}
-    rows = []
+    rows, may_end_early = [], False
     for step, reply in zip(steps, replies):
         event = made.get(reply.get("id")) or {}
         output = event.get("output") or {"choices": [{"message": {"content": None}}]}
@@ -295,7 +299,9 @@ def _problem(sample: Mapping[str, Any], record_sha256: str, sent_sha256: str, to
         grade = grades.get(step["step_number"])
         row = lane._item(step["step_number"], reply["content"], choice.get("stop_reason"), used.get("input_tokens"), used.get("output_tokens"),
                          output.get("time"), event.get("error") or output.get("error"), None if grade is None else {"passed": grade}, ("passed",), token_cap)
-        rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"])})
+        # The code of every step so far runs before this step's tests.
+        may_end_early = may_end_early or bool(_ENDS_EARLY.search(lane._split(reply["content"])[0]))
+        rows.append({**row, "seconds": _measured(row["seconds"]), "tests": len(step["test_cases"]), "may_end_early": may_end_early})
     graded = all(row["status"] == "graded" for row in rows)
     passed = sum(int(row["scores"]["passed"]) for row in rows) if graded else 0
     endings = {row["finish_reason"] for row in rows}
@@ -326,7 +332,9 @@ def rate(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
         interval = None
     return {"headline": True, "passed": passed, "steps": len(steps), "rate": passed / len(steps), "interval_95_by_problem": interval,
             "steps_without_a_test": sum(not step["tests"] for step in steps),
-            "passed_without_a_test": sum(not step["tests"] and step["scores"]["passed"] == 1 for step in steps)}
+            "passed_without_a_test": sum(not step["tests"] and step["scores"]["passed"] == 1 for step in steps),
+            # A hint for the reader. It changes no grade.
+            "passed_that_may_have_ended_before_the_tests": sum(step["may_end_early"] and step["scores"]["passed"] == 1 for step in steps)}
 
 
 def totals(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
