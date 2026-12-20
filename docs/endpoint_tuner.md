@@ -11,9 +11,8 @@ feed no score or recommendation elsewhere.
 
 **Status.** Tested only against invented servers. No real server has been tuned.
 
-**Today it recommends nothing.** A recommendation needs one long run on one server start, and the
-performance lane cannot do that yet. Until then the best answer is "met in short tests only".
-A short test lasts about two minutes. On invented servers that slow down with time, short tests alone
+**A recommendation needs one long run** on one server start. Without it the best answer is "met in
+short tests only". A short test lasts about two minutes. On invented servers that slow down with time, short tests alone
 named a setup that does not hold up in 70 to 89% of searches.
 
 **What it still gets wrong with the long run.** On invented servers it recommended a setup that does
@@ -26,10 +25,8 @@ not hold up in
 [All rates, and what it would cost to lower them](#how-often-it-is-wrong), are below.
 
 **What it cannot try yet.** The performance lane starts one llama.cpp server on one card or
-split across two. It cannot start vLLM for the tuner, put two copies behind one address,
-change cache or batch settings, or repeat its 90 requests on one server start. Its document requests
-have up to about 2,700 tokens, so a specification with longer ones is refused. Whatever could not be
-tested is listed in the answer.
+split across two. The tuner cannot use its vLLM yet, put two copies behind one address, or change
+cache or batch settings. Whatever could not be tested is listed in the answer.
 
 ## Use
 
@@ -70,10 +67,21 @@ It exits with 0 for an answer, 3 if it is unresolved or rests on short tests onl
   `small`. Nothing else is accepted, and no field is passed to a shell.
 - `objective` is `on_time_per_second` or `fewest_cards`. Two others do not exist yet: fastest
   first answer, and most people at once.
-- `trial_seconds` is the time limit of one run at your number of sessions. Runs with fewer
-  sessions get more, because the same 90 questions take them longer.
+- `workload` is one of:
+
+  | Name | Longest request | Use it for |
+  |---|---|---|
+  | `document-chat-30-v1` | about 2,700 tokens at any window | passages found by a search |
+  | `contract-chat` | 2,995, 6,593, 13,967 or 29,034 tokens, in the lane's own [workload](endpoint_performance.md#long-documents) for 4K, 8K, 16K or 32K | whole documents, with replies of up to 512 tokens |
+
+  The window is the smallest whose requests are as long as yours. Longer requests are refused. Lengths
+  are counted with one tokenizer. If your model counts fewer, name a slightly shorter length.
+- `trial_seconds` is the time limit of one run at your number of sessions, besides reading. Runs with fewer
+  sessions get more, because the same 90 questions take them longer. Time to read the documents is added at
+  1,500 tokens per second: 3 minutes for `document-chat-30-v1`, 24 for the longest contracts.
 - `long_run_minutes` is from 10 to 120, and 20 if left out. Twice that time on every card is kept from
-  the start, for loading and for a server that slows down: 1.3 GPU-hours with two cards. If that is
+  the start, for loading and for a server that slows down: 1.3 GPU-hours with two cards. With long
+  contracts four rounds of reading take longer, so it is 2 at 16K and 3.6 at 32K. If that is
   more than half of the budget there is no long run, and the answer says so.
 - A model may have `"dense_cache": {"layers": 32, "kv_heads": 8, "head_dim": 128}`. Leave it
   out unless the model stores its cache this way.
@@ -89,15 +97,15 @@ memory the run added, and the SHA-256 of that `report.json`:
  "cards": [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "memory_total_mb": 24564, "lowest_free_mb": 9000, "added_mb": 15100}]}
 ```
 
-List every card, including unused ones.
+List every card, including unused ones. If another program computed on a card during a run, the
+answer names the run, because its speed, use, power and temperature are then partly that program's doing.
 
 ## How it searches
 
 1. **Skip only the impossible.** A setup is skipped if 85% of the model file, plus the cache
    when its layout is known, cannot fit beside the reserve. An engine may keep the rest of
    the file in main memory. With an unknown cache layout it is tried.
-2. **Layouts first,** at your number of sessions: one card, two copies, split. The window is
-   the smallest of 4K, 8K, 16K and 32K that holds your longest request and its reply.
+2. **Layouts first,** at your number of sessions: one card, two copies, split.
 3. **Change only what binds.** Out of memory, or certain not to fit: try the reduced cache. Too
    slow or too close: try one session, and if that is fast enough, smaller batches.
 4. **Confirm** the best two or three, and one that needs fewer cards, on at least three fresh
@@ -134,7 +142,8 @@ Restarting would let the cards cool, so several short runs prove nothing about a
 The **last 270 requests** are judged by themselves, because an average would let the cool start hide a
 warm end. The counts are those of a finalist: at most 1 late of 90 per kind. The whole run must hold
 too, because it has the most requests to show a rare problem. The answer puts the first 90 requests
-beside the last 270.
+beside the last 270, with each card's temperature in the first minute, when the last part began, and at
+the end. If it still rises between the last two, the card had not settled.
 
 **Why 20 minutes.** We have not measured how long these cards take to settle. Twenty minutes is four
 time constants if that is 5 minutes, which leaves 2% of the change unseen. At 15 minutes a quarter is
@@ -150,16 +159,6 @@ down by 30 to 80%, with 20 GPU-hours, so that the search can try one setup after
 
 Every further setup that gets a long run is another chance to pass by luck. With only 4 GPU-hours
 there is usually time for one, so the rates in the main table below are lower.
-
-**What the performance lane needs for it.** It takes each number of sessions once, with at most 90
-requests. Levels of 1, 2, 3 and then 4 sessions on one start are possible, but the lighter load warms
-the cards less, and the client restarts in between. That could show a miss, not a pass. Needed is an
-optional `load.rounds` (default 1) for document workloads with one number of sessions:
-
-- one server start and one client run that asks the 30 conversations `rounds` times in order, with a
-  fresh random mark each time and no pause in between,
-- one row per request, numbered through, with its kind and times as now, kept even if the time limit ends it,
-- `rounds` in the report's request, and the cards' temperature per round, to see whether it settled.
 
 ## What prevents a pass
 
@@ -266,7 +265,7 @@ the median GPU-hours of a search with no budget limit, from 200 machines:
 | 20 starts | 1%, 5.8 h | 2%, 5.6 h | 6%, 10.8 h |
 | 40 minutes | 32%, 3.3 h | 32%, 3.1 h | 6%, 7.5 h |
 | 60 minutes | 31%, 4.1 h | 28%, 3.9 h | 5%, 8.5 h |
-| 120 minutes | 31%, 6.3 h | 26%, 6.1 h | 3%, 10.8 h |
+| 120 minutes | 31%, 6.3 h | 26%, 6.2 h | 3%, 10.8 h |
 
 - **Slow or failing starts:** 9 fresh starts per finalist bring both below 10%, for about 1.1 to 1.3
   more GPU-hours. A longer run does not help, because it is still one start.
@@ -307,8 +306,9 @@ of the installed package.
 
 - Every run of `document-chat-30-v1` sends the same 30 conversations with a new random mark.
   Fresh starts are fresh for the cache, not new questions.
-- With that workload a larger window shows what fits in memory. It does not show how longer
-  documents perform, and the answer says so.
+- With `document-chat-30-v1` a larger window shows what fits in memory. It does not show how longer
+  documents perform, and the answer says so. With `contract-chat` a pass at another window needs
+  requests that the next smaller one could not hold.
 - It measures a fixed number of people who each wait for their answer. It does not measure
   requests that arrive on their own schedule or in bursts.
 - Runs that were planned and then deleted from the end of the folder, or a search started over

@@ -20,6 +20,7 @@ from statistics import median
 import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from infergrade import card_readings
 from infergrade import endpoint_performance as perf
 from infergrade import public_harness as lane
 from infergrade.atomic_json import write_json_atomic
@@ -41,16 +42,22 @@ CONTEXTS = (4096, 8192, 16384, 32768)
 SESSIONS = (1, 2, 4, 8)
 OBJECTIVES = ("on_time_per_second", "fewest_cards")
 OBJECTIVES_MISSING = ("fastest_first_answer", "most_sessions")  # asked for in the design, not built
-# For each workload: the fewest tokens its window must have besides the reply, and the longest request it sends.
-# None means that requests grow with the window. No real workload does that yet.
+# The workloads by window: the lane's name, the longest request in tokens, and all tokens of 90 requests. None: for every window.
+# Contracts grow with the window, so each window has its own. Counted with o200k_base; other tokenizers differ by some percent.
 SIMULATED_WORKLOAD = "simulated-documents"
-WORKLOADS = {perf.DOCUMENTS: (perf.DOCUMENT_ROOM, 2700), SIMULATED_WORKLOAD: (0, None)}
+CONTRACTS = "contract-chat"
+WORKLOADS: Dict[str, Dict[Optional[int], Tuple[str, int, int]]] = {
+    perf.DOCUMENTS: {None: (perf.DOCUMENTS, 2700, 90 * 2700)},
+    CONTRACTS: {4096: ("contract-chat-30-4k-v1", 2995, 221178), 8192: ("contract-chat-30-8k-v1", 6593, 517227),
+                16384: ("contract-chat-30-16k-v1", 13967, 1120294), 32768: ("contract-chat-30-32k-v1", 29034, 2200359)},
+    SIMULATED_WORKLOAD: {}}
+READING = 1500  # prompt tokens per second, for time limits only: half of what the lane's docs expect, so that a slow server is measured and not cut off
 
 STATES = ("meets_target", "too_slow", "memory_limit", "quality_loss", "unresolved", "untested")
 OUTCOMES = ("ran", "out_of_memory", "server_died", "did_not_start", "unusable")
 FAILED_STARTS = {"did_not_start": "never came up", "server_died": "died under load"}
 QUALITY = ("no_loss", "loss", "unresolved")
-REQUESTS = 90  # per run: 30 conversations of 3 questions, the most the lane sends at one level
+REQUESTS = 90  # per run: 30 conversations of 3 questions, repeated without a pause in a long run
 
 # The decision rules. docs/endpoint_tuner.md explains them and reports how often they are wrong.
 PASS_RISK = 0.10  # accept only if a setup exactly at the limit would do this well at most this often
@@ -199,10 +206,6 @@ def validate_spec(payload: Any) -> Dict[str, Any]:
     if not LONG_MINUTES[0] <= budget["long_run_minutes"] <= LONG_MINUTES[2]:
         raise lane.HarnessError("budget.long_run_minutes must be from %d to %d: anything shorter says little about a warm card" % (LONG_MINUTES[0], LONG_MINUTES[2]))
     checked = {**spec, "cards": cards, "engines": engines, "models": models, "options": options, "requests": asked, "target": target, "budget": budget}
-    longest = WORKLOADS[spec["workload"]][1]
-    if longest is not None and asked["longest_tokens"] > longest:
-        raise lane.HarnessError("%s sends at most about %d tokens, so it cannot show how a server handles requests of %d"
-                                % (spec["workload"], longest, asked["longest_tokens"]))
     target_cell(checked)
     if not setups(checked):
         raise lane.HarnessError("no setup is possible: each engine needs a model file in its own format, and two cards for two copies or a split")
@@ -214,39 +217,61 @@ def _choice(value: Any, allowed: Sequence[str], where: str) -> None:
         raise lane.HarnessError("%s must be one of: %s" % (where, ", ".join(allowed)))
 
 
+def sent_at(spec: Mapping[str, Any], context: int) -> Tuple[str, int, int]:
+    """The lane's workload for a window, its longest request and the tokens of 90 requests."""
+    choices = WORKLOADS[spec["workload"]]
+    return choices.get(context) or choices.get(None) or (spec["workload"], context - spec["requests"]["reply_tokens"], 0)
+
+
+def room(spec: Mapping[str, Any], context: int) -> int:
+    """The smallest window the lane accepts for this workload and reply."""
+    return perf.CHATS.get(sent_at(spec, context)[0], 0) + spec["requests"]["reply_tokens"]
+
+
 def target_cell(spec: Mapping[str, Any]) -> Cell:
-    """The smallest listed window that holds the longest request and its reply, at the stated number of sessions."""
-    floor, _ = WORKLOADS[spec["workload"]]
-    needed = max(spec["requests"]["longest_tokens"], floor) + spec["requests"]["reply_tokens"]
+    """The smallest window that holds the longest request and its reply, and at which the workload sends requests that long."""
+    asked = spec["requests"]
     for context in CONTEXTS:
-        if context >= needed:
+        if context >= max(room(spec, context), asked["longest_tokens"] + asked["reply_tokens"]) and sent_at(spec, context)[1] >= asked["longest_tokens"]:
             return context, spec["sessions"]
-    raise lane.HarnessError("the longest request and its reply need %d tokens; this search goes up to %d" % (needed, CONTEXTS[-1]))
+    if all(context < room(spec, context) for context in CONTEXTS):
+        raise lane.HarnessError("a reply of %d tokens is too long for %s: its requests fill each window up to the last %d" % (
+            asked["reply_tokens"], spec["workload"], max(context + asked["reply_tokens"] - room(spec, context) for context in CONTEXTS)))
+    raise lane.HarnessError("%s sends at most about %d tokens, in windows up to %d, so it cannot show how a server handles requests of %d with a reply of %d" % (
+        spec["workload"], max(sent_at(spec, context)[1] for context in CONTEXTS), CONTEXTS[-1], asked["longest_tokens"], asked["reply_tokens"]))
 
 
 def request_tokens(spec: Mapping[str, Any], context: int) -> int:
     """How long the longest request must be for a pass at this window to mean anything."""
-    grows = WORKLOADS[spec["workload"]][1] is None
-    return context - spec["requests"]["reply_tokens"] if grows else spec["requests"]["longest_tokens"]
+    if spec["workload"] == SIMULATED_WORKLOAD:
+        return sent_at(spec, context)[1]
+    if spec["workload"] == CONTRACTS and context != target_cell(spec)[0]:
+        return context // 2 + 1  # one that a smaller window could hold says nothing about this one
+    return spec["requests"]["longest_tokens"]
 
 
-def run_limit(spec: Mapping[str, Any], sessions: int) -> int:
-    """Seconds one run may take. Fewer people at once need longer for the same 90 questions."""
-    return math.ceil(spec["budget"]["trial_seconds"] * max(1.0, spec["sessions"] / sessions))
+def reading_seconds(spec: Mapping[str, Any], context: int) -> float:
+    return sent_at(spec, context)[2] / READING
 
 
-def long_limit(spec: Mapping[str, Any]) -> int:
-    """Seconds the long run may take in all: twice its length, for loading and for a server that slows down."""
-    return 120 * spec["budget"]["long_run_minutes"]
+def run_limit(spec: Mapping[str, Any], cell: Cell) -> int:
+    """Seconds one run may take: time to read the documents, and `trial_seconds` for the rest. Fewer people at once need longer for the same questions."""
+    return math.ceil(reading_seconds(spec, cell[0]) + spec["budget"]["trial_seconds"] * max(1.0, spec["sessions"] / cell[1]))
+
+
+def long_limit(spec: Mapping[str, Any], context: int) -> int:
+    """Seconds the long run may take in all: twice its length, for loading and for a server that slows down, and enough for the fewest rounds."""
+    return math.ceil(max(120 * spec["budget"]["long_run_minutes"], spec["budget"]["trial_seconds"] + (END_ROUNDS + 1) * reading_seconds(spec, context)))
+
+
+def limit_of(spec: Mapping[str, Any], step: Proposal) -> int:
+    return long_limit(spec, step.context_tokens) if step.purpose == "long" else run_limit(spec, (step.context_tokens, step.sessions))
 
 
 def long_refusal(spec: Mapping[str, Any]) -> Optional[str]:
     """Why there can be no long run. A restart would cool the cards, so several short runs do not add up to one."""
-    if spec["evidence"] == "measured":
-        return "the performance lane cannot repeat its 90 requests on one server start yet"
-    if spec["budget"]["gpu_hours"] * 3600 < 2 * long_limit(spec) * len(spec["cards"]):
-        return "it could take more than half of the budget"
-    return None
+    cost = long_limit(spec, target_cell(spec)[0]) * len(spec["cards"]) / 3600
+    return "it could take %.1f GPU-hours, more than half of the budget" % cost if spec["budget"]["gpu_hours"] < 2 * cost else None
 
 
 def setups(spec: Mapping[str, Any]) -> List[Setup]:
@@ -291,8 +316,7 @@ def lane_refusal(spec: Mapping[str, Any], setup: Setup, context: int, sessions: 
         return "the performance lane cannot set the cache type yet"
     if setup.batch != "standard":
         return "the performance lane cannot set batch sizes yet"
-    least = WORKLOADS[spec["workload"]][0] + spec["requests"]["reply_tokens"]
-    return "%s needs a window of at least %d tokens" % (spec["workload"], least) if context < least else None
+    return "%s needs a window of at least %d tokens" % (sent_at(spec, context)[0], room(spec, context)) if context < room(spec, context) else None
 
 
 def performance_request(spec: Mapping[str, Any], proposal: Proposal) -> Tuple[Dict[str, Any], Dict[str, str]]:
@@ -300,14 +324,13 @@ def performance_request(spec: Mapping[str, Any], proposal: Proposal) -> Tuple[Di
     if spec["evidence"] != "measured":
         raise lane.HarnessError("a simulated plan has no real request")
     refused = lane_refusal(spec, proposal.setup, proposal.context_tokens, proposal.sessions)
-    refused = refused or (long_refusal(spec) if proposal.purpose == "long" else None)
     if refused:
         raise lane.HarnessError("not possible yet: %s" % refused)
     model = next(model for model in spec["models"] if model["label"] == proposal.setup.model)
-    limit = run_limit(spec, proposal.sessions)
-    request = {"request_version": perf.REQUEST_VERSION, "workload": spec["workload"], "model": {key: model[key] for key in ("label", "path", "sha256")},
+    limit = limit_of(spec, proposal)
+    request = {"request_version": perf.REQUEST_VERSION, "workload": sent_at(spec, proposal.context_tokens)[0], "model": {key: model[key] for key in ("label", "path", "sha256")},
                "server": {"mode": "managed", **spec["engines"]["llama_cpp"], "context_tokens": proposal.context_tokens, "gpu_layers": 999},
-               "load": {"concurrency": [proposal.sessions], "requests_per_level": REQUESTS},
+               "load": {"concurrency": [proposal.sessions], "requests_per_level": REQUESTS * proposal.rounds},
                "reply": {"max_tokens": spec["requests"]["reply_tokens"], "thinking": spec["requests"]["thinking"]},
                "first_answer_target_ms": spec["target"]["first_answer_ms"],
                "limits": {"wall_seconds": limit, "request_timeout_seconds": min(300, limit)}}
@@ -356,7 +379,8 @@ def _placement_problem(spec: Mapping[str, Any], setup: Setup, cards: Optional[Se
     if not cards:
         return "no memory record for the cards"
     fields = {"index": int, "name": str, "memory_total_mb": int, "lowest_free_mb": int, "added_mb": int}
-    found = {card["index"]: card for card in (lane._exact(card, "cards", fields) for card in cards)}
+    activity = {"shared_activity": bool, "temperatures_c": list}
+    found = {card["index"]: card for card in (lane._exact(card, "cards", fields, activity) for card in cards)}
     if {(i, card["name"], card["memory_total_mb"]) for i, card in found.items()} != {(c["index"], c["name"], c["memory_total_mb"]) for c in spec["cards"]}:
         raise lane.HarnessError("the run was made on other cards than the specification names")
     size = next(model["size_bytes"] for model in spec["models"] if model["label"] == setup.model) / _MIB
@@ -367,15 +391,26 @@ def _placement_problem(spec: Mapping[str, Any], setup: Setup, cards: Optional[Se
     return None
 
 
-def cards_in_report(report: Mapping[str, Any]) -> Optional[List[Dict[str, Any]]]:
-    """The memory record from the report's own card readings. None if any of it would be a guess."""
+def cards_in_report(report: Mapping[str, Any], last_part_ns: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
+    """The memory record from the report's own card readings. None if any of it would be a guess.
+
+    Also each card's temperature in the first minute, when the last part began and in the last minute, and whether another program computed on it.
+    """
     section = report["card_readings"]
+    problem = card_readings.section_problem(section)
+    if problem:
+        raise lane.HarnessError("the report cannot be used: %s" % problem)
+
+    def temperatures(card: Mapping[str, Any]) -> List[Optional[float]]:
+        minutes = card["by_minute"]
+        before = [minute for minute in minutes if last_part_ns and minute["started_ns"] <= last_part_ns]
+        return [minute["temperature_c"] for minute in (minutes[0], (before or minutes)[-1], minutes[-1])] if minutes else []
     cards = section["cards"] if section["source"] == "nvidia-smi" and section["state"] == "measured" else []
     if not cards or not all(card["memory_attributable"] and None not in (card["ours_peak_mib"], card["lowest_free_mib"], card["used_after_load_mib"], card["used_after_stop_mib"])
                             and card["largest_gap_seconds"] <= MOST_GAP_SECONDS for card in cards):
         return None
     return [{"index": card["card"], "name": card["name"], "memory_total_mb": card["memory_total_mib"], "lowest_free_mb": card["lowest_free_mib"],
-             "added_mb": card["ours_peak_mib"]} for card in cards]
+             "added_mb": card["ours_peak_mib"], "shared_activity": not card["activity_attributable"], "temperatures_c": temperatures(card)} for card in cards]
 
 
 def _check_machine(spec: Mapping[str, Any], report: Mapping[str, Any], visible: str) -> None:
@@ -405,7 +440,8 @@ def _check_figures(level: Mapping[str, Any], target: int, thinking: bool, wall_s
     rows, summary = level["requests"], level["summary"]
     took = summary["seconds_to_drain"] or 0.0
     again = perf.summarize(rows, target, thinking, took)
-    if any(summary.get(key) != value for key, value in again.items()) or level["unexpected_reuse"] != perf.unexpected_reuse(rows) or took > wall_seconds:
+    if any(summary.get(key) != value for key, value in again.items()) or level["unexpected_reuse"] != perf.unexpected_reuse(rows) \
+            or level.get("by_round") != perf.by_round(rows, target, thinking) or took > wall_seconds:
         raise lane.HarnessError("the report's figures do not follow from its requests")
 
 
@@ -424,23 +460,25 @@ def trial_from_report(spec: Mapping[str, Any], proposal: Proposal, report: Any, 
     if (report["state"] == "complete") != (stopped is None):
         raise lane.HarnessError("the report does not say clearly whether the run was complete")
     times = [(row["started_ns"], row["ended_ns"]) for level in levels for row in level["requests"] if row.get("started_ns") and row.get("ended_ns")]
+    order = [row.get("started_ns") for level in levels[:1] for row in level["requests"][-END_ROUNDS * REQUESTS:]] if proposal.rounds > 1 else []
     common = {"evidence": "measured", "gpu_seconds": report["wall_seconds"] * len(spec["cards"]), "source_sha256": lane._digest(report),
-              "cards": cards_in_report(report) if "card_readings" in report else cards,
+              "cards": cards_in_report(report, min(filter(None, order), default=None)) if "card_readings" in report else cards,
               "span": (min(start for start, _ in times), max(end for _, end in times)) if times else None}
     if stopped in ("server_exited", "server_gone"):
         return make_trial(spec, proposal, outcome="out_of_memory" if _NO_MEMORY.search(server_log) else "server_died", **common)
     if stopped not in (None, "wall_time_limit") or not levels:
         return make_trial(spec, proposal, outcome="unusable", reason="the run stopped early: %s" % (stopped or "nothing was sent"), **common)
     level, server = levels[0], report["reported_server"]
+    planned = REQUESTS * proposal.rounds
     rows, target, thinking = level["requests"], spec["target"]["first_answer_ms"], spec["requests"]["thinking"]
-    if len(levels) != 1 or level["concurrency"] != proposal.sessions or [row["request"] for row in rows] != list(range(REQUESTS)) \
-            or [row["kind"] for row in rows] != [perf.KINDS[n % len(perf.KINDS)] for n in range(REQUESTS)]:
+    if len(levels) != 1 or level["concurrency"] != proposal.sessions or [row["request"] for row in rows] != list(range(planned)) \
+            or [row["kind"] for row in rows] != [perf.KINDS[n % len(perf.KINDS)] for n in range(planned)]:
         raise lane.HarnessError("the report does not hold every scheduled request once")
     _check_figures(level, target, thinking, report["wall_seconds"])
     reason, requests, sent = None, [], [row for row in rows if row["outcome"] != "missing"]
     if not server["gpu_layers_total"] or server["gpu_layers_offloaded"] != server["gpu_layers_total"]:
         reason = "part of the model did not run on a GPU"
-    elif not sent or (stopped is None and len(sent) < REQUESTS):
+    elif not sent or (stopped is None and len(sent) < planned):
         reason = "the client's records are incomplete"
     else:  # the lane's own rules for when a first answer cannot be timed
         reason = perf.summarize(sent, target, thinking)["withheld"]
@@ -458,7 +496,7 @@ def trial_without_report(spec: Mapping[str, Any], proposal: Proposal, server_log
     """The server left a log and no report, so it never came up. How long that took is unknown, so the whole limit is charged."""
     full = bool(_NO_MEMORY.search(server_log))
     return make_trial(spec, proposal, evidence=spec["evidence"], outcome="out_of_memory" if full else "did_not_start",
-                      gpu_seconds=run_limit(spec, proposal.sessions) * len(spec["cards"]))
+                      gpu_seconds=limit_of(spec, proposal) * len(spec["cards"]))
 
 
 # Decisions -----------------------------------------------------------------------------
@@ -610,7 +648,7 @@ class Book:
             self.runs.setdefault((where.setup, where.context_tokens, where.sessions), []).append(trial)
         self.used = sum(trial.gpu_seconds for trial in trials)
         self.left = spec["budget"]["gpu_hours"] * 3600 - self.used
-        self.long_cost = long_limit(spec) * len(spec["cards"])
+        self.long_cost = long_limit(spec, self.target[0]) * len(spec["cards"])
         if not long_refusal(spec) and not any(trial.proposal.purpose == "long" for trial in trials):
             self.left -= self.long_cost  # kept for the long run from the start
         self._verdicts: Dict[Tuple[Setup, int, int], Verdict] = {}
@@ -660,7 +698,7 @@ class Book:
 
     def cap(self, cell: Cell) -> float:
         """The most one run may cost. Every listed card is kept for the search, used or not."""
-        return run_limit(self.spec, cell[1]) * len(self.spec["cards"])
+        return run_limit(self.spec, cell) * len(self.spec["cards"])
 
     def order(self, found: Sequence[Setup], cell: Cell, fresh: bool = False) -> List[Setup]:
         few = self.spec["objective"] == "fewest_cards"
@@ -925,6 +963,7 @@ def _long_run(book: Book, trial: Trial) -> Dict[str, Any]:
                                                 "median_first_answer_ms": perf.percentile([row.first_answer_ms for row in rows if row.kind == kind], 0.5)}
                                          for kind in dict.fromkeys(row.kind for row in rows)}
     return {"run": where.number, "name": where.setup.name, "context_tokens": where.context_tokens, "sessions": where.sessions, "outcome": trial.outcome,
+            "cards": [{"card": card["index"], "temperatures_c": card.get("temperatures_c", []), "shared_activity": card.get("shared_activity")} for card in trial.cards],
             "minutes_under_load": (trial.seconds or 0) / 60, "met_the_target": trial.outcome == "ran" and verdict is None, "reason": verdict.reason if verdict else trial.reason, **sides}
 
 
@@ -944,8 +983,8 @@ def _not_covered(spec: Mapping[str, Any], trials: Sequence[Trial]) -> List[str]:
               else "Slowdown from heat or long use was not tested.%s") % (" Each short test kept the server under load for about %d seconds (the longest for %d)." % (median(seconds), max(seconds)) if seconds else ""),
              "Requests that arrive on their own schedule or in bursts were not tested. Each person waited for an answer before asking again.",
              "Setups were ranked by %s. Ranking by %s does not exist yet." % (spec["objective"].replace("_", " "), " or ".join(name.replace("_", " ") for name in OBJECTIVES_MISSING))]
-    longest = WORKLOADS[spec["workload"]][1]
-    if longest is not None:
+    longest = sent_at(spec, target_cell(spec)[0])[1]
+    if None in WORKLOADS[spec["workload"]]:
         found.append("Requests had up to about %d tokens, whatever the window. A larger window shows what fits in memory, not how longer documents perform." % longest)
     return found
 
@@ -1015,6 +1054,9 @@ def answer(spec: Mapping[str, Any], trials: Sequence[Trial], quality: Optional[M
         close = book.order([setup for setup in book.tested(book.target) if not book.verdict(setup, book.target).failed], book.target)
         if close:
             result.update(best_unconfirmed=_describe(book, close[0], book.target), grid=_grid(book, close[0]))
+    shared = sorted({(card["index"], trial.proposal.number) for trial in trials for card in trial.cards if card.get("shared_activity")})
+    if shared:
+        notes.append("Another program computed on a card at the same time, so speed, use, power and temperature are partly its doing: %s." % ", ".join("card %d in run %d" % pair for pair in shared))
     if len(spec["models"]) > 1:
         notes.append("Different model files were compared by speed only. A smaller file may answer worse.")
     if stopped == "budget_spent":
@@ -1071,6 +1113,10 @@ def render(found: Mapping[str, Any]) -> str:
         for kind, first in run.get("start", {}).items():
             lines.append("  %-10s start %5.1f%% on time, median %s ms  |  end %5.1f%%, %s ms" % (
                 kind.replace("_", "-"), 100 * first["on_time_share"], _ms(first), 100 * run["end"][kind]["on_time_share"], _ms(run["end"][kind])))
+        for card in run["cards"]:
+            if card["temperatures_c"]:
+                lines.append("  card %d: %s C in the first minute, when the last part began, and at the end%s" % (
+                    card["card"], ", ".join("?" if value is None else "%.0f" % value for value in card["temperatures_c"]), ", partly another program's" if card["shared_activity"] else ""))
     for title, other in (("Cheaper alternative", found["cheapest_alternative"]), ("Runner-up", found["runner_up"])):
         if other:
             lines += ["%s: %s" % (title, evidence(other)), *reliability(other)]
@@ -1111,7 +1157,7 @@ def read_runs(spec: Mapping[str, Any], runs: Path) -> Tuple[List[Trial], Optiona
     if names != ["%03d" % number for number in range(1, len(names) + 1)]:
         raise lane.HarnessError("the runs folder must hold 001, 002 and so on without gaps: a result in between cannot be left out")
     trials: List[Trial] = []
-    protocol = None
+    protocol: Dict[str, Any] = {}
     for number, name in enumerate(names, start=1):
         folder = runs / name
         saved = lane._exact(lane._load(folder / "proposal.json"), "proposal", {"proposal_version": str, "evidence": str, "spec_sha256": str, "proposal": dict})
@@ -1132,10 +1178,9 @@ def read_runs(spec: Mapping[str, Any], runs: Path) -> Tuple[List[Trial], Optiona
                 cards = record["cards"]
             found = lane._load(report)
             trials.append(trial_from_report(spec, proposal, found, cards, said))
-            same = (found["workload_sha256"], found["client"], found["runner"])
-            if protocol not in (None, same):
-                raise lane.HarnessError("run %s was made with another version of the test, so it cannot be compared" % name)
-            protocol = same
+            for part, same in ((found["request"]["workload"], found["workload_sha256"]), ("client", found["client"]), ("runner", found["runner"])):
+                if protocol.setdefault(part, same) != same:
+                    raise lane.HarnessError("run %s was made with another version of the test, so it cannot be compared" % name)
         elif log.is_file():
             trials.append(trial_without_report(spec, proposal, said))
         elif number == len(names):

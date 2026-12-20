@@ -132,7 +132,7 @@ class Server:
         start *= self.p["slow_by"] if rng.random() < self.slow.get(step.setup.layout, 0.0) else 1
         begins = 1 - (1 - self.late_share) ** (1 / self.burst)  # the chance that a burst starts at any one request
         bursts = [rng.random() < begins for _ in range(tuner.REQUESTS * step.rounds + self.burst)]
-        requests, busy, limit = [], 0.0, tuner.long_limit(self.spec) if step.purpose == "long" else tuner.run_limit(self.spec, step.sessions)
+        requests, busy, limit = [], 0.0, tuner.limit_of(self.spec, step)
         for number in range(tuner.REQUESTS * step.rounds):
             kind, factor = KINDS[number % 3], start * (1 + self.heat * (1 - math.exp(-busy / step.sessions / self.p["heat_seconds"])))
             time = None if rng.random() < self.p["stall"] else times[kind] * factor * rng.lognormvariate(0, self.p["spread"])

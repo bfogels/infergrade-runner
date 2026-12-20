@@ -76,13 +76,13 @@ class SpecTests(unittest.TestCase):
 
     def test_a_workload_cannot_answer_for_longer_documents_than_it_sends(self):
         spec = measured_spec(requests={"longest_tokens": 15360, "reply_tokens": 1024, "thinking": False})
-        with self.assertRaisesRegex(lane.HarnessError, "at most about 2700 tokens, so it cannot show how a server handles requests of 15360"):
+        with self.assertRaisesRegex(lane.HarnessError, "at most about 2700 tokens, in windows up to 32768, so it cannot show how a server handles requests of 15360"):
             tuner.validate_spec(spec)
 
     def test_the_window_holds_the_longest_request_and_its_reply(self):
         self.assertEqual(tuner.target_cell(SPEC), (16384, 4))
         self.assertEqual(tuner.target_cell(tuner.validate_spec(measured_spec())), (8192, 4))  # this workload asks for at least 6,144 plus the reply
-        with self.assertRaisesRegex(lane.HarnessError, "goes up to 32768"):
+        with self.assertRaisesRegex(lane.HarnessError, "up to 32768"):
             tuner.validate_spec(invented.make_spec(requests={"longest_tokens": 32768, "reply_tokens": 1, "thinking": False}))
 
 
@@ -399,7 +399,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual((found["best"]["setup"]["layout"], found["stopped_by"]), ("one_card", "budget_spent"))
 
     def test_fewer_people_get_more_time_for_the_same_questions(self):
-        self.assertEqual([tuner.run_limit(SPEC, sessions) for sessions in (1, 2, 4, 8)], [2400, 1200, 600, 600])
+        self.assertEqual([tuner.run_limit(SPEC, (16384, sessions)) for sessions in (1, 2, 4, 8)], [2400, 1200, 600, 600])
         book = tuner.Book(SPEC, [])
         self.assertEqual([book.cap((16384, sessions)) for sessions in (1, 4)], [4800, 1200])
 
@@ -549,12 +549,6 @@ class LongRunTests(unittest.TestCase):
         self.assertEqual(tuner.Book(small, []).left, 2.0 * 3600)
         self.assertIn("more than half of the budget", tuner.long_refusal(small))
 
-    def test_the_lane_cannot_do_it_yet(self):
-        spec = tuner.validate_spec(measured_spec())
-        proposal = tuner.Proposal(1, "long", tuner.setups(spec)[0], *tuner.target_cell(spec), rounds=12)
-        with self.assertRaisesRegex(lane.HarnessError, "cannot repeat its 90 requests on one server start yet"):
-            tuner.performance_request(spec, proposal)
-
 
 class SeparationTests(unittest.TestCase):
     def test_simulated_results_are_marked_everywhere(self):
@@ -586,19 +580,19 @@ class SeparationTests(unittest.TestCase):
 def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens=2600, stopped=None, missing=0, **changes):
     """A report with the fields and the arithmetic of endpoint_performance.run. The opt-in test checks a real one."""
     request, _ = tuner.performance_request(spec, proposal)
-    requests = []
-    for n, row in enumerate(rows(late)):
-        if n >= tuner.REQUESTS - missing:
+    requests, planned = [], [row for number in range(proposal.rounds) for row in rows(late(number) if callable(late) else late)]
+    for n, row in enumerate(planned):
+        if n >= len(planned) - missing:
             requests.append({"request": n, "outcome": "missing", "first_answer_ms": None, "kind": row.kind})
             continue
         requests.append({"request": n, "outcome": "answered", "first_answer_ms": row.first_answer_ms, "kind": row.kind, "started_ns": n * 10 ** 9 + 1, "ended_ns": (n + 2) * 10 ** 9,
                          "finish_reason": "stop", "separate_thinking": False, "inline_thinking": False, "tokens": 100, "thinking_tokens": 0,
                          "prompt_tokens": prompt_tokens, "reused_prompt_tokens": 2400 if row.kind == "follow_up" else 10, "total_ms": row.first_answer_ms + 1000})
-    began = (1_766_000_000 + 1000 * proposal.number) * 10 ** 9  # every run at its own time
+    began = (1_766_000_000 + 10000 * proposal.number) * 10 ** 9  # every run at its own time
     for row in requests:
         row.update({name: row[name] + began for name in ("started_ns", "ended_ns") if name in row})
     target = request["first_answer_target_ms"]
-    level = {"concurrency": proposal.sessions, "peak_pressure_level": None, "summary": perf.summarize(requests, target), "by_kind": perf.by_kind(requests, target, False),
+    level = {"concurrency": proposal.sessions, "peak_pressure_level": None, "summary": perf.summarize(requests, target), "by_kind": perf.by_kind(requests, target, False), "by_round": perf.by_round(requests, target, False),
              "unexpected_reuse": perf.unexpected_reuse(requests), "requests": requests}
     report = {"report_version": perf.REPORT_VERSION, "experimental": True, "publishable": False, "state": "incomplete" if stopped else "complete", "stopped_by": stopped,
               "evidence_tier": "managed_local_run", "model_label": request["model"]["label"],
@@ -606,7 +600,7 @@ def report_for(spec, proposal, late=(0, 0, 0), prompt_tokens=2600, stopped=None,
                           "model": {key: value for key, value in request["model"].items() if key != "path"},
                           "server": {key: value for key, value in request["server"].items() if key != "binary"}, "model_name_sha256": None, "slots": proposal.sessions},
               "sampler_confirmed_by_server_log": stopped is None, "workload_sha256": DIGEST, "client": {"version": "0.15.0"},
-              "machine_before": {"system": "Linux"}, "machine_after": {"system": "Linux"}, "reported_server": {"gpu_layers_offloaded": 33, "gpu_layers_total": 33}, "runner": {"version": "0"}, "wall_seconds": 120.0 + proposal.number, "levels": [level]}
+              "machine_before": {"system": "Linux"}, "machine_after": {"system": "Linux"}, "reported_server": {"gpu_layers_offloaded": 33, "gpu_layers_total": 33}, "runner": {"version": "0"}, "wall_seconds": 120.0 * proposal.rounds + proposal.number, "levels": [level]}
     return {**report, **changes}
 
 
@@ -641,9 +635,7 @@ class AdapterTests(unittest.TestCase):
         found, trials = invented.tune(self.spec, execute)
         self.assertEqual({trial.proposal.setup.layout for trial in trials}, {"one_card", "split"})
         self.assertEqual([(entry["name"], "two servers behind one address" in entry["reason"]) for entry in found["not_tested"]], [("m-q4 · llama_cpp · two copies", True)])
-        self.assertEqual((found["evidence"], found["notice"], found["state"]), ("measured", None, "met_in_short_tests"))
-        self.assertIn("cannot repeat its 90 requests on one server start yet", found["no_recommendation_because"])
-        self.assertNotIn("ecommend", tuner.render(found).replace(found["no_recommendation_because"], ""))
+        self.assertEqual((found["evidence"], found["notice"], found["state"]), ("measured", None, "met"))
         self.assertTrue(any("not how longer documents perform" in note for note in found["not_covered"]))
         self.assertIn("needs a window of at least 6656", next(cell["reason"] for cell in found["grid"] if cell["context_tokens"] == 4096))
 
@@ -687,14 +679,17 @@ class AdapterTests(unittest.TestCase):
             return {"card": index, "name": "Test card", "memory_total_mib": 24564, "used_before_load_mib": 100, "used_after_load_mib": 12100 if index == 0 else 100, "used_peak_mib": 12600 if index == 0 else 100,
                     "used_after_stop_mib": 100, "lowest_free_mib": 11500 if index == 0 else 24000, "ours_after_load_mib": 12000 if index == 0 else 0, "ours_peak_mib": 12500 if index == 0 else 0,
                     "not_ours_peak_mib": 100, "used_by_this_run": index == 0, "memory_attributable": True, "activity_attributable": True, "not_attributable_because": [], "busy_percent": None,
-                    "power_watts": None, "temperature_c": None, "samples": 90, "largest_gap_seconds": 2.0, **(changes if index == 0 else {})}
+                    "power_watts": None, "temperature_c": None, "by_minute": [], "samples": 90, "largest_gap_seconds": 2.0, **(changes if index == 0 else {})}
         return {"source": "nvidia-smi", "state": "measured", "because": None, "every_seconds": 1.0, "samples": 90, "samples_without_answer": 0, "cards": [card(0), card(1)]}
 
     def test_readings_inside_the_report_come_before_a_separate_file(self):
         trial = self.trial(report_for(self.spec, self.proposal, card_readings=self.readings()), cards(self.spec, free=1))
         self.assertEqual((trial.outcome, trial.cards[0]["lowest_free_mb"], trial.cards[0]["added_mb"]), ("ran", 11500, 12500))
         nothing = {"source": "nvidia-smi", "state": "not_measured", "because": "nvidia_smi_missing", "every_seconds": 1.0, "samples": 0, "samples_without_answer": 3, "cards": []}
-        for section in (nothing, self.readings(memory_attributable=False), self.readings(ours_peak_mib=None), self.readings(largest_gap_seconds=11.0), self.readings(used_after_stop_mib=None)):
+        unknown = {"memory_attributable": False, "activity_attributable": False, "ours_peak_mib": None, "not_attributable_because": ["process_owner_unknown"], "ours_after_load_mib": None, "not_ours_peak_mib": None, "used_by_this_run": None}
+        with self.assertRaisesRegex(lane.HarnessError, "contradicts itself"):
+            self.trial(report_for(self.spec, self.proposal, card_readings=self.readings(memory_attributable=False)))
+        for section in (nothing, self.readings(**unknown), self.readings(largest_gap_seconds=11.0), self.readings(used_after_stop_mib=None)):
             trial = self.trial(report_for(self.spec, self.proposal, card_readings=section), cards(self.spec))
             self.assertEqual((trial.outcome, trial.reason), ("unusable", "no memory record for the cards"))
 
@@ -762,13 +757,56 @@ class AdapterTests(unittest.TestCase):
 
     def test_a_server_that_never_started(self):
         full = tuner.trial_without_report(self.spec, self.proposal, "alloc_tensor_range: failed to allocate CUDA0 buffer of size 99")
-        self.assertEqual((full.outcome, full.gpu_seconds), ("out_of_memory", 1200))  # the whole limit, because the time is unknown
+        self.assertEqual((full.outcome, full.gpu_seconds), ("out_of_memory", 2 * 762))  # the whole limit, because the time is unknown
         self.assertEqual(tuner.trial_without_report(self.spec, self.proposal, "could not load model").outcome, "did_not_start")
-        self.assertEqual(tuner.trial_without_report(self.spec, replace(self.proposal, sessions=1), "").gpu_seconds, 4800)
+        self.assertEqual(tuner.trial_without_report(self.spec, replace(self.proposal, sessions=1), "").gpu_seconds, 2 * 2562)
 
     def test_the_time_limit_grows_for_fewer_sessions(self):
         limits = [tuner.performance_request(self.spec, replace(self.proposal, sessions=sessions))[0]["limits"]["wall_seconds"] for sessions in (1, 2, 4, 8)]
-        self.assertEqual(limits, [2400, 1200, 600, 600])
+        self.assertEqual(limits, [2562, 1362, 762, 762])  # 600 seconds for four sessions, and 162 to read the documents
+
+    def test_contracts_grow_with_the_window(self):
+        def contracts(longest, reply=512, **changes):
+            return tuner.validate_spec(measured_spec(workload=tuner.CONTRACTS, requests={"longest_tokens": longest, "reply_tokens": reply, "thinking": False}, **changes))
+        self.assertEqual([tuner.target_cell(contracts(longest))[0] for longest in (2900, 3000, 6500, 13900, 14000, 29000)], [4096, 8192, 8192, 16384, 32768, 32768])
+        with self.assertRaisesRegex(lane.HarnessError, "at most about 29034 tokens"):
+            contracts(30000)
+        with self.assertRaisesRegex(lane.HarnessError, "a reply of 513 tokens is too long for contract-chat: its requests fill each window up to the last 512"):
+            contracts(2000, 513)
+        spec = contracts(6500)
+        for context, name, limit in ((8192, "contract-chat-30-8k-v1", 945), (16384, "contract-chat-30-16k-v1", 1347), (32768, "contract-chat-30-32k-v1", 2067)):
+            request, _ = tuner.performance_request(spec, replace(self.proposal, context_tokens=context))
+            self.assertEqual((request["workload"], request["limits"]["wall_seconds"]), (name, limit))
+        self.assertEqual([tuner.request_tokens(spec, context) for context in (8192, 16384)], [6500, 8193], "a request that a smaller window holds says nothing about a larger one")
+        self.assertIn("more than half", tuner.long_refusal(contracts(29000)))  # four rounds of the longest contracts
+        self.assertIsNone(tuner.long_refusal(contracts(29000, budget={"gpu_hours": 8.0, "trial_seconds": 600})))
+
+    def test_the_workload_table_fits_the_workload_files(self):
+        for window, (name, longest, total) in tuner.WORKLOADS[tuner.CONTRACTS].items():
+            found = lane._load(lane._resources() / "workloads" / (name + ".json"))
+            self.assertEqual((found["window_tokens"], found["request_tokens"]["longest"], found["request_tokens"]["all"]), (window, longest, total))
+        self.assertEqual({name for choices in tuner.WORKLOADS.values() for name, _, _ in choices.values()}, set(perf.CHATS))
+
+    def test_a_long_run_on_one_server_start(self):
+        proposal = replace(self.proposal, purpose="long", rounds=12)
+        request, _ = tuner.performance_request(self.spec, proposal)
+        self.assertEqual((request["load"], request["limits"]["wall_seconds"]), ({"concurrency": [4], "requests_per_level": 1080}, 2400))
+        section = self.readings(activity_attributable=False, not_attributable_because=["another_program_computing"])
+        warm = report_for(self.spec, proposal, lambda number: (9, 0, 9) if number >= 9 else (0, 0, 0), card_readings=section)
+        start = warm["levels"][0]["requests"][0]["started_ns"]
+        section["cards"][0].update(temperature_c={"mean": 60.0, "peak": 80.0}, by_minute=[
+            {"started_ns": start + minute * 60 * 10 ** 9, "busy_percent": None, "power_watts": None, "temperature_c": 40.0 + 2 * minute} for minute in range(20)])
+        trial = tuner.trial_from_report(self.spec, proposal, warm)
+        self.assertEqual((trial.outcome, len(trial.requests), trial.cards[0]["temperatures_c"], trial.cards[0]["shared_activity"]), ("ran", 1080, [40.0, 66.0, 78.0], True))
+        self.assertIn("in the last part", tuner.judge_long(self.spec, trial).reason)
+        text = tuner.render(tuner.answer(self.spec, [trial]))
+        self.assertIn("card 0: 40, 66, 78 C in the first minute, when the last part began, and at the end, partly another program's", text)
+        self.assertIn("Another program computed on a card at the same time", text)
+        with self.assertRaisesRegex(lane.HarnessError, "another run: limits, load"):
+            self.trial(warm)
+        warm["levels"][0]["by_round"][11]["on_time"] = 90
+        with self.assertRaisesRegex(lane.HarnessError, "do not follow from its requests"):
+            tuner.trial_from_report(self.spec, proposal, warm)
 
     def test_a_reduced_cache_that_cannot_be_tried_is_listed(self):
         spec = tuner.validate_spec(measured_spec(options={"layouts": ["one_card"], "caches": ["native", "reduced"], "batches": ["standard"]}))
@@ -824,13 +862,40 @@ class CommandTests(unittest.TestCase):
                 break
         self.assertEqual(planned["stopped_by"], "finished")
         code, out, _ = self.run_cli("report")
-        self.assertEqual(code, 3, "short tests alone are no answer")
-        self.assertIn("Best in short tests: m-q4", out)
-        self.assertTrue(out.startswith("Answer: the target is met in short tests only. Long use was not tested."))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("Answer: the target is met, also at the end of a long run."))
+        self.assertIn("Recommended: m-q4", out)
         self.assertNotIn("SIMULATED", out)
         self.assertRegex(out, "Repeat it with: env .*/00[0-9]/request.json --output NEW_FOLDER")
         code, out, _ = self.run_cli("report", "--json")
         self.assertEqual(json.loads(out)["answer_version"], tuner.ANSWER_VERSIONS["measured"])
+
+    def test_short_tests_alone_are_no_answer(self):
+        (self.work / "spec.json").write_text(json.dumps(measured_spec(budget={"gpu_hours": 2.0, "trial_seconds": 600})))
+        self.spec = tuner.validate_spec(measured_spec(budget={"gpu_hours": 2.0, "trial_seconds": 600}))
+        for number in range(1, 40):
+            if json.loads(self.run_cli("plan")[1])["next"] is None:
+                break
+            self.finish(number)
+        code, out, _ = self.run_cli("report")
+        self.assertEqual(code, 3)
+        self.assertTrue(out.startswith("Answer: the target is met in short tests only. Long use was not tested."))
+        self.assertIn("no long run: it could take 1.3 GPU-hours, more than half of the budget", out)
+        self.assertNotIn("ecommend", out)
+
+    def test_each_window_of_one_workload_is_its_own_protocol(self):
+        self.payload = measured_spec(workload=tuner.CONTRACTS, requests={"longest_tokens": 2500, "reply_tokens": 512, "thinking": False})
+        self.spec = tuner.validate_spec(self.payload)
+        (self.work / "spec.json").write_text(json.dumps(self.payload))
+        seen = set()
+        for number in range(1, 40):
+            if json.loads(self.run_cli("plan")[1])["next"] is None:
+                break
+            name = json.loads((self.runs / ("%03d" % number) / "request.json").read_text())["workload"]
+            seen.add(name)
+            self.finish(number, prompt_tokens=29000, workload_sha256=lane._digest(name))
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(self.run_cli("report")[0], 0)
 
     def test_without_a_memory_record_there_is_no_answer(self):
         for number in (1, 2, 3):
