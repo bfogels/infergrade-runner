@@ -45,7 +45,8 @@ It ends with the one file to send back: `packet-b/packet-b.tar.gz`.
 
 **It stops after 10 hours,** downloads included. I expect 6 to 10 hours, which is an
 estimate and not a measurement. If it stops earlier, or time runs out, run the same command
-again. Finished steps are kept, and the one that broke off continues where it stopped.
+again. Finished steps are kept, and the one that broke off continues where it stopped. An
+agent task that was interrupted starts over.
 
 | You want | Add |
 |---|---|
@@ -69,8 +70,8 @@ have no limit on requests: the agent asks again for every reply that was cut off
 step's output tokens (4 million) or time run out. No paid service is used.
 
 - **The total wins.** The limits of the steps add up to more than 10 hours, because most
-  steps need far less. A panel starts only if its whole limit still fits, an agent step if
-  an hour is left. What did not start is listed.
+  steps need far less. A panel starts only if its limit still fits, or what is left of it
+  after it broke off. An agent step starts if an hour is left. What did not start is listed.
 - **A failed step does not stop the others.** A server or harness that breaks off is
   continued at most twice. A question or task that has its grade is never asked again.
 - **Room to answer is generous on purpose.** Each report keeps length, time and ending for
@@ -89,10 +90,10 @@ step's output tokens (4 million) or time run out. No paid service is used.
 Both files are pinned by commit and SHA-256, and were chosen before any result of theirs on
 this hardware was known.
 
-- **Small:** the same file, settings and reply limit as earlier runs on an Apple Silicon
-  Mac, so the two machines can be compared later.
-- **Strong:** 35 billion weights, of which 3 billion work on each token, so a night is
-  enough. About 23 GB go to the GPUs, more than one 24 GB card can hold with its context.
+- **Small:** the same file as in earlier runs on an Apple Silicon Mac. With thinking off, the
+  settings and the reply limit are the same too, so the two machines can be compared later.
+- **Strong:** 35 billion weights, of which 3 billion work on each token, so a night
+  should be enough. About 23 GB go to the GPUs, more than one 24 GB card can hold with its context.
   The other 14 GB are a lookup table that llama.cpp reads from disk. It is a single file, because
   Runner refuses split ones. Its chat template is the makers' own, apart from line endings.
 - **Not chosen:** Qwen3.8-27B uses all its weights on each token, and by my estimate its

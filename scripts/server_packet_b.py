@@ -85,8 +85,8 @@ SECONDS = {"standard": {"ifbench": 1200, "mmlu": 1200, "bbeh": 3600}, "native": 
 AGENT = {"turns_per_task": 100, "output_tokens_per_reply": 16384, "total_output_tokens": 4_000_000, "wall_seconds": 18000,
          "time_multiplier": 1, "free_disk_gb": LIMITS["free_disk_gb"]["agent_tasks"]}
 # A CPU is far slower. A rehearsal uses one tiny model for both setups, short replies and one agent task.
-REHEARSAL = {"model": first.MODEL, "reply": 24, "context": 8192, "task": "log-summary-date-ranges",
-             "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000, "wall_seconds": 1500, "time_multiplier": 1, "free_disk_gb": 5}}
+REHEARSAL = {"model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
+             "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000, "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5}}
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
 _CONTINUE = (None, "a_task_image_could_not_be_fetched", "harness_failed", "server_exited")
@@ -118,18 +118,18 @@ def settings(name: str, accelerator: str) -> Dict[str, Any]:
     panel = lane.load_panel(PANELS[suite])
     reply, count = REPLY[mode] if real else REHEARSAL["reply"], len(panel["item_ids"])
     return {"gpus": gpus, "panel": PANELS[suite], "items": count, "protocol": PROTOCOLS[mode], "context_tokens": CONTEXT[mode] if real else REHEARSAL["context"],
-            "limits": {"output_tokens_per_item": reply, "total_output_tokens": count * reply, "wall_seconds": SECONDS[mode][suite], "request_timeout_seconds": 1800},
+            "limits": {"output_tokens_per_item": reply, "total_output_tokens": count * reply, "wall_seconds": SECONDS[mode][suite] if real else REHEARSAL["panel_seconds"], "request_timeout_seconds": 1800},
             "replies": count * ASKED_AT_MOST[panel["harness"]]}
 
 
-def step_seconds(name: str, accelerator: str) -> int:
-    """The most time a step may take, with checking the files and regrading."""
-    return settings(name, accelerator)["limits"]["wall_seconds"] + LIMITS["seconds_beyond_the_run"]
+def step_seconds(name: str, accelerator: str, used: float = 0.0) -> int:
+    """The most time a step may still take, with checking the files and regrading. `used` is what it already took of its own limit."""
+    return int(max(0.0, settings(name, accelerator)["limits"]["wall_seconds"] - used)) + LIMITS["seconds_beyond_the_run"]
 
 
-def seconds_needed(name: str, accelerator: str) -> int:
+def seconds_needed(name: str, accelerator: str, used: float = 0.0) -> int:
     """A step starts only if this much time is left. Agent tasks can be continued another night, so part of their time is enough."""
-    whole = step_seconds(name, accelerator)
+    whole = step_seconds(name, accelerator, used)
     return min(whole, LIMITS["agent_needs_seconds"]) if "-agent-" in name else whole
 
 
@@ -329,6 +329,15 @@ def saved_state(folder: Path) -> Optional[str]:
     saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     done = (saved.get("state") == "complete" or saved.get("complete") is True) and (folder / "report.json").is_file()
     return "complete" if done else "incomplete"
+
+
+def used_seconds(folder: Path) -> float:
+    """What a step already used of its own limit, as its lane recorded it. An answered one needs only its regrade."""
+    state = saved_state(folder)
+    if state != "incomplete":
+        return math.inf if state else 0.0
+    saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    return sum(attempt["wall_seconds"] for attempt in saved["attempts"]) if isinstance(saved["attempts"], list) else saved["wall_seconds"]
 
 
 def ended(report: Mapping[str, Any]) -> Optional[str]:
@@ -720,11 +729,11 @@ def run_steps(output: Path, packet: Dict[str, Any], skip: Sequence[str], force_f
                 packet["steps"][name] = {"skipped": reason_to_skip(name, skip), "problem": None, "seconds": 0.0}
             print("%s ... skipped: %s" % (name, reason_to_skip(name, skip)), flush=True)
         else:
-            before = record["seconds"] if record else 0.0
-            if left() < seconds_needed(name, accelerator):
+            before, used = record["seconds"] if record else 0.0, used_seconds(output / name)
+            if left() < seconds_needed(name, accelerator, used):
                 problem, seconds, stopped = NO_TIME + " %d minutes of the packet's time were left" % max(0, left() // 60), 0.0, False
             else:
-                problem, seconds, stopped = timed(name, step_seconds(name, accelerator), lambda clock: measure(output, name, found, accelerator, clock))  # noqa: B023
+                problem, seconds, stopped = timed(name, step_seconds(name, accelerator, used), lambda clock: measure(output, name, found, accelerator, clock))  # noqa: B023
             record = {**evidence(output, name), "skipped": None, "seconds": round(before + seconds, 1)}
             record["problem"] = problem or checked(name, record, lambda file: _load(output / name / file), accelerator, found["server_sha256"])  # noqa: B023
             packet["steps"][name] = record

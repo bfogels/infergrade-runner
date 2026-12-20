@@ -56,7 +56,7 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
     content = [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": "reply"}] if on else "reply"
     items = [lane._item(item, content, "stop", 100, tokens(n), seconds(n), None, dict.fromkeys(metrics, float(n % 2)), metrics, 10**6) for n, item in enumerate(panel["item_ids"])]
     made = {**dict.fromkeys(packet.text_fields()), "report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
-            "reported_server": seen(accelerator, asked["context_tokens"]), "items": items, "attempts": [{"outcome": "finished", "wall_seconds": 1100.0}], "thinking": {"requested": "on" if on else "off"}}
+            "reported_server": seen(accelerator, asked["context_tokens"]), "items": items, "attempts": [{"outcome": "finished", "wall_seconds": 850.0}], "thinking": {"requested": "on" if on else "off"}}
     change(made)
     made["summary"] = lane.summarize(items, metrics) if made["items"] == [] else lane.summarize(made["items"], metrics)
     made["thinking"]["verdict"] = lane.reasoning_verdict(made["reported_server"], made["summary"])
@@ -347,6 +347,30 @@ class PacketTests(PacketCase):
         self.assertTrue(self.run_packet(hours=14)["passed"])
         self.assertEqual((self.ran, self.verdict()["passed"]), (["small-bbeh-native", "strong-bbeh-native"], True))
 
+    def test_a_step_that_broke_off_needs_only_the_rest_of_its_time(self):
+        """Asking for its whole limit again would refuse a panel that has ten minutes to go."""
+        self.run_packet(skip=["native"])
+        saved = json.loads((self.out / "packet.json").read_text())
+        saved["spent_seconds"] = packet.HOURS * 3600 - 2000.0
+        (self.out / "packet.json").write_text(json.dumps(saved))
+        for name, lane_record in (("small-ifbench-native", {"state": "incomplete", "attempts": [{"wall_seconds": 1500.0}, {"wall_seconds": 1300.0}]}),  # 800 of 3,600 left
+                                  ("small-mmlu-native", {"state": "incomplete", "attempts": [{"wall_seconds": 1500.0}]}),  # 2,100 left
+                                  ("strong-ifbench-native", {"state": "complete", "attempts": [{"wall_seconds": 900.0}]}),  # only the regrade
+                                  ("strong-agent-native", {"complete": False, "attempts": 2, "wall_seconds": 17500.0})):  # 500 of 18,000 left
+            (self.out / name).mkdir()
+            (self.out / name / "run.json").write_text(json.dumps(lane_record))
+        (self.out / "strong-ifbench-native/report.json").write_text("{}")
+        self.ran.clear()
+        outcome = self.run_packet()
+        self.assertEqual(self.ran, ["small-ifbench-native", "strong-ifbench-native", "strong-agent-native"])
+        self.assertIn("not started", outcome["steps"]["small-mmlu-native"]["problem"])
+
+    def test_no_step_is_refused_in_a_packet_that_has_barely_begun(self):
+        after_the_slowest_download = packet.HOURS * 3600 - packet.LIMITS["download_seconds"] - 300
+        for name in MEASURED:
+            self.assertLess(packet.seconds_needed(name, "cuda"), after_the_slowest_download / 2, name)
+            self.assertLessEqual(packet.seconds_needed(name, "cpu"), 1800, "a rehearsal has one hour for everything")
+
     def test_a_step_out_of_time_is_stopped_in_order(self):
         outcome, asked = [], []
 
@@ -358,7 +382,7 @@ class PacketTests(PacketCase):
                 signal.signal(signal.SIGTERM, before)
                 outcome.append(clock["timed_out"])
                 raise first.StageTimeout("")
-        with mock.patch.object(packet, "step_seconds", side_effect=lambda name, acc: 1 if name == "strong-mmlu-native" else 600):
+        with mock.patch.object(packet, "step_seconds", side_effect=lambda name, acc, used=0: 1 if name == "strong-mmlu-native" else 600):
             found = self.run_packet(during=slow)
         self.assertEqual((outcome, found["steps"]["strong-mmlu-native"]["problem"]), ([True], "the step took longer than its 1 seconds"))
         self.assertEqual(self.ran[-1], "small-agent-native", "the next steps still run")
