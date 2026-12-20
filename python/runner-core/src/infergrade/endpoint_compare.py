@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from . import card_readings, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane
+from .measurement_provenance import nonmeasurement as _nonmeasurement
 
 COMPARE_VERSION = "infergrade.endpoint_compare.experimental_v1"
 CONTROLLED, PRACTICAL = "controlled", "practical_deployment"
@@ -30,19 +31,6 @@ def load(folder: Path) -> Dict[str, Any]:
         raise lane.HarnessError("each folder needs the report.json of a finished run") from None
     check(report)
     return report
-
-
-def _nonmeasurement(value: Any) -> bool:
-    """Refuse explicit provenance conflicts, including those on a single request."""
-    if isinstance(value, list):
-        return any(map(_nonmeasurement, value))
-    if not isinstance(value, dict):
-        return False
-    flags = ("replay", "replayed", "simulated", "simulate", "simulation", "synthetic", "estimated", "externally_reported")
-    return any((str(key).lower() in flags and item is not False)
-               or (str(key).lower() in ("origin", "evidence_class") and str(item).lower() != "observed")
-               or (str(key).lower() in ("source", "evidence_source", "evidence") and str(item).lower() in flags)
-               or _nonmeasurement(item) for key, item in value.items())
 
 
 def _consistent(rows: List[Mapping[str, Any]], level: Mapping[str, Any], documents: bool) -> bool:
