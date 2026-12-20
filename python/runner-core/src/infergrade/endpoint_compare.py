@@ -206,6 +206,8 @@ def weak_spots(report: Mapping[str, Any]) -> List[str]:
         shortened = perf.shortened_prompts(level["requests"], report["request"]["workload"])
         if shortened:
             found.append(where + "the server counted far fewer prompt tokens than were sent in %d requests, as if it had shortened them" % shortened)
+        elif shortened is None and report["request"]["workload"] in perf.CHATS:
+            found.append(where + "the server did not count every prompt, so a shortened one would not show")
     return found
 
 
@@ -231,7 +233,8 @@ def _read_alike(first: Mapping[str, Any], second: Mapping[str, Any]) -> Optional
 def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]:
     for report in (first, second):
         check(report)
-    if lane._digest(first["levels"]) == lane._digest(second["levels"]):
+    # The requests are what was observed. Summaries, durations and notes are derived or added, so they cannot make a copy another run.
+    if lane._digest([level["requests"] for level in first["levels"]]) == lane._digest([level["requests"] for level in second["levels"]]):
         raise lane.HarnessError("these are copies of one run")
     differ = unmatched(first, second)
     if differ:

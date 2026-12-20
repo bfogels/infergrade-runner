@@ -125,13 +125,33 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(said=said):
                 self.assertIn(said, perf.slower_at_the_end([part(100, 200), part(100, 200), last]))
 
+    def test_failed_requests_and_one_kind_slowing_down_are_named(self):
+        def level(rows):
+            return perf.by_round(rows, None, False)
+
+        good = [{"request": n, "kind": perf.KINDS[n % 3], "outcome": "answered", "finish_reason": "stop", "first_answer_ms": 30.0, "total_ms": 400.0,
+                 "started_ns": 10**9 * n + 1, "ended_ns": 10**9 * (n + 1)} for n in range(270)]
+        self.assertIsNone(perf.slower_at_the_end(level(good)))
+        failing = [dict(row, outcome="failed", first_answer_ms=None) if row["request"] >= 180 and row["request"] % 3 != 0 else row for row in good]
+        said = perf.slower_at_the_end(level(failing))
+        self.assertIn("30 of 90 answered, against 90 of 90", said)
+        self.assertIn("median first answer has none", said)
+        lost_reuse = [dict(row, first_answer_ms=1400.0, total_ms=1800.0) if row["request"] >= 180 and row["kind"] == "follow_up" else row for row in good]
+        self.assertIn("median first answer of follow-up questions 1400 ms, against 30 ms in the first", perf.slower_at_the_end(level(lost_reuse)))
+        self.assertNotIn("median first answer 1400", perf.slower_at_the_end(level(lost_reuse)))  # the level's own median hides it
+
     def test_a_prompt_the_server_counted_far_shorter_is_named(self):
-        known = perf.known_lengths(perf.DOCUMENTS)
+        known = perf.known_lengths(perf.DOCUMENTS)["lengths"]
         self.assertEqual(len(known), 90)
         rows = [{"request": n, "outcome": "answered", "prompt_tokens": known[n] + 40} for n in range(6)]
         self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 0)
         rows[4]["prompt_tokens"] = int(0.79 * known[4])
         self.assertEqual(perf.shortened_prompts(rows, perf.DOCUMENTS), 1)
+        contracts = perf.known_lengths("contract-chat-30-8k-v1")["lengths"]
+        wordy = [{"request": n, "outcome": "answered", "prompt_tokens": int(1.2 * contracts[n])} for n in range(90)]
+        self.assertEqual(perf.shortened_prompts(wordy, "contract-chat-30-8k-v1"), 0)
+        wordy[7]["prompt_tokens"] = int(0.85 * 1.2 * contracts[7])  # a wordier tokenizer would hide this cut from a fixed limit
+        self.assertEqual(perf.shortened_prompts(wordy, "contract-chat-30-8k-v1"), 1)
         rows[1]["prompt_tokens"] = None
         self.assertIsNone(perf.shortened_prompts(rows, perf.DOCUMENTS))
         self.assertIsNone(perf.shortened_prompts(rows, "short-chat-30-v1"))
