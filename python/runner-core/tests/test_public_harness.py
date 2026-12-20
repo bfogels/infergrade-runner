@@ -22,6 +22,7 @@ from unittest import mock
 
 from infergrade import cli
 from infergrade import public_harness as lane
+from infergrade import public_harness_evidence
 
 REAL_WRITE = lane.write_json_atomic
 FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
@@ -473,6 +474,37 @@ class RunTests(unittest.TestCase):
         (self.out / "report.json").write_text(json.dumps(dict(report, state="incomplete")))
         with self.assertRaisesRegex(lane.HarnessError, "complete run"):
             lane.rescore(self.out, self.work / "cache")
+
+    def test_regrading_refuses_lengths_times_and_endings_the_logs_do_not_show(self):
+        """Once approved: every time divided by three, the cut-off marks removed and the summary worked out again."""
+        self.run_lane(make_request(self.work, finish="length", tokens=256))
+        path, metrics = self.out / "report.json", lane.METRICS["ifbench"]
+        honest = json.loads(path.read_text())
+        self.assertEqual((honest["state"], honest["summary"]["hit_token_cap"]), ("complete", 4))
+
+        def edited(resum=True, **facts):
+            report = copy.deepcopy(honest)
+            for item in report["items"]:
+                item.update(facts)
+            if resum:
+                report["summary"] = lane.summarize(report["items"], metrics)
+                report["observed"] = public_harness_evidence.observed(report["items"], metrics, (), 256)
+            return report
+
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in honest["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [item["scores"][name] for item in honest["items"]] for name in metrics}):
+            for report in (edited(seconds=0.1 / 3, hit_token_cap=False), edited(seconds=0.1 / 3), edited(seconds=None), edited(hit_token_cap=False), edited(finish_reason="stop"),
+                           edited(output_tokens=100), edited(input_tokens=1), edited(reasoning_characters=9), edited(inline_think_tag=True), edited(empty_answer=True),
+                           edited(reply_sha256="0" * 64), edited(resum=False, seconds=0.2), {**honest, "summary": {**honest["summary"], "hit_token_cap": 0}},
+                           {**honest, "observed": {**honest["observed"], "cut_off": 0}}, {**honest, "observed": None}, {**honest, "items": honest["items"][:3]}):
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                    lane.rescore(self.out, self.work / "cache")
+            self.assertFalse((self.out / "rescore.json").exists())
+            older = {key: value for key, value in honest.items() if key != "observed"}
+            for report in (honest, older):  # a report from before that section was added is still regraded
+                path.write_text(json.dumps(report))
+                self.assertTrue(lane.rescore(self.out, self.work / "cache")["harness_regrade_identical"])
 
     def attached(self, **behavior):
         """A separately started server plus the request that attaches to it."""

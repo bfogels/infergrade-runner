@@ -124,7 +124,9 @@ Unknown fields are refused. There is no simulated mode.
   also refuses to start beside another local model server. An attached run cannot
   tell which server is being measured, so other servers are your responsibility.
 
-`rescore` grades the saved replies again without a model server.
+`rescore` grades the saved replies again without a model server. First it reads every reply's
+length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
+anything else.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is

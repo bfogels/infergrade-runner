@@ -1262,6 +1262,11 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     if verify_prepared(home, spec) != identity["harness"]:
         raise HarnessError("the prepared harness is not the one that produced this run")
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
+    # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
+    logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
+    if logged != report["items"] or summarize(logged, metrics) != report["summary"] \
+            or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _CONTINUOUS)):
+        raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)
