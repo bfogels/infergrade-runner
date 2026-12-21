@@ -1,6 +1,7 @@
 """Offline reconstruction from synthetic copies of the native lane fixtures."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,59 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((result.rows_checked, result.groups_checked), (2, 2))
         self.assertIn("report digest in legacy regrade", result.unavailable)
         self.assertEqual((result.evidence_class, result.publishable), ("replayed", False))
+
+    def test_only_wilson_endpoints_can_differ_by_machine_roundoff(self):
+        report = self.panel()
+        summary = report["summary"]
+        score = summary["scores"]["correct"]
+        low, high = score["wilson_95"]
+        epsilon = sys.float_info.epsilon
+        for change in ({"wilson_95": [low + 2 * epsilon, high]}, {"wilson_95": [low, high + epsilon]},
+                       {"wilson_95": [low, True]}, {"wilson_95": [low]}, {"rate": 1.0 - epsilon},
+                       {"passed": 2.0}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "summary"):
+                edited = dict(summary, scores={"correct": dict(score, **change)})
+                self.saved(dict(report, summary=edited))
+        score["wilson_95"] = [low + epsilon, high - epsilon]
+        self.assertEqual(self.saved(report).rows_checked, 2)
+        # Even an accepted rounding difference cannot change a bound report.
+        (self.root / "rescore.json").write_text(json.dumps({"identity_sha256": report["identity_sha256"],
+                                                           "report_sha256": lane._digest(report)}))
+        score["wilson_95"] = [low, high]
+        with self.assertRaisesRegex(lane.HarnessError, "binding"):
+            self.saved(report)
+
+    def test_matching_attempts_must_still_confirm_the_requested_server(self):
+        report = self.panel()
+        identity = report["identity"]
+        identity.update(model={"label": "m"}, port=5000, concurrency=2)
+        identity["server"].update(context_tokens=4096, gpu_layers=99)
+        report["identity_sha256"] = lane._digest(identity)
+        (self.root / "rescore.json").write_text(json.dumps({"identity_sha256": report["identity_sha256"]}))
+        seen = dict(slots=2, context_tokens_per_slot=4096, gpu_layers_total=30, gpu_layers_offloaded=30)
+
+        def replay(**changes):
+            observed = dict(seen, **changes)
+            attempts = [dict(a, server=observed) for a in report["attempts"]]
+            return self.saved(dict(report, reported_server=observed, attempts=attempts))
+
+        self.assertEqual(replay().rows_checked, 2)
+        with self.subTest(field="model_label"), self.assertRaisesRegex(lane.HarnessError, "model label"):
+            self.saved(dict(report, model_label="different", reported_server=seen))
+        for changes in (dict(slots=1), dict(context_tokens_per_slot=2048), dict(gpu_layers_offloaded=29),
+                        dict(gpu_layers_offloaded=31), dict(gpu_layers_total=True)):
+            with self.subTest(changes=changes), self.assertRaises(lane.HarnessError):
+                replay(**changes)
+
+        request = {"model": {"label": "m", "path": "<model>"},
+                   "server": dict(identity["server"], binary="<llama-server>")}
+        command = lane.server_command(request, 5000, 2)
+        report["requested_server"] = {"arguments": command}
+        self.assertEqual(replay().rows_checked, 2)
+        # The launch takes total context, while identity and observations are per slot.
+        command[command.index("-c") + 1] = "4096"
+        with self.assertRaisesRegex(lane.HarnessError, "launch"):
+            replay()
 
     def test_complete_history_must_not_contradict_its_recorded_attempts(self):
         report = self.panel()
@@ -324,6 +378,19 @@ class HistoryTests(unittest.TestCase):
                         self.saved(report)
         raw.write_text(original)
         self.assertEqual(self.saved(report).rows_checked, 3)
+
+    def test_history_cannot_recover_a_saved_answer_from_beyond_the_end_of_the_stream(self):
+        report = self.documents()
+        raw = self.private / "load-1/profile_export_raw.jsonl"
+        records = lane._jsonl(raw)
+        responses = records[0]["responses"]
+        end = responses[-1]["packets"]
+        for marker in end:  # stop or [DONE], before any visible answer
+            responses[0]["packets"].append(marker)
+            raw.write_text("".join(json.dumps(row) + "\n" for row in records))
+            with self.subTest(marker=marker), self.assertRaisesRegex(lane.HarnessError, "requests"):
+                self.saved(report)
+            responses[0]["packets"].pop()
 
     def test_text_and_stop_must_belong_to_one_completion(self):
         report = self.documents()
