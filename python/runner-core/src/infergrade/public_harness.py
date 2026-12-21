@@ -65,12 +65,16 @@ SAMPLER_ORDER = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "
 # paired_v1 compares setups of one model. reference_v1 runs a model the way its makers
 # recommend: thinking on, and the sampler the request quotes with its source.
 # default_v1 uses the same quoted sampler and sends no thinking switch at all, as a chat
-# app that knows nothing about the model does. "thinking" is the switch that is sent.
-# None means none, so never test it for truth: ask for True, False or None by name.
+# app that knows nothing about the model does. The engine then decides. llama-server fills in
+# its own default before the template runs, so this is not "the model's default".
+# "thinking" is the switch that is sent. None means none, so never test it for truth: ask for
+# True, False or None by name.
 PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **NEUTRAL}},
              "reference_v1": {"thinking": True, "sampler": None},
              "default_v1": {"thinking": None, "sampler": None}}
-THINKING_REQUESTED = {True: "on", False: "off", None: "model_default"}  # what a report says was asked for
+THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
+# How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
+PROMPT_WITHOUT_SWITCH = ("same_as_on", "same_as_off", "differs_from_both", "template_has_no_switch")
 SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
 SEED = 1  # for paired_v1, and for the other protocols when the request names none

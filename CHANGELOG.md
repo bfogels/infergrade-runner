@@ -23,8 +23,9 @@ incremental changes only — see the git history.
   Its comparison shows gained and lost answers, time and length per question, whether
   cut-off replies could change the result, and the noise of a repeat. `reference_v1`
   requests can name a seed, and runs with several seeds are compared together.
-  `default_v1` uses the makers' sampler and sends no thinking switch, so a model runs in
-  the state its server gives it by default; the report records how the prompt looked without the switch.
+  `default_v1` uses the makers' sampler and sends no thinking switch, so the engine decides;
+  the report records how the prompt looked without the switch. On the pinned llama-server
+  that is the same prompt as with thinking switched on.
   Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
   a setup still answers well at the load it was chosen for. `check-load` judges the change
   on questions that took no part in choosing the settings.

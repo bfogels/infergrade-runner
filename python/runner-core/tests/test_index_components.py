@@ -273,7 +273,7 @@ class FileTests(unittest.TestCase):
                  "runner": {"lane_sha256": "1"}, "harness": {"name": "h"}, "server": {"mode": "managed"}, "sampler": None if protocol == "paired_v1" else self.reference_sampler(), **identity}
         known["generation"] = lane.generation_config({**known, "seed": seed})
         report = {"report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": known, "identity_sha256": lane._digest(known), "items": rows,
-                  "summary": lane.summarize(rows, metrics), "thinking": {"requested": {"paired_v1": "off", "reference_v1": "on", "default_v1": "model_default"}[protocol]},
+                  "summary": lane.summarize(rows, metrics), "thinking": {"requested": {"paired_v1": "off", "reference_v1": "on", "default_v1": "no_switch_sent"}[protocol]},
                   "attempts": [{"started_unix": start, "wall_seconds": 60.0, "server_logged": {"generations": len(rows)}}],
                   "reported_server": {"build": "b1", "chat_template_sha256": "template of " + letter, "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": ord(letter), "gpu_layers_total": ord(letter), **dict(server)}}
         folder = self.work / "store" / ("run-%d" % start)
@@ -365,7 +365,7 @@ class FileTests(unittest.TestCase):
 
     def test_a_run_without_a_thinking_switch_is_named_and_never_judged(self):
         setups = [self.setup_of("ash", "Ash", "a"), self.setup_of("beech", "Beech", "b")]
-        unswitched = self.folder("b", range(20), protocol="default_v1")
+        unswitched = self.folder("b", range(20), protocol="default_v1", server=[("prompt_without_switch", "same_as_on")])
         index.pair.load(self.work / "store" / unswitched)  # a sound run of the benchmark lane. Only the index has no rules for it
         found = self.evaluate(setups, [self.folder("a"), unswitched], [["ash", "beech"]])
         self.assertEqual([(entry["run"], entry["setup"], entry["because"]) for entry in found["not_counted"]],

@@ -157,7 +157,7 @@ class RequestTests(unittest.TestCase):
     def test_the_default_protocol_is_the_reference_one_without_any_thinking_switch(self):
         quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_k": 20}}
         self.assertEqual({name: lane.THINKING_REQUESTED[protocol["thinking"]] for name, protocol in lane.PROTOCOLS.items()},
-                         {"paired_v1": "off", "reference_v1": "on", "default_v1": "model_default"})
+                         {"paired_v1": "off", "reference_v1": "on", "default_v1": "no_switch_sent"})
         default, reference = (lane.generation_config(lane.validate_request(dict(self.request, protocol=protocol, sampler=quoted, seed=7)))
                               for protocol in ("default_v1", "reference_v1"))
         self.assertNotIn("chat_template_kwargs", default["extra_body"])
@@ -657,6 +657,8 @@ class RunTests(unittest.TestCase):
 
         def command(*args, **options):
             self.assertEqual((records[-1]["asked"], records[-1]["server"]["build"]), (True, "fake"))
+            # Also what a request without a thinking switch gets, so a run that would only repeat another can be stopped here.
+            self.assertEqual(records[-1]["server"]["prompt_without_switch"], "same_as_off")
             return real(*args, **options)
 
         with mock.patch.object(lane, "write_json_atomic", side_effect=write), mock.patch.object(lane, "harness_command", side_effect=command):
@@ -830,7 +832,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual([body.pop("chat_template_kwargs") for body in sent["reference_v1"]], [{"enable_thinking": True}] * 4)
         self.assertEqual(sent["default_v1"], sent["reference_v1"], "the switch is the only difference")
         report = reports["default_v1"]
-        self.assertEqual((report["state"], report["identity"]["protocol"], report["thinking"]), ("complete", "default_v1", {"requested": "model_default", "verdict": "thinking_observed"}))
+        self.assertEqual((report["state"], report["identity"]["protocol"], report["thinking"]), ("complete", "default_v1", {"requested": "no_switch_sent", "verdict": "thinking_observed"}))
         self.assertEqual((reports["reference_v1"]["thinking"]["requested"], report["reported_server"]["thinking_switch"], report["reported_server"]["prompt_without_switch"]),
                          ("on", True, "same_as_on"))
         self.assertNotIn("chat_template_kwargs", report["identity"]["generation"]["extra_body"])
@@ -844,7 +846,7 @@ class RunTests(unittest.TestCase):
                                 ({"switch": False, "unswitched": "on"}, ("template_has_no_switch", "none_observed_no_switch"))):
             with self.subTest(behavior):
                 report = self.run_lane(dict(make_request(self.work, **behavior), protocol="default_v1", sampler=quoted))
-                self.assertEqual((report["state"], report["thinking"]["requested"]), ("complete", "model_default"))
+                self.assertEqual((report["state"], report["thinking"]["requested"]), ("complete", "no_switch_sent"))
                 self.assertEqual((report["reported_server"]["prompt_without_switch"], report["thinking"]["verdict"]), found)
                 shutil.rmtree(self.out)
 
