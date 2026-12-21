@@ -5,6 +5,7 @@ Only the allowlisted protocol metadata and bodies can be saved. No URLs, headers
 """
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -247,8 +248,10 @@ class Recorder:
         if folder.is_symlink() or (os.name == "posix" and (folder.stat().st_mode & 0o077 or folder.stat().st_uid != os.getuid())):
             raise ValueError("recording directory must be private")
         with file_lock(folder / ".lock"):
-            if sum(1 for _ in folder.glob("session-*.json")) >= MAX_SESSIONS:
-                raise ValueError("recording directory is full")
+            # A glob can silently treat an unreadable directory as empty.
+            with os.scandir(folder) as entries:
+                if sum(1 for entry in entries if fnmatch.fnmatch(entry.name, "session-*.json")) >= MAX_SESSIONS:
+                    raise ValueError("recording directory is full")
             fd, name = tempfile.mkstemp(prefix="session-", suffix=".json", dir=str(folder))
             self.path = Path(name)
             with os.fdopen(fd, "wb") as stream:
