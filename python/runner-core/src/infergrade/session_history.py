@@ -1,5 +1,6 @@
 """Read a closed, local pilot using the original lane readers. No regrading or fresh evidence."""
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence, Set, Tuple
@@ -31,6 +32,24 @@ def _same(actual: Any, expected: Any, field: str) -> None:
         raise lane.HarnessError("could not reproduce " + field)
 
 
+def _check_panel_summary(computed: Mapping[str, Any], saved: Any) -> None:
+    # NormalDist.inv_cdf(0.975) differs in its last bit across Python versions.
+    # Compare only those interval endpoints at machine precision. Never change
+    # the saved report, whose exact digest is checked against the regrade.
+    if isinstance(saved, dict) and isinstance(saved.get("scores"), dict):
+        scores = saved["scores"].copy()
+        for name, score in (computed["scores"] or {}).items():
+            bounds = score.get("wilson_95")
+            entry = scores.get(name)
+            recorded = entry.get("wilson_95") if isinstance(entry, dict) else None
+            if bounds and isinstance(recorded, list) and len(recorded) == len(bounds) and all(
+                    type(x) is float and 0 <= x <= 1 and abs(x - y) <= sys.float_info.epsilon
+                    for x, y in zip(recorded, bounds)):
+                scores[name] = dict(entry, wilson_95=bounds)
+        saved = dict(saved, scores=scores)
+    _same(computed, saved, "summary")
+
+
 def _local(path: Path) -> Path:
     if path.resolve() != path:
         raise lane.HarnessError("refusing a linked history file")
@@ -43,6 +62,11 @@ def _benchmark(folder: Path, report: Mapping[str, Any]) -> Reproduction:
         raise lane.HarnessError("invalid history label")
     _same(identity["server"]["mode"], "managed", "server mode")
     _same(lane._digest(identity), report["identity_sha256"], "identity")
+    # The attempts and final observation can all agree on the wrong settings.
+    compare._check_server_counts(identity, report.get("reported_server"))
+    # Older logs can retain only the label used to locate the native files.
+    if "model" in identity or report.get("requested_server") is not None:
+        compare._check_managed_launch(report)
     panel = lane.load_panel(identity["panel_id"])
     _same(lane._digest(panel), identity["panel_sha256"], "panel pin")
     benchmark = panel["benchmark"]
@@ -60,7 +84,7 @@ def _benchmark(folder: Path, report: Mapping[str, Any]) -> Reproduction:
     items = lane.ingest(logs, label, panel, data, identity["limits"]["output_tokens_per_item"])
     _same(items, report["items"], "items")
     summary = lane.summarize(items, lane.METRICS[benchmark])
-    _same(summary, report["summary"], "summary")
+    _check_panel_summary(summary, report["summary"])
     attempts = report.get("attempts")
     if not isinstance(attempts, list) or not attempts:
         raise lane.HarnessError("missing historical attempts")
