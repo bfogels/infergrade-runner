@@ -103,23 +103,39 @@ never seen by the Runner, it means `tests_did_not_start`; missing beside a rewar
 of another shape, it is not known. Harbor 0.30.0 writes `result.json` once, in place, at the very end of a trial; a
 half-written one needs a hard kill within about a millisecond of that write. Stopping on it is right.
 
-**Two losses the files cannot show.** A grade on disk is protected against files that cannot be read, and against
-anything that is gone although the Runner saw it or the server log proves it. Two losses look exactly like honest
-endings. They are not refused, because refusing them would stop every honest crash and every task whose test tools
-could not be installed:
+**Two losses that are not caught.** A grade on disk is protected against files that cannot be read, and against
+anything that is gone although the Runner saw it or the server log proves it. Two losses read, in the files this lane
+looks at, exactly like honest endings. They are not refused, because refusing them on those files alone would stop
+every honest crash and every task whose test tools could not be installed:
 
 1. `result.json` removed before the Runner ever saw it (it looks once a second while Harbor runs, and once more when
    Harbor ends) reads as Harbor ending without a result. The try is recorded as `no_result` and the task runs again.
 2. `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads as `tests_did_not_start`. The task
    gets its one more try.
 
-In both, a grade that was on disk is replaced by the outcome of the rerun. What protects against them in practice:
-nothing but Harbor and the Runner writes to the run's folder, each try's folder is made for its owner alone (mode
-0700, as is the output folder when the Runner makes it), and the files of every try are kept, so the first result is
-still on disk beside the second. If a task's container can
-reach its own verifier folder (Harbor shares its log folder with the container), the second case is also open to a
-task that removes its own listing; it gets the one more try that every ungraded task gets, never more. With an
-attached server there is no server log, so "the server answered this try" is not available as evidence either.
+In both, a grade that was on disk is replaced by the outcome of the rerun. The files of every try are kept, so the
+first result is still on disk beside the second, and each try's folder is made for its owner alone (mode 0700, as is
+the output folder when the Runner makes it). With an attached server there is no server log, so "the server answered
+this try" is not available as evidence either.
+
+Who can cause them differs. The next two points are read from Harbor's source at tag v0.30.0, not observed in a
+run.
+
+- **Limit 2 is open to the task itself.** Harbor binds the trial's `verifier/`, `agent/` and artifacts folders
+  read-write into the task's container for the whole trial and sets them to mode 0777, and its default verifier mode
+  is shared: the tests run in the agent's own container. So a task's container can reach its own verifier folder. A
+  process that the agent leaves running could delete `ctrf.json` beside a reward of 0 and earn the one more try that
+  every ungraded task gets, never more. The same mount lets such a process write `reward.txt` and `ctrf.json`
+  directly. That is Harbor's shared-verifier design and upstream of this lane: the lane reads what Harbor's verifier
+  folder holds and cannot tell who wrote it.
+- **Limit 1 is not open to the task's container.** `result.json` sits in the trial's folder, which is not mounted,
+  and Harbor writes it once, after the environment has stopped. Only something else on this machine with access to
+  the run's folder could remove it. Apart from the three mounted subfolders, nothing but Harbor and the Runner
+  writes there.
+
+Limit 1 is also not strictly beyond the files. Harbor's job-level `job/result.json` counts the trials it completed,
+so "one completed trial, and no trial result" would show the loss. This second witness exists, the lane does not
+read it yet, and using it is the planned follow-up.
 
 The report carries the server log's own total (`summary.server_log_output_tokens`) beside the tries' total. After the
 server has stopped, its whole log is read once more, and only once: that one count is charged, decides whether the

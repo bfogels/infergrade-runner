@@ -65,12 +65,16 @@ If you forget, the run stops within seconds and prints these two commands with y
   The same holds if a task's result files cannot be read when Harbor ends (a full or failing disk, changed
   permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
   the step stops, and nothing more runs in it until the files can be read.
-- Two losses cannot be told from honest endings and are not refused: a task's `result.json` removed before
-  the Runner ever saw it reads as Harbor ending without a result, and its `ctrf.json` removed beside a reward
-  of 0 before the Runner ever saw it reads as test tools that were not installed. In both the task runs again
-  and its first grade is replaced. In practice nothing but Harbor and the Runner writes to a step's folder,
-  each try's folder is the owner's alone, and the files of every try are kept. Keep the packet's folder
-  private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
+- Two losses are not caught: a task's `result.json` removed before the Runner ever saw it reads as Harbor
+  ending without a result, and its `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads
+  as test tools that were not installed. In both the task runs again and its first grade is replaced; the
+  files of every try are kept. The second is open to the task itself: Harbor (read from its source at v0.30.0,
+  not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
+  task's container, so a process the agent leaves running could delete its test listing and earn the one more
+  try, never more, or write the reward itself; that is Harbor's shared-verifier design, upstream of this
+  packet. The first is not open to the container: `result.json` is not mounted. Harbor's job-level result
+  would show that loss; the lane does not read it yet, which is the planned follow-up. Keep the packet's
+  folder private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
 
