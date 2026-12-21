@@ -856,6 +856,74 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(self.ran, [])
         self.assertEqual(archive.read_bytes(), before)
 
+    def _archive_failed_panel(self):
+        results = good_results()
+        results["panel"] = panel_result(regrade={"authors_scorer_identical": False})
+        self.assertEqual(self.run_packet(results)["failed_stage"], "panel")
+        checkpoint = self.out / "panel/run.json"
+        checkpoint.write_text(json.dumps({"state": "complete", "attempts": results["panel"]["report"]["attempts"]}))
+        return results, checkpoint, packet.write_archive(self.out)
+
+    def test_losing_a_checkpoint_during_retry_preserves_the_previous_archive(self):
+        results, checkpoint, archive = self._archive_failed_panel()
+        before = archive.read_bytes()
+
+        def lose_checkpoint(name):
+            self.assertEqual(name, "panel")
+            checkpoint.rename(self.out / "lost.json")
+            packet._panel_record(self.out, "run.json")
+
+        with self.assertRaisesRegex(packet.PacketError, "panel/run.json"):
+            self.run_packet(results, during=lose_checkpoint)
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(packet.read_archive(archive)["panel/run.json"], (self.out / "lost.json").read_bytes())
+        self.assertEqual(json.loads((self.out / "packet.json").read_text())["failed_stage"], "panel")
+
+    def test_no_archive_for_a_panel_with_only_a_gpu_reading(self):
+        self.out.mkdir(exist_ok=True)
+        (self.out / "panel-gpu.json").write_text('{"0": 1500}')
+        with self.assertRaisesRegex(packet.PacketError, "panel/run.json"):
+            packet.write_archive(self.out)
+        self.assertFalse((self.out / "packet-a.tar.gz").exists())
+
+    def test_busy_start_after_setting_aside_a_panel_can_be_retried(self):
+        results, record, archive = self._archive_failed_panel()
+        checkpoint = record.read_bytes()
+        run_panel = packet.panel
+
+        def busy(name):
+            self.assertEqual(name, "panel")
+            with mock.patch.object(packet, "GpuWatch"), mock.patch.object(lane, "run", side_effect=lane.HarnessError("not started: busy")):
+                run_panel(self.out, {"server": "s", "server_sha256": SERVER, "model": "m"}, "cuda")
+
+        failed = self.run_packet(results, during=busy)
+        self.assertEqual(failed["problem"], "not started: busy")
+        self.assertEqual(json.loads(packet.read_archive(archive)["packet.json"])["problem"], failed["problem"])
+        self.assertEqual((self.out / "panel.unfinished-1/run.json").read_bytes(), checkpoint)
+        self.ran.clear()
+        self.assertTrue(self.run_packet(good_results())["passed"])
+        self.assertEqual(self.ran, ["panel", "speed"])
+        self.assertTrue(packet.verify(archive, COMMIT)["passed"])
+
+    def test_second_interruption_points_to_the_retained_panel(self):
+        results, record, archive = self._archive_failed_panel()
+        checkpoint = record.read_bytes()
+        before = archive.read_bytes()
+
+        def interrupt(name):
+            self.assertEqual(name, "panel")
+            packet.set_aside(record.parent)
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_packet(results, during=interrupt)
+        self.ran.clear()
+        with self.assertRaisesRegex(packet.PacketError, "copy panel.unfinished-1/run.json.*panel/run.json.*archive.*new folder"):
+            self.run_packet(results)
+        self.assertEqual(self.ran, [])
+        self.assertEqual((self.out / "panel.unfinished-1/run.json").read_bytes(), checkpoint)
+        self.assertEqual(archive.read_bytes(), before)
+
     def test_a_timeout_charges_cleanup_and_allows_a_budgeted_retry(self):
         def late(name):
             if name == "gpu0":

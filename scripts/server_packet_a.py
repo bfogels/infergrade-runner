@@ -367,6 +367,14 @@ def short_check(work: Path, found: Mapping[str, str], accelerator: str, name: st
     return {"report": report, "devices": devices_used(folder / "private/server.log"), "gpu_memory_added_mb": watch.added_mb}
 
 
+MISSING_PANEL = (
+    "panel/run.json is missing. Preserve this folder. If a retry moved the completed panel aside "
+    "and no new panel work started, copy panel.unfinished-1/run.json (or the matching numbered copy) "
+    "back to panel/run.json. A kept archive may contain an older checkpoint. "
+    "If you cannot recover the matching files, start in a new folder."
+)
+
+
 def _panel_record(work: Path, filename: str) -> Optional[Dict[str, Any]]:
     """A missing checkpoint can mean a fresh start only before the lane left evidence."""
     folder = work / "panel"
@@ -375,7 +383,7 @@ def _panel_record(work: Path, filename: str) -> Optional[Dict[str, Any]]:
         # The lane checkpoints before starting its server, even on the first try.
         receipts = (folder / "report.json", folder / "rescore.json", folder / "private/server.log", work / "panel-gpu.json")
         if filename == "run.json" and any(p.exists() for p in receipts):
-            raise PacketError("panel/run.json is missing beside panel evidence. Preserve this folder and check the original checkpoint")
+            raise PacketError(MISSING_PANEL)
         return None
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -937,7 +945,7 @@ def start_packet(output: Path, accelerator: str, commit: Optional[str]) -> Dict[
         try:
             archived = read_archive(archive)
             if "panel/run.json" in archived and not (output / "panel/run.json").is_file():
-                raise PacketError("panel/run.json is missing since the last archive. Preserve this folder and check the original checkpoint")
+                raise PacketError(MISSING_PANEL)
             saved = json.loads(archived["packet.json"])
             _check_asset_counter(saved, current)
             active = saved["active_seconds"]
@@ -1157,14 +1165,22 @@ def _archive_files(output: Path) -> Dict[str, bytes]:
 
 
 def write_archive(output: Path) -> Path:
+    target = output / "packet-a.tar.gz"
     files = _archive_files(output)
+    # The checkpoint can disappear after preflight. Check the actual bytes to be sent.
+    if "panel/run.json" not in files:
+        # A retry can move the whole panel aside, then fail before the lane
+        # starts. In that case archive the actual failure so a retry works.
+        receipts = "panel/report.json" in files or "panel/rescore.json" in files or (output / "panel/private/server.log").exists()
+        if (output / "panel-gpu.json").is_file() or (receipts and target.is_file() and "panel/run.json" in read_archive(target)):
+            raise PacketError(MISSING_PANEL)
     # The reports hold no path by design. This is the last check that it stayed so.
     private = {str(path) for place in (output, Path.home(), ROOT, lane.default_cache()) for path in (place, place.resolve()) if len(str(path)) > 2}
     for name, data in files.items():
         if any(text in data.decode("utf-8") for text in private):
             raise PacketError("%s would reveal a local path, so no archive was written" % name)
     files["SHA256SUMS"] = "".join("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name) for name, data in sorted(files.items())).encode()
-    target, unfinished = output / "packet-a.tar.gz", output / ".packet-a.unfinished"
+    unfinished = output / ".packet-a.unfinished"
     with tarfile.open(unfinished, "w:gz") as bundle:
         for name, data in sorted(files.items()):
             info = tarfile.TarInfo("packet-a/" + name)
