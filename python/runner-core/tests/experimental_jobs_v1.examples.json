@@ -286,6 +286,22 @@
    }
   },
   {
+   "why": "a protocol without a thinking switch, which needs the same sampler we cannot check",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "default_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
    "why": "too many load levels",
    "job": {
     "job_version": 1,

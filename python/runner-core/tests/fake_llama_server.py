@@ -81,15 +81,22 @@ def played(messages):
         for n, (name, arguments) in enumerate(due)]}
 
 
+def opening(body):
+    """How the prompt ends. A request without the thinking switch gets this stand-in's own default: "unswitched" is "off", "on" or "other"."""
+    asked = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched", "off"))
+    if not BEHAVIOR.get("switch", True):
+        return ""
+    return {True: "<think>", "on": "<think>", False: "", "off": ""}.get(asked, "<maybe>")
+
+
 def rendered(body):
     """A whole prompt: every message, the offered tools and the thinking switch. Each way of breaking it drops one part."""
     how, tools = BEHAVIOR["renders"], body.get("tools", [])
     kept = [m for m in (body["messages"][1:] if how == "broken" and len(body["messages"]) > 1 else body["messages"]) if how != "no_calls" or not m.get("tool_calls")]
     if how == "no_parameters":
         tools = [{"function": {key: tool["function"][key] for key in ("name", "description")}} for tool in tools]
-    on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
     return "".join("<|%s|>%s" % (m["role"], m.get("content") or json.dumps(m.get("tool_calls"))) for m in kept) \
-        + json.dumps(tools) + BEHAVIOR.get("ending", "<|assistant|>") + ("<think>" if on else "")
+        + json.dumps(tools) + BEHAVIOR.get("ending", "<|assistant|>") + opening(body)
 
 
 def tool_reply(body):
@@ -188,11 +195,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/apply-template" and not BEHAVIOR.get("identifies", True):
             return self.answer({}, 404)
+        if self.path == "/apply-template" and BEHAVIOR.get("needs_switch") and "chat_template_kwargs" not in body:
+            return self.answer({"error": {"code": 400, "message": "no thinking switch"}}, 400)
         if self.path == "/apply-template" and BEHAVIOR.get("renders"):
             return self.answer({"prompt": rendered(body)})
         if self.path == "/apply-template":
-            on = body["chat_template_kwargs"]["enable_thinking"] and BEHAVIOR.get("switch", True)
-            return self.answer({"prompt": "<think>" if on else ""})
+            return self.answer({"prompt": opening(body)})
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
@@ -237,7 +245,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         message = played(body["messages"]) if "plays" in BEHAVIOR else \
             {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
         tokens = BEHAVIOR.get("tokens", 60)
-        asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking"), len(body["messages"]) > 2
+        asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched") == "on"), len(body["messages"]) > 2
         wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
         if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
             message["content"] = "####"

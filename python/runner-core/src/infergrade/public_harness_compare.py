@@ -198,14 +198,18 @@ def _check_protocol(report: Report) -> None:
     protocol, sampler = identity.get("protocol"), identity.get("sampler")
     if not isinstance(protocol, str) or protocol not in lane.PROTOCOLS:
         raise lane.HarnessError("unknown generation protocol")
-    if protocol == "reference_v1":
+    if lane.PROTOCOLS[protocol]["sampler"] is None:  # the makers' sampler, quoted in the request
         lane._check_sampler(sampler)
     elif sampler is not None:
         raise lane.HarnessError("the paired protocol does not take a sampler")
     thinking = report.get("thinking")
-    expected = "on" if lane.PROTOCOLS[protocol]["thinking"] else "off"
+    expected = lane.THINKING_REQUESTED[lane.PROTOCOLS[protocol]["thinking"]]
     if not isinstance(thinking, dict) or thinking.get("requested") != expected:
         raise lane.HarnessError("the requested thinking mode contradicts the protocol")
+    # With no switch sent, the engine chose the state. A managed server shows which before the first question.
+    if lane.PROTOCOLS[protocol]["thinking"] is None and report["evidence_tier"] == "managed_local_run" \
+            and (report.get("reported_server") or {}).get("prompt_without_switch") not in lane.PROMPT_WITHOUT_SWITCH:
+        raise lane.HarnessError("no thinking switch was sent and the server did not show what the prompt then looks like, so the state of this run is not established")
     if not isinstance(identity.get("generation"), dict):
         raise lane.HarnessError("the run has no generation settings")
     seed = _seed(report)
@@ -276,11 +280,18 @@ def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -
         return "one server was managed and the other was not"
     seen = [report.get("reported_server") or {} for report in (first, second)]
     told = [key for key in ("build", "chat_template_sha256", "context_tokens_per_slot", "slots", "gpu_layers_offloaded", "gpu_layers_total") if seen[0].get(key) != seen[1].get(key)]
+    # Without a switch the server decides what the prompt looks like, so that is part of the setup too.
+    if (first.get("thinking") or {}).get("requested") == lane.THINKING_REQUESTED[None] and seen[0].get("prompt_without_switch") != seen[1].get("prompt_without_switch"):
+        told.append("prompt_without_switch")
     return "the servers reported different values for: " + ", ".join(told) if told else None
 
 
 def weak_spots(report: Report) -> List[str]:
-    """Why this run cannot carry a verdict, whatever its scores are."""
+    """Why this run cannot carry a verdict, whatever its scores are.
+
+    A run that sent no thinking switch asked for nothing, so no amount of thinking contradicts it:
+    neither thinking rule applies. How many replies hold thinking is reported and never judged.
+    """
     summary, found = report["summary"], []
     benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
     unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations"}.get(benchmark, "replies")

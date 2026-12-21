@@ -70,7 +70,9 @@ be found in a pilot. A confirmation finds the gap, because its runs are planned.
 ```
 
 A run belongs to a setup by the digest of its model file, not by its label. Thinking on and off
-are reported apart, and every number carries its panel, its mode and its reply limit. Per
+are reported apart, and every number carries its panel, its mode and its reply limit. A run that
+sent no thinking switch (`default_v1`) is named as not counted: these rules do not say yet how many
+seeds it needs or what two models must share, so keep such runs in another folder. Per
 component the report shows:
 
 - **Scores** of each setup with their interval, seeds, and cut-off replies. With several seeds

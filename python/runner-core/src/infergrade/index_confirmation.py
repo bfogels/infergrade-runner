@@ -115,7 +115,7 @@ def _setups_of(claim: Mapping[str, Any]) -> List[str]:
 
 def _planned_runs(values: Sequence[Any], spec: Mapping[str, Any], setups: Mapping[str, Mapping[str, Any]], parts: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
     runs = [lane._exact(value, "planned run", {"component": str, "setup": str, "seeds": list, "repeats": int}) for value in values]
-    seeds = index.rule(spec, "evidence", "seeds_with_thinking_on") if lane.PROTOCOLS[spec["confirmation_mode"]]["thinking"] else 1
+    seeds = index.seeds_needed(spec, spec["confirmation_mode"])
     for run in runs:
         if run["component"] not in parts or run["setup"] not in setups or not parts[run["component"]]["planned_panel"]["panel_id"]:
             raise index.RuleError("a planned run needs a listed setup and a component with a pinned panel")
