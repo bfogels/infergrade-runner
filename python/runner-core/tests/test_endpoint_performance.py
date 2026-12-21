@@ -223,20 +223,23 @@ class AccountingTests(unittest.TestCase):
     def test_error_or_conflicting_finish_cannot_become_a_fast_answer(self):
         context = {"code": 400, "message": "maximum context length exceeded"}
         error = {"code": 500, "message": "generation failed"}
+        literal_text = {"choices": [{"delta": {"content": "an error in the example"}}]}
         cases = [
             ({"error": error}, False, False),
             ({"error": error, "choices": [{"delta": {"content": "failed"}}]}, False, False),
             ({"error": context}, False, True),
             ({"choices": [{"error": context}]}, False, True),
             ({"choices": [{"error": error}]}, False, False),
-            ({"choices": [{"delta": {"content": "an error in the example"}}]}, True, False),
+            (literal_text, True, False),
             ({"choices": [], "usage": {"completion_tokens": 2}}, True, False),
             ({"error": None}, True, False),
         ]
         for finish in ("stop", "length", "error", "content_filter", None):
             cases.append(({"choices": [{"finish_reason": finish}]}, finish in ("stop", None), False))
-        for event, valid, too_long in cases:
+        for event, allowed, too_long in cases:
             for position in (0, 1):  # before or after the normal stop
+                # The literal example counts as ordinary text only before the stop.
+                valid = allowed and (position == 0 or event != literal_text)
                 with self.subTest(event=event, position=position):
                     def edit(raw, measured):
                         raw["responses"][-1]["packets"].insert(position, {"value": json.dumps(event)})
@@ -300,6 +303,56 @@ class AccountingTests(unittest.TestCase):
                 row = self._edited_stream(edit)[0]
                 self.assertEqual(row["outcome"], "failed")
                 self.assertIs(row.get("context_too_small"), True)
+
+    def test_a_stream_cannot_supply_a_missing_answer_or_finish_after_it_ends(self):
+        done = {"name": "data", "value": "[DONE]"}
+        stop = {"value": json.dumps({"choices": [{"finish_reason": "stop"}]})}
+        for early in (done, {"value": "[DONE]"}, stop):
+            with self.subTest(early=early):
+                def edit(raw, measured):
+                    raw["responses"][1]["packets"].insert(0, early)  # before the first visible text
+                first, other = self._edited_stream(edit)
+                self.assertEqual((first["outcome"], first["first_answer_ms"], other["outcome"]), ("failed", None, "answered"))
+
+        def late_stop(raw, measured):
+            raw["responses"][-1]["packets"].insert(0, done)
+
+        def late_text(raw, measured):
+            raw["responses"][-1]["packets"].append(raw["responses"][1]["packets"][0])
+
+        for edit in (late_stop, late_text):
+            with self.subTest(edit=edit.__name__):
+                self.assertEqual(self._edited_stream(edit)[0]["outcome"], "failed")
+
+    def test_a_finished_answer_cannot_resume_before_the_usage_trailer(self):
+        for finish, tokens in (("stop", 2), ("length", 64)):
+            for done in (True, False):
+                for delta in ({"content": "more"}, {"reasoning": "more"}, {"reasoning_content": "more"},
+                              {"tool_calls": [{"index": 0}]}, {"function_call": {"name": "tool"}}, {"content": ""}, {}):
+                    def edit(raw, measured):
+                        events = [{"choices": [{"finish_reason": finish}]}, {"choices": [{"delta": delta}]},
+                                  {"choices": [], "usage": {"completion_tokens": tokens}}]
+                        raw["responses"][-1:] = [{"perf_ns": i * 10**6, "packets": [{"name": "data", "value": json.dumps(event)}]}
+                                                for i, event in enumerate(events, 300)]
+                        if done:
+                            raw["responses"][-1]["packets"].append({"name": "data", "value": "[DONE]"})
+
+                    with self.subTest(finish=finish, done=done, delta=delta):
+                        first, other = self._edited_stream(edit)
+                        expected = ("answered", 200) if delta in ({}, {"content": ""}) else ("failed", None)
+                        self.assertEqual((first["outcome"], first["first_answer_ms"]), expected)
+                        self.assertEqual(other["outcome"], "answered")
+
+    def test_final_text_can_include_the_finish_with_usage_in_a_separate_chunk(self):
+        def edit(raw, measured):
+            text = raw["responses"][1]["packets"][0]
+            event = json.loads(text["value"])
+            event["choices"][0]["finish_reason"] = "stop"
+            text["value"] = json.dumps(event)
+            raw["responses"][-1]["packets"] = [{"value": json.dumps({"choices": [], "usage": {"completion_tokens": 2}})}]
+
+        row = self._edited_stream(edit)[0]
+        self.assertEqual((row["outcome"], row["first_answer_ms"], row["tokens"]), ("answered", 200, 2))
 
     def test_a_repeated_length_finish_still_uses_the_recorded_cap(self):
         for tokens in (2, 64):
@@ -452,6 +505,15 @@ class AccountingTests(unittest.TestCase):
                 self.rows((self.ANSWER, {"payload": change}))
         valid = {"stream": True, "stream_options": {"include_usage": True}, "n": 1}
         self.assertEqual(self.rows((self.ANSWER, {"payload": valid}))[0]["outcome"], "answered")
+
+    def test_exported_settings_distinguish_flags_from_numbers(self):
+        for change in ({"chat_template_kwargs": {"enable_thinking": 0}}, {"temperature": False}, {"repeat_penalty": True},
+                       {"mirostat": False}, {"max_tokens": 64.0}, {"temperature": 1e-14}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "not sent as requested"):
+                self.rows((self.ANSWER, {"payload": change}))
+        # A real-valued sampling parameter can be serialized without a decimal point.
+        row = self.rows((self.ANSWER, {"payload": {"temperature": 0, "repeat_penalty": 1}}))[0]
+        self.assertEqual(row["outcome"], "answered")
 
     def test_only_known_error_names_leave_the_client(self):
         (self.folder / "client.log").write_text("--model-names '/Users/someone/AcmeSecretError'\nProjectFalconTimeout?\nConnectionError: x\n")

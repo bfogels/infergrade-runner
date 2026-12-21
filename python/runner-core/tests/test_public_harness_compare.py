@@ -35,13 +35,15 @@ class CompareTests(unittest.TestCase):
                  "model": {"label": model, "sha256": model * 64}, "port": ord(model),
                  "runner": {"v": 1}, **dict(identity)}
         known["limits"] = {"request_timeout_seconds": 120, **known["limits"]}
-        reference = known["protocol"] == "reference_v1"
-        known.setdefault("sampler", {"settings": {"temperature": temperature}, "source": "https://huggingface.co/org/model/blob/" + "a" * 40 + "/README.md"} if reference else None)
+        requested = {"paired_v1": "off", "reference_v1": "on", "default_v1": "no_switch_sent"}[known["protocol"]]
+        if requested == "no_switch_sent":  # what a managed server shows before the first question
+            server = {"prompt_without_switch": "same_as_on", **dict(server)}
+        known.setdefault("sampler", {"settings": {"temperature": temperature}, "source": "https://huggingface.co/org/model/blob/" + "a" * 40 + "/README.md"} if requested != "off" else None)
         if "generation" not in known:
             known["generation"] = lane.generation_config({**known, "seed": seed})
         known["server"] = {"mode": "managed", **known.get("server", {})}
         made = {"report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": known, "identity_sha256": lane._digest(known), "items": rows,
-                "summary": lane.summarize(rows, metrics), "thinking": {"requested": "on" if reference else "off"}, "attempts": [{"started_unix": zlib.crc32(name.encode()), "wall_seconds": 600.0}],
+                "summary": lane.summarize(rows, metrics), "thinking": {"requested": requested}, "attempts": [{"started_unix": zlib.crc32(name.encode()), "wall_seconds": 600.0}],
                 "reported_server": {"build": "b1", "chat_template_sha256": "t", "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": 9, "gpu_layers_total": 9, **dict(server)}, **report}
         folder = self.work / name
         folder.mkdir(exist_ok=True)
@@ -199,7 +201,7 @@ class CompareTests(unittest.TestCase):
                 read(slots)
 
     def test_protocol_must_match_effective_generation_even_after_regrade(self):
-        for protocol in ("paired_v1", "reference_v1"):
+        for protocol in ("paired_v1", "reference_v1", "default_v1"):
             folder = self.made("control", panel="mmlu-pro-28-v1", identity={"protocol": protocol}, temperature=1.0)
             original = pair.load(folder)
             changes = [
@@ -207,7 +209,8 @@ class CompareTests(unittest.TestCase):
                 ("max_tokens", lambda g: g.update(max_tokens=130)),
                 ("timeout", lambda g: g.update(timeout=0)),
                 ("penalty", lambda g: g["extra_body"].update(repeat_penalty=2.0)),
-                ("thinking", lambda g: g["extra_body"]["chat_template_kwargs"].update(enable_thinking=protocol == "paired_v1")),
+                ("thinking", lambda g: g["extra_body"].update(chat_template_kwargs={"enable_thinking": protocol != "reference_v1"})),  # for default_v1: any switch at all
+                ("empty switch", lambda g: g["extra_body"].update(chat_template_kwargs={})),
                 ("missing", lambda g: g.pop("extra_body")),
                 ("seed", lambda g: g.update(seed=2 if protocol == "paired_v1" else lane.MAX_SEED + 1)),
                 ("boolean", lambda g: g.update(seed=True)),
@@ -221,8 +224,8 @@ class CompareTests(unittest.TestCase):
                         pair.load(made)
 
     def test_thinking_and_sampler_cannot_contradict_the_protocol(self):
-        for protocol, wrong in (("paired_v1", "on"), ("reference_v1", "off")):
-            with self.subTest(protocol=protocol, field="thinking"), self.assertRaises(lane.HarnessError):
+        for protocol, wrong in (("paired_v1", "on"), ("reference_v1", "off"), ("paired_v1", "no_switch_sent"), ("reference_v1", "no_switch_sent"), ("default_v1", "on"), ("default_v1", "off"), ("default_v1", "model_default")):
+            with self.subTest(protocol=protocol, field="thinking", wrong=wrong), self.assertRaisesRegex(lane.HarnessError, "contradicts the protocol"):
                 pair.load(self.made("mode", panel="mmlu-pro-28-v1", identity={"protocol": protocol}, thinking={"requested": wrong}))
             generation = pair.load(self.made("control", panel="mmlu-pro-28-v1", identity={"protocol": protocol}))["identity"]["generation"]
             identity = {"protocol": protocol, "generation": generation, "sampler": {} if protocol == "paired_v1" else None}
@@ -345,6 +348,7 @@ class CompareTests(unittest.TestCase):
     def test_an_unfair_pair_is_refused(self):
         reference = self.made("q8")
         for label, change, message in (("limits", {"identity": {"limits": {"output_tokens_per_item": 4096, "x": 2}}}, "differ in: limits"), ("protocol", {"identity": {"protocol": "reference_v1"}}, "protocol"),
+                                       ("no thinking switch", {"identity": {"protocol": "default_v1"}}, "differ in: generation, protocol, sampler"),
                                        ("our code", {"identity": {"runner": {"v": 2}}}, "runner"), ("panel", {"panel": "mmlu-pro-28-v1"}, "panel_id"),
                                        ("engine", {"server": {"build": "b2"}}, "build"), ("template", {"server": {"chat_template_sha256": "u"}}, "chat_template"),
                                        ("half on the GPU", {"server": {"gpu_layers_offloaded": 4}}, "gpu_layers"), ("one attached", {"evidence_tier": "community_observation"}, "managed"), ("another context", {"server": {"context_tokens_per_slot": 4096}}, "context_tokens")):
@@ -411,6 +415,49 @@ class CompareTests(unittest.TestCase):
         asked = {"identity": {"protocol": "reference_v1"}, "thinking": {"requested": "on"}}
         found = pair.run(self.made("q8", **asked), self.made("q4", model="b", items=[{"reasoning_characters": 9}], **asked), 0.03, 0.05)
         self.assertEqual((found["metrics"]["correct"]["verdict"], len(found["weak_spots"]["comparator"]), found["weak_spots"]["candidate"]), ("withheld", 1, []))
+
+    def test_runs_without_a_thinking_switch_compare_only_with_each_other_and_thinking_is_never_a_weak_spot(self):
+        default = {"identity": {"protocol": "default_v1"}, "temperature": 1.0}
+        for other in ("paired_v1", "reference_v1"):
+            with self.subTest(other), self.assertRaisesRegex(lane.HarnessError, "differ in: generation, protocol"):
+                pair.run(self.made("q8", **default), self.made("q4", model="b", identity={"protocol": other}, temperature=1.0), 0.03, 0.05)
+        # Nothing was asked for, so replies full of thinking beside replies without any are a finding, not a fault.
+        for thinks in (0, 350):
+            found = pair.run(self.made("q8", items=[{"reasoning_characters": 9}] * thinks, **default), self.made("q4", range(100), model="b", **default), 0.03, 0.05)
+            self.assertEqual((found["protocol"], found["weak_spots"], found["metrics"]["correct"]["verdict"]), ("default_v1", {"comparator": [], "candidate": []}, "damage_beyond_margin"))
+        # Every other weak spot still counts.
+        capped = {"finish_reason": "max_tokens", "hit_token_cap": True}
+        found = pair.run(self.made("q8", items=[capped] * 36, **default), self.made("q4", range(100), model="b", **default), 0.03, 0.05)
+        self.assertEqual((found["metrics"]["correct"]["verdict"], found["weak_spots"]["comparator"]), ("withheld", ["36 of 350 replies were cut off"]))
+        # The server chose the prompt here, so two runs must have got the same one. With a switch sent, that probe decides nothing.
+        sides = [{"server": {"prompt_without_switch": seen}} for seen in ("same_as_on", "same_as_off")]
+        with self.assertRaisesRegex(lane.HarnessError, "different values for: prompt_without_switch"):
+            pair.run(self.made("q8", **sides[0], **default), self.made("q4", model="b", **sides[1], **default), 0.03, 0.05)
+        pair.run(self.made("q8", **sides[0]), self.made("q4", model="b", **sides[1]), 0.03, 0.05)
+
+    def test_a_managed_run_without_a_thinking_switch_must_show_what_the_server_made_of_it(self):
+        """Two runs that both lack the probe would otherwise agree with each other about nothing."""
+        default = {"identity": {"protocol": "default_v1"}, "temperature": 1.0}
+        plain = {"build": "b1", "chat_template_sha256": "t", "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": 9, "gpu_layers_total": 9}
+        for name, lacking in (("null", {"server": {"prompt_without_switch": None}}), ("missing", {"reported_server": plain}), ("no server report", {"reported_server": None}),
+                              ("another word", {"server": {"prompt_without_switch": "on"}}), ("true", {"server": {"prompt_without_switch": True}})):
+            with self.subTest(name):
+                for other in (lacking, {}):  # against a run that lacks it too, and against one that shows it
+                    with self.assertRaisesRegex(lane.HarnessError, "not established"):
+                        pair.run(self.made("q8", **lacking, **default), self.made("q4", model="b", **other, **default), 0.03, 0.05)
+                with self.assertRaisesRegex(lane.HarnessError, "not established"):
+                    pair.load(self.made("alone", panel="mmlu-pro-28-v1", **lacking, **default))
+        for value in lane.PROMPT_WITHOUT_SWITCH:
+            pair.load(self.made("shown", panel="mmlu-pro-28-v1", server={"prompt_without_switch": value}, **default))
+        # With a switch sent the probe decides nothing, so older reports of the other protocols still load.
+        for protocol in ("paired_v1", "reference_v1"):
+            pair.load(self.made("switched", panel="mmlu-pro-28-v1", identity={"protocol": protocol}, reported_server=plain))
+        # An attached server proves nothing about itself anyway: two such runs are compared and get no verdict. One value against none is still refused.
+        attached = {"evidence_tier": "community_observation", **default}
+        found = pair.run(self.made("q8", reported_server={}, **attached), self.made("q4", range(100), model="b", reported_server={}, **attached), 0.03, 0.05)
+        self.assertEqual((found["metrics"]["correct"]["verdict"], found["metrics"]["correct"]["change_detected"]), ("withheld", None))
+        with self.assertRaisesRegex(lane.HarnessError, "different values for: .*prompt_without_switch"):
+            pair.run(self.made("q8", reported_server={}, **attached), self.made("q4", model="b", reported_server={"prompt_without_switch": "same_as_on"}, **attached), 0.03, 0.05)
 
     def test_two_attached_servers_get_no_verdict(self):
         unknown = {"evidence_tier": "community_observation", "reported_server": {}}

@@ -31,6 +31,9 @@ NOT_PUBLIC = "Private working evidence. Nothing here is public, a ranking or a r
 PASS, FAIL, OPEN = "pass", "fail", "insufficient_evidence"
 GATES = ("integrity", "response_budget", "headroom_and_separation")
 JUDGED = ("headline", "candidate")  # a candidate is measured like a headline component, but nothing may rest on it yet
+# The benchmark lane's protocols that these rules were written for. A run that sent no thinking switch
+# (default_v1) has no rule yet for its seeds or for what two models must share, so it is refused by name.
+MODES = ("paired_v1", "reference_v1")
 Answer = Dict[str, Any]
 
 
@@ -58,6 +61,13 @@ def rule(spec: Mapping[str, Any], group: str, name: str) -> Any:
     return spec["rules"][group][name]["value"]
 
 
+def seeds_needed(spec: Mapping[str, Any], mode: str) -> int:
+    """With thinking on, answers are drawn at random and one draw is not enough."""
+    if mode not in MODES:
+        raise RuleError("the index has no rules for the %s protocol" % mode)
+    return rule(spec, "evidence", "seeds_with_thinking_on") if lane.PROTOCOLS[mode]["thinking"] is True else 1
+
+
 def judged_parts(spec: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return [part for part in spec["components"] if part["status"] in JUDGED]
 
@@ -81,6 +91,8 @@ def check_spec(spec: Mapping[str, Any]) -> None:
         raise RuleError("the index specification has an unknown version or state")
     if spec.get("spec_sha256") != spec_digest(spec):
         raise RuleError("the index specification does not match its digest; a change needs a new revision and digest")
+    if not set(spec["modes"]) <= set(MODES) or spec["confirmation_mode"] not in (None, *spec["modes"]):
+        raise RuleError("the index has rules for these protocols only: %s" % ", ".join(MODES))
     ids = [part["id"] for part in spec["components"]]
     if len(set(ids)) != len(ids) or set(spec["rules"]) != {*GATES, "evidence", "margins", "error_control"}:
         raise RuleError("the index specification repeats a component, or lacks a gate")
@@ -258,6 +270,8 @@ def _binary_passes(metric: str, scores: Sequence[float]) -> int:
 def _read_run(folder: Path, name: str, files: Mapping[str, Mapping[str, Any]]) -> Run:
     report, authors = pair.load_with_parity(folder)
     identity, items = report["identity"], report["items"]
+    if identity["protocol"] not in MODES:
+        raise RuleError("the index has no rules for the %s protocol; keep such runs in another folder" % identity["protocol"])
     setup = files.get(identity["model"].get("sha256") or "")
     if not setup:
         raise RuleError("its model file belongs to no listed setup")
@@ -478,7 +492,7 @@ class Field:
         return found
 
     def seeds(self, mode: str) -> int:
-        return rule(self.spec, "evidence", "seeds_with_thinking_on") if lane.PROTOCOLS[mode]["thinking"] else 1
+        return seeds_needed(self.spec, mode)
 
     def short_of_field(self, part: Mapping[str, Any], mode: str) -> List[str]:
         """What is missing before a gate may pass or fail."""
