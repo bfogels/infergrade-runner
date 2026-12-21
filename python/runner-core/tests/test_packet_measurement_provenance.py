@@ -149,8 +149,11 @@ class PacketProvenanceTests(unittest.TestCase):
 
         report = b.text_report(name, tokens=lambda n: cap, change=capped)
         self.assertIsNone(b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER))
-        report["attempts"].insert(0, {"outcome": "killed", "wall_seconds": 0.0,
-                                      "server_logged": {"generations": 1, "output_tokens": 1}})
+        lost = {"outcome": "killed", "wall_seconds": 0.0, "server_logged": {"generations": 1, "output_tokens": cap}}
+        # The budget holds the full panel and one lost reply for each attempt the reserve allows, not one more.
+        report["attempts"][:0] = [dict(lost) for _ in range(b.packet.LOST_REPLIES)]
+        self.assertIsNone(b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER))
+        report["attempts"].insert(0, dict(lost, server_logged={"generations": 1, "output_tokens": 1}))
         self.assertIn("budget", b.packet.text_problem(name, report, b.regrade_of(report), "cuda", b.SERVER) or "")
 
     def test_sequential_panels_account_for_all_attempt_times(self):
