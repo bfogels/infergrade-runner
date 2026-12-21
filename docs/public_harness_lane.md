@@ -280,6 +280,13 @@ method and its limits are in [paired difference](paired_difference.md).
 
 ### The reply limit
 
+A reply is **cut off** (`hit_token_cap`) when the server says it stopped the reply at the
+limit: the finish reason is `max_tokens`. A reply that ended by itself (`stop`) is whole,
+also when it is exactly as long as the limit. Only when the server gives no usable finish
+reason does the length decide, and then reaching the limit counts as cut off. Such a reply
+is not graded in any case, and neither is one longer than its limit, because then the
+limit was ignored.
+
 A reply that was cut off might have ended differently with more room. So every result is
 worked out three times: as graded, with every question that was cut off in either run
 counted as lost, and with all of them counted as won. If `outcome`, `larger_than_margin`,
@@ -318,7 +325,9 @@ elapsed problem time separately.
 
 `correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
 questions that were correct and finished in fewer than N tokens. It stops at the run's own
-limit. It is not the score a cut-off reply would get. To see whether such a curve
+limit. A reply that ended by itself at exactly N tokens is whole at a limit of N, but it is
+not among the replies that finished in fewer than N, so each point can be too low by those
+replies and never too high. It is not the score a cut-off reply would get. To see whether such a curve
 holds, run the same setup at a smaller limit and compare the two question by question:
 
 ```bash

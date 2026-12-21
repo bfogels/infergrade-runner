@@ -198,7 +198,9 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
     real = real and (len(sent) == len(pinned) or stopped == "turn")
     score = (sample.get("scores") or {}).get(_SCORER) or {}
     graded = real and len(sample["scores"]) == 1 and type(score.get("value")) in (int, float) and score["value"] in (0, 1)
-    cut = sum(exchange["stop"] == "max_tokens" or (count or 0) >= token_cap for exchange, count in zip(talk, tokens))
+    # The server's finish reason decides: a reply that ended by itself at exactly the limit is whole.
+    cut = sum(exchange["stop"] == "max_tokens" or (count or 0) > token_cap or (count == token_cap and exchange["stop"] not in _ANSWERED)
+              for exchange, count in zip(talk, tokens))
     texts = [text for text, _calls in said]
     read, response_seconds = [exchange["usage"].get("input_tokens") for exchange in talk], _total([exchange["seconds"] for exchange in talk])
     return {

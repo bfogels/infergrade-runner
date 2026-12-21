@@ -954,6 +954,16 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
+def cut_off(stop: Any, output_tokens: Any, token_cap: int) -> bool:
+    """Whether a reply ran into its limit. The server's finish reason decides when it gives one.
+
+    A reply that ended by itself at exactly the limit is whole. With any other or no reason,
+    reaching the limit counts as cut off. A reply longer than the limit is marked too.
+    """
+    tokens = output_tokens or 0
+    return stop == "max_tokens" or tokens > token_cap or (tokens == token_cap and stop != "stop")
+
+
 def _item(item_id: Any, content: Any, stop: Any, input_tokens: Any, output_tokens: Any, seconds: Any, error: Any,
           scores: Optional[Mapping[str, Any]], metrics: Tuple[str, ...], token_cap: int) -> Dict[str, Any]:
     """One outcome, the same for every harness. Holds no question or reply text.
@@ -967,7 +977,7 @@ def _item(item_id: Any, content: Any, stop: Any, input_tokens: Any, output_token
         scores.get(name) in (0.0, 1.0) or (name in _CONTINUOUS and type(scores.get(name)) is float and 0 < scores[name] < 1) for name in metrics)
     return {"item_id": item_id, "status": "graded" if graded else "ungraded", "model_reply": real,
             "scores": {name: scores[name] for name in metrics} if graded else None, "finish_reason": stop,
-            "hit_token_cap": stop == "max_tokens" or (output_tokens or 0) >= token_cap,
+            "hit_token_cap": cut_off(stop, output_tokens, token_cap),
             "input_tokens": input_tokens, "output_tokens": output_tokens, "seconds": seconds,
             "empty_answer": not answer.strip(), "reasoning_characters": len(reasoning),
             "inline_think_tag": "<think>" in answer or "</think>" in answer,

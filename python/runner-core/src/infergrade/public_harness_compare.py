@@ -199,7 +199,7 @@ def _valid_reply(item: Mapping[str, Any], cap: Optional[int]) -> bool:
         return True
     tokens, stop = item["output_tokens"], item.get("finish_reason")
     return (type(tokens) is int and 0 < tokens <= cap and stop in lane._ANSWERED
-            and item["hit_token_cap"] == (stop == "max_tokens" or tokens == cap))
+            and item["hit_token_cap"] == lane.cut_off(stop, tokens, cap))
 
 
 def _check_protocol(report: Report) -> None:

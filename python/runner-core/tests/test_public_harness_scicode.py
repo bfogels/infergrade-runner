@@ -241,7 +241,8 @@ class LogTests(unittest.TestCase):
         item = self.ingest(cut)[1]
         self.assertEqual((item["status"], item["hit_token_cap"], item["empty_answer"], item["finish_reason"]), ("graded", True, True, "max_tokens"))
         self.assertEqual([(s["hit_token_cap"], s["empty_answer"]) for s in item["steps"]], [(True, False), (False, True)])
-        self.assertTrue(self.ingest(self.samples[0], cap=21)[1]["hit_token_cap"])
+        self.assertFalse(self.ingest(self.samples[0], cap=21)[1]["hit_token_cap"], "ended by itself at exactly the cap")
+        self.assertTrue(self.ingest(cut, cap=21)[1]["hit_token_cap"])
         self.assertEqual(self.ingest(self.samples[0], cap=20)[1]["status"], "ungraded", "longer than its cap: the cap was ignored")
 
     def test_a_missing_reply_time_never_makes_a_problem_look_fast(self):

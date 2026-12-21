@@ -80,6 +80,10 @@ incremental changes only — see the git history.
   protocol identities are unchanged.
 - Counts a llama.cpp response toward natural completion time only when the
   server reports a recognized answer ending. Previously saved timings stay unchanged.
+- Experimental `public-benchmark` reports no longer call a reply cut off when the server says
+  it ended by itself at exactly the reply limit. The server's finish reason decides; the
+  length decides only when no usable reason was recorded. `rescore` and `compare` refuse a
+  stored run whose marks follow the old rule for such a reply.
 
 ## 0.3.72 (contract 0.3.43)
 
