@@ -1,8 +1,8 @@
 """Experimental: compare two setups on finished public-benchmark runs, question by question.
 
 Reads reports and their regrades. Asks no model and grades nothing. It refuses runs that
-differ in anything but the model file, and withholds a verdict when the runs themselves
-cannot carry one. The comparator, such as Q8, is what the candidate is measured against.
+differ in anything but the model file, or, where the caller allows it, in the KV cache types
+of one model file. It withholds a verdict when the runs themselves cannot carry one. The comparator, such as Q8, is what the candidate is measured against.
 It is not the truth. All statistics come from paired_difference.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from . import measurement_provenance as provenance
 from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_evidence as evidence
+from . import public_harness_kv_cache as kv_cache
 
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"  # docs/public_harness_lane.md lists what changed
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v1"
@@ -28,6 +29,8 @@ NOTES = ["The comparator is not the truth: it says nothing about how the full-pr
 _ITEM_FIELDS = {"scores", "model_reply", "hit_token_cap", "empty_answer", "output_tokens", "seconds", "reasoning_characters", "inline_think_tag", "reply_sha256"}
 # What may differ between two runs, for each question a pair of runs can answer. The port never matters.
 _OTHER_FILE = ("model",)
+_OTHER_CACHE = ("model.label", "server." + kv_cache.FIELD)  # one model file, started with other KV cache types
+CACHE_NOTE = "Only the KV cache types differ. Both runs used the same model file, so its weights are not what is compared."
 _OTHER_DRAW = ("model.label", "generation.seed")
 _OTHER_LIMIT = ("model.label", "generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds")
 _IDLE_SEED = "two seeds gave exactly the same replies, so the seed had no effect"
@@ -65,6 +68,9 @@ def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
     if provenance.nonmeasurement(report) or provenance.nonmeasurement(again):
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
     server = report["identity"].get("server")
+    problem = kv_cache.recorded_problem(report) if isinstance(server, dict) else None
+    if problem:
+        raise lane.HarnessError(problem)
     if report["evidence_tier"] == "managed_local_run":
         if not isinstance(server, dict) or server.get("mode") != "managed":
             raise lane.HarnessError("a managed run requires a managed server in the recorded settings")
@@ -359,8 +365,21 @@ def _whole_run_seconds(reports: Sequence[Report]) -> float:
     return math.fsum(t for report in reports for t in _attempt_times(report))
 
 
-def _by_seed(sides: Mapping[str, Sequence[Report]]) -> List[Tuple[Report, Report]]:
-    """One (comparator, candidate) pair per seed."""
+def _only_cache_differs(first: Report, second: Report) -> bool:
+    """True if the two runs are meant to differ in their KV cache types. Refuses a pair that cannot show what those types do."""
+    asked = [report["identity"]["server"].get(kv_cache.FIELD) for report in (first, second)]
+    if asked[0] == asked[1]:
+        return False
+    if None in asked:
+        raise lane.HarnessError("these runs cannot be compared: only one of them names its KV cache types, so the other's are unproven")
+    files = [report["identity"]["model"].get("sha256") for report in (first, second)]
+    if not files[0] or files[0] != files[1]:
+        raise lane.HarnessError("these runs cannot be compared: they differ in the model file and in the KV cache types, so no difference could be put down to either")
+    return True
+
+
+def _by_seed(sides: Mapping[str, Sequence[Report]], cache_types: bool = False) -> List[Tuple[Report, Report]]:
+    """One (comparator, candidate) pair per seed. `cache_types` also allows one model file with other KV cache types."""
     runs = {name: {_seed(report): report for report in reports} for name, reports in sides.items()}
     for name, reports in sides.items():
         if len(runs[name]) != len(reports):
@@ -375,6 +394,9 @@ def _by_seed(sides: Mapping[str, Sequence[Report]]) -> List[Tuple[Report, Report
     pairs = [(one[seed], two[seed]) for seed in sorted(one)]
     for pair in pairs:
         problem = unfair(*pair)
+        if cache_types and _only_cache_differs(*pair):
+            single = lane.load_panel(pair[0]["identity"]["panel_id"])["benchmark"] not in lane.MANY_REPLIES
+            problem = unfair(*pair, _OTHER_CACHE) or kv_cache.pair_problem(*pair, single)
         if problem:
             raise lane.HarnessError("these runs cannot be compared: " + problem)
     return pairs
@@ -490,7 +512,7 @@ def _noise(repeat: Report, sides: Mapping[str, Sequence[Report]], metrics: Seque
 def _analysis(*own: str) -> Dict[str, str]:
     """Which code worked this out. The runs record their own code separately."""
     return {"runner_version": __version__, "code_sha256": lane._digest([lane._sha256_file(Path(name)) for name in (
-        __file__, evidence.__file__, provenance.__file__, paired.__file__, lane.__file__, *own)])}
+        __file__, evidence.__file__, provenance.__file__, paired.__file__, lane.__file__, kv_cache.__file__, *own)])}
 
 
 def _document_rules(sides: Mapping[str, Sequence[Report]], before: evidence.Items, after: evidence.Items, limit: int, margin: float, alpha: float,
@@ -506,10 +528,27 @@ def _document_rules(sides: Mapping[str, Sequence[Report]], before: evidence.Item
     return judged, [*NOTES, *documents.NOTES], (documents.__file__,)
 
 
-def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None) -> Dict[str, Any]:
-    """Candidate minus comparator for every metric of the panel. Each side has one run per seed."""
+def _cache(sides: Mapping[str, Sequence[Report]], notes: List[str]) -> Dict[str, Any]:
+    """What the output says about KV cache types. Nothing for runs that name none, so their comparisons keep their exact fields."""
+    told = {name: reports[0].get(kv_cache.FIELD) for name, reports in sides.items()}
+    if None in told.values():
+        return {"notes": notes}
+    differs = told["comparator"]["requested"] != told["candidate"]["requested"]
+    splits = [side["effective"]["graph_splits"] for side in told.values()]
+    more = [CACHE_NOTE] if differs else []
+    if differs and splits[0] != splits[1]:
+        more.append("The servers cut their work into different numbers of parts (%s and %s), so part of one run may have used another device." % tuple(splits))
+    return {"notes": [*notes, *more], "differs_in": kv_cache.FIELD if differs else "model_file", kv_cache.FIELD: told}
+
+
+def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None,
+            cache_types: bool = False) -> Dict[str, Any]:
+    """Candidate minus comparator for every metric of the panel. Each side has one run per seed.
+
+    Unless `cache_types` is set, anything but another model file is refused, as before: callers that judge model files or builds rely on that.
+    """
     sides = {"comparator": comparator, "candidate": candidate}
-    pairs = _by_seed(sides)
+    pairs = _by_seed(sides, cache_types)
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
     identity = pairs[0][0]["identity"]
     benchmark = lane.load_panel(identity["panel_id"])["benchmark"]
@@ -535,7 +574,7 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
-    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), "notes": notes,
+    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), **_cache(sides, notes),
             **lane.diagnostic_mark(benchmark),
             "panel_id": identity["panel_id"], "protocol": identity["protocol"], **evidence.token_limit(limit, many_replies), "comparator": models[0], "candidate": models[1],
             "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
@@ -562,7 +601,7 @@ def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, re
     if not 0 < margin < 1 or not 0 < alpha < 1:
         raise lane.HarnessError("--margin and --alpha are fractions between 0 and 1")
     one, two, again = _reports(comparator, candidate, [repeat] if repeat else [])
-    return compare(one, two, margin, alpha, again[0] if again else None)
+    return compare(one, two, margin, alpha, again[0] if again else None, cache_types=True)
 
 
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:

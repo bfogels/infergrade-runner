@@ -99,7 +99,7 @@ def validate_request(payload: Any) -> Dict[str, Any]:
     checked = lane.validate_request({"request_version": lane.REQUEST_VERSION, "panel": WORKLOADS.get(request["workload"], "ifbench-30-v1"),
                                      "protocol": "paired_v1", "model": request["model"], "server": request["server"],
                                      "limits": {"output_tokens_per_item": 1, "total_output_tokens": 1, "wall_seconds": 10,
-                                                "request_timeout_seconds": 5}})
+                                                "request_timeout_seconds": 5}}, cache_types=True)
     return {**request, "model": checked["model"], "server": checked["server"]}
 
 
