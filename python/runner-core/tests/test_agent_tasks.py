@@ -46,7 +46,8 @@ class AccountingTests(unittest.TestCase):
         self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
         return agents.read_trial(self.work / "job", TASK)
 
-    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5):
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True):
+        """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed."""
         shutil.rmtree(job, ignore_errors=True)
         for n in range(copies):
             folder = job / ("trial-%d" % n)
@@ -57,9 +58,10 @@ class AccountingTests(unittest.TestCase):
             (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
             (folder / "result.json").write_text(json.dumps({
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
-                "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}},
-                "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"}, "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"},
-                "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"}, "verifier": None}))
+                "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}} if agent else None,
+                "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"},
+                "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"} if agent else None,
+                "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"} if agent else None, "verifier": None}))
 
     def test_only_a_trial_whose_tests_ran_counts(self):
         for change, status, passed, ending in (
@@ -69,11 +71,17 @@ class AccountingTests(unittest.TestCase):
                 ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
                 ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
-                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"), ({"tests": "x"}, "ungraded", None, "tests_did_not_start"), ({"copies": 2}, "ungraded", None, "no_result")):
+                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"),
+                # A result that can earn no grade needs no test listing, whatever shape that has.
+                ({"error": "VerifierTimeoutError", "tests": "x"}, "ungraded", None, "error:VerifierTimeoutError"), ({"turns": 0, "tests": "x"}, "ungraded", None, "finished")):
             with self.subTest(change=change):
                 row = self.trial(**change)
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
                 self.assertNotIn("srv", json.dumps(row))
+        # Not known is never "no result" and never "the tests did not start": a rerun could replace a grade that is there.
+        for change, why in (({"tests": "x"}, "test listing of a shape"), ({"copies": 2}, "more than one result")):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, why):
+                self.trial(**change)
         row = self.trial()
         self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
         with self.assertRaisesRegex(lane.HarnessError, "other files"):
@@ -296,9 +304,9 @@ class AccountingTests(unittest.TestCase):
     def test_a_grade_that_arrives_together_with_a_stop_is_kept(self):
         calls = []
 
-        def pressure():  # calm at the start, before the guard image and before the first task, critical once it has ended
+        def pressure():  # calm at the start, before the guard image, before the first task and after its pull, critical once it has ended
             calls.append(1)
-            return {"pressure_level": 1 if len(calls) in (1, 2, 3) or len(calls) > 6 else 4}
+            return {"pressure_level": 1 if len(calls) in (1, 2, 3, 4) or len(calls) > 7 else 4}
         ran, reports = self.whole_runs(dict(self.attached(), trials=2), [{"rewards": {"reward": 0}}], 2, pressure=pressure)
         self.assertEqual((reports[0]["stopped_by"], [row["passed"] for row in reports[0]["trials"]]), ("memory_pressure_critical", [False]))
         self.assertEqual((reports[1]["state"], reports[1]["summary"]["passed"], len(ran), reports[1]["summary"]["interrupted_tries"]), ("complete", 1, 2, 0))
@@ -772,12 +780,11 @@ class AccountingTests(unittest.TestCase):
     def test_both_accounting_steps_happen_whatever_stopped_the_try(self):
         """Memory pressure stops the try; the failed clean-up still makes the traffic unknown, and the end is still closed."""
         request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
-        calls = []
 
-        def pressure():
-            calls.append(1)
-            return {"pressure_level": 1 if len(calls) <= 3 else 4}
-        with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "_networks", return_value=[]), \
+        def pressure():  # critical once Harbor has started
+            return {"pressure_level": 4 if trial.called else 1}
+        with mock.patch.object(self, "trial_into", wraps=self.trial_into) as trial, \
+                mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "_networks", return_value=[]), \
                 mock.patch.object(agents.Traffic, "close", autospec=True, return_value=None) as closed:
             ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}], 1, pressure=pressure, cleaned=False)
         self.assertEqual(len(ran), 1)
@@ -1212,21 +1219,79 @@ class AccountingTests(unittest.TestCase):
                 time.sleep(2.5)
         self.assertEqual((watch.reason, removed, traffic.look.call_count), ("traffic_limit", ["run"], 3))
 
-    def test_a_task_that_never_started_is_an_ordinary_try_without_a_grade(self):
-        """CI run 50633655354: Harbor ended after 9 seconds, before any network and without a turn."""
-        request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
-        starts, real = [], agents.Traffic.new_task
+    def _first_try_without_a_network(self, harbor, logged=0, at_shutdown=0, before_resume=0):
+        """A managed run whose first try never gets a network, and a resume whose try gets one, as a task does that
+        starts. `harbor(job)` writes what the first try leaves; the server logs `logged` tokens during it, `at_shutdown`
+        as it stops after it, and `before_resume` between the two runs."""
+        request = agent_request(self.work, limits={"traffic_gb": 10})
+        watched, real = [], self.trial_into
 
-        def new_task(traffic):  # the second try gets as far as a network, as a task does that starts
-            real(traffic)
-            starts.append(1)
-            traffic.bridge = self.work / "removed/statistics" if len(starts) > 1 else None  # a network, gone at the end
-            traffic._networks = list
-        with mock.patch.object(agents, "image_bytes", return_value=0), mock.patch.object(agents.Traffic, "new_task", new_task):
-            ran, reports = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}, {}], 2)
-        first, second = reports
-        self.assertEqual((first["stopped_by"], first["trials"][0]["ending"], "unknown" in first["traffic"]), (None, "error:RuntimeError", False))
-        self.assertEqual((second["state"], second["summary"]["passed"], len(ran)), ("complete", 1, 2), "its one more try runs as usual")
+        def enter(watch):
+            watched.append(watch.traffic.bridge)
+            if len(watched) > 1:  # a network, gone at the end
+                watch.traffic.bridge, watch.traffic._networks = self.work / "removed/statistics", list
+            return watch
+
+        def wrote(job, **options):
+            if watched:
+                real(job, **options)
+                self.generate(request, 5)
+                return
+            harbor(job)
+            if logged:
+                self.generate(request, logged)
+
+        def stopping():
+            if at_shutdown and len(watched) == 1 and not stopped:
+                self.generate(request, at_shutdown)
+            stopped.append(1)
+        stopped = []
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), mock.patch.object(agents, "image_bytes", return_value=0), \
+                mock.patch.object(agents.TrafficWatch, "__enter__", enter), mock.patch.object(self, "trial_into", side_effect=wrote):
+            _ran, (first,) = self.whole_runs(request, [], 1, stopping=stopping)
+            if before_resume:
+                self.generate(request, before_resume)
+            _ran, (second,) = self.whole_runs(request, [], 1, resumed=True, stopping=stopping)
+        self.assertEqual(watched[0], None, "the first try began without a network")
+        return len(watched), first, second
+
+    def test_a_task_that_never_started_is_an_ordinary_try_without_a_grade(self):
+        """CI run 50633655354: Harbor ended after 9 seconds, before any network and without a turn. Its row has no agent
+        time, no tokens in or out, and the server logged nothing."""
+        tries, first, second = self._first_try_without_a_network(lambda job, write=self.trial_into: write(job, error="RuntimeError", agent=False))
+        row = first["trials"][0]
+        self.assertEqual((first["stopped_by"], row["ending"], "unknown" in first["traffic"]), (None, "error:RuntimeError", False))
+        self.assertEqual((row["agent_seconds"], row["input_tokens"], row["output_tokens"], row["server_output_tokens"], row["no_network_seen"]),
+                         (None, None, None, 0, True))
+        self.assertEqual((second["state"], second["summary"]["passed"], tries), ("complete", 1, 2), "its one more try runs as usual")
+        self.assertNotIn("unknown", second["traffic"])
+
+    def test_work_or_replies_without_a_counted_network_leave_traffic_unknown_over_every_retry(self):
+        """bridge112 and bridge113: no network was seen, but the agent worked, or the server answered, during the try or later."""
+        write = self.trial_into
+
+        def setup_failed(job):
+            write(job, error="RuntimeError", agent=False)
+
+        def executed(job):  # a time of execution, and no agent result
+            write(job, error="RuntimeError", agent=False)
+            path = job / "trial-0/result.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:00:09Z"}}))
+        cases = {"agent tokens without a turn": (lambda job: write(job, error="RuntimeError", turns=0), {"logged": 5}),
+                 "a turn count that is missing": (lambda job: write(job, error="RuntimeError", turns=None), {"logged": 5}),
+                 "execution without replies": (executed, {}),
+                 "replies in the server log only": (setup_failed, {"logged": 5}),
+                 "replies and no job folder": (lambda job: None, {"logged": 5}),
+                 "replies logged as the server stopped": (setup_failed, {"at_shutdown": 5}),
+                 "replies found at the resume": (setup_failed, {"before_resume": 5})}
+        for label, (harbor, logged) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                tries, first, second = self._first_try_without_a_network(harbor, **logged)
+                self.assertEqual((tries, second["state"], second["stopped_by"], second["summary"]["passed"]), (1, "incomplete", "traffic_cannot_be_counted", None))
+                self.assertTrue(second["traffic"]["unknown"])
+                if "before_resume" not in logged:
+                    self.assertEqual(first["stopped_by"], "traffic_cannot_be_counted")
 
     def test_a_task_with_turns_but_no_counted_network_leaves_traffic_unknown(self):
         request = dict(self.attached(), limits={**self.attached()["limits"], "traffic_gb": 10})
@@ -1249,6 +1314,204 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual([(row["status"], row["passed"]) for row in report["trials"]], [("graded", False)])
             self.assertEqual((report["summary"]["not_run"], report["summary"]["passed"]), (11, None))
         self.assertEqual(len(ran), 1, "the second task's image used up the rest, so the task never started")
+
+    def _first_read(self, damage, won, ending=None):
+        """One try, damaged by `damage(job)` after Harbor wrote it and before the Runner reads it for the first time;
+        `damage` returns how to undo that. Then two resumes that would give the opposite grade."""
+        request = agent_request(self.work)
+        launched, undo, real = [], [], self.trial_into
+
+        def harbor(job, **options):
+            launched.append(job)
+            real(job, **options)
+            self.generate(request, 5)
+            if len(launched) == 1:
+                undo.append(damage(job))
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), mock.patch.object(self, "trial_into", side_effect=harbor):
+            try:
+                _ran, (first,) = self.whole_runs(request, [ending or {"rewards": {"reward": int(won)}}], 1)
+            finally:
+                for restore in undo:
+                    restore()
+            trying = lane._load(self.work / "out/run.json")["trying"]
+            later = [self.whole_runs(request, [{"rewards": {"reward": int(not won)}}], 1, resumed=True)[1][0] for _ in range(2)]
+        return len(launched), trying, first, later
+
+    def _places(self, job):
+        trial = job / "trial-0"
+        return {"job": job, "trial": trial, "verifier": trial / "verifier", "result": trial / "result.json", "lock": trial / "lock.json",
+                "ctrf": trial / "verifier/ctrf.json"}
+
+    def test_a_first_read_that_fails_is_not_a_missing_result(self):
+        """first101: real permissions on the try's own files, only while the Runner reads them for the first time."""
+        def unreadable(kind):
+            def damage(job):
+                path = self._places(job)[kind]
+                mode = path.stat().st_mode & 0o777
+                path.chmod(0o100 if path.is_dir() else 0)
+                return lambda: path.chmod(mode)
+            return damage
+        for kind in ("job", "trial", "verifier", "result", "lock", "ctrf"):
+            for won in (False, True):
+                with self.subTest(kind=kind, won=won), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    launches, trying, first, later = self._first_read(unreadable(kind), won)
+                    self.assertEqual((launches, first["state"], first["stopped_by"], first["summary"]["passed"], first["trials"]),
+                                     (1, "incomplete", "a_trial_could_not_be_read", None, []), "not known is not recorded as a try without a result")
+                    self.assertTrue(trying["unread"], "the try stays on record as begun")
+                    for after in later:  # the files are readable again: the first grade is found, and it is final
+                        self.assertEqual((after["state"], after["stopped_by"], after["summary"]["passed"]), ("incomplete", "a_graded_try_was_not_proven", None))
+                        self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [won])
+        for won in (False, True):  # a try that really ended without a grade is read as that, and runs once more
+            with self.subTest("verifier timeout", won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                launches, trying, first, later = self._first_read(lambda job: lambda: None, won, {"error": "VerifierTimeoutError", "rewards": {}})
+                self.assertEqual((launches, trying, first["stopped_by"], first["trials"][0]["ending"]), (2, None, None, "error:VerifierTimeoutError"))
+                self.assertEqual([(after["state"], after["summary"]["passed"]) for after in later], [("complete", int(not won))] * 2)
+
+    def test_a_first_read_follows_no_link(self):
+        """links97: each folder and file of the try replaced by a link to itself, moved elsewhere in the same temporary folder."""
+        def linked(kind):
+            def damage(job):
+                path, moved = self._places(job)[kind], self.work / "moved"
+                path.rename(moved)
+                path.symlink_to(moved, target_is_directory=moved.is_dir())
+
+                def undo():
+                    path.unlink()
+                    moved.rename(path)
+                return undo
+            return damage
+        for kind in ("job", "trial", "verifier", "result", "lock", "ctrf"):
+            for won in (False, True):
+                with self.subTest(kind=kind, won=won), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    launches, _trying, first, later = self._first_read(linked(kind), won)
+                    self.assertEqual((launches, first["state"], first["stopped_by"], first["summary"]["passed"]), (1, "incomplete", "a_trial_could_not_be_read", None))
+                    self.assertEqual([row["passed"] for row in later[-1]["set_aside"] if row.get("unproven")], [won])
+
+    def test_a_result_the_runner_saw_must_be_read_in_the_same_pass(self):
+        """snapshot114: after a kill, the result is out of sight for one listing only. Its name in a later listing is no grade."""
+        for won in (False, True):
+            with self.subTest(won=won), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder).resolve()
+                request = agent_request(self.work)
+                self.assertIsNone(self._graded(request, 5, won, stop=SystemExit("killed after the grade was read")))
+                result = next(self.work.rglob("result.json"))
+                hidden, real, moved = self.work / "hidden", os.scandir, []
+
+                @contextlib.contextmanager
+                def listing(path):
+                    hide = not moved and isinstance(path, (str, Path)) and Path(path) == result.parent
+                    if hide:
+                        result.rename(hidden)
+                        moved.append(1)
+                    try:
+                        with real(path) as entries:
+                            yield entries
+                    finally:
+                        if hide:
+                            hidden.rename(result)
+                with mock.patch.object(agents.os, "scandir", listing):
+                    ran, (blocked,) = self._resumed(request, not won)
+                self.assertEqual((moved, len(ran), blocked["state"], blocked["stopped_by"]), ([1], 0, "incomplete", "a_trial_could_not_be_read"))
+                ran, (after,) = self._resumed(request, not won)
+                self.assertEqual((len(ran), [row["passed"] for row in after["set_aside"] if row.get("unproven")]), (0, [won]))
+
+    def test_the_final_log_is_read_once_and_that_one_count_decides(self):
+        """total102: after the settling read the log grows by 19 tokens, or cannot be read. No second read may put 24, or
+        nothing, beside a complete run's 5 at a limit of 6."""
+        for damage in ("more tokens", "unreadable"):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work, limits={"total_output_tokens": 6})
+                events, real = [], open
+
+                def opened(path, *args, **kwargs):
+                    if Path(path).name == "server.log" and "stopped" in events:
+                        events.append("read")
+                        if events.count("read") == 2 and damage == "more tokens":  # noqa: B023
+                            self.generate(request, 19)  # noqa: B023
+                        elif events.count("read") == 2:
+                            raise OSError(errno.EIO, "could not read")
+                    return real(path, *args, **kwargs)
+                with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), mock.patch.object(agents, "open", opened, create=True), \
+                        mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):  # noqa: B023
+                    _ran, (report,) = self.whole_runs(request, [{}], 1, stopping=lambda: events.append("stopped"))  # noqa: B023
+                self.assertEqual(events.count("read"), 1, "the whole log is read once after the server stopped")
+                self.assertEqual((report["state"], report["summary"]["server_output_tokens"], report["summary"]["server_log_output_tokens"]), ("complete", 5, 5))
+
+    def test_every_limit_is_checked_again_after_the_image_pull(self):
+        """pull108: the last reply of the first task is logged, the memory runs short or the log becomes unreadable
+        while the next task's image is fetched. No task starts on that, and the tokens belong to the first task."""
+        for cap, expected in ((24, [24]), (100, [24, 5])):
+            with self.subTest(cap=cap), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = agent_request(self.work, trials=2, limits={"total_output_tokens": cap})
+
+                def more_tokens():
+                    agents.pull.side_effect = lambda *_args: self.generate(request, 19)  # noqa: B023
+                ran, (report,) = self._two_graded(request, during_grade=more_tokens)
+                self.assertEqual((len(ran), [row["server_output_tokens"] for row in report["trials"]]), (len(expected), expected))
+                self.assertEqual((report["summary"]["server_log_output_tokens"], report["stopped_by"]), (sum(expected), "output_token_limit" if cap == 24 else None))
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            request, pulled = agent_request(self.work, trials=2), []
+
+            def pressure():
+                agents.pull.side_effect = lambda *_args: pulled.append(1)
+            ran, (report,) = self._two_graded(request, during_grade=pressure, pressure=lambda: {"pressure_level": 4 if pulled else 0})
+            self.assertEqual((len(ran), pulled, report["stopped_by"]), (1, [1], "memory_pressure_critical"))
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            request, log = agent_request(self.work, trials=2), self.work / "out/private/server.log"
+
+            def lost():
+                agents.pull.side_effect = lambda *_args: (self.generate(request, 19), log.chmod(0o000))
+            try:
+                ran, (report,) = self._two_graded(request, during_grade=lost, stopping=lambda: log.chmod(0o600))
+            finally:
+                log.chmod(0o600)
+            self.assertEqual((len(ran), report["stopped_by"]), (1, "server_log_could_not_be_read"))
+            with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), \
+                    mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
+                _ran, (after,) = self.whole_runs(request, [{"rewards": {"reward": 1}}], 1, resumed=True)
+            self.assertEqual(([row["server_output_tokens"] for row in after["trials"]], after["state"]), ([24, 5], "complete"))
+
+    def test_only_a_card_the_kernel_calls_down_is_left_out_of_the_rated_speed(self):
+        """carrier119: a 1 Gbit/s card and a 10 Gbit/s card. Not being able to read the fast card's state is not a cable pulled."""
+        cards = self.work / "net"
+        for name, speed in (("slow", 1000), ("fast", 10000)):
+            (cards / name / "device").mkdir(parents=True)
+            (cards / name / "speed").write_text("%d\n" % speed)
+        fast = cards / "fast"
+
+        def state(carrier="1\n", flags="0x1003\n", operstate="up\n"):
+            for card in (cards / "slow", fast):
+                for name, text in (("carrier", "1\n"), ("flags", "0x1003\n"), ("operstate", "up\n")):
+                    (card / name).unlink(missing_ok=True)
+                    (card / name).write_text(text)
+            for name, text in (("carrier", carrier), ("flags", flags), ("operstate", operstate)):
+                (fast / name).unlink()
+                if text is not None:
+                    (fast / name).write_text(text)
+        with mock.patch.object(agents.Traffic, "COUNTERS", cards):
+            for label, how, counted in (("up", {}, True), ("no carrier", {"carrier": "0\n"}, False),
+                                        ("switched off, so the carrier cannot be read", {"carrier": None, "flags": "0x1002\n", "operstate": "down\n"}, False),
+                                        ("not operating", {"carrier": None, "flags": None, "operstate": "down\n"}, False),
+                                        ("carrier missing", {"carrier": None}, True), ("carrier blank", {"carrier": "\n"}, True),
+                                        ("carrier garbled", {"carrier": "yes\n"}, True), ("nothing readable", {"carrier": None, "flags": None, "operstate": None}, True)):
+                with self.subTest(label):
+                    state(**how)
+                    self.assertEqual(self._real_rated(), 11000 if counted else 1000)
+            state()
+            (fast / "carrier").chmod(0o000)
+            try:
+                self.assertEqual(self._real_rated(), 11000, "a carrier that may not be read")
+            finally:
+                (fast / "carrier").chmod(0o600)
+            with mock.patch.object(Path, "read_text", side_effect=OSError(errno.EIO, "could not read")):
+                self.assertEqual(self._real_rated(), 2 * agents.ASSUMED_MBIT, "nothing can be read: both cards count, at the assumed speed")
 
     def test_an_attached_server_must_say_how_big_its_context_is(self):
         for listing, expected in (({"data": [{"id": "x", "max_model_len": 5}, {"id": "m", "max_model_len": 131072}]}, 131072), ({"data": [{"id": "m"}]}, None), ([], None)):

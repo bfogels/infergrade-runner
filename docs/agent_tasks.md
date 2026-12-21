@@ -69,19 +69,38 @@ makes the usage unknown, and the run stops with `traffic_cannot_be_counted` for 
 reached, the thread removes the task's containers at once (`traffic_limit`); a removal longer than 5 seconds (`CUT_SECONDS`) makes the usage unknown. The step stops early by what
 6 seconds at the card's rated speed carry in both directions (`overshoot_bytes`). The time from each task's
 last reading to the observed removal of its network is charged at that full rate too (`tails_seconds`);
-a network that is not seen removed, or a Docker that does not answer, makes the usage unknown. A task that ended before any network existed and
-without an agent turn moved no task traffic: it is an ordinary try without a grade. A try whose grade was read but could not be proven (the server log shows fewer tokens than the agent
+a network that is not seen removed, or a Docker that does not answer, makes the usage unknown. A task that ended before any network existed,
+in whose result the agent did nothing (no turn, no time of execution, no tokens) and which the server never answered,
+moved no task traffic: it is an ordinary try without a grade, marked `no_network_seen`. If the agent worked or the server
+answered without a counted network, during the try or in replies the log shows later for it, the usage is unknown for good.
+The rated speed adds up every card that is not known to be down: only a carrier of 0, a card that is switched off or one
+the kernel calls down is left out, and a card whose state cannot be read counts. A try whose grade was read but could not be proven (the server log shows fewer tokens than the agent
 reports, the log cannot be read, or an attached server went away or changed) is kept in `set_aside` with its
 grade and `unproven`, and the run stops for good: running the task again could give the opposite grade. The
 same holds for a Runner killed after it read a grade, found from the trial folder at resume. A task runs again only
 on proof that its earlier try left no grade: every folder that could hold a result is listed, and every file there
-read, with any error stopping the run instead (`earlier_try`). Only regular files of the shapes Harbor writes count;
-a folder or result the Runner once saw for the try (`trying.seen`), and that is gone, is never proof of an empty
-try, nor is a missing job folder for a try the server already answered. Harbor 0.30.0 writes `result.json` once, in
-place, at the very end of a trial; a half-written one needs a hard kill within about a millisecond of that write.
-Stopping on it is right: the run goes on by itself once the file is whole. The report carries the server log's
-own total (`summary.server_log_output_tokens`) beside the tries' total. Its tokens are settled the same way from the whole
-server log (`log_count`); while the log cannot be read, the run cannot be complete and nothing is changed. An interrupted try is
+read, with any error stopping the run instead (`earlier_try`). Only regular files of the shapes Harbor writes count,
+and no link is followed; a folder or result the Runner once saw for the try (`trying.seen`), and that is gone, is never
+proof of an empty try, nor is a missing job folder for a try the server already answered. A result that was seen must be
+read and graded in the same pass; its name in a listing is no grade.
+
+The first read of a try, right after Harbor ends, is the same strict read (`read_trial`). If it cannot tell (a file or
+folder that cannot be listed or read, a link, a half-written or oddly shaped file, two results), nothing is recorded as
+"no result": the run stops with `a_trial_could_not_be_read`, the try stays in `trying`, and the next `--resume` reads it
+again, exactly as after a kill. A grade found then is final and unproven, so that run stays incomplete; no grade found
+then makes it an interrupted try (`interrupted:a_trial_could_not_be_read`), which runs again. With a traffic limit the
+usage is unknown after such a stop, as after a kill. Files that stay unreadable keep the run stopped for good; that is
+meant, because a rerun could replace a grade that is there. The task's test listing is read only where it decides: when
+the result names a reward for an agent that took a turn. Missing right after Harbor ended, it means
+`tests_did_not_start`; missing later, or unreadable, or of another shape, it is not known. Harbor 0.30.0 writes
+`result.json` once, in place, at the very end of a trial; a half-written one needs a hard kill within about a
+millisecond of that write. Stopping on it is right.
+
+The report carries the server log's own total (`summary.server_log_output_tokens`) beside the tries' total. After the
+server has stopped, its whole log is read once more, and only once: that one count is charged, decides whether the
+run is complete and within its token limit, and is the one shown. While the log cannot be read, the run cannot be
+complete and nothing is changed. Every limit, the log included, is checked again after a task's image was fetched
+and before Harbor starts, and only then does that try's token count begin. An interrupted try is
 kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
 one more try.
 `free_disk_gb` is checked for the output folder and for the disk with Docker's images.
