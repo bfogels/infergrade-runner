@@ -68,13 +68,25 @@ To use a server you already run, give `"model": {"label": "..."}` and
 Loopback only. Runner leaves that server running and labels the result
 `community_observation`.
 
-Two protocols:
+Three protocols. They differ in the sampler and in the thinking switch,
+`chat_template_kwargs.enable_thinking`, which two of them send with every request and the
+third never sends:
 
-- `paired_v1` compares setups of one model. Greedy, thinking off, every other
-  sampler off.
-- `reference_v1` runs a model as its makers recommend. Thinking on, plus a sampler
-  quoted from the model card at a fixed revision. Settings the card does not
-  mention are switched off, not left to the server.
+| Protocol | Thinking switch sent | Sampler | `thinking.requested` in the report |
+|---|---|---|---|
+| `paired_v1` | `false` | Greedy, every other sampler off | `off` |
+| `reference_v1` | `true` | Quoted from the model card | `on` |
+| `default_v1` | None. The request holds no `chat_template_kwargs` at all | Quoted from the model card | `no_switch_sent` |
+
+- `paired_v1` compares setups of one model.
+- `reference_v1` runs a model as its makers recommend. The sampler is quoted from the
+  model card at a fixed revision. Settings the card does not mention are switched off,
+  not left to the server.
+- `default_v1` means: no switch sent; the engine decides. It is what a chat app sends that
+  says nothing about thinking, and it is not "the model's own default", because the engine
+  can fill in a default before the model's template runs (see below). It takes the same
+  quoted sampler and seed as `reference_v1`. A test compares the request bodies a stand-in
+  server received under both: they are equal except for the switch.
 
 ```json
 "protocol": "reference_v1",
@@ -83,8 +95,46 @@ Two protocols:
 "seed": 2
 ```
 
-`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` with
-a temperature above 0 takes one. `paired_v1` draws nothing and always sends 1.
+`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` and
+`default_v1` with a temperature above 0 take one. `paired_v1` draws nothing and always sends 1.
+
+### What happens when no switch is sent
+
+Runner does not assume it. Before the first question it asks the server to render one short
+question three times: with thinking switched on, switched off, and with no switch.
+`reported_server.thinking_switch` says whether on and off gave different prompts.
+`reported_server.prompt_without_switch` says what the third prompt looked like:
+
+| Value | The prompt without a switch |
+|---|---|
+| `same_as_on` | equals the one with thinking switched on |
+| `same_as_off` | equals the one with thinking switched off |
+| `differs_from_both` | equals neither |
+| `template_has_no_switch` | equals both, because on and off give the same prompt |
+| empty | was not rendered by this server |
+
+Every protocol records this. What the model then did is read from its replies, as before:
+`summary.items_with_reasoning` counts the replies that hold thinking, and `thinking.verdict`
+sums up what the replies and the template showed. See the [limits](#limits-of-this-version) of this evidence.
+
+**On a managed llama-server, no switch means the server's default: on, for a template that has the switch.** In the
+pinned build b13368 (llama.cpp commit `7b923e60a`), the server decides once at start-up:
+thinking is enabled unless it was started with `--reasoning off`, and only if the template
+supports the switch (`tools/server/server-context.cpp`). `--reasoning` defaults to `auto`
+(`common/arg.cpp`, `common/common.h`), Runner's launch does not pass it, and a managed server
+gets no `LLAMA_ARG_*` variable from the environment. Every request starts from that value, and
+of what Runner sends only `enable_thinking` changes it (`tools/server/server-common.cpp`). The
+template is always given an explicit true or false (`common/chat.cpp`), so it never sees an
+undefined switch and its own default is never reached. `/apply-template` goes through the same
+code, so the probe shows what a chat request gets.
+
+So on this engine, whenever `prompt_without_switch` is `same_as_on`, a `default_v1` run sends
+the same prompts as a `reference_v1` run with the same sampler and seed. It is a second run of
+the same setup, not a third state. The value is on disk before the first question, in `run.json`
+under `attempts[-1].server.prompt_without_switch`, so such a run can be stopped before it costs
+anything. Other engines, other llama.cpp builds and an attached server started with other
+options can behave differently, which is why the value is recorded on every run and never assumed.
+A resumed run reports the value of its last attempt.
 
 Unknown fields are refused. There is no simulated mode.
 
@@ -108,6 +158,8 @@ Unknown fields are refused. There is no simulated mode.
   call that loads the dataset itself. They are identical.
 - **Settings that took effect.** A managed server must confirm its context size,
   its chat template and its GPU layers in this attempt, or no question is asked.
+  If the request names [KV cache types](kv_cache_precision.md), the server's log must
+  show those too, with flash attention on.
 - **One server per run.** An attached server is checked before and after each attempt.
   If the two differ, the run never gets a score. A resume is refused if the server's build, model, chat
   template, context, slots or GPU layers changed, or if it does not report them.
@@ -180,6 +232,10 @@ limits, seed, server file and settings, harness, Runner's lane code, or what the
 reported about its build, chat template, context and GPU layers. It does not know whether both ran
 on the same machine, so make sure of that yourself.
 
+One other pair is taken: two runs of **one** model file that name different
+[KV cache types](kv_cache_precision.md) and differ in nothing else. The output then says
+`"differs_in": "kv_cache"`. A pair that differs in the file and in the types is refused.
+
 ### What was found
 
 Each question lands in one of four groups: both right, both wrong, gained or lost. So an
@@ -192,6 +248,14 @@ directions, from the interval of candidate minus comparator (95% unless you set 
 | `equivalent_within_margin` | The whole interval is within the margin, and includes zero |
 | `unresolved` | None of these |
 | `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
+
+A `default_v1` run asked for nothing about thinking, so nothing its replies hold can contradict
+the request: neither thinking rule applies to it. How many replies hold thinking is shown and is
+never a reason to withhold or a judgement of quality. Every other reason applies as before.
+A `default_v1` run is never compared with a run of another protocol, even where the engine made
+both send the same prompts. A managed `default_v1` run is refused if its report lacks
+`prompt_without_switch`, because the state it ran in was then not established. Two `default_v1`
+runs are refused if the values differ, also if only one of them has a value.
 
 Found is not the same as important. `larger_than_margin` is true if the whole interval lies
 beyond the margin, false if all of it lies within, and empty if neither is certain. An
@@ -275,7 +339,7 @@ answers stays empty.
 
 ### Several seeds
 
-A `reference_v1` run draws its answers at random. One seed for each file is a fair test, but
+A `reference_v1` or `default_v1` run draws its answers at random. One seed for each file is a fair test, but
 needs more questions. If the panel is too small for that, run every file with the same few
 seeds and give one folder for each:
 
@@ -421,7 +485,22 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 
 - The report says what the template and replies showed about thinking.
   `none_observed` is not proof that thinking was off, and a model without a thinking
-  switch makes both protocols behave alike.
+  switch makes all three protocols behave alike in this respect.
+- `prompt_without_switch` is about one prompt: a single short question with no system
+  message and no tools, as this server rendered it. A template can treat a long
+  conversation or tools differently. llama-server fills in a default of its own before the
+  template runs, as described above, so the value belongs to this server build and this
+  template together, and another engine can start the same model file in another state. It
+  shows the prompt, not the replies: a model can think after a prompt that looks like "off",
+  and can leave it out after one that looks like "on". Thinking that the server neither
+  separates nor leaves inside `<think>` tags is not counted at all.
+- The probe is not part of what a resume compares. A resume is refused if the build, model or
+  chat template changed, which fixes the value on a managed server. On an attached server
+  that was restarted with other options it could change between attempts, and the report
+  then shows only the last one.
+- `default_v1` has only run against a stand-in server so far, not against a real model or
+  the real harnesses. `index-components` and the experimental worker refuse it by name.
+  Agent tasks share this lane's request check, so they accept it; that path is untested.
 - Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
   for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
   copy of its authors' code.

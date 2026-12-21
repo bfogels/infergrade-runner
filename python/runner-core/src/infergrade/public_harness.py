@@ -45,6 +45,7 @@ from infergrade import public_harness_bfcl as bfcl
 from infergrade import public_harness_documents as documents
 from infergrade import public_harness_evidence
 from infergrade import public_harness_inspect as inspect_log
+from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_scicode as scicode
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -64,11 +65,20 @@ OPEN = {"top_k": 0, "top_p": 1.0, "min_p": 0.0}
 SAMPLER_ORDER = ["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]
 # paired_v1 compares setups of one model. reference_v1 runs a model the way its makers
 # recommend: thinking on, and the sampler the request quotes with its source.
+# default_v1 uses the same quoted sampler and sends no thinking switch at all, as a chat
+# app that knows nothing about the model does. The engine then decides. llama-server fills in
+# its own default before the template runs, so this is not "the model's default".
+# "thinking" is the switch that is sent. None means none, so never test it for truth: ask for
+# True, False or None by name.
 PROTOCOLS = {"paired_v1": {"thinking": False, "sampler": {"temperature": 0.0, **NEUTRAL}},
-             "reference_v1": {"thinking": True, "sampler": None}}
+             "reference_v1": {"thinking": True, "sampler": None},
+             "default_v1": {"thinking": None, "sampler": None}}
+THINKING_REQUESTED = {True: "on", False: "off", None: "no_switch_sent"}  # what a report says was asked for
+# How the prompt of a request without the switch compares with the prompts of "on" and "off", as the server rendered them.
+PROMPT_WITHOUT_SWITCH = ("same_as_on", "same_as_off", "differs_from_both", "template_has_no_switch")
 SAMPLER_RANGES = {"temperature": (0.0, 2.0), "top_p": (0.0, 1.0), "top_k": (0, 1000), "min_p": (0.0, 1.0),
                   "repeat_penalty": (0.5, 2.0), "presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
-SEED = 1  # for paired_v1, and for reference_v1 when the request names none
+SEED = 1  # for paired_v1, and for the other protocols when the request names none
 MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random"
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
@@ -152,23 +162,26 @@ def _exact(value: Any, where: str, required: Mapping[str, type], optional: Mappi
     return dict(value)
 
 
-def validate_request(payload: Any) -> Dict[str, Any]:
-    """Return a checked copy. Unknown fields are refused, never ignored."""
+def validate_request(payload: Any, cache_types: bool = False) -> Dict[str, Any]:
+    """Return a checked copy. Unknown fields are refused, never ignored.
+
+    `cache_types` lets a managed server name its KV cache types. Only a caller that records and compares them may allow it.
+    """
     request = _exact(payload, "request", {
         "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
     if request["protocol"] not in PROTOCOLS:
         raise HarnessError("protocol must be one of: %s" % ", ".join(sorted(PROTOCOLS)))
-    if (request["protocol"] == "reference_v1") != ("sampler" in request):
-        raise HarnessError("sampler is required for reference_v1 and not allowed otherwise")
+    if (PROTOCOLS[request["protocol"]]["sampler"] is None) != ("sampler" in request):
+        raise HarnessError("sampler is required for reference_v1 and default_v1, and not allowed otherwise")
     if "sampler" in request:
         _check_sampler(request["sampler"])
     if not 1 <= request.get("concurrency", 1) <= documents.MAX_CONCURRENCY:
         raise HarnessError("concurrency must be between 1 and %d" % documents.MAX_CONCURRENCY)
     if "seed" in request:
-        if request["protocol"] != "reference_v1" or request["sampler"]["settings"]["temperature"] == 0:
-            raise HarnessError("seed is only for reference_v1 with a temperature above 0; otherwise nothing is drawn at random")
+        if "sampler" not in request or request["sampler"]["settings"]["temperature"] == 0:
+            raise HarnessError("seed is only for reference_v1 and default_v1 with a temperature above 0; otherwise nothing is drawn at random")
         if not 1 <= request["seed"] <= MAX_SEED:
             raise HarnessError("seed must be between 1 and %d" % MAX_SEED)
     if not _LABEL.fullmatch(request["panel"]):
@@ -180,7 +193,9 @@ def validate_request(payload: Any) -> Dict[str, Any]:
     mode = request["server"].get("mode")
     if mode == "managed":
         server = _exact(request["server"], "server", {
-            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int})
+            "mode": str, "binary": str, "binary_sha256": str, "context_tokens": int, "gpu_layers": int}, {kv_cache.FIELD: dict} if cache_types else {})
+        if kv_cache.FIELD in server and kv_cache.request_problem(server[kv_cache.FIELD]):
+            raise HarnessError(kv_cache.request_problem(server[kv_cache.FIELD]))
         model = _exact(request["model"], "model", {"label": str, "path": str, "sha256": str})
         if not 512 <= server["context_tokens"] <= 1_048_576 or not 0 <= server["gpu_layers"] <= 999:
             raise HarnessError("server.context_tokens or server.gpu_layers is out of range")
@@ -727,7 +742,11 @@ def _free_port() -> int:
 
 
 def server_command(request: Mapping[str, Any], port: int, slots: int = 1) -> List[str]:
-    """`context_tokens` is per slot. llama-server takes the total."""
+    """`context_tokens` is per slot. llama-server takes the total. Named KV cache types come last."""
+    return _plain_command(request, port, slots) + kv_cache.arguments(request["server"])
+
+
+def _plain_command(request: Mapping[str, Any], port: int, slots: int) -> List[str]:
     server = request["server"]
     return [server["binary"], "-m", request["model"]["path"], "--alias", request["model"]["label"],
             "--host", "127.0.0.1", "--port", str(port), "-c", str(server["context_tokens"] * slots), "-np", str(slots),
@@ -747,7 +766,7 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
     Reads only this attempt's part of the log: an earlier attempt's GPU line proves nothing now.
     """
     seen: Dict[str, Any] = {"build": None, "served_model_sha256": None, "context_tokens_per_slot": None, "slots": None, "chat_template_sha256": None,
-                            "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": None}
+                            "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": None, "prompt_without_switch": None}
     root = base[:-3] if base.endswith("/v1") else base
     with contextlib.suppress(Exception):
         props = _http_json(root + "/props")
@@ -760,15 +779,22 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
         served = [{"id": model["id"], "meta": model.get("meta")} for model in _http_json(root + "/v1/models")["data"]]
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
-        rendered = [_http_json(root + "/apply-template", {
-            "messages": [{"role": "user", "content": "x"}], "chat_template_kwargs": {"enable_thinking": on}})["prompt"]
-            for on in (False, True)]
-        seen["thinking_switch"] = rendered[0] != rendered[1]
+        def rendered(**switch: Any) -> Any:
+            return _http_json(root + "/apply-template", {"messages": [{"role": "user", "content": "x"}], **switch})["prompt"]
+        off, on = (rendered(chat_template_kwargs={"enable_thinking": value}) for value in (False, True))
+        seen["thinking_switch"] = off != on
+        # What this server makes of one short question when no switch is sent. It shows the prompt,
+        # not what the model then does, and a server that cannot render it leaves this null.
+        plain = rendered()
+        seen["prompt_without_switch"] = ("template_has_no_switch" if off == on else "same_as_on") if plain == on \
+            else "same_as_off" if plain == off else "differs_from_both"
     if log is not None:
-        found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", 
-                           log.read_bytes()[log_start:].decode("utf-8", errors="replace"))
+        logged = log.read_bytes()[log_start:]
+        found = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", logged.decode("utf-8", errors="replace"))
         if found:
             seen["gpu_layers_offloaded"], seen["gpu_layers_total"] = map(int, found[-1])
+        if kv_cache.FIELD in request["server"]:  # only where it was asked for: other reports keep their exact fields
+            seen[kv_cache.FIELD] = kv_cache.read(logged)
     return seen
 
 
@@ -807,7 +833,7 @@ def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: 
         return "the server did not confirm that any layer runs on the GPU"
     if server["gpu_layers"] > 0 and seen["gpu_layers_offloaded"] < min(server["gpu_layers"], seen["gpu_layers_total"]):
         return "the server put fewer layers on the GPU than requested"
-    return None
+    return kv_cache.problem(server, seen) if kv_cache.FIELD in server else None
 
 
 # Harness ------------------------------------------------------------------------------
@@ -821,9 +847,11 @@ def sampler(request: Mapping[str, Any]) -> Dict[str, Any]:
 def generation_config(request: Mapping[str, Any]) -> Dict[str, Any]:
     limits, chosen = request["limits"], sampler(request)
     greedy, temperature = chosen["temperature"] == 0, chosen.pop("temperature")
+    switch = PROTOCOLS[request["protocol"]]["thinking"]
     return {"temperature": temperature, "seed": request.get("seed", SEED), "max_tokens": limits["output_tokens_per_item"],
             "timeout": limits["request_timeout_seconds"],
-            "extra_body": {"chat_template_kwargs": {"enable_thinking": PROTOCOLS[request["protocol"]]["thinking"]}, **chosen,
+            # Without a switch there is no chat_template_kwargs either: an empty one is still a field the server reads.
+            "extra_body": {**({} if switch is None else {"chat_template_kwargs": {"enable_thinking": switch}}), **chosen,
                            **({"cache_prompt": request["prompt_cache"]} if "prompt_cache" in request else {}),
                            # vLLM's name for the same setting. llama-server ignores it.
                            "repetition_penalty": chosen["repeat_penalty"],
@@ -1136,11 +1164,12 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
     model = {key: value for key, value in request["model"].items() if key != "path"}
     adapter = documents if panel["benchmark"] == documents.BENCHMARK else _OWN.get(panel["benchmark"])
+    cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in code])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache]])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1212,7 +1241,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
         say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0) -> Dict[str, Any]:
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
-    request = validate_request(request_payload)
+    request = validate_request(request_payload, cache_types=True)
     output = output.resolve()
     if output.exists() and not (output / "run.json").is_file() and any(p.name != ".lock" for p in output.iterdir()):
         raise HarnessError("the output folder is not empty and holds no earlier run")
@@ -1407,10 +1436,12 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
         summary["scores"] = None
-    # Keep recovery offsets in run.json. Only document loads use them for offline concurrency checks.
+    # Keep recovery offsets in run.json. Document loads use them for offline concurrency checks, and named
+    # cache types to read each attempt's part of the server log again.
+    cache = kv_cache.FIELD in request["server"]
     reported_attempts = [attempt.copy() for attempt in record["attempts"]]
     for entry in reported_attempts:
-        if not load or not entry.get("asked"):
+        if not cache and (not load or not entry.get("asked")):
             entry.pop("server_log_start", None)
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
@@ -1419,13 +1450,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
                                          "server": {**request["server"], "binary": "<llama-server>"}}, port, slots)},
-        "reported_server": seen, "thinking": {"requested": "on" if PROTOCOLS[request["protocol"]]["thinking"] else "off", "verdict": reasoning_verdict(seen, summary)},
+        "reported_server": seen, "thinking": {"requested": THINKING_REQUESTED[PROTOCOLS[request["protocol"]]["thinking"]], "verdict": reasoning_verdict(seen, summary)},
         "summary": summary, **({"load": load} if load else {}), "items": items, "attempts": reported_attempts,
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+    if cache:  # what was asked for, beside what the server said
+        report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
@@ -1462,6 +1495,10 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
             or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
+    if kv_cache.FIELD in identity["server"]:
+        problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
+        if problem:
+            raise HarnessError(problem)
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)
@@ -1679,5 +1716,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]

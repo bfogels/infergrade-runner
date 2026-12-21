@@ -85,6 +85,17 @@ class SpecificationTests(unittest.TestCase):
             with self.assertRaises(index.RuleError):
                 index.check_spec(sealed(changed))
 
+    def test_the_rules_cover_thinking_on_and_off_and_refuse_a_mode_without_a_switch(self):
+        """The lane can also run a model without any thinking switch. No rule here says how many seeds that needs, so it is refused by name."""
+        self.assertEqual((index.MODES, set(lane.PROTOCOLS) - set(index.MODES)), (("paired_v1", "reference_v1"), {"default_v1"}))
+        self.assertEqual([index.seeds_needed(self.spec, mode) for mode in index.MODES], [1, 3])
+        with self.assertRaisesRegex(index.RuleError, "no rules for the default_v1 protocol"):
+            index.seeds_needed(self.spec, "default_v1")
+        for change in ({"confirmation_mode": "default_v1"}, {"modes": {**self.spec["modes"], "default_v1": {"label": "no thinking switch", "answers": "?"}}},
+                       {"modes": {"paired_v1": self.spec["modes"]["paired_v1"]}}):  # the confirmation mode is not one of the modes
+            with self.subTest(change), self.assertRaisesRegex(index.RuleError, "these protocols only: paired_v1, reference_v1"):
+                index.check_spec(sealed(self.spec, **change))
+
     def test_calling_a_draft_reviewed_is_not_enough(self):
         with self.assertRaisesRegex(index.RuleError, "open points: mode, seeds"):
             index.check_spec(sealed(self.spec, state="reviewed", review={"by": "owner"}))
@@ -253,16 +264,16 @@ class FileTests(unittest.TestCase):
         metrics = lane.METRICS[pinned["benchmark"]]
         def content(n):
             answer = "%s-%d-%s-%d" % (letter, n, n in wrong, seed)
-            return [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": answer}] if lane.PROTOCOLS[protocol]["thinking"] else answer
+            return [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": answer}] if protocol == "reference_v1" else answer
         rows = [lane._item(item, content(n), "stop", 100, 50, 1.5, None, dict.fromkeys(metrics, float(n not in wrong)), metrics, limit)
                 for n, item in enumerate(pinned["item_ids"])]
         for row, change in zip(rows, items):
             row.update(change)
         known = {"panel_id": panel, "panel_sha256": lane._digest(pinned), "protocol": protocol, "limits": {"output_tokens_per_item": limit, "request_timeout_seconds": 120}, "model": {"label": letter, "sha256": SHA[letter]}, "port": start,
-                 "runner": {"lane_sha256": "1"}, "harness": {"name": "h"}, "server": {"mode": "managed"}, "sampler": self.reference_sampler() if protocol == "reference_v1" else None, **identity}
+                 "runner": {"lane_sha256": "1"}, "harness": {"name": "h"}, "server": {"mode": "managed"}, "sampler": None if protocol == "paired_v1" else self.reference_sampler(), **identity}
         known["generation"] = lane.generation_config({**known, "seed": seed})
         report = {"report_version": lane.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": known, "identity_sha256": lane._digest(known), "items": rows,
-                  "summary": lane.summarize(rows, metrics), "thinking": {"requested": "on" if lane.PROTOCOLS[protocol]["thinking"] else "off"},
+                  "summary": lane.summarize(rows, metrics), "thinking": {"requested": {"paired_v1": "off", "reference_v1": "on", "default_v1": "no_switch_sent"}[protocol]},
                   "attempts": [{"started_unix": start, "wall_seconds": 60.0, "server_logged": {"generations": len(rows)}}],
                   "reported_server": {"build": "b1", "chat_template_sha256": "template of " + letter, "context_tokens_per_slot": 8192, "slots": 1, "gpu_layers_offloaded": ord(letter), "gpu_layers_total": ord(letter), **dict(server)}}
         folder = self.work / "store" / ("run-%d" % start)
@@ -351,6 +362,17 @@ class FileTests(unittest.TestCase):
             row = self.evaluate(setups, [self.folder("a"), self.folder("b", range(20), **change)], [["ash", "beech"]])["components"]["mmlu_pro"]["modes"]["paired_v1"]["decisions"][0]
             self.assertIsNone(row["call"])
             self.assertIn("also differ in", row["withheld_because"])
+
+    def test_a_run_without_a_thinking_switch_is_named_and_never_judged(self):
+        setups = [self.setup_of("ash", "Ash", "a"), self.setup_of("beech", "Beech", "b")]
+        unswitched = self.folder("b", range(20), protocol="default_v1", server=[("prompt_without_switch", "same_as_on")])
+        index.pair.load(self.work / "store" / unswitched)  # a sound run of the benchmark lane. Only the index has no rules for it
+        found = self.evaluate(setups, [self.folder("a"), unswitched], [["ash", "beech"]])
+        self.assertEqual([(entry["run"], entry["setup"], entry["because"]) for entry in found["not_counted"]],
+                         [(unswitched, "beech", "the index has no rules for the default_v1 protocol; keep such runs in another folder")])
+        self.assertEqual(set(found["components"]["mmlu_pro"]["modes"]), {"paired_v1", "reference_v1"})
+        self.assertTrue(all("beech" not in mode["setups"] and not mode["decisions"] for mode in found["components"]["mmlu_pro"]["modes"].values()))
+        self.assertIn("not counted: " + unswitched, "\n".join(index.overview(found)))
 
     def test_a_weak_run_makes_no_call_and_does_not_count(self):
         setups = [self.setup_of("ash", "Ash", "a"), self.setup_of("beech", "Beech", "b")]

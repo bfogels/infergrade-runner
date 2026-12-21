@@ -37,8 +37,8 @@ The worker never installs anything. If a benchmark is not prepared, the job fail
 says so. Examples that both sides must accept and refuse:
 `python/runner-core/tests/experimental_jobs_v1.examples.json`.
 
-Only the `paired_v1` protocol can be queued. `reference_v1` needs a sampler quoted from
-a model card, which this job format cannot carry yet.
+Only the `paired_v1` protocol can be queued. `reference_v1` and `default_v1` need a sampler
+quoted from a model card, which this job format cannot carry yet.
 
 ## No job runs twice
 
