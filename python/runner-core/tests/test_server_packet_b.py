@@ -222,7 +222,7 @@ class PacketCase(unittest.TestCase):
                           mock.patch.object(first, "inventory", side_effect=look), mock.patch.object(packet, "inventory_problem", return_value=None),
                           mock.patch.object(packet, "fetch_tools", side_effect=tools), mock.patch.object(packet, "fetch_model", side_effect=model),
                           mock.patch.object(packet, "measure", side_effect=measure), mock.patch.object(packet, "check_model", side_effect=check),
-                          mock.patch.object(agent, "rated_mbit", return_value=rated)):
+                          mock.patch.object(agent, "rated_mbit", **({"side_effect": rated} if isinstance(rated, Exception) else {"return_value": rated}))):
                 stack.enter_context(patch)
             try:
                 yield
@@ -2447,6 +2447,23 @@ class HonestLimitTests(PacketCase):
         self.assertIn("AGENT TASKS WILL NOT RUN HERE", shown)
         self.assertNotIn("stops at", shown)
 
+    def test_cards_that_cannot_be_listed_leave_the_agent_steps_out_and_stop_nothing_else(self):
+        """Without a listing of the cards there is no rated speed, and so no bound on what passes after a stop."""
+        unlisted = lane.HarnessError("this machine's network cards cannot be listed (PermissionError)")
+        code, saved = self.command(rated=unlisted)
+        self.assertIn("cannot be listed", saved["steps"]["strong-agent-native"]["problem"])
+        self.assertTrue(saved["steps"]["strong-agent-native"]["problem"].startswith(packet.NOT_STARTED))
+        self.assertNotIn("strong-agent-native", self.steps_run())
+        self.assertEqual([name for name in self.steps_run() if "-agent-" in name], [])
+        self.assertEqual([name for name in packet.FIRST_NIGHT if "-agent-" not in name and name not in self.steps_run()], [], "the text panels are measured all the same")
+        self.assertIn("the agent steps will not start", self.shown)
+        with mock.patch.object(agent, "rated_mbit", side_effect=unlisted):
+            shown = packet.describe_limits("cuda", [], packet.HOURS, False)
+            with self.assertRaisesRegex(lane.HarnessError, "cannot be listed"):
+                packet.agent_stop("strong-agent-native", "cuda")
+        self.assertIn("AGENT TASKS WILL NOT RUN HERE: this machine's network cards cannot be listed", shown)
+        self.assertNotIn("stops at", shown)
+
     def test_the_shown_overshoot_is_rounded_up_and_counts_both_directions(self):
         text = packet.overshoot_text(1000)
         self.assertIn("at most 1.5 GB", text)
@@ -2530,7 +2547,8 @@ class NoNetworkTests(PacketCase):
                  "server_output_tokens": 0, "no_network_seen": True}
         self.assertEqual(self.problem(name, agent_report(name, set_aside=[setup])), "accepted")
         self.assertEqual(self.problem(name, agent_report(name, set_aside=[{**setup, "no_network_seen": False}])), "accepted")
-        for change in ({"server_output_tokens": 5}, {"agent_seconds": 9.0}, {"turns": 1, "server_output_tokens": 0}, {"input_tokens": 10}, {"no_network_seen": 1}):
+        for change in ({"server_output_tokens": 5}, {"agent_seconds": 9.0}, {"turns": 1, "server_output_tokens": 0}, {"input_tokens": 10}, {"no_network_seen": 1},
+                       {"setup_seconds": 50.0}):
             with self.subTest(change=change):
                 self.assertEqual(self.problem(name, agent_report(name, set_aside=[{**setup, **change}])), "its traffic was not counted, or was more than allowed")
         for tokens, verdict in ((0, "accepted"), (5, "its traffic was not counted, or was more than allowed")):

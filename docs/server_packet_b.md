@@ -58,12 +58,19 @@ If you forget, the run stops within seconds and prints these two commands with y
 - A connected Wi-Fi card, or a management port that states no speed, counts as 10 Gbit/s. That leaves the agent
   steps out, and `limits` says so. Unplug or disable what you do not use, or accept the text panels alone.
   A card is left out only when the kernel itself says it is down (no carrier, switched off, not operating). One
-  whose state cannot be read counts, at its rated speed.
+  whose state cannot be read counts, at its rated speed. If the cards cannot be listed at all, the agent steps
+  do not start and `limits` says so; the text panels are measured all the same.
 - A kill in the few seconds between Harbor writing a task's grade and the Runner saving it ends that agent step
   for good: the grade is kept, never asked again, and the step cannot be completed in this folder.
   The same holds if a task's result files cannot be read when Harbor ends (a full or failing disk, changed
-  permissions): nothing is recorded as "no result", the step stops, and nothing more runs in it until the
-  files can be read.
+  permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
+  the step stops, and nothing more runs in it until the files can be read.
+- Two losses cannot be told from honest endings and are not refused: a task's `result.json` removed before
+  the Runner ever saw it reads as Harbor ending without a result, and its `ctrf.json` removed beside a reward
+  of 0 before the Runner ever saw it reads as test tools that were not installed. In both the task runs again
+  and its first grade is replaced. In practice nothing but Harbor and the Runner writes to a step's folder,
+  each try's folder is the owner's alone, and the files of every try are kept. Keep the packet's folder
+  private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
 

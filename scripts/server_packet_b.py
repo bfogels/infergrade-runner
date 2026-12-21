@@ -237,7 +237,12 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
         "Everything stops after %d hours in all, downloads included." % hours,
         "TRAFFIC: at most %.2f GB of model and server file data (%.0f GB if nothing breaks off), retries included."
         % (math.ceil(files * 100) / 100, download / 1e9)]
-    if agents:
+    unlisted = cards_problem("strong-agent-native", accelerator) if agents else None
+    if unlisted:
+        lines += [
+            "AGENT TASKS WILL NOT RUN HERE: %s, so nothing bounds what" % unlisted,
+            "  could pass after a stop. Measure the agent steps on a machine whose cards can be listed, or add --skip agent."]
+    elif agents:
         allowance = settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]
         stop, beyond = agent_stop("strong-agent-native", accelerator)
         if stop < beyond:
@@ -284,10 +289,21 @@ def fastest_card_for_agents(allowance_gb: int) -> int:
 
 
 def agent_stop(name: str, accelerator: str) -> Tuple[int, int]:
-    """(bytes at which the agent step stops, bytes that can pass beyond that). The two add up to the allowance."""
+    """(bytes at which the agent step stops, bytes that can pass beyond that). The two add up to the allowance.
+    Raises if this machine's cards cannot be listed (`cards_problem`)."""
     limits = settings(name, accelerator)["limits"]
     beyond = agent.overshoot_bytes(limits.get("assumed_mbit") or agent.rated_mbit())
     return limits["traffic_gb"] * 10**9 - beyond, beyond
+
+
+def cards_problem(name: str, accelerator: str) -> Optional[str]:
+    """Why no speed is known for this machine's network cards, or None. Without one the agent steps cannot start,
+    and that must not stop anything else."""
+    try:
+        agent_stop(name, accelerator)
+    except lane.HarnessError as error:
+        return str(error)
+    return None
 
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
@@ -1635,6 +1651,7 @@ class Night:
         self.found: Dict[str, str] = {}
         self.models: Dict[str, Optional[str]] = {}  # setup: why its model is not here, or None
         self.speed: Optional[float] = None
+        self.card_problems: Dict[str, Optional[str]] = {}
         self.stopped = False
         # Check local limits before preparing tools or fetching a model. A damaged
         # step cannot give itself extra time or prevent an independent panel.
@@ -1757,8 +1774,12 @@ class Night:
         self.packet["server_sha256"] = self.found["server_sha256"]
         print("   tools are ready after %.0f minutes" % ((time.monotonic() - started) / 60), flush=True)
         if any("-agent-" in name for name in self.open_steps()):
-            rated = settings("strong-agent-native", self.accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()
-            print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(rated), flush=True)
+            unlisted = cards_problem("strong-agent-native", self.accelerator)
+            if unlisted:
+                print("   the agent steps will not start: %s" % unlisted, flush=True)
+            else:
+                rated = settings("strong-agent-native", self.accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()
+                print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(rated), flush=True)
 
     def model(self, setup: str) -> Optional[str]:
         """Fetch a model before the first step that needs it. Without it, only that model's steps are lost."""
@@ -1813,10 +1834,8 @@ class Night:
             print("%s ... %s" % (name, LATE_RESULT), flush=True)
         elif name not in self.steps:
             self.leave_out(name, record)
-        elif "-agent-" in name and agent_stop(name, self.accelerator)[0] < agent_stop(name, self.accelerator)[1]:
-            self.not_started(name, record, CARD_TOO_FAST + " rated %d Mbit/s together, so %.1f GB could pass after "
-                             "a stop, which leaves too little of the traffic allowance" % (
-                                 agent.rated_mbit(), agent_stop(name, self.accelerator)[1] / 1e9))
+        elif "-agent-" in name and self.card_problem(name):
+            self.not_started(name, record, self.card_problems[name])
         elif name in self.invalid_checkpoints:
             self.not_started(name, record, "invalid time or continuation checkpoint")
         elif not self.fits(name):
@@ -1845,6 +1864,20 @@ class Night:
             print("   %s in %.0f minutes, %.1f of %d hours used" % (
                 "FAILED: " + new["problem"] if new["problem"] else "ok", seconds / 60,
                 self.packet["spent_seconds"] / 3600, self.packet["hours"]), flush=True)
+
+    def card_problem(self, name: str) -> Optional[str]:
+        """Why this machine's network cards keep an agent step from starting, or None. Read once, and kept."""
+        limits, why = settings(name, self.accelerator)["limits"], None
+        try:
+            rated = limits.get("assumed_mbit") or agent.rated_mbit()
+            beyond = agent.overshoot_bytes(rated)
+            if limits["traffic_gb"] * 10**9 - beyond < beyond:
+                why = CARD_TOO_FAST + " rated %d Mbit/s together, so %.1f GB could pass after a stop, which leaves too little " \
+                                      "of the traffic allowance" % (rated, beyond / 1e9)
+        except lane.HarnessError as error:  # no figure at all: this step does not start, the others go on
+            why = "%s, so nothing bounds what could pass after a stop" % error
+        self.card_problems[name] = why
+        return why
 
     def leave_out(self, name: str, record: Optional[Mapping[str, Any]]) -> None:
         """A step that was tried stays on record. Leaving it out cannot hide a failure."""
