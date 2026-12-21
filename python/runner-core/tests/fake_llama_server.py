@@ -273,6 +273,43 @@ if os.environ.get("CUDA_VISIBLE_DEVICES", "0"):  # llama.cpp prints no such line
         print("load_tensors: offloaded %d/10 layers to GPU" % BEHAVIOR.get("offloaded", min(LAYERS, 10)), flush=True)
 for buffer in BEHAVIOR.get("buffers", []):  # such as "MTL0 model 1000"
     print("0.00.121.904 I load_tensors: %12s %s buffer size = %8.2f MiB" % (*buffer.split()[:2], float(buffer.split()[2])), flush=True)
+
+
+def log_cache():
+    """What llama-server b13368 writes about its KV cache while it loads: copied from a real log, with this start's types and sizes.
+
+    The real server writes these lines at every start. The stand-in does so only when it is given cache types, so the logs of
+    all other tests stay as they were. As that build does, it switches flash attention on for a quantized V cache, or stops if flash attention was switched off.
+    Switches for builds that do otherwise: "kv_types" [K, V] logs those whatever was asked, "kv_swapped" exchanges them,
+    "kv_silent" logs no cache line, "kv_second" [K, V] gives the second cache other types, "flash" is "disabled", "unsupported" or "silent".
+    """
+    bits, quantized = {"f32": 32, "f16": 16, "q8_0": 8.5, "q4_0": 4.5}, ("q8_0", "q4_0")
+    k, v = BEHAVIOR.get("kv_types") or [option("-ctk", "f16"), option("-ctv", "f16")]
+    if BEHAVIOR.get("kv_swapped"):
+        k, v = v, k
+    flash = {"on": "enabled", "off": "disabled"}.get(option("-fa", "auto"), "auto")
+    if option("-ctv", "f16") in quantized and flash == "disabled":
+        sys.exit("0.00.286.300 E llama_init_from_model: quantized V cache requires flash_attn to be enabled")
+    if option("-ctv", "f16") in quantized and flash == "auto":
+        print("0.00.286.300 I llama_init_from_model: enabling flash_attn since it is required for quantized V cache")
+        flash = "enabled"
+    how = BEHAVIOR.get("flash")
+    if how != "silent":
+        print("0.00.286.390 I llama_context: flash_attn            = %s" % ("disabled" if how == "disabled" else flash))
+    caches = [(CONTEXT, 6, k, v), (768, 5, *(BEHAVIOR.get("kv_second") or [k, v]))]  # a model with a second cache for layers that look at a short window
+    for cells, layers, one, two in caches if not BEHAVIOR.get("kv_silent") else []:
+        sizes = [cells * SLOTS * layers * 512 * bits[kind] / 8 / 2 ** 20 for kind in (one, two)]
+        print("0.00.294.197 I llama_kv_cache: size = %7.2f MiB (%6u cells, %3d layers, %2u/%u seqs), K (%s): %7.2f MiB, V (%s): %7.2f MiB"
+              % (sum(sizes), cells, layers, SLOTS, SLOTS, one, sizes[0], two, sizes[1]))
+        print("0.00.294.199 I llama_kv_cache: n_rot_k = %u, n_embd_head_k_all = 128" % (128 if one in quantized else 0))
+        print("0.00.294.199 I llama_kv_cache: n_rot_v = %u, n_embd_head_k_all = 128" % (64 if two in quantized else 0))
+    if flash == "auto" or how == "unsupported":
+        print("0.00.296.090 I resolve_fused_ops: Flash Attention %s" % ("not supported, set to disabled" if how == "unsupported" else "enabled"))
+    print("0.00.303.220 I sched_reserve: graph: nodes = 1038, splits = %s, input objects = 4, input tensors = 13" % BEHAVIOR.get("splits", 2), flush=True)
+
+
+if "-ctk" in sys.argv:
+    log_cache()
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")

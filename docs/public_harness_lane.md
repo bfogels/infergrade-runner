@@ -158,6 +158,8 @@ Unknown fields are refused. There is no simulated mode.
   call that loads the dataset itself. They are identical.
 - **Settings that took effect.** A managed server must confirm its context size,
   its chat template and its GPU layers in this attempt, or no question is asked.
+  If the request names [KV cache types](kv_cache_precision.md), the server's log must
+  show those too, with flash attention on.
 - **One server per run.** An attached server is checked before and after each attempt.
   If the two differ, the run never gets a score. A resume is refused if the server's build, model, chat
   template, context, slots or GPU layers changed, or if it does not report them.
@@ -229,6 +231,10 @@ It **refuses** two runs that differ in anything but the model file: panel, proto
 limits, seed, server file and settings, harness, Runner's lane code, or what the server
 reported about its build, chat template, context and GPU layers. It does not know whether both ran
 on the same machine, so make sure of that yourself.
+
+One other pair is taken: two runs of **one** model file that name different
+[KV cache types](kv_cache_precision.md) and differ in nothing else. The output then says
+`"differs_in": "kv_cache"`. A pair that differs in the file and in the types is refused.
 
 ### What was found
 

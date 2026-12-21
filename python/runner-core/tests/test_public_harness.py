@@ -245,10 +245,11 @@ class PinTests(unittest.TestCase):
         used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
-                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents"})
+                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
+                                                "public_harness_kv_cache"})
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
-                                (lane.public_harness_evidence, set()), (lane.documents, set())):
+                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
             adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
             self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
         adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))

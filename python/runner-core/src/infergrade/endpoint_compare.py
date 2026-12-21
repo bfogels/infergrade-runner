@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import card_readings, endpoint_evidence, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane
+from . import card_readings, endpoint_evidence, endpoint_performance as perf, managed_vllm as vllm, public_harness as lane, public_harness_kv_cache as kv_cache
 from .measurement_provenance import nonmeasurement as _nonmeasurement
 
 COMPARE_VERSION = "infergrade.endpoint_compare.experimental_v1"
@@ -110,6 +110,9 @@ def check(report: Any) -> None:
             raise lane.HarnessError("a run's evidence tier contradicts its server mode")
         if "model_label" in report and report["model_label"] != asked["model"]["label"]:
             raise lane.HarnessError("a report names another model than its request")
+        problem = cache_problem(report)
+        if problem:
+            raise lane.HarnessError(problem)
         if not levels or [level["concurrency"] for level in levels] != asked["load"]["concurrency"]:
             raise lane.HarnessError("a run does not hold every load level")
         for level in levels:
@@ -120,6 +123,16 @@ def check(report: Any) -> None:
             raise lane.HarnessError(problem)
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
         raise lane.HarnessError("a report has an unexpected shape") from None
+
+
+def cache_problem(report: Mapping[str, Any]) -> Optional[str]:
+    """Why a run's KV cache types are not confirmed. The run itself refuses to start its load in that case, so a report that has this was edited."""
+    server, seen = report["request"]["server"], report.get("reported_server") or {}
+    if kv_cache.FIELD not in server:
+        return "a run reports KV cache types that it did not request" if kv_cache.FIELD in seen else None
+    if server["mode"] != "managed" or kv_cache.request_problem(server[kv_cache.FIELD]) or not kv_cache._well_formed(seen.get(kv_cache.FIELD)):
+        return "a run does not record its requested KV cache types and what its server said about them"
+    return kv_cache.problem(server, seen)
 
 
 def context_tokens(report: Mapping[str, Any]) -> Optional[int]:
@@ -198,6 +211,9 @@ def label(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, Any]
     for key in ("chat_template_sha256", "slots", "gpu_layers_offloaded", "quantization_method", "kv_cache_dtype"):
         if seen[0].get(key) != seen[1].get(key):
             why.append("the servers reported a different %s" % key)
+    caches = [found.get(kv_cache.FIELD) or {} for found in seen]  # llama-server's cache types, where a run named them
+    if any(caches[0].get(key) != caches[1].get(key) for key in ("k", "v", "flash_attention")):
+        why.append("the servers reported different KV cache types or flash attention")
     return {"label": PRACTICAL if why else CONTROLLED, "not_controlled_because": why}
 
 
@@ -293,6 +309,7 @@ def compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> Dict[str, An
         notes.append("the runs used different cards of the same machine")
     sides = {name: {"engine": report.get("engine"), "build": (report.get("reported_server") or {}).get("build"), "engine_image": report.get("engine_image"), "model": report["request"]["model"],
                     "server": report["request"]["server"], "cards": cards(report), "evidence_tier": report["evidence_tier"], "weak_spots": weak_spots(report),
+                    **({kv_cache.FIELD: kv_cache.section(report["request"]["server"], report["reported_server"])} if kv_cache.FIELD in report["request"]["server"] else {}),
                     "report_sha256": lane._digest(report)} for name, report in (("first", first), ("second", second))}
     return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, **label(first, second),
             "workload": first["request"]["workload"], "workload_sha256": first["workload_sha256"], "reply": first["request"]["reply"],
