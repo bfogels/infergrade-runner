@@ -95,7 +95,7 @@ class AdapterRecordingTests(unittest.TestCase):
         self.assertEqual((events[2]["path"], base64.b64decode(events[2]["body_b64"])), ("/apply-template", request.data))
         self.assertEqual(base64.b64decode(events[4]["body_b64"]), reply)
 
-    def test_chat_reproduces_from_recorded_reads_and_clock(self):
+    def recorded_chat(self):
         content = frame(choices=[{"delta": {"content": "☃"}}])
         split = content.index(b"\xe2") + 1
         chunks = [
@@ -107,9 +107,6 @@ class AdapterRecordingTests(unittest.TestCase):
         ]
         sent, baseline = chat(chunks)
         self.assertEqual(len(sent), 1)
-        self.assertEqual((baseline["text"], baseline["reasoning_content_chars"]), ("☃", 7))
-        self.assertEqual((baseline["first_content_ms"], baseline["elapsed_ms"]), (7, 9))
-        self.assertEqual(baseline["final_payload"]["tokens_predicted"], 3)
 
         with tempfile.TemporaryDirectory() as directory:
             capture = recording.Recorder(Path(directory), simulated=True)
@@ -127,6 +124,52 @@ class AdapterRecordingTests(unittest.TestCase):
         reads = [(e["at_ns"] - request["at_ns"], base64.b64decode(e["body_b64"])) for e in events if e["event"] == "chunk"]
         self.assertEqual(reads, chunks)
         self.assertEqual(chat(reads), (sent, baseline))
+        return sent, reads, baseline
+
+    def test_chat_reproduces_from_recorded_reads_and_clock(self):
+        _, _, baseline = self.recorded_chat()
+        self.assertEqual((baseline["text"], baseline["reasoning_content_chars"]), ("☃", 7))
+        self.assertEqual((baseline["first_content_ms"], baseline["elapsed_ms"]), (7, 9))
+        self.assertEqual(baseline["final_payload"]["tokens_predicted"], 3)
+
+    def test_delay_in_a_split_character_moves_answer_time_and_total_time_together(self):
+        sent, reads, _ = self.recorded_chat()
+        # Stall the read completing the UTF-8 character, after the reasoning and first byte.
+        delayed = reads[:2] + [(at + 12_000_000_000, body) for at, body in reads[2:]]
+        requests, result = chat(delayed)
+        self.assertEqual(requests, sent)
+        self.assertEqual((result["text"], result["reasoning_content_chars"]), ("☃", 7))
+        self.assertEqual((result["first_content_ms"], result["elapsed_ms"]), (12_007, 12_009))
+        metrics = llama_cpp._metrics_from_server_completion(result, {}, None, None, deployment=True)
+        self.assertEqual((metrics["ttft_ms"], metrics["latency_ms"]), (12_007, 12_009))
+
+    def test_missing_token_count_stays_unknown_but_missing_finish_fails(self):
+        sent, reads, _ = self.recorded_chat()
+        at, last = reads[-1]
+        body, trailer = last.split(b"\n\n", 1)
+        final = json.loads(body[len(b"data: "):])
+        del final["usage"]["completion_tokens"]
+        requests, result = chat(reads[:-1] + [(at, frame(**final) + trailer)])
+        self.assertEqual(requests, sent)
+        self.assertEqual(result["text"], "☃")
+        self.assertEqual(result["final_payload"]["usage"], {"prompt_tokens": 4})
+        self.assertIsNone(result["final_payload"]["tokens_predicted"])
+        with self.assertRaisesRegex(RuntimeError, "without a finish reason"):
+            chat(reads[:-1])
+
+    def test_an_error_finish_is_not_natural_even_with_a_later_stop(self):
+        sent, reads, baseline = self.recorded_chat()
+        self.assertIs(llama_cpp._metrics_from_server_completion(baseline, {}, None, None)["natural_stop"], True)
+        at, last = reads[-1]
+        error = frame(choices=[{"delta": {}, "finish_reason": "error"}])
+        for ending, expected in ((error, False), (error + last, None)):
+            with self.subTest(later_stop=ending != error):
+                requests, result = chat(reads[:-1] + [(at, ending)])
+                self.assertEqual(requests, sent)
+                self.assertEqual(result["text"], "☃")
+                metrics = llama_cpp._metrics_from_server_completion(result, {}, None, None)
+                self.assertIs(metrics["natural_stop"], expected)
+                self.assertEqual(metrics["latency_ms"], 9)
 
     def test_parser_success_cannot_hide_an_unobserved_read(self):
         # The adapter stops at [DONE]. The transport has another read it never consumed.
