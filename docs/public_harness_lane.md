@@ -68,13 +68,23 @@ To use a server you already run, give `"model": {"label": "..."}` and
 Loopback only. Runner leaves that server running and labels the result
 `community_observation`.
 
-Two protocols:
+Three protocols. They differ in the sampler and in the thinking switch that every request
+carries, `chat_template_kwargs.enable_thinking`:
 
-- `paired_v1` compares setups of one model. Greedy, thinking off, every other
-  sampler off.
-- `reference_v1` runs a model as its makers recommend. Thinking on, plus a sampler
-  quoted from the model card at a fixed revision. Settings the card does not
-  mention are switched off, not left to the server.
+| Protocol | Thinking switch sent | Sampler | `thinking.requested` in the report |
+|---|---|---|---|
+| `paired_v1` | `false` | Greedy, every other sampler off | `off` |
+| `reference_v1` | `true` | Quoted from the model card | `on` |
+| `default_v1` | None. The request holds no `chat_template_kwargs` at all | Quoted from the model card | `model_default` |
+
+- `paired_v1` compares setups of one model.
+- `reference_v1` runs a model as its makers recommend. The sampler is quoted from the
+  model card at a fixed revision. Settings the card does not mention are switched off,
+  not left to the server.
+- `default_v1` runs a model in whatever thinking state it is in when the request says
+  nothing about thinking, which is what most chat apps send. It takes the same quoted
+  sampler and seed as `reference_v1`. A test compares the request bodies a stand-in
+  server received under both: they are equal except for the switch.
 
 ```json
 "protocol": "reference_v1",
@@ -83,8 +93,27 @@ Two protocols:
 "seed": 2
 ```
 
-`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` with
-a temperature above 0 takes one. `paired_v1` draws nothing and always sends 1.
+`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` and
+`default_v1` with a temperature above 0 take one. `paired_v1` draws nothing and always sends 1.
+
+### What "no switch" means for a model
+
+Runner does not assume it. Before the first question it asks the server to render one short
+question three times: with thinking switched on, switched off, and with no switch.
+`reported_server.thinking_switch` says whether on and off gave different prompts.
+`reported_server.prompt_without_switch` says what the third prompt looked like:
+
+| Value | The prompt without a switch |
+|---|---|
+| `same_as_on` | equals the one with thinking switched on |
+| `same_as_off` | equals the one with thinking switched off |
+| `differs_from_both` | equals neither |
+| `template_has_no_switch` | equals both, because on and off give the same prompt |
+| empty | was not rendered by this server |
+
+Every protocol records this. What the model then did is read from its replies, as before:
+`summary.items_with_reasoning` counts the replies that hold thinking, and `thinking.verdict`
+sums up what the replies and the template showed. See the [limits](#limits-of-this-version) of this evidence.
 
 Unknown fields are refused. There is no simulated mode.
 
@@ -193,6 +222,12 @@ directions, from the interval of candidate minus comparator (95% unless you set 
 | `unresolved` | None of these |
 | `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
 
+A `default_v1` run asked for nothing about thinking, so nothing its replies hold can contradict
+the request: neither thinking rule applies to it. How many replies hold thinking is shown and is
+never a reason to withhold or a judgement of quality. Every other reason applies as before. Two
+`default_v1` runs are also refused if their servers rendered the prompt without a switch
+differently, and a `default_v1` run is never compared with a run of another protocol.
+
 Found is not the same as important. `larger_than_margin` is true if the whole interval lies
 beyond the margin, false if all of it lies within, and empty if neither is certain. An
 interval from -2.8 to -0.4 points is a real loss **and** within a 3-point margin. An
@@ -275,7 +310,7 @@ answers stays empty.
 
 ### Several seeds
 
-A `reference_v1` run draws its answers at random. One seed for each file is a fair test, but
+A `reference_v1` or `default_v1` run draws its answers at random. One seed for each file is a fair test, but
 needs more questions. If the panel is too small for that, run every file with the same few
 seeds and give one folder for each:
 
@@ -421,7 +456,18 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 
 - The report says what the template and replies showed about thinking.
   `none_observed` is not proof that thinking was off, and a model without a thinking
-  switch makes both protocols behave alike.
+  switch makes all three protocols behave alike in this respect.
+- `prompt_without_switch` is about one prompt: a single short question with no system
+  message and no tools, as this server rendered it. A template can treat a long
+  conversation or tools differently. The server can also fill in a default of its own before the
+  template runs, so the value belongs to this server build and this template together, and
+  another engine can start the same model file in another state. It shows the prompt, not
+  the replies: a model can think after a prompt that looks like "off", and can leave it out
+  after one that looks like "on". Thinking that the server neither separates nor leaves
+  inside `<think>` tags is not counted at all.
+- `default_v1` has only run against a stand-in server so far, not against a real model or
+  the real harnesses. `index-components` and the experimental worker refuse it by name.
+  Agent tasks share this lane's request check, so they accept it; that path is untested.
 - Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
   for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
   copy of its authors' code.

@@ -154,6 +154,26 @@ class RequestTests(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "seed is only for reference_v1"):
                 lane.validate_request(request)
 
+    def test_the_default_protocol_is_the_reference_one_without_any_thinking_switch(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_k": 20}}
+        self.assertEqual({name: lane.THINKING_REQUESTED[protocol["thinking"]] for name, protocol in lane.PROTOCOLS.items()},
+                         {"paired_v1": "off", "reference_v1": "on", "default_v1": "model_default"})
+        default, reference = (lane.generation_config(lane.validate_request(dict(self.request, protocol=protocol, sampler=quoted, seed=7)))
+                              for protocol in ("default_v1", "reference_v1"))
+        self.assertNotIn("chat_template_kwargs", default["extra_body"])
+        self.assertNotIn("enable_thinking", json.dumps(default))
+        self.assertEqual(reference["extra_body"].pop("chat_template_kwargs"), {"enable_thinking": True})
+        self.assertEqual(default, reference, "the switch is the only difference")
+        self.assertEqual(lane.generation_config(self.request)["extra_body"]["chat_template_kwargs"], {"enable_thinking": False})
+        asked = dict(self.request, protocol="default_v1", sampler=quoted)
+        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "unknown fields"), ({"chat_template_kwargs": {}}, "unknown fields"),
+                                ({"sampler": dict(quoted, settings={"temperature": 0.0}), "seed": 2}, "seed is only for"),
+                                ({"sampler": dict(quoted, source="https://example.com/card")}, "fixed revision")):
+            with self.subTest(change), self.assertRaisesRegex(lane.HarnessError, message):
+                lane.validate_request(dict(asked, **change))
+        with self.assertRaisesRegex(lane.HarnessError, "required for reference_v1 and default_v1"):
+            lane.validate_request(dict(self.request, protocol="default_v1"))
+
     def test_attach_is_loopback_http_only(self):
         for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
                     "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
@@ -791,6 +811,56 @@ class RunTests(unittest.TestCase):
         self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
         self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
 
+    def test_a_default_run_sends_no_thinking_switch_and_says_so(self):
+        """The bodies the stand-in server received: the reference run's, minus the switch and nothing else."""
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_p": 0.9, "top_k": 20}}
+        sent, reports = {}, {}
+        for protocol in ("reference_v1", "default_v1"):
+            # This stand-in thinks only when asked to, and takes a request without the switch as asking.
+            request = dict(make_request(self.work, thinks="if_asked", unswitched="on"), protocol=protocol, sampler=quoted, seed=7)
+            reports[protocol] = self.run_lane(request)
+            log = Path(request["model"]["path"] + ".requests")
+            sent[protocol] = [json.loads(body) for body in log.read_text().splitlines()]
+            log.unlink()
+            shutil.rmtree(self.out)
+        self.assertEqual([len(bodies) for bodies in sent.values()], [4, 4])
+        for body in sent["default_v1"]:
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertNotIn("enable_thinking", json.dumps(body))
+        self.assertEqual([body.pop("chat_template_kwargs") for body in sent["reference_v1"]], [{"enable_thinking": True}] * 4)
+        self.assertEqual(sent["default_v1"], sent["reference_v1"], "the switch is the only difference")
+        report = reports["default_v1"]
+        self.assertEqual((report["state"], report["identity"]["protocol"], report["thinking"]), ("complete", "default_v1", {"requested": "model_default", "verdict": "thinking_observed"}))
+        self.assertEqual((reports["reference_v1"]["thinking"]["requested"], report["reported_server"]["thinking_switch"], report["reported_server"]["prompt_without_switch"]),
+                         ("on", True, "same_as_on"))
+        self.assertNotIn("chat_template_kwargs", report["identity"]["generation"]["extra_body"])
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+        self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in report["attempts"][0]["server_logged"]["samplers"]], [(0.6, 0.9, 20.0, 1.0)])
+
+    def test_what_the_model_did_without_a_switch_is_read_from_its_replies(self):
+        """The prompt can look like thinking while no reply holds any, and the other way round. Neither is assumed from the other."""
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        for behavior, found in (({"unswitched": "off"}, ("same_as_off", "none_observed_switch_present")), ({"unswitched": "off", "thinks": True}, ("same_as_off", "thinking_observed")),
+                                ({"switch": False, "unswitched": "on"}, ("template_has_no_switch", "none_observed_no_switch"))):
+            with self.subTest(behavior):
+                report = self.run_lane(dict(make_request(self.work, **behavior), protocol="default_v1", sampler=quoted))
+                self.assertEqual((report["state"], report["thinking"]["requested"]), ("complete", "model_default"))
+                self.assertEqual((report["reported_server"]["prompt_without_switch"], report["thinking"]["verdict"]), found)
+                shutil.rmtree(self.out)
+
+    def test_the_probe_compares_the_prompt_without_a_switch_with_both_settings(self):
+        for behavior, found in (({}, (True, "same_as_off")), ({"unswitched": "on"}, (True, "same_as_on")), ({"unswitched": "other"}, (True, "differs_from_both")),
+                                ({"switch": False}, (False, "template_has_no_switch")), ({"needs_switch": True}, (True, None)), ({"identifies": False}, (None, None))):
+            request, port = make_request(self.work, **behavior), lane._free_port()
+            with self.subTest(behavior), lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "own.log", self.work):
+                for _ in range(100):
+                    with contextlib.suppress(OSError):
+                        lane._http_json("http://127.0.0.1:%d/health" % port)
+                        break
+                    time.sleep(0.05)
+                seen = lane.observe_server("http://127.0.0.1:%d/v1" % port, request, None)
+                self.assertEqual((seen["thinking_switch"], seen["prompt_without_switch"]), found)
+
     def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
         source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
         request = dict(make_request(self.work, thinks=True), protocol="reference_v1", seed=7, sampler={"source": source, "settings": {"temperature": 0.6}})
@@ -1103,6 +1173,12 @@ class InspectLogTests(unittest.TestCase):
             path.write_text(json.dumps({"eval": dict(good, **change)}))
             with self.subTest(change):
                 self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation), expected)
+        # A log that sent a thinking switch is not a run of the protocol that sends none.
+        unswitched = dict(generation, extra_body={key: value for key, value in generation["extra_body"].items() if key != "chat_template_kwargs"})
+        path.write_text(json.dumps({"eval": good}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", unswitched), lane.inspect_log.settings_problem(path, "m", generation)), ("harness_used_other_settings", None))
+        path.write_text(json.dumps({"eval": dict(good, model_generate_config=dict(good["model_generate_config"], extra_body=unswitched["extra_body"]))}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", unswitched), lane.inspect_log.settings_problem(path, "m", generation)), (None, "harness_used_other_settings"))
 
     def test_the_fullest_log_wins_so_an_early_stop_loses_nothing(self):
         self.ingest(self.samples, "2026-01-01_a.json")
@@ -1118,6 +1194,12 @@ class InspectLogTests(unittest.TestCase):
         self.assertEqual(command[1:8], ["-I", "-m", "inspect_ai", "eval", "inspect_evals/mmlu_pro", "-T", "shuffle=false"])
         self.assertEqual(command[command.index("--sample-id") + 1], "9,7")
         self.assertFalse({"--system-message", "--solver", "--prompt", "--cache", "--limit"} & set(command))
+        self.assertEqual(json.loads(command[command.index("--extra-body") + 1])["chat_template_kwargs"], {"enable_thinking": False})
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        default = lane.generation_config({"protocol": "default_v1", "sampler": quoted, "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        body = lane.inspect_log.command(Path("py"), panel, "m", default, self.logs)
+        self.assertNotIn("enable_thinking", " ".join(body))
+        self.assertNotIn("chat_template_kwargs", json.loads(body[body.index("--extra-body") + 1]))
         self.ingest(self.samples[:1])
         self.assertEqual(lane.inspect_log.command(Path("py"), panel, "m", generation, self.logs)[4], "eval-retry")
 

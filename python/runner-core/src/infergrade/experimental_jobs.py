@@ -73,7 +73,7 @@ def validate_job(job: Any) -> Dict[str, Any]:
         _closed(job, "job", {**common, "panel": str, "protocol": str})
         _closed(job["limits"], "limits", dict.fromkeys(("output_tokens_per_item", "total_output_tokens", "wall_seconds", "request_timeout_seconds"), int))
         if job["protocol"] != "paired_v1":
-            raise JobError("only the paired_v1 protocol can be queued")  # reference_v1 needs a sampler quoted from a model card
+            raise JobError("only the paired_v1 protocol can be queued")  # reference_v1 and default_v1 need a sampler quoted from a model card
         return job
     _closed(job, "job", {**common, "workload": str, "load": dict, "reply": dict}, {"first_answer_target_ms": int})
     _closed(job["limits"], "limits", {"wall_seconds": int, "request_timeout_seconds": int})
