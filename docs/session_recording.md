@@ -8,7 +8,14 @@ transport. They never open a listener.
 
 `test_session_recording_adapter` compares the request and complete adapter
 result with capture off, with capture on and after reading the saved chunks
-on a synthetic clock. It also checks a parser that stops at `[DONE]` before
+on a synthetic clock. Its in-process replay helper handles one successful
+event stream for the fixture request. It checks the serialized method, path
+and body before returning any bytes. Failed exchanges cannot supply a
+successful answer. A native completion that reads through EOF includes the
+wait for the connection to close. A chat parser that stops at `[DONE]` does
+not incur that wait.
+
+The tests also check a parser that stops at `[DONE]` before
 the last read. Even if the parser succeeded, the independent byte count
 reveals that the recording is incomplete. This checks a simulated exchange.
 It does not establish real transport coverage or reproduce a benchmark run.
@@ -105,7 +112,12 @@ observations. Its result is always marked replayed and cannot be published.
 For IFBench, MMLU-Pro and BBEH, the check uses the pinned panel, saved native
 logs, existing ingestion code and summary calculation. It compares the exact
 items, summary, generation and token totals, and the regrade's identity and
-report digests where available. It checks that each attempt's recorded generation
+report digests where available. Python versions can round the last bit of a
+Wilson interval differently. Only these endpoints allow an absolute difference
+of up to `sys.float_info.epsilon` (about 2.22 × 10⁻¹⁶). Counts, rates, times,
+items and the regrade's report digest still require an exact match.
+The reader also checks the managed server observations and recorded launch
+against the requested settings. It checks that each attempt's recorded generation
 count selects a span of the server log with the matching token total. It also
 checks the individual reply lengths regardless of panel order. This cannot
 establish which reply belonged to which request. The original regrade is never run again.
