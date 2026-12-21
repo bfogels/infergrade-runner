@@ -28,6 +28,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import sys
@@ -101,7 +102,9 @@ LIMITS = {
     "hours": HOURS, "inventory_seconds": 300, "tools_seconds": 1200, "model_download_seconds": 10800,
     "received_per_file": 1.5, "tools_traffic_gb": 8, "agent_step_traffic_gb": 20, "free_disk_gb": {"tools": 8, "agent_tasks": 30},
     "continued_at_most": 2, "seconds_beyond_the_run": 300, "agent_needs_seconds": 3600}
-NEEDED_MBIT = 40  # at this speed or faster, the first night fits even if every step takes its whole limit
+# At this speed or faster, the first night fits even if every step, the model check included, takes its whole limit:
+# 300 s inventory + 1,200 s tools and runtime + 900 s check + 29,100 s steps leave 4,500 s for 25.1 GB.
+NEEDED_MBIT = 45
 REPLY, CONTEXT = {"standard": 8192, "native": 32768}, {"standard": 24576, "native": 49152}
 # With thinking on, even 46 replies of full length end in time at 95 tokens per second.
 SECONDS = {
@@ -116,15 +119,25 @@ AGENT = {
 # A CPU is far slower. A rehearsal uses one tiny model for both setups, short replies and one agent task.
 REHEARSAL = {
     "model": first.MODEL, "reply": 24, "context": 8192, "panel_seconds": 900, "task": "log-summary-date-ranges",
-    "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 20000,
-              "wall_seconds": 900, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5}}
+    # Rehearsal settings only, never the real night's: the step's limit must exceed the task's own (900 s for the
+    # agent, 900 s for its tests, and its setup), so that a slow machine ends with a graded "out of time" task
+    # instead of a step cut off in the middle. Replies of 64 tokens make the agent ask again and again: GitHub's
+    # machines have used 1,150 to 6,406 server tokens on this one task.
+    "agent": {"turns_per_task": 2, "output_tokens_per_reply": 64, "total_output_tokens": 40000,
+              "wall_seconds": 2100, "time_multiplier": 1, "free_disk_gb": 5, "traffic_gb": 5,
+              # GitHub's runners state no card speed. The rehearsal says what it assumes instead of the 10 Gbit/s.
+              "assumed_mbit": 100}}
 TOOLS_AHEAD = 1_500_000_000  # booked before the tools are installed, because pip does not say how far it is
 ASKED_AT_MOST = {"evalscope": 15, "inspect": 9}  # requests per question, when a server keeps failing
 # Ends that are nobody's answer and may be continued. A limit or a stop never is.
 _CONTINUE = (None, "a_task_image_could_not_be_fetched", "harness_failed", "server_exited")
+# A killed attempt can lose the reply it was writing, which the server logged all the same. The panel's token
+# budget has room for this many. Before an attempt could lose one more, the step starts again from the beginning.
+LOST_REPLIES = 3
 PAUSE, GRACE = 30, 180  # seconds before continuing, and for an orderly stop
 TOOLS_COUNTER = "tools.traffic"
-ATTENDED_ONLY = "requires --attended because task traffic has no hard cap"
+PREPARE = ("PYTHONPATH={src} python3 -m infergrade.cli public-benchmark prepare",
+           "PYTHONPATH={src} python3 -m infergrade.cli agent-tasks prepare")
 LEFT_OUT, LATER = "left out by the owner", "belongs to the second night"
 NOT_STARTED = "not started: "
 LIBRARY_MISMATCH = "the server libraries differ from the packet runtime"
@@ -159,7 +172,7 @@ def settings(name: str, accelerator: str) -> Dict[str, Any]:
     seconds = SECONDS["%s-%s" % (setup, mode)][suite] if real else REHEARSAL["panel_seconds"]
     return {**asked, "panel": PANELS[suite], "items": count,
             "context_tokens": CONTEXT[mode] if real else REHEARSAL["context"],
-            "limits": {"output_tokens_per_item": reply, "total_output_tokens": count * reply,
+            "limits": {"output_tokens_per_item": reply, "total_output_tokens": (count + LOST_REPLIES) * reply,
                        "wall_seconds": seconds, "request_timeout_seconds": 1800},
             "requests": count * ASKED_AT_MOST[panel["harness"]]}
 
@@ -184,7 +197,7 @@ def reason_to_skip(name: str, skip: Sequence[str], second_night: bool, attended:
         return LEFT_OUT
     if name in SECOND_NIGHT and not second_night:
         return LATER
-    return ATTENDED_ONLY if "-agent-" in name and not attended else None
+    return None
 
 
 def planned(skip: Sequence[str], second_night: bool = True, attended: bool = False) -> List[str]:
@@ -224,17 +237,31 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
         "Everything stops after %d hours in all, downloads included." % hours,
         "TRAFFIC: at most %.2f GB of model and server file data (%.0f GB if nothing breaks off), retries included."
         % (math.ceil(files * 100) / 100, download / 1e9)]
-    if allowed:
-        tools = LIMITS["tools_traffic_gb"]
-        tasks = agents * settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]
+    unlisted = cards_problem("strong-agent-native", accelerator) if agents else None
+    if unlisted:
         lines += [
-            "SUPERVISED OR CPU REHEARSAL ONLY. %.0f GB combined estimate, no hard cap on tool or agent traffic."
-            % (files + tools + tasks),
-            "Thresholds are %d GB for tools and %d GB for the agent steps. Install sizes and sampled counters"
-            % (tools, tasks),
-            "can miss retries and traffic between samples."]
-    else:
-        lines.append("Unattended runs require preinstalled, verified tools. Agent tasks are excluded.")
+            "AGENT TASKS WILL NOT RUN HERE: %s, so nothing bounds what" % unlisted,
+            "  could pass after a stop. Measure the agent steps on a machine whose cards can be listed, or add --skip agent."]
+    elif agents:
+        allowance = settings("strong-agent-native", accelerator)["limits"]["traffic_gb"]
+        stop, beyond = agent_stop("strong-agent-native", accelerator)
+        if stop < beyond:
+            lines += [
+                "AGENT TASKS WILL NOT RUN HERE: this machine's network cards are rated %d Mbit/s together, so %.1f GB"
+                % (settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit(), beyond / 1e9),
+                "  could pass after a stop, more than the %d GB allowance leaves. Nothing on this machine changes that;"
+                % allowance,
+                "  measure the agent steps on a machine whose cards are rated %d Mbit/s or less together, or add --skip agent."
+                % fastest_card_for_agents(allowance)]
+        else:
+            lines += [
+                "Agent tasks: at most %d GB of task traffic per agent step, images included. The counters are read"
+                % allowance,
+                "at least every %.0f s and removing a task takes up to %.0f s, so up to %.1f GB can pass after the stop;"
+                % (agent.MAX_GAP, agent.CUT_SECONDS, math.ceil(beyond / 1e8) / 10),
+                "  each step therefore stops at %.2f GB: %s." % (max(0, stop) / 1e9, overshoot_text(
+                    settings("strong-agent-native", accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()))]
+    lines.append("The benchmark tools must be installed before the night (see the guide); their installers retry on their own.")
     lines += [
         "Free disk needed: %d GB." % math.ceil(disk),
         "YOUR CONNECTION SHOULD MANAGE %d Mbit/s (%.0f GB in %.0f minutes). The speed is measured with the first"
@@ -246,6 +273,38 @@ def describe_limits(accelerator: str, skip: Sequence[str], hours: int, second_ni
 
 
 # Machine and files ----------------------------------------------------------------------------
+
+def overshoot_text(mbit: int) -> str:
+    """The most that can pass beyond the stop, rounded up: both directions at the card's rated speed."""
+    return "at most %.1f GB, both directions at the %.0f Mbit/s your plugged-in network cards are rated for together%s" % (
+        math.ceil(agent.overshoot_bytes(mbit) / 1e8) / 10, mbit, "" if mbit != agent.ASSUMED_MBIT else " (or assumed, if none says)")
+
+
+CARD_TOO_FAST = "this machine's network cards are"
+
+
+def fastest_card_for_agents(allowance_gb: int) -> int:
+    """The highest combined rated speed at which at least half the agent allowance is left before the stop."""
+    return int(allowance_gb * 10**9 / 2 * 8 / 1e6 / (2 * (agent.MAX_GAP + agent.CUT_SECONDS)))
+
+
+def agent_stop(name: str, accelerator: str) -> Tuple[int, int]:
+    """(bytes at which the agent step stops, bytes that can pass beyond that). The two add up to the allowance.
+    Raises if this machine's cards cannot be listed (`cards_problem`)."""
+    limits = settings(name, accelerator)["limits"]
+    beyond = agent.overshoot_bytes(limits.get("assumed_mbit") or agent.rated_mbit())
+    return limits["traffic_gb"] * 10**9 - beyond, beyond
+
+
+def cards_problem(name: str, accelerator: str) -> Optional[str]:
+    """Why no speed is known for this machine's network cards, or None. Without one the agent steps cannot start,
+    and that must not stop anything else."""
+    try:
+        agent_stop(name, accelerator)
+    except lane.HarnessError as error:
+        return str(error)
+    return None
+
 
 def runtime_for(accelerator: str) -> Dict[str, Any]:
     releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
@@ -475,14 +534,27 @@ def fetch_tools(work: Path, accelerator: str, steps: Sequence[str], attended: bo
     if attended or accelerator == "cpu":
         install_tools(folder, steps)
     else:
-        if any("-agent-" in name for name in steps):
-            raise PacketError("agent steps require --attended")
-        for name in ("evalscope", "inspect"):
+        missing = []
+        names = ("evalscope", "inspect", "harbor") if any("-agent-" in name for name in steps) else ("evalscope", "inspect")
+        for name in names:
             spec = lane.harness_pins(lane.load_pins(), name)
             try:
                 lane.verify_prepared(lane.harness_home(spec, lane.default_cache()), spec)
-            except (lane.HarnessError, OSError, ValueError) as error:
-                raise PacketError("%s must be preinstalled and verified before an unattended run" % name) from error
+            except (lane.HarnessError, OSError, ValueError):
+                missing.append(name)
+        if "harbor" in names and "harbor" not in missing:
+            home = lane.harness_home(lane.harness_pins(lane.load_pins(), "harbor"), lane.default_cache())
+            if not (home / "terminal-bench-2.1/.git").is_dir():
+                missing.append("the Terminal-Bench tasks")
+            else:
+                agent.fetch_tasks(home, agent.load_tasks()["source"])  # checks the copy, fetches nothing
+        if missing:
+            src = shlex.quote(str(ROOT / "python/runner-core/src"))
+            raise PacketError(
+                "%s must be installed before the night. Their installers retry on their own and report nothing "
+                "of it, so their traffic has no limit the packet could keep. Run these two commands, watch them "
+                "finish (about 2 GB, a few minutes), then start the packet again:\n  %s\n  %s"
+                % (", ".join(missing), *(command.format(src=src) for command in PREPARE)))
     archive, pin = folder / (runtime["runtime_id"] + ".tar.gz"), runtime["archive"]
     speed = fetch(pin["url"], archive, pin["sha256"], pin["size_bytes"], deadline)
     server = first.unpack_server(archive, folder / runtime["runtime_id"])
@@ -561,6 +633,95 @@ class Watch(first.GpuWatch):
 
 # Running one step ------------------------------------------------------------------------------
 
+# The strong model's check before its long steps. Not graded: it shows only whether the server works.
+CHECK = {"cuda": {"context": 65536, "prompt_tokens": 60000, "reply_tokens": 1024},
+         "cpu": {"context": 8192, "prompt_tokens": 1500, "reply_tokens": 512}, "seconds": 900}
+CHECK_ASKS = ("What is the largest number in the list above? Answer in one sentence.",
+              "Write three sentences about the sea.", "Explain in two sentences what a prime number is.")
+
+
+def one_character(text: str) -> bool:
+    """A reply that is a run of one repeated character, as broken GPU kernels write."""
+    shown = re.sub(r"\s", "", text)
+    return len(shown) >= 8 and len(set(shown)) == 1
+
+
+def check_model(work: Path, setup: str, found: Mapping[str, str], accelerator: str) -> Dict[str, Any]:
+    """Load the model as its steps will, read one long prompt, write a few replies. Returns what was seen.
+
+    It fails if the server dies, a reply is a run of one repeated character, or every reply is cut off.
+    """
+    shape, model = CHECK[accelerator], model_for(setup, accelerator)
+    folder = work / (setup + "-check")
+    folder.mkdir(exist_ok=True, mode=0o700)
+    port = lane._free_port()
+    request = {"model": {"label": model["label"], "path": str(work / "assets" / model["file"])},
+               "server": {"binary": found["server"], "context_tokens": shape["context"], "gpu_layers": 99 if accelerator == "cuda" else 0}}
+    seen: Dict[str, Any] = {"passed": False, "problem": None, "prompt_tokens": None, "replies": []}
+    base = "http://127.0.0.1:%d" % port
+    with lane._Stop() as stop, lane.leashed(lane.server_command(request, port), lane._base_env({"HOME": str(folder)}),
+                                            folder / "server.log", folder) as process:
+        try:
+            lane._wait_ready(base + "/health", process, stop, time.monotonic() + 600, lambda: None)
+            count = shape["prompt_tokens"] // 4
+            for _ in range(3):  # sized with the model's own tokenizer, near the context the steps use
+                numbers = ", ".join(str(n) for n in range(1, count))
+                tokens = lane._http_json(base + "/tokenize", {"content": numbers}, timeout=120)["tokens"]
+                # Every number needs a token at least, and no number needs ten. Anything else is a broken answer,
+                # which must not decide how much text is built next.
+                if not isinstance(tokens, list) or not count <= len(tokens) <= 10 * count:
+                    raise ValueError("the tokenizer gave an impossible count")
+                count = min(shape["prompt_tokens"], max(2, int(count * shape["prompt_tokens"] / len(tokens))))
+            for n, ask in enumerate(CHECK_ASKS):
+                text = ("Here is a list of numbers: %s.\n\n%s" % (numbers, ask)) if n == 0 else ask
+                answer = lane._http_json(base + "/v1/chat/completions", {
+                    "messages": [{"role": "user", "content": text}], "max_tokens": shape["reply_tokens"], "temperature": 0,
+                    "chat_template_kwargs": {"enable_thinking": False}}, timeout=600)
+                choice, used = answer["choices"][0], answer["usage"]
+                written = (choice["message"].get("content") or "") + (choice["message"].get("reasoning_content") or "")
+                if n == 0:
+                    seen["prompt_tokens"] = used["prompt_tokens"]
+                seen["replies"].append({"tokens": used["completion_tokens"], "finish": choice.get("finish_reason"),
+                                        "one_character": one_character(written), "empty": not written.strip()})
+        except (lane.HarnessError, OSError, ValueError, KeyError, IndexError, TypeError):
+            seen["problem"] = "the server stopped or did not answer"
+        if not seen["problem"] and process.poll() is not None:
+            seen["problem"] = "the server stopped"
+    seen["problem"] = seen["problem"] or check_problem(seen, accelerator)
+    seen["passed"] = not seen["problem"]
+    return seen
+
+
+def strong_check_problem(packet: Mapping[str, Any], measured_steps: Sequence[str]) -> Optional[str]:
+    """Measured strong steps need the strong model's passed check on record."""
+    if not any(name.startswith("strong-") for name in measured_steps):
+        return None
+    checks = packet.get("checks")
+    seen = checks.get("strong") if isinstance(checks, dict) else None
+    problem = check_problem(seen, packet["accelerator"])
+    if problem or not isinstance(seen, dict) or seen.get("passed") is not True or seen.get("problem") is not None:
+        return "the strong model's check before its steps is missing or failed: %s" % (problem or "not passed")
+    return None
+
+
+def check_problem(seen: Any, accelerator: str) -> Optional[str]:
+    """Why a recorded model check does not show a working server. The same rule while running and offline."""
+    try:
+        replies, prompt = seen["replies"], seen["prompt_tokens"]
+        if len(replies) != len(CHECK_ASKS) or not _whole(prompt) or prompt < CHECK[accelerator]["prompt_tokens"] // 2:
+            return "the long prompt or a reply is missing"
+        if any(not _whole(reply["tokens"], 1) or reply["finish"] not in ("stop", "length") or reply["empty"] is not False
+               or type(reply["one_character"]) is not bool for reply in replies):
+            return "a reply is empty, has no token count, or did not end normally"
+        if any(reply["one_character"] for reply in replies):
+            return "a reply was a run of one repeated character"
+        if all(reply["finish"] == "length" for reply in replies):
+            return "every reply was cut off"
+    except (KeyError, TypeError):
+        return "the check's record is incomplete"
+    return None
+
+
 def request_for(name: str, found: Mapping[str, str], accelerator: str, work: Path) -> Dict[str, Any]:
     setup, _, mode = name.split("-")
     asked, model = settings(name, accelerator), model_for(setup, accelerator)
@@ -576,12 +737,77 @@ def request_for(name: str, found: Mapping[str, str], accelerator: str, work: Pat
 
 
 def saved_state(folder: Path) -> Optional[str]:
-    """None, "incomplete" or "complete", as the lane itself recorded it."""
-    if not (folder / "run.json").is_file():
+    """None, "incomplete" or "complete", as the lane itself recorded it.
+
+    The lane writes its checkpoint before it starts a server or a task. Without one, a fresh start is right only
+    while nothing else of the step is there: beside a report, a regrade, a server log or a trial folder, a missing
+    checkpoint would let answered work be asked again, so it is refused, as packet A does.
+    """
+    listed = _listing(folder, optional=True)
+    if "run.json" not in listed:
+        if listed and _has_evidence(folder, listed):
+            raise PacketError("%s/run.json is missing beside the step's evidence. Preserve this folder and check the "
+                              "original checkpoint" % folder.name)
         return None
-    saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    if not stat.S_ISREG(listed["run.json"].st_mode) or ("report.json" in listed and not stat.S_ISREG(listed["report.json"].st_mode)):
+        raise PacketError("%s holds a checkpoint or report that is not a regular file. Preserve this folder and check it"
+                          % folder.name)
+    try:
+        saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise PacketError("cannot read %s/run.json" % folder.name) from error
+    if not isinstance(saved, dict):
+        raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
+    known = saved.get("state") in ("incomplete", "complete") if "state" in saved else type(saved.get("complete")) is bool
+    if not known:
+        raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
     done = saved.get("state") == "complete" or saved.get("complete") is True
-    return "complete" if done and (folder / "report.json").is_file() else "incomplete"
+    return "complete" if done and "report.json" in listed else "incomplete"
+
+
+def _listing(folder: Path, optional: bool = False) -> Dict[str, os.stat_result]:
+    """A folder's entries, each with what it is itself, from a listing that raises on failure.
+
+    Only an `optional` folder that is itself not there has none. A link in its place, a listing that cannot be
+    opened, and an entry that cannot be looked at, also one that went away while the folder was listed, are all
+    refused: an empty answer would let a step with work in it start afresh.
+    """
+    refuse = "cannot list %s; preserve the folder and check it" % folder.name
+    try:
+        itself = os.stat(folder, follow_symlinks=False)
+    except FileNotFoundError as error:
+        if optional:
+            return {}
+        raise PacketError(refuse) from error
+    except OSError as error:
+        raise PacketError(refuse) from error
+    if not stat.S_ISDIR(itself.st_mode):
+        raise PacketError("%s is not a folder (a link, or a file); preserve it and check it" % folder.name)
+    try:
+        with os.scandir(folder) as entries:
+            return {entry.name: entry.stat(follow_symlinks=False) for entry in entries}
+    except OSError as error:
+        raise PacketError(refuse) from error
+
+
+def _has_evidence(folder: Path, listed: Mapping[str, os.stat_result]) -> bool:
+    """A report, a regrade, a server log or any trial folder: work that a fresh start would lose or repeat.
+
+    A link under `private` may point at exactly that, and is never followed: it is refused instead of skipped.
+    """
+    if "report.json" in listed or "rescore.json" in listed:
+        return True
+    if "private" not in listed:
+        return False
+    private = _listing(folder / "private")
+    if "server.log" in private:
+        return True
+    for name, info in private.items():
+        if stat.S_ISLNK(info.st_mode):
+            raise PacketError("%s/private/%s is a link. Preserve this folder and check what it points at" % (folder.name, name))
+        if stat.S_ISDIR(info.st_mode) and "job" in _listing(folder / "private" / name):
+            return True
+    return False
 
 
 def used_seconds(folder: Path) -> float:
@@ -602,6 +828,11 @@ def _checkpoint_seconds(name: str, saved: Mapping[str, Any]) -> float:
     if not isinstance(saved["attempts"], list):
         raise PacketError("invalid panel attempts")
     return sum(_seconds(attempt["wall_seconds"]) for attempt in saved["attempts"])
+
+
+def _attempts(folder: Path) -> int:
+    saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    return len(saved["attempts"]) if isinstance(saved["attempts"], list) else int(saved["attempts"])
 
 
 def ended(report: Mapping[str, Any]) -> Optional[str]:
@@ -630,8 +861,15 @@ def measure(work: Path, name: str, found: Mapping[str, str], accelerator: str, c
     devices = SETUPS[setup]["gpus"] if accelerator == "cuda" else None
     counter = work / (name + ".continued")  # on disk, so that "at most twice" holds over all runs
     continued = _continuations(counter)
-    while saved_state(folder) != "complete":
-        state = saved_state(folder)
+    while True:
+        state = saved_state(folder)  # read once per round: what decides to go on also decides how
+        if state == "complete":
+            break
+        if state == "incomplete" and suite != "agent" and _attempts(folder) > LOST_REPLIES:
+            # Every broken attempt may have lost a reply that the budget has to cover. Starting over would not
+            # undo them, so the checkpoint stays as it is.
+            raise PacketError("the panel's reserve for replies lost in broken attempts is used up; "
+                              "its checkpoint is kept, and it can only be measured again in a new folder")
         if state is None:
             first.set_aside(folder)
         with Watch(work / (name + ".gpu.json"), fresh=state is None):
@@ -690,8 +928,19 @@ def placement_problem(name: str, record: Mapping[str, Any], accelerator: str) ->
         return None
     setup = SETUPS[name.split("-")[0]]
     indices = setup["gpus"].split(",")
-    weights = {device: size for device, size in record["devices"].items()
-               if re.fullmatch(r"CUDA\d+", device) and size > 0}
+    starts = record["devices"] if isinstance(record["devices"], list) else [record["devices"]]
+    if not starts:
+        return "the server log shows no model load"
+    for devices in starts:  # every server start on its own; a later one cannot inherit an earlier one's cards
+        problem = _start_problem(setup, indices, devices, record["gpu_memory_added_mb"])
+        if problem:
+            return problem
+    return None
+
+
+def _start_problem(setup: Mapping[str, Any], indices: List[str], devices: Mapping[str, float],
+                   added: Mapping[str, int]) -> Optional[str]:
+    weights = {device: size for device, size in devices.items() if re.fullmatch(r"CUDA\d+", device) and size > 0}
     wanted = ["CUDA%d" % n for n in range(len(indices))]
     if sorted(weights) != wanted:
         return "the server log shows model weights on %s, expected %s" % (sorted(weights) or "no GPU", wanted)
@@ -699,7 +948,7 @@ def placement_problem(name: str, record: Mapping[str, Any], accelerator: str) ->
         return "only %.0f MiB of the model are on the GPUs, expected at least %d, with %d on each" % (
             sum(weights.values()), setup["weights_mb"], setup["weights_mb_per_card"])
     for device, index in zip(wanted, indices):
-        if record["gpu_memory_added_mb"].get(index, 0) < 0.9 * weights[device]:
+        if added.get(index, 0) < 0.9 * weights[device]:
             return "nvidia-smi did not show the model's weights on GPU %s" % index
     return None
 
@@ -761,6 +1010,11 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
             and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")))
 
 
+def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
+    """Its grade stands unproven, and the server's count may be short of the agent's: that is why it is unproven."""
+    return retry_is_sound({**row, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
+
+
 def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """A failed try can be missing Harbor metrics. The managed server still counted its tokens."""
     return (row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
@@ -799,10 +1053,18 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     if accelerator == "cuda" and report["machine"]["visible_gpus"] != SETUPS[name.split("-")[0]]["gpus"]:
         return "the tasks ran with other GPUs than this step uses"
     traffic = report["traffic"]
-    moved, gap = traffic["bytes"], traffic["longest_gap_seconds"]
-    if set(traffic) != {"bytes", "longest_gap_seconds"} or report["stopped_by"] == "traffic_cannot_be_counted" \
-            or type(gap) not in (int, float) or not math.isfinite(gap) or gap < 0 \
-            or not _whole(moved, 1) or (moved >= limits["traffic_gb"] * 10**9 and not cut_off):
+    moved, gap, cut = traffic["bytes"], traffic["longest_gap_seconds"], traffic.get("longest_cut_seconds", 0.0)
+    tails = traffic.get("tails_seconds", 0.0)
+    rated, stop = traffic["rated_mbit"], traffic["stop_at_bytes"]
+    if not {"bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes"} <= set(traffic) <= {
+            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds", "tails_seconds"} \
+            or report["stopped_by"] == "traffic_cannot_be_counted" \
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut, tails)) \
+            or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
+            or rated != limits.get("assumed_mbit", rated) \
+            or stop != limits["traffic_gb"] * 10**9 - agent.overshoot_bytes(rated) or stop < agent.overshoot_bytes(rated) \
+            or not _whole(moved, 1) or moved >= (limits["traffic_gb"] * 10**9 if cut_off else stop) \
+            or tails_problem(report, tails, moved, rated):
         return "its traffic was not counted, or was more than allowed"
     trials, summary = report["trials"], report["summary"]
     graded = [row for row in trials if row["status"] == "graded"]
@@ -810,22 +1072,60 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     seen = [(row["task"], row["trial"]) for row in trials]
     if not set(seen) <= scheduled or len(set(seen)) != len(seen) or (not cut_off and len(graded) != len(scheduled)):
         return "not every task was run and graded"
-    again = [(row["task"], row["trial"]) for row in report["set_aside"]]  # first tries that ended without a grade
-    if any(row["status"] == "graded" for row in report["set_aside"]) or not set(again) <= scheduled or len(set(again)) != len(again):
+    # Flags and counts must be what they say: a boolean, a whole number, a count covering every recorded interruption.
+    rows = [*trials, *report["set_aside"]]
+    if any(type(row["trial"]) is not int or row["trial"] < 0 or type(row.get("interrupted", False)) is not bool for row in rows) \
+            or type(report["attempts"]) is not int or report["attempts"] < 1 \
+            or type(summary["interrupted_tries"]) is not int \
+            or summary["interrupted_tries"] < sum(row.get("interrupted", False) for row in report["set_aside"]):
+        return "the tries are not recorded as whole numbers and booleans"
+    # A try for which no network was seen moved no traffic only if the agent did nothing in it and the server
+    # never answered it. Otherwise it had a network that nobody counted.
+    if any(type(row.get("no_network_seen", False)) is not bool for row in rows) \
+            or any(row.get("server_output_tokens") or (not row.get("interrupted") and agent._agent_worked(row))
+                   for row in rows if row.get("no_network_seen")):
+        return "its traffic was not counted, or was more than allowed"
+    # Each kind of row in the one shape the lane writes. An unproven grade: in `set_aside` only, graded, never
+    # interrupted, with one of the lane's reasons, which also stopped this cut-off run; at most one, for a try
+    # without a counted grade. An interrupted try: without a grade, ended "interrupted:<reason>". A first try
+    # without a grade: neither.
+    unproven = [row for row in report["set_aside"] if "unproven" in row]
+    interrupted = [row for row in report["set_aside"] if row.get("interrupted")]
+    if any("unproven" in row or (row["status"] == "graded" and row.get("interrupted")) for row in trials) \
+            or len(unproven) > 1 or any(not cut_off or row["unproven"] not in agent.UNPROVEN or row["status"] != "graded"
+                                        or type(row["passed"]) is not bool or row.get("interrupted") or row["unproven"] != report["stopped_by"]
+                                        or (row["task"], row["trial"]) in seen for row in unproven) \
+            or any("unproven" in row or row["status"] != "ungraded" or not str(row["ending"]).startswith("interrupted:") for row in interrupted) \
+            or (report["attempts"] == 1 and {(row["task"], row["trial"]) for row in interrupted} & {(row["task"], row["trial"]) for row in graded}):
+        return "a try is recorded in a shape the lane does not write"
+    # First tries that ended without a grade, once per task, and interrupted tries, as many as there were.
+    again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row]
+    every = {(row["task"], row["trial"]) for row in report["set_aside"]}
+    if any(row["status"] == "graded" and "unproven" not in row for row in report["set_aside"]) or not every <= scheduled \
+            or len(set(again)) != len(again):
         return "a try was set aside that should have counted"
     ungraded = [row for row in trials if row["status"] != "graded"]
-    if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded]):
+    if not all(unproven_is_sound(row, limits["turns_per_task"]) for row in unproven):
+        return "an unproven try has no valid measurements"
+    if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded] if "unproven" not in row):
         return "an ungraded try has no valid measurements, or they contradict each other"
     if not all(task_is_sound(row, limits["turns_per_task"]) for row in graded):
         return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
     expected = agent.summarize(trials, asked["items"], report["set_aside"], interrupted_tries=extra["interrupted_tries"])
-    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra}, summary):
+    log_total = {key: summary[key] for key in ("server_log_output_tokens",) if key in summary}
+    if any(value is not None and (type(value) is not int or value < 0) for value in log_total.values()):
+        return "the summary does not match its tasks"
+    if not cut_off and any(value is None for value in log_total.values()):
+        return "the server log's own token total is not known"  # a finished run settled it; without it nothing is concluded
+    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, summary):
         return "the summary does not match its tasks"
     attempts = [*trials, *report["set_aside"]]
     if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
         return "the allowance does not cover unfinished replies"
-    if summary["server_output_tokens"] + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
+    # The server log's own total, where the report carries it, counts against the budget as the tries' total does.
+    used = max([summary["server_output_tokens"], *(value for value in log_total.values() if value is not None)])
+    if used + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
         return "more output tokens were used than allowed"
     known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))
     if not 0 < report["wall_seconds"] <= limits["wall_seconds"] + 60 or known_seconds > report["wall_seconds"] + 60:
@@ -862,9 +1162,28 @@ def step_problem(
     problem = placement_problem(name, record, accelerator)
     if problem:
         return problem
+    starts = record["devices"] if isinstance(record["devices"], list) else [record["devices"]]
+    generating = [attempt for attempt in report["attempts"] if (attempt.get("server_logged") or {}).get("generations")] \
+        if not is_agent else []
+    if accelerator == "cuda" and len(starts) < len(generating):
+        return "the server log shows fewer model loads than attempts that generated replies"
     if is_agent:
         return agent_problem(name, report, accelerator, server_sha256)
     return text_problem(name, report, regrade or {}, accelerator, server_sha256)
+
+
+def tails_problem(report: Mapping[str, Any], tails: float, moved: int, rated: int) -> bool:
+    """Whether the recorded network ends are impossible: longer than every try could have had, or charged more
+    than all the traffic booked. The link's rate is known only for one attempt; earlier ones may have run slower."""
+    tries = len(report["trials"]) + len(report["set_aside"])
+    if tails > tries * (agent.CUT_SECONDS + 0.005) or tails > report["wall_seconds"]:
+        return True
+    return report["attempts"] == 1 and moved < math.floor((tails - 0.005 * tries) * rated * 1e6 / 8 * 2)
+
+
+# Stops after which a step's spend or the state of a try is not known.
+UNKNOWN_SPEND = ("server_log_could_not_be_read", "output_tokens_unknown", "a_trial_could_not_be_read",
+                 "a_graded_try_cannot_be_found", "traffic_cannot_be_counted")
 
 
 def finished_tasks(
@@ -875,19 +1194,32 @@ def finished_tasks(
             or report["evidence_tier"] != "managed_local_run" or placement_problem(name, record, accelerator) \
             or agent_problem(name, report, accelerator, server_sha256, cut_off=True):
         return None
+    if report["stopped_by"] in UNKNOWN_SPEND or not tokens_agree(report):  # the step's spend is not known
+        return None
     trials = [row for row in report["trials"] if row["status"] == "graded"]
-    return {**report, "trials": trials} if trials else None
+    # Tries without a grade are not lost: their spend is charged once, beside the graded tasks.
+    others = [row for row in report["trials"] if row["status"] != "graded"]
+    return {**report, "trials": trials, "set_aside": [*report["set_aside"], *others]} if trials else None
 
 
 # Cost and forecast ---------------------------------------------------------------------------------
 
+def tokens_agree(report: Mapping[str, Any]) -> bool:
+    """The rows' token total equals the server log's own, where the report carries it. Else no cost figure."""
+    summary = report["summary"]
+    return "server_log_output_tokens" not in summary or summary["server_log_output_tokens"] == summary["server_output_tokens"]
+
+
+def uncharged(report: Mapping[str, Any]) -> int:
+    """Interrupted tries without a recorded time and token count, as an older Runner left them."""
+    return report["summary"]["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in report["set_aside"])
+
+
 def task_costs(report: Mapping[str, Any]) -> Tuple[List[Optional[float]], List[int]]:
-    """Setup, work, tests and server tokens per task, including its recorded first try."""
-    earlier = {(row["task"], row["trial"]): row for row in report["set_aside"]}
+    """Setup, work, tests and server tokens per task, including every recorded earlier try of it."""
     seconds, tokens = [], []
     for row in report["trials"]:
-        first_try = earlier.get((row["task"], row["trial"]))
-        tries = [first_try, row] if first_try else [row]
+        tries = [old for old in report["set_aside"] if (old["task"], old["trial"]) == (row["task"], row["trial"])] + [row]
         parts = [attempt.get(key) for attempt in tries for key in ("setup_seconds", "agent_seconds", "test_seconds")]
         seconds.append(None if None in parts else round(sum(parts), 1))
         tokens.append(sum(attempt["server_output_tokens"] for attempt in tries))
@@ -908,7 +1240,7 @@ def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
         rows, summary = report["trials"], report["summary"]
         times, counts = task_costs(report)
         seconds, tokens = spread(times), spread(counts)
-        if summary["interrupted_tries"]:
+        if uncharged(report) or not tokens_agree(report):
             for recorded in (seconds, tokens):
                 recorded.update(partial=True, total=None)
         return {"tasks": len(rows), "passed": summary["passed"], "passed_in_time": summary["passed_in_time"], "out_of_time": summary["out_of_time"],
@@ -941,8 +1273,10 @@ def _scaled(totals: Mapping[str, float], by: float, digits: int) -> Dict[str, fl
 
 def forecast_agent(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     """All 30 reference tasks, of which the 12 measured ones are part."""
-    if report["summary"]["interrupted_tries"]:
+    if uncharged(report):
         return {"withheld": "interrupted tries left only partial measurements"}
+    if not tokens_agree(report):
+        return {"withheld": "the tries' tokens differ from the server log's total"}
     rows, pins = report["trials"], agent.load_tasks()
     times, tokens = task_costs(report)
     if None in times:
@@ -964,16 +1298,23 @@ def forecast_finished(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
     long tasks are the likeliest to be cut off, so this is rather too low.
     """
     rows = report["trials"]
-    if report["summary"]["interrupted_tries"]:
+    if uncharged(report):
         return {"withheld": "interrupted tries left only partial measurements"}
     times, tokens = task_costs(report)
     if len(rows) < 3 or None in times:
         known = len(times) - times.count(None)
         return {"withheld": "%d finished tasks with a known time are too few" % known}
-    hours = _scaled(project(times, 30 - len(rows), sum(times)), 1 / 3600, 2)
-    return {"partial": True, "from_tasks": len(rows), "hours": hours,
+    # Every try of a task without a grade is charged once too: interrupted, set aside, or simply ungraded.
+    finished = {(row["task"], row["trial"]) for row in rows}
+    cut = [old for old in report["set_aside"] if (old["task"], old["trial"]) not in finished]
+    parts = [old.get(key) for old in cut for key in ("setup_seconds", "agent_seconds", "test_seconds")]
+    if any(type(part) not in (int, float) for part in parts) or any(type(old.get("server_output_tokens")) is not int for old in cut):
+        return {"withheld": "a try without a grade has no known time or token count"}
+    spent = sum(times) + sum(parts)
+    hours = _scaled(project(times, 30 - len(rows), spent), 1 / 3600, 2)
+    return {"partial": True, "from": "a part", "from_tasks": len(rows), "hours": hours,
             "gpu_hours": _scaled(hours, settings(name, "cuda")["gpus"], 2),
-            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens)), 1, 0)}
+            "output_tokens": _scaled(project(tokens, 30 - len(rows), sum(tokens) + sum(old["server_output_tokens"] for old in cut)), 1, 0)}
 
 
 def forecast(
@@ -1153,7 +1494,7 @@ def start_packet(
         "packet_version": PACKET_VERSION, "accelerator": accelerator, "rehearsal": accelerator != "cuda",
         "commit": commit, "limits": LIMITS, "hours": hours or HOURS, "second_night": second_night, "inventory": None,
         "server_sha256": None, "received_bytes": received_bytes(output), "steps": {}, "running": None, "spent_seconds": 0.0,
-        "problem": None, "passed": False, "cost": {}, "forecast": None}
+        "problem": None, "passed": False, "cost": {}, "forecast": None, "checks": {}}
     if _over_transfer_limit(fresh["received_bytes"], accelerator):
         raise PacketError("the folder already exceeds the transfer limit")
     fresh["pinned_file_bytes"] = _pinned_transfers(output, accelerator)
@@ -1227,7 +1568,7 @@ def start_packet(
             raise PacketError("cannot read the archived checkpoint") from error
     running = earlier["running"]
     if running is not None:  # killed in the middle: that time was used
-        timed = ("inventory", "tools", *(setup + "-model" for setup in SETUPS), *STEPS)
+        timed = ("inventory", "tools", *(setup + "-model" for setup in SETUPS), "strong-check", *STEPS)
         if not isinstance(running, dict) or running.get("name") not in timed:
             raise PacketError("invalid running step in the packet time record")
         earlier["spent_seconds"] += _seconds(running.get("seconds")) + first.HEARTBEAT
@@ -1245,6 +1586,10 @@ def start_packet(
     _check_transfers(earlier.get("received_bytes"), fresh["received_bytes"])
     _check_pinned_transfers(earlier, fresh["pinned_file_bytes"])
     kept = ("inventory", "server_sha256", "steps", "spent_seconds", "problem")
+    fresh["checks"] = earlier.get("checks") or {}
+    problem = strong_check_problem({**earlier, "checks": fresh["checks"]}, [name for name in STEPS if measured(earlier["steps"].get(name))])
+    if problem:
+        raise PacketError("retained strong steps have no valid check on record: %s" % problem)
     return {**fresh, "hours": hours or earlier["hours"], "second_night": second_night or earlier["second_night"],
             **{key: earlier[key] for key in kept}}
 
@@ -1253,13 +1598,25 @@ def measured(record: Optional[Mapping[str, Any]]) -> bool:
     return bool(record) and not record["problem"] and not record["skipped"]
 
 
+def devices_by_start(server_log: Path) -> List[Dict[str, float]]:
+    """Model weight buffers by device, in MiB, for each time the server loaded the model.
+
+    Every start appends to the same log. Read as one, a later start that put everything on one card
+    would keep the other card's value from an earlier start.
+    """
+    text = server_log.read_text(encoding="utf-8", errors="replace") if server_log.is_file() else ""
+    starts = re.split(r"llama_model_loader: loaded meta data", text)[1:]
+    pattern = r"(\S+?)(?:_Mapped)? model buffer size =\s+([\d.]+) MiB"
+    return [{name: float(size) for name, size in re.findall(pattern, part)} for part in starts]
+
+
 def evidence(work: Path, name: str) -> Dict[str, Any]:
     """What a step left behind, finished or not."""
     def digest(file: str) -> Optional[str]:
         return lane._sha256_file(work / name / file) if (work / name / file).is_file() else None
 
     gpu = work / (name + ".gpu.json")
-    return {"devices": first.devices_used(work / name / "private/server.log"),
+    return {"devices": devices_by_start(work / name / "private/server.log"),
             "gpu_memory_added_mb": json.loads(gpu.read_text()) if gpu.is_file() else {},
             "report_sha256": digest("report.json"), "rescore_sha256": digest("rescore.json")}
 
@@ -1294,6 +1651,7 @@ class Night:
         self.found: Dict[str, str] = {}
         self.models: Dict[str, Optional[str]] = {}  # setup: why its model is not here, or None
         self.speed: Optional[float] = None
+        self.card_problems: Dict[str, Optional[str]] = {}
         self.stopped = False
         # Check local limits before preparing tools or fetching a model. A damaged
         # step cannot give itself extra time or prevent an independent panel.
@@ -1415,6 +1773,13 @@ class Night:
         self.packet["server_libraries_sha256"] = libraries
         self.packet["server_sha256"] = self.found["server_sha256"]
         print("   tools are ready after %.0f minutes" % ((time.monotonic() - started) / 60), flush=True)
+        if any("-agent-" in name for name in self.open_steps()):
+            unlisted = cards_problem("strong-agent-native", self.accelerator)
+            if unlisted:
+                print("   the agent steps will not start: %s" % unlisted, flush=True)
+            else:
+                rated = settings("strong-agent-native", self.accelerator)["limits"].get("assumed_mbit") or agent.rated_mbit()
+                print("   agent traffic stops in time to keep its allowance, with room for %s" % overshoot_text(rated), flush=True)
 
     def model(self, setup: str) -> Optional[str]:
         """Fetch a model before the first step that needs it. Without it, only that model's steps are lost."""
@@ -1424,8 +1789,21 @@ class Night:
                 print("   WARNING: %.0f Mbit/s is slower than the %d this night was planned for. Some steps may not "
                       "start." % (self.speed, NEEDED_MBIT), flush=True)
 
+        def check() -> None:
+            devices = SETUPS[setup]["gpus"] if self.accelerator == "cuda" else None
+            seen = first.on_gpus(devices, lambda: check_model(self.output, setup, self.found, self.accelerator))
+            checks = self.packet.setdefault("checks", {})
+            earlier = any(measured(record) for name, record in self.packet["steps"].items() if name.startswith(setup + "-"))
+            # A later failed check stops what is left; it does not take back what an earlier passed check allowed.
+            checks[setup + "_failed_later" if earlier and not seen["passed"] else setup] = seen
+            print("   %s, %s tokens read" % ("ok" if seen["passed"] else "FAILED: " + seen["problem"], seen["prompt_tokens"]), flush=True)
+            if not seen["passed"]:
+                raise PacketError("the model failed its check before its steps: %s" % seen["problem"])
+
         if setup not in self.models:
             self.models[setup] = self.prepare(setup + "-model", LIMITS["model_download_seconds"], work)
+            if setup == "strong" and not self.models[setup] and not self.stopped:
+                self.models[setup] = self.prepare("strong-check", CHECK["seconds"], check)
         return self.models[setup]
 
     def run(self) -> None:
@@ -1456,13 +1834,15 @@ class Night:
             print("%s ... %s" % (name, LATE_RESULT), flush=True)
         elif name not in self.steps:
             self.leave_out(name, record)
+        elif "-agent-" in name and self.card_problem(name):
+            self.not_started(name, record, self.card_problems[name])
         elif name in self.invalid_checkpoints:
             self.not_started(name, record, "invalid time or continuation checkpoint")
         elif not self.fits(name):
             self.not_started(name, record, "only %d minutes of the packet's time were left" % (self.left() // 60))
         elif self.model(name.split("-")[0]):
             if not self.stopped:
-                self.not_started(name, record, "its model is not here (%s)" % self.models[name.split("-")[0]])
+                self.not_started(name, record, "its model is not ready (%s)" % self.models[name.split("-")[0]])
         elif not self.fits(name):  # the download took the time
             self.not_started(name, record, "only %d minutes of the packet's time were left" % (self.left() // 60))
         else:
@@ -1485,6 +1865,20 @@ class Night:
                 "FAILED: " + new["problem"] if new["problem"] else "ok", seconds / 60,
                 self.packet["spent_seconds"] / 3600, self.packet["hours"]), flush=True)
 
+    def card_problem(self, name: str) -> Optional[str]:
+        """Why this machine's network cards keep an agent step from starting, or None. Read once, and kept."""
+        limits, why = settings(name, self.accelerator)["limits"], None
+        try:
+            rated = limits.get("assumed_mbit") or agent.rated_mbit()
+            beyond = agent.overshoot_bytes(rated)
+            if limits["traffic_gb"] * 10**9 - beyond < beyond:
+                why = CARD_TOO_FAST + " rated %d Mbit/s together, so %.1f GB could pass after a stop, which leaves too little " \
+                                      "of the traffic allowance" % (rated, beyond / 1e9)
+        except lane.HarnessError as error:  # no figure at all: this step does not start, the others go on
+            why = "%s, so nothing bounds what could pass after a stop" % error
+        self.card_problems[name] = why
+        return why
+
     def leave_out(self, name: str, record: Optional[Mapping[str, Any]]) -> None:
         """A step that was tried stays on record. Leaving it out cannot hide a failure."""
         reason = reason_to_skip(name, self.skip, self.packet["second_night"], self.attended)
@@ -1502,15 +1896,13 @@ class Night:
             self.packet["steps"][name] = {**evidence(self.output, name), "skipped": None, "problem": NOT_STARTED + why,
                                           "seconds": record["seconds"] if record else 0.0}
 
-    def command(self, hours: Optional[int] = None, second_night: bool = False) -> str:
+    def command(self, hours: Optional[int] = None, second_night: bool = False, keep_skip: bool = True) -> str:
         """The exact command that goes on from here."""
         words = ["python3", str(Path(__file__).resolve()), "run", "--output", str(self.output)]
         words += ["--rehearse-cpu"] if self.accelerator != "cuda" else []
-        if self.accelerator == "cuda" and self.attended:
-            words.append("--attended")
         words += ["--second-night"] if second_night else []
         words += ["--hours", str(hours)] if hours else []
-        words += ["--skip", *self.skip] if self.skip else []
+        words += ["--skip", *self.skip] if self.skip and keep_skip else []
         return " ".join(map(shlex.quote, words))
 
 
@@ -1658,7 +2050,7 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
         _check_step_files(name, record, files.get)
         again["steps"][name] = dict(record)
         if record["skipped"]:
-            allowed = (LEFT_OUT, LATER, ATTENDED_ONLY) if "-agent-" in name else (LEFT_OUT, LATER)
+            allowed = (LEFT_OUT, LATER)
             if record["skipped"] not in allowed or record["problem"] or record.get("report_sha256"):
                 raise PacketError("%s is marked as skipped, and that cannot be right" % name)
             skipped[name] = record["skipped"]
@@ -1671,6 +2063,9 @@ def _verdict(files: Mapping[str, bytes], packet: Mapping[str, Any], commit: Opti
     if set(again["steps"]) != set(packet["steps"]):
         raise PacketError("the packet summary is missing required parts or has unknown steps")
     done = [name for name in STEPS if measured(again["steps"].get(name))]
+    problem = strong_check_problem(packet, done)
+    if problem:
+        problems["check"] = again["problem"] = problem
     if _has_measurements(again["steps"]):
         _inventory_gpus(packet["inventory"], accelerator)
     if packet["problem"]:
@@ -1710,7 +2105,13 @@ def closing_words(night: Night) -> str:
         lines.append("Partial forecasts can be too low because longer tasks are more likely to be missing.")
     if packet["problem"]:
         lines.append("Stopped at %s" % packet["problem"])
-    if night.open_steps():
+    blocked = [name for name in night.open_steps() if CARD_TOO_FAST in ((steps.get(name) or {}).get("problem") or "")]
+    if blocked:
+        lines += ["%s cannot run on this machine, and no command here changes that: its network cards are rated too fast"
+                  % ", ".join(blocked),
+                  "for the traffic limit to hold. Measure them on a machine whose cards are rated %d Mbit/s or less together."
+                  % fastest_card_for_agents(settings(blocked[0], night.accelerator)["limits"]["traffic_gb"])]
+    if [name for name in night.open_steps() if name not in blocked]:
         more = None if any(map(night.fits, night.open_steps())) else min(MOST_HOURS, packet["hours"] + HOURS)
         if more:
             lines.append("The %d hours of this folder are used up, so the same command would do nothing."
@@ -1720,11 +2121,16 @@ def closing_words(night: Night) -> str:
         else:
             lines += ["What is measured is kept. To go on%s:" % (" with %d more hours" % HOURS if more else ""),
                       "  " + night.command(more)]
-    elif night.open_steps(include_blocked=True):
+    elif [name for name in night.open_steps(include_blocked=True) if name not in blocked]:
         lines.append("A step cannot safely resume. Keep this archive and use a new folder to repeat it.")
     elif not packet["second_night"]:
         lines += ["That was the first night. For the second one, with thinking on:",
                   "  " + night.command(min(MOST_HOURS, packet["hours"] + HOURS), second_night=True)]
+    left_out = [name for name in STEPS if (steps.get(name) or {}).get("skipped") == LEFT_OUT]
+    if left_out:
+        lines += ["Left out as asked: %s. To measure them too:" % ", ".join(left_out),
+                  "  " + night.command(None if any(map(night.fits, left_out)) else min(MOST_HOURS, packet["hours"] + HOURS),
+                                       second_night=packet["second_night"], keep_skip=False)]
     return "\n".join(lines)
 
 
@@ -1734,17 +2140,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     show = actions.add_parser("limits", help="Show every step and its limits, and start nothing.")
     execute = actions.add_parser("run")
     execute.add_argument("--output", type=Path, required=True)
-    execute.add_argument("--force-failure", choices=("inventory", "tools", "small-model", "strong-model", *STEPS),
+    execute.add_argument("--force-failure", choices=("inventory", "tools", "small-model", "strong-model", "strong-check", *STEPS),
                          help="Fail at this step, to test the partial archive.")
     words = sorted({word for name in STEPS for word in (name, *name.split("-"))})
     for action in (show, execute):
         action.add_argument("--skip", nargs="+", default=[], choices=words, metavar="STEP",
                             help="Leave out a step, or all steps with this word: %s." % ", ".join(
                                 word for word in words if "-" not in word))
-        action.add_argument("--attended", action="store_true",
-                            help="Allow tool installation and agent steps under supervision. Neither has a hard transfer cap.")
         action.add_argument("--second-night", action="store_true",
-                            help="Also the steps with thinking on and, when attended, the small model's agent tasks.")
+                            help="Also the steps with thinking on and the small model's agent tasks.")
         action.add_argument("--hours", type=int, choices=range(1, MOST_HOURS + 1), metavar="N",
                             help="The most time for this folder, all runs counted. Default %d. It can only be raised."
                             % HOURS)
@@ -1761,13 +2165,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0 if outcome["passed"] else 3
         accelerator = "cpu" if args.rehearse_cpu else "cuda"
         if args.action == "limits":
-            print(describe_limits(accelerator, args.skip, args.hours or HOURS, args.second_night, args.attended))
+            print(describe_limits(accelerator, args.skip, args.hours or HOURS, args.second_night))
             return 0
-        packet = run(args.output, accelerator, args.hours, args.skip, args.second_night, args.force_failure, args.attended)
+        packet = run(args.output, accelerator, args.hours, args.skip, args.second_night, args.force_failure)
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
-    night = Night(args.output.resolve(), packet, args.skip, None, args.attended)
+    night = Night(args.output.resolve(), packet, args.skip, None)
     print("\n" + json.dumps({"cost": packet["cost"], "forecast": packet["forecast"]}, indent=2))
     print("\n%s\n\nSend back: %s" % (closing_words(night), args.output.resolve() / "packet-b.tar.gz"))
     return 3 if night.open_steps(include_blocked=True) or packet["problem"] else 0
