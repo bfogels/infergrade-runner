@@ -337,9 +337,17 @@ def _is_down(card: Path) -> bool:
 def rated_mbit() -> int:
     """The rated speeds of this machine's network cards that can carry traffic, added up: bonded or side by side,
     they can carry that much together. A card is left out only when the kernel says it is down; one whose state
-    cannot be read counts. A counted card that states no speed is taken as 10 Gbit/s, and so is a machine with none."""
+    cannot be read counts. A counted card that states no speed is taken as 10 Gbit/s, and so is a machine with none.
+    If the cards cannot be listed, there is no figure: it raises, and nothing that needs the figure starts."""
+    try:
+        with os.scandir(Traffic.COUNTERS) as listing:
+            cards = sorted(Traffic.COUNTERS / entry.name for entry in listing)
+    except FileNotFoundError:
+        cards = []  # this system keeps no such folder: no card states a speed
+    except OSError as error:  # some cards may be out of sight: no sum of the others is a bound
+        raise lane.HarnessError("this machine's network cards cannot be listed (%s)" % type(error).__name__) from error
     total, plugged = 0, 0
-    for card in Traffic.COUNTERS.glob("*"):
+    for card in cards:
         if not _is_real_card(card) or _is_down(card):
             continue
         plugged += 1
@@ -498,17 +506,18 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
     return folder / source["folder"]
 
 
-def read_trial(job: Path, task: Mapping[str, Any], seen: Any = ()) -> Dict[str, Any]:
+def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False) -> Dict[str, Any]:
     """The outcome of one Harbor job, read right after Harbor ended. Only numbers and known names; no text from the
     model or the task.
 
     Read as strictly as after a kill (`_try_outcome`): it raises whenever it cannot tell, and then the try's outcome
-    is not known. "No result" is an answer only when the listings prove that Harbor left none. `seen` is what the
-    Runner saw of this try while it ran.
+    is not known. "No result" is an answer only when the listings prove that Harbor left none, and nothing the
+    Runner already knows says otherwise: `seen` is what it saw of this try while it ran, `answered` whether the
+    server logged replies for it (or that this is not known).
     """
     if not _is_folder(os.stat(job.parent, follow_symlinks=False)):
         raise lane.HarnessError("the trial folder is not a folder")
-    outcome = _try_outcome(job.parent, task, frozenset(seen), job=job.name, at_once=True)
+    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True)
     return outcome or {"status": "ungraded", "passed": None, "ending": "no_result"}
 
 
@@ -547,14 +556,18 @@ def _shaped(result: Any, lock: Any) -> None:
         raise lane.HarnessError("a lock of a shape Harbor does not write")
 
 
-def _test_listing(run: Path, files: Mapping[str, os.stat_result]) -> Any:
-    """The task's test listing, read as strictly as the result, or None when listings prove there is none."""
+def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozenset) -> Any:
+    """The test listing of a result that names rewards, read as strictly as the result, or None when listings prove
+    there is none and the Runner never saw one. Harbor reads the rewards from the verifier's folder, so that folder
+    was there."""
     if "verifier" not in files:
-        return None
+        raise lane.HarnessError("rewards without the verifier's folder they were read from")
     if not _is_folder(files["verifier"]):
         raise lane.HarnessError("the trial's verifier is not a folder")
     verifier = _entries(run / "verifier")
     if "ctrf.json" not in verifier:
+        if "listing" in seen:
+            raise lane.HarnessError("the try's test listing was there and is gone")
         return None
     listing = _read_json(run / "verifier/ctrf.json", verifier["ctrf.json"])
     summary = (listing.get("results") if isinstance(listing, dict) else None) or {}
@@ -564,33 +577,41 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result]) -> Any:
     return listing
 
 
-def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), tokens: Optional[int] = None,
+def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
                  job: str = "job", at_once: bool = False) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
     raises on failure, nothing may be a link, every file is a regular file of the shape Harbor writes and is read
-    once, and every error propagates to the caller, for whom the answer is then not known. `seen` is what the
-    Runner itself saw of this try while it ran: a job folder or a result that was seen must be found, and the result
-    read and graded, in this same pass; its name in a listing is no grade. `tokens` are what the server logged for
-    the try: a try that was answered had a job folder.
+    once, and every error propagates to the caller, for whom the answer is then not known.
 
-    The test listing decides only where the result itself names a reward for a finished agent; a result that can
-    earn no grade needs none. Where it decides, it must be read, or be proven absent. Absent is the try whose test
-    tools were not installed only `at_once`, right after Harbor ended and before anything can have been lost; later,
-    rewards without their listing are not known.
+    Absence proves nothing against what the Runner already knows. `seen` is what it saw of this try while it ran
+    (the job folder, a trial folder, a result, a test listing): what was seen must be found, and the result read and
+    graded, in this same pass; its name in a listing is no grade. `answered` says that the server logged replies
+    for this try, or that this is not known: Harbor makes the job folder and the trial's folder before the agent
+    asks anything, so an answered try without them lost them.
+
+    The test listing decides only where the result itself names a reward for an agent that took a turn; a result
+    that can earn no grade needs none. Where it decides, it must be read. Without it, a reward of 0 is the try whose
+    test tools were not installed, and only `at_once`, right after Harbor ended and before anything can have been
+    lost; a reward of 1 without the tests' own listing, and any reward without it later, is not known.
+
+    Two losses cannot be told from honest endings by the files alone, and are not refused: a result that went away
+    before the Runner ever saw it looks like Harbor ending without one, and a listing that went away beside a
+    reward of 0 before the first read looks like test tools that were not installed.
     """
     inside = _entries(folder)
     if job not in inside:
-        if "job" in seen or tokens:
+        if "job" in seen or answered:
             raise lane.HarnessError("the try's job folder was there, or the server answered it, and is gone")
         return None  # Harbor never started here: nothing can have been graded
     if not _is_folder(inside[job]):
         raise lane.HarnessError("the trial's job is not a folder")
-    outcome = None
+    outcome, trials = None, 0
     for run_name, run_info in sorted(_entries(folder / job).items()):
         if not _is_folder(run_info):
             continue
+        trials += 1
         run = folder / job / run_name
         files = _entries(run)
         if "result.json" not in files:
@@ -603,10 +624,12 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         _shaped(result, lock)
         outcome = grade(result, lock, None, task)
         if outcome["ending"] == "tests_did_not_start":  # all but the test listing says there is a grade: now it decides
-            listing = _test_listing(run, files)
-            if listing is None and not at_once:
+            listing = _test_listing(run, files, seen)
+            if listing is None and not (at_once and result["verifier_result"]["rewards"]["reward"] == 0):
                 raise lane.HarnessError("rewards without their test listing")
             outcome = grade(result, lock, listing, task)
+    if not trials and ("trial" in seen or answered):
+        raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
     if outcome is None and "result" in seen:
         raise lane.HarnessError("the try's result was there and was not read")
     return outcome
@@ -899,6 +922,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 say: Callable[[str], None]) -> Optional[str]:
     """Run what is left of the schedule, one task at a time. Returns why it stopped early, or None."""
     limits, private, managed, panel = request["limits"], output / "private", request["server"]["mode"] == "managed", _as_panel(request)
+    traffic_was_unknown = bool((record.get("traffic") or {}).get("unknown"))  # on record, for good, before this attempt
     log, started, spent = private / "server.log", time.monotonic(), record["wall_seconds"]
     disks, traffic = (output, image_disk()), Traffic(record, record["run_id"], limits.get("traffic_gb"), limits.get("assumed_mbit"))
     deadline = started + limits["wall_seconds"] - spent
@@ -923,9 +947,12 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         trying = record["trying"]
         logged_for_try = None if logged_now is None or "output_tokens" not in trying else logged_now - trying["output_tokens"]
-        answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try)
+        # Tries already on record were read and proven when they ended: they are not judged again.
+        answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try,
+                                    skip=frozenset(record.get("folders") or ()))
         if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
-            return "a_trial_could_not_be_read"
+            # A run whose traffic is already unknown for good keeps saying so; it stays stopped either way.
+            return "traffic_cannot_be_counted" if traffic_was_unknown else "a_trial_could_not_be_read"
         found = found if answer == GRADED else None
         if not found and trying.get("graded"):
             return "a_graded_try_cannot_be_found"  # its grade was read once; it may never run again
@@ -997,18 +1024,23 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         return None
 
     def saw(jobs: Path) -> bool:
-        """Note in `trying` that the job folder, and later a result, exist. True if anything new was seen."""
+        """Note in `trying` what exists of the try: its job folder, a trial folder in it, a result, a test listing.
+        True if anything new was seen. What was once seen can never again count as never there."""
         seen = record["trying"].setdefault("seen", [])
         before = len(seen)
+
+        def note(name: str, there: bool) -> None:
+            if there and name not in seen:
+                seen.append(name)
         with contextlib.suppress(OSError):
-            if "job" not in seen and "job" in os.listdir(jobs):
-                seen.append("job")
-            if "job" in seen and "result" not in seen:
+            note("job", "job" in os.listdir(jobs))
+            if "job" in seen and not {"trial", "result", "listing"} <= set(seen):
                 for run_name in os.listdir(jobs / "job"):
-                    with contextlib.suppress(OSError):
-                        if "result.json" in os.listdir(jobs / "job" / run_name):
-                            seen.append("result")
-                            break
+                    with contextlib.suppress(OSError):  # the job's own files are no folders
+                        files = os.listdir(jobs / "job" / run_name)
+                        note("trial", True)
+                        note("result", "result.json" in files)
+                        note("listing", "verifier" in files and "ctrf.json" in os.listdir(jobs / "job" / run_name / "verifier"))
         return len(seen) > before
 
     def settle() -> None:
@@ -1129,15 +1161,22 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     note(None)
                 if record["trying"] and saw(jobs):  # before the result is read, so that a kill cannot lose it
                     save()
+                # What the server logged for this try is evidence too: an answered try had its folders. A log that
+                # cannot be read now does not say it was not answered.
+                log_problem = refresh()
+                logged_here = managed and log_problem is None and record["output_tokens"] > tokens_before
                 try:
-                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()))
+                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)))
                 except Exception as error:  # noqa: BLE001 - whatever failed, the outcome of this try is not known
                     # Not known is not "no result": a grade may be there. The try stays on record as begun, so that
                     # nothing runs and nothing is concluded until it can be read, exactly as after a kill.
                     record["trying"]["unread"] = True
+                    if traffic.limit and traffic.bridge is None and logged_here:
+                        traffic.unknown()  # the server answered a try whose network was never counted
                     save()
                     say("   the files of this try could not be read (%s); nothing more runs until they can" % type(error).__name__)
-                    return "a_trial_could_not_be_read"
+                    # A run whose traffic is unknown for good says so; it stays stopped either way.
+                    return "traffic_cannot_be_counted" if traffic.limit and traffic.kept.get("unknown") else "a_trial_could_not_be_read"
                 if outcome["status"] == "graded":  # from now on this try may never run again, even after a kill
                     record["trying"]["graded"] = True
                     save()
@@ -1282,7 +1321,7 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
                 if mine:
                     raise lane.HarnessError("the try's own folder is not a folder")
                 continue
-            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), tokens if mine else None)
+            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False)
             if outcome and outcome["status"] == "graded":
                 if found:
                     raise lane.HarnessError("two grades for one task")
@@ -1320,10 +1359,11 @@ def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
 
 
 def _agent_worked(outcome: Mapping[str, Any]) -> bool:
-    """Whether Harbor's own result shows the agent at work in the task's container: a grade, a turn, a time of
-    execution, or tokens asked or answered. A task that failed during setup shows none of these."""
+    """Whether Harbor's own result shows the agent in the task's container: a grade, a turn, a time of execution,
+    tokens asked or answered, or a finished setup (the environment was started and the agent installed in it, which
+    needs the task's network). A task whose environment never came up shows none of these."""
     return bool(outcome["status"] == "graded" or outcome.get("turns") or outcome.get("agent_seconds") is not None
-                or outcome.get("input_tokens") or outcome.get("output_tokens"))
+                or outcome.get("setup_seconds") is not None or outcome.get("input_tokens") or outcome.get("output_tokens"))
 
 
 def _evidence_problem(panel: Mapping[str, Any], evidence: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
