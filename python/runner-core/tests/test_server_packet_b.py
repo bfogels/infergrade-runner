@@ -2519,6 +2519,27 @@ class UnmatchedTryTests(PacketCase):
         self.assertEqual(self.five("set_aside", seconds=None), {"withheld": "a try without a grade has no known time or token count"})
 
 
+class NoNetworkTests(PacketCase):
+    def test_a_try_without_a_network_is_accepted_only_if_nobody_worked_in_it(self):
+        """bridge113: a first try that failed in setup before any network existed is an ordinary try. With agent work
+        or server tokens in it, it had a network that was never counted."""
+        name = "strong-agent-native"
+        task = agent_report(name)["trials"][0]["task"]
+        setup = {"task": task, "trial": 0, "status": "ungraded", "passed": None, "ending": "error:RuntimeError", "input_tokens": None, "output_tokens": None,
+                 "turns": None, "context_summaries": None, "agent_seconds": None, "setup_seconds": None, "test_seconds": None, "unreadable_replies": 0,
+                 "server_output_tokens": 0, "no_network_seen": True}
+        self.assertEqual(self.problem(name, agent_report(name, set_aside=[setup])), "accepted")
+        self.assertEqual(self.problem(name, agent_report(name, set_aside=[{**setup, "no_network_seen": False}])), "accepted")
+        for change in ({"server_output_tokens": 5}, {"agent_seconds": 9.0}, {"turns": 1, "server_output_tokens": 0}, {"input_tokens": 10}, {"no_network_seen": 1}):
+            with self.subTest(change=change):
+                self.assertEqual(self.problem(name, agent_report(name, set_aside=[{**setup, **change}])), "its traffic was not counted, or was more than allowed")
+        for tokens, verdict in ((0, "accepted"), (5, "its traffic was not counted, or was more than allowed")):
+            with self.subTest("interrupted", tokens=tokens):  # its time is the Runner's own clock, not the agent's
+                stopped = interrupted(agent_report(name, change=edit("attempts", to=2)), task, 30.0, tokens)
+                stopped["set_aside"][-1]["no_network_seen"] = True
+                self.assertEqual(self.problem(name, stopped), verdict)
+
+
 class TailBoundTests(PacketCase):
     def test_recorded_network_ends_must_fit_the_tries_and_the_traffic(self):
         name = "strong-agent-native"
@@ -2662,7 +2683,95 @@ class LostCheckpointTests(PacketCase):
                 packet.saved_state(folder)
 
 
+    def test_one_entry_that_cannot_be_judged_never_makes_a_step_look_empty(self):
+        """listing105: an unrelated file goes away between its listing and its stat, in the first or a later listing of
+        an intact step. The step is not moved aside and started afresh."""
+        name, done, real = "strong-agent-native", {"state": "complete", "stopped_by": None}, os.scandir
+        for which in (1, 2):
+            with self.subTest(listing=which):
+                shutil.rmtree(self.out, ignore_errors=True)
+                folder = self.out / name
+                (folder / "private/task-0/job/trial-0").mkdir(parents=True)
+                (folder / "private/task-0/job/trial-0/result.json").write_text('{"verifier_result": {"rewards": {"reward": 1}}}')
+                (folder / "private/server.log").write_text("one reply")
+                (folder / "run.json").write_text(json.dumps({"complete": False, "attempts": 1, "wall_seconds": 100}))
+                (folder / "report.json").write_text('{"state": "incomplete"}')
+                (folder / "disposable.tmp").touch()
+                listings = []
+
+                @contextlib.contextmanager
+                def listed(at):
+                    with real(at) as entries:
+                        if at == folder:  # noqa: B023
+                            listings.append(1)
+
+                        def live():
+                            for entry in entries:
+                                if at == folder and entry.name == "disposable.tmp" and len(listings) == which:  # noqa: B023
+                                    (folder / "disposable.tmp").rename(self.out / "gone")  # noqa: B023
+                                yield entry
+                        yield live()
+                step = StepTests("measure")
+                step.out = self.out
+                with mock.patch.object(packet.os, "scandir", listed), self.assertRaisesRegex(packet.PacketError, "cannot list"):
+                    step.measure(name, [step.broken("server_exited"), done])
+                self.assertEqual((len(listings), (self.out / "gone").exists()), (which, True), "the entry went away in that listing")
+                self.assertFalse((self.out / (name + ".unfinished-1")).exists(), "the intact step stays where it is")
+                self.assertTrue((folder / "run.json").is_file())
+
+    def test_a_link_is_refused_and_never_followed_or_skipped(self):
+        """listing105: an attempt that is a link, as the only evidence, must not pass for "nothing there"."""
+        name = "strong-agent-native"
+        elsewhere = self.out.parent / "elsewhere"
+        (elsewhere / "task-0/job/trial-0").mkdir(parents=True)
+        (elsewhere / "run.json").write_text(json.dumps({"complete": False, "attempts": 1, "wall_seconds": 100}))
+        folder = self.out / name
+        (folder / "private").mkdir(parents=True)
+        (folder / "private/task-0").symlink_to(elsewhere / "task-0", target_is_directory=True)
+        with self.assertRaisesRegex(packet.PacketError, "is a link"):
+            packet.saved_state(folder)
+        step = StepTests("measure")
+        step.out = self.out
+        with self.assertRaisesRegex(packet.PacketError, "is a link"):
+            step.measure(name, [{"state": "complete", "stopped_by": None}])
+        self.assertFalse((self.out / (name + ".unfinished-1")).exists())
+        (folder / "private/task-0").unlink()
+        self.assertIsNone(packet.saved_state(folder), "without the link nothing of the step is there")
+        (folder / "run.json").symlink_to(elsewhere / "run.json")
+        with self.assertRaisesRegex(packet.PacketError, "not a regular file"):
+            packet.saved_state(folder)
+        shutil.rmtree(folder)
+        folder.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(packet.PacketError, "not a folder"):
+            packet.saved_state(folder)
+
+    def test_the_checkpoint_is_read_once_per_round(self):
+        """What decides to go on also decides how: two reads could disagree."""
+        name, done = "strong-agent-native", {"state": "complete", "stopped_by": None}
+        step = StepTests("measure")
+        step.out = self.out
+        with mock.patch.object(packet, "saved_state", wraps=packet.saved_state) as read:
+            asked, _ = step.measure(name, [step.broken("server_exited"), done])
+        self.assertEqual(([resume for resume, *_rest in asked], read.call_count), ([False, True], 2))
+
+
 class UnknownSpendTests(PacketCase):
+    def test_the_server_logs_own_total_counts_against_the_token_budget(self):
+        """whole103: 4,000,001 logged against a budget of 4,000,000, with the tries' total far below it."""
+        name = "strong-agent-native"
+        cap = packet.settings(name, "cuda")["limits"]["total_output_tokens"]
+        for logged, unlogged, verdict in ((cap, 0, "accepted"), (cap + 1, 0, "more output tokens were used than allowed"),
+                                          (cap - 100, 100, "accepted"), (cap - 100, 101, "more output tokens were used than allowed"),
+                                          (None, 0, "the server log's own token total is not known")):
+            with self.subTest(logged=logged, unlogged=unlogged):
+                whole = agent_report(name)
+                whole["summary"].update(server_log_output_tokens=logged, unlogged_tokens_at_most=unlogged)
+                self.assertEqual(self.problem(name, whole), verdict)
+        cut = agent_report(name, change=lambda report: (report["trials"].__delitem__(slice(5, None)), report.update(state="incomplete", stopped_by="server_exited", wall_seconds=4000.0)))
+        cut["summary"]["server_log_output_tokens"] = cap + 1
+        record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
+        self.assertIsNone(packet.finished_tasks(name, record, cut, "cuda", SERVER), "nor do the finished tasks of a cut-off step count then")
+
     def test_a_stop_with_unknown_spend_or_a_differing_log_total_gives_no_cost(self):
         name = "strong-agent-native"
         record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}

@@ -57,8 +57,13 @@ If you forget, the run stops within seconds and prints these two commands with y
 - Run the two commands above, then `limits`. Read its agent-traffic lines: they are worked out for your machine.
 - A connected Wi-Fi card, or a management port that states no speed, counts as 10 Gbit/s. That leaves the agent
   steps out, and `limits` says so. Unplug or disable what you do not use, or accept the text panels alone.
+  A card is left out only when the kernel itself says it is down (no carrier, switched off, not operating). One
+  whose state cannot be read counts, at its rated speed.
 - A kill in the few seconds between Harbor writing a task's grade and the Runner saving it ends that agent step
   for good: the grade is kept, never asked again, and the step cannot be completed in this folder.
+  The same holds if a task's result files cannot be read when Harbor ends (a full or failing disk, changed
+  permissions): nothing is recorded as "no result", the step stops, and nothing more runs in it until the
+  files can be read.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
 
@@ -86,7 +91,9 @@ archive, the packet needs that checkpoint to know how much time remains. If it i
 beside earlier work, or a measured report or regrade has changed, the command stops before
 preparation or archive replacement. If the archive is present, the checkpoint must cover
 its completed steps and time, and the download counters must cover its recorded transfers.
-Preserve the folder and check the original files.
+Preserve the folder and check the original files. The same goes for a step's own folder: if it
+cannot be listed completely, or holds a link where a checkpoint, a report or a task folder
+belongs, the step is refused and nothing is moved aside or started afresh.
 
 Keep the same server binary and the shared libraries next to it. Packet B checks
 their digests before fetching another model. New packets store the library digest
@@ -171,8 +178,8 @@ removal of the network that the packet sees, is charged as if the card ran at it
 directions, for every task; a network that cannot be seen removed makes the traffic unknown, and so does a
 Docker that does not answer the removal. When the step is stopped, the running task is removed, which may take 5 seconds;
 a longer removal also makes the traffic unknown. Up to 6 seconds of traffic can therefore pass after the
-stop, in both directions at the full rated speed of all your plugged-in network cards together (two 1 Gbit/s
-cards count as 2 Gbit/s, bonded or not). So the step stops earlier, by exactly that much, and the 20 GB hold
+stop, in both directions at the full rated speed of all your network cards together that are not known to be
+down (two 1 Gbit/s cards count as 2 Gbit/s, bonded or not; a card whose state cannot be read counts). So the step stops earlier, by exactly that much, and the 20 GB hold
 even in that worst case: at 1 Gbit/s it stops at 18.5 GB, at 2 Gbit/s at 17 GB, at 2.5 Gbit/s at 16.25 GB.
 At 6,666 Mbit/s or more together, which includes a single 10 Gbit/s card and a plugged card that states no
 speed (then 10 Gbit/s is assumed), more than half the allowance would go to the reserve, so the agent steps do
@@ -193,7 +200,9 @@ A try without a grade, interrupted or not, is charged with its known time and to
 they are not known, the forecast is withheld. A task stopped this way gets no grade and never counts as failed. If the network cannot be counted (no
 counter, a counter that goes backwards, a gap or a removal that is too long), traffic is unknown for the rest
 of the step, which then stops: it can no longer show that it kept its limit. A task that ended before any
-network existed and without an agent turn moved no task traffic and does not make it unknown.
+network existed, in which the agent did nothing and which the server never answered, moved no task traffic and
+does not make it unknown. If the agent worked or the server answered without a counted network, also in
+replies the log shows only later, the traffic is unknown for the rest of the step.
 
 ## The second night
 
@@ -262,7 +271,10 @@ The 104 questions and the optional 12 tasks measure cost. They are too few to sa
 the time if every task used all it is allowed. What was not measured is withheld.
 
 Every recorded try of a task counts toward its time and tokens, interrupted ones included. The token limit
-also includes the allowance for unfinished replies. An unknown duration withholds the time total and the
+also includes the allowance for unfinished replies, and it holds for the server log's own total as well as for
+the tries' total: a step whose log shows more than the limit is not accepted, and a finished step whose log
+total is not known is not accepted either. Where the two totals differ within the limit, the step stands and
+its cost figures are withheld. An unknown duration withholds the time total and the
 forecast; only runs from an older Runner, which kept no record of interrupted tries, have one. A forecast from
 the graded part of a step is marked "from a part", charges the try that was cut off, and is rather too low,
 because long tasks are the likeliest to be cut off.

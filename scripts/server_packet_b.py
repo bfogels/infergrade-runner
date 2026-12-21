@@ -727,12 +727,15 @@ def saved_state(folder: Path) -> Optional[str]:
     while nothing else of the step is there: beside a report, a regrade, a server log or a trial folder, a missing
     checkpoint would let answered work be asked again, so it is refused, as packet A does.
     """
-    listed = _listing(folder)
+    listed = _listing(folder, optional=True)
     if "run.json" not in listed:
         if listed and _has_evidence(folder, listed):
             raise PacketError("%s/run.json is missing beside the step's evidence. Preserve this folder and check the "
                               "original checkpoint" % folder.name)
         return None
+    if not stat.S_ISREG(listed["run.json"].st_mode) or ("report.json" in listed and not stat.S_ISREG(listed["report.json"].st_mode)):
+        raise PacketError("%s holds a checkpoint or report that is not a regular file. Preserve this folder and check it"
+                          % folder.name)
     try:
         saved = json.loads((folder / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -743,22 +746,39 @@ def saved_state(folder: Path) -> Optional[str]:
     if not known:
         raise PacketError("%s/run.json has no checkpoint state this version knows" % folder.name)
     done = saved.get("state") == "complete" or saved.get("complete") is True
-    return "complete" if done and (folder / "report.json").is_file() else "incomplete"
+    return "complete" if done and "report.json" in listed else "incomplete"
 
 
-def _listing(folder: Path) -> Dict[str, os.stat_result]:
-    """A folder's entries, from a listing that raises on failure. A folder that is not there has none."""
+def _listing(folder: Path, optional: bool = False) -> Dict[str, os.stat_result]:
+    """A folder's entries, each with what it is itself, from a listing that raises on failure.
+
+    Only an `optional` folder that is itself not there has none. A link in its place, a listing that cannot be
+    opened, and an entry that cannot be looked at, also one that went away while the folder was listed, are all
+    refused: an empty answer would let a step with work in it start afresh.
+    """
+    refuse = "cannot list %s; preserve the folder and check it" % folder.name
+    try:
+        itself = os.stat(folder, follow_symlinks=False)
+    except FileNotFoundError as error:
+        if optional:
+            return {}
+        raise PacketError(refuse) from error
+    except OSError as error:
+        raise PacketError(refuse) from error
+    if not stat.S_ISDIR(itself.st_mode):
+        raise PacketError("%s is not a folder (a link, or a file); preserve it and check it" % folder.name)
     try:
         with os.scandir(folder) as entries:
             return {entry.name: entry.stat(follow_symlinks=False) for entry in entries}
-    except FileNotFoundError:
-        return {}
     except OSError as error:
-        raise PacketError("cannot list %s; preserve the folder and check it" % folder.name) from error
+        raise PacketError(refuse) from error
 
 
 def _has_evidence(folder: Path, listed: Mapping[str, os.stat_result]) -> bool:
-    """A report, a regrade, a server log or any trial folder: work that a fresh start would lose or repeat."""
+    """A report, a regrade, a server log or any trial folder: work that a fresh start would lose or repeat.
+
+    A link under `private` may point at exactly that, and is never followed: it is refused instead of skipped.
+    """
     if "report.json" in listed or "rescore.json" in listed:
         return True
     if "private" not in listed:
@@ -766,8 +786,12 @@ def _has_evidence(folder: Path, listed: Mapping[str, os.stat_result]) -> bool:
     private = _listing(folder / "private")
     if "server.log" in private:
         return True
-    return any(stat.S_ISDIR(info.st_mode) and "job" in _listing(folder / "private" / name)
-               for name, info in private.items())
+    for name, info in private.items():
+        if stat.S_ISLNK(info.st_mode):
+            raise PacketError("%s/private/%s is a link. Preserve this folder and check what it points at" % (folder.name, name))
+        if stat.S_ISDIR(info.st_mode) and "job" in _listing(folder / "private" / name):
+            return True
+    return False
 
 
 def used_seconds(folder: Path) -> float:
@@ -821,8 +845,10 @@ def measure(work: Path, name: str, found: Mapping[str, str], accelerator: str, c
     devices = SETUPS[setup]["gpus"] if accelerator == "cuda" else None
     counter = work / (name + ".continued")  # on disk, so that "at most twice" holds over all runs
     continued = _continuations(counter)
-    while saved_state(folder) != "complete":
-        state = saved_state(folder)
+    while True:
+        state = saved_state(folder)  # read once per round: what decides to go on also decides how
+        if state == "complete":
+            break
         if state == "incomplete" and suite != "agent" and _attempts(folder) > LOST_REPLIES:
             # Every broken attempt may have lost a reply that the budget has to cover. Starting over would not
             # undo them, so the checkpoint stays as it is.
@@ -1037,6 +1063,12 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or type(summary["interrupted_tries"]) is not int \
             or summary["interrupted_tries"] < sum(row.get("interrupted", False) for row in report["set_aside"]):
         return "the tries are not recorded as whole numbers and booleans"
+    # A try for which no network was seen moved no traffic only if the agent did nothing in it and the server
+    # never answered it. Otherwise it had a network that nobody counted.
+    if any(type(row.get("no_network_seen", False)) is not bool for row in rows) \
+            or any(row.get("server_output_tokens") or (not row.get("interrupted") and agent._agent_worked(row))
+                   for row in rows if row.get("no_network_seen")):
+        return "its traffic was not counted, or was more than allowed"
     # Each kind of row in the one shape the lane writes. An unproven grade: in `set_aside` only, graded, never
     # interrupted, with one of the lane's reasons, which also stopped this cut-off run; at most one, for a try
     # without a counted grade. An interrupted try: without a grade, ended "interrupted:<reason>". A first try
@@ -1068,12 +1100,16 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     log_total = {key: summary[key] for key in ("server_log_output_tokens",) if key in summary}
     if any(value is not None and (type(value) is not int or value < 0) for value in log_total.values()):
         return "the summary does not match its tasks"
+    if not cut_off and any(value is None for value in log_total.values()):
+        return "the server log's own token total is not known"  # a finished run settled it; without it nothing is concluded
     if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, summary):
         return "the summary does not match its tasks"
     attempts = [*trials, *report["set_aside"]]
     if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
         return "the allowance does not cover unfinished replies"
-    if summary["server_output_tokens"] + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
+    # The server log's own total, where the report carries it, counts against the budget as the tries' total does.
+    used = max([summary["server_output_tokens"], *(value for value in log_total.values() if value is not None)])
+    if used + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
         return "more output tokens were used than allowed"
     known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))
     if not 0 < report["wall_seconds"] <= limits["wall_seconds"] + 60 or known_seconds > report["wall_seconds"] + 60:
