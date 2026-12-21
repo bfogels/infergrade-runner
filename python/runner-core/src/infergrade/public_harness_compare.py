@@ -20,7 +20,11 @@ from . import public_harness as lane
 from . import public_harness_evidence as evidence
 from . import public_harness_kv_cache as kv_cache
 
-COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"  # docs/public_harness_lane.md lists what changed
+# docs/public_harness_lane.md lists what changed. Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
+# where both sides name their types, which no earlier comparison could, and every other field keeps its name and meaning.
+# The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
+# what it ran, and nothing it runs has changed.
+COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v1"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
 MAX_STRAY_THINKING = 0.02  # share of replies that hold thinking although it was switched off
@@ -549,7 +553,16 @@ def _cache(sides: Mapping[str, Sequence[Report]], notes: List[str]) -> Dict[str,
     more = [CACHE_NOTE] if differs else []
     if differs and splits[0] != splits[1]:
         more.append("The servers cut their work into different numbers of parts (%s and %s), so part of one run may have used another device." % tuple(splits))
-    return {"notes": [*notes, *more], "differs_in": kv_cache.FIELD if differs else "model_file", kv_cache.FIELD: told}
+    files = [reports[0]["identity"]["model"].get("sha256") for reports in sides.values()]
+    # Null: one model file with one pair of types on both sides, so nothing was changed on purpose.
+    what = kv_cache.FIELD if differs else "model_file" if not files[0] or files[0] != files[1] else None
+    return {"notes": [*notes, *more], "differs_in": what, kv_cache.FIELD: told}
+
+
+def cache_records(sides: Mapping[str, Report]) -> Dict[str, Any]:
+    """For checks of one setup: each side's KV cache record, if the runs name their types. Otherwise nothing, so other outputs keep their exact fields."""
+    told = {name: report.get(kv_cache.FIELD) for name, report in sides.items()}
+    return {kv_cache.FIELD: told} if any(told.values()) else {}
 
 
 def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None,
@@ -640,5 +653,6 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
     return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
+            **cache_records({"longer": long, "shorter": short}),
             "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
             "replies_that_differ": sum(a != b for a, b in zip(_replies(long), _replies(short))), "metrics": results}

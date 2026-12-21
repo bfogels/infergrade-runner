@@ -272,6 +272,8 @@ def _read_run(folder: Path, name: str, files: Mapping[str, Mapping[str, Any]]) -
     identity, items = report["identity"], report["items"]
     if identity["protocol"] not in MODES:
         raise RuleError("the index has no rules for the %s protocol; keep such runs in another folder" % identity["protocol"])
+    if lane.kv_cache.FIELD in identity["server"]:  # also when every run names the same types: nothing here would say so
+        raise RuleError("the index has no rules for runs that name KV cache types; keep such runs in another folder")
     setup = files.get(identity["model"].get("sha256") or "")
     if not setup:
         raise RuleError("its model file belongs to no listed setup")

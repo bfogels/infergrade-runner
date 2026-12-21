@@ -817,7 +817,9 @@ def server_change(seen: Mapping[str, Any], attempts: List[Mapping[str, Any]], ca
         if attempt.get("asked") and attempt.get("server_after") and _replaced(attempt["server"], attempt["server_after"]):
             return "an earlier attempt's server was replaced while it ran, so its replies are mixed; start a new folder"
     changed = sorted({key for server in earlier for key in _SERVER_IDENTITY if server.get(key) != seen[key]})
-    return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed) if changed else None
+    if changed:
+        return "the server changed since the earlier attempt (%s); start a new folder" % ", ".join(changed)
+    return kv_cache.change(seen, earlier)
 
 
 def setting_problem(request: Mapping[str, Any], seen: Mapping[str, Any], slots: int = 1) -> Optional[str]:

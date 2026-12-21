@@ -37,3 +37,30 @@
 0.00.303.218 I sched_reserve:        CPU compute buffer size =    24.78 MiB
 0.00.303.220 I sched_reserve: graph: nodes = 1038, splits = 2, input objects = 4, input tensors = 13
 0.00.303.220 I sched_reserve: reserve took 8.29 ms, sched copies = 1
+0.00.303.276 I cmn          init: llama threadpool init, n_threads = 8
+0.00.303.345 I cmn  common_init_: warming up the model with an empty run - please wait ... (--no-warmup to disable)
+0.00.347.381 I cmn  common_conte: the context does not support partial sequence removal
+0.00.362.960 I srv    load_model: speculative decoding will use checkpoints
+0.00.362.963 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 8192, kv_unified = 'false'
+0.00.362.967 I spec common_specu: no implementations specified for speculative decoding
+0.00.362.968 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192
+0.00.362.987 I srv    load_model: prompt cache is disabled - use `--cache-ram N` to enable it
+0.00.362.987 I srv    load_model: for more info see https://github.com/ggml-org/llama.cpp/pull/16391
+0.00.362.987 I srv    load_model: context checkpoints enabled, max = 32, min spacing = 8192
+0.00.363.008 W srv          init: --cache-idle-slots requires --cache-ram, disabling
+0.00.365.848 I srv          init: init: chat template, example_format: '<|startoftext|><|im_start|>system
+You are a helpful assistant<|im_end|>
+<|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+<think></think>Hi there<|im_end|>
+<|im_start|>user
+How are you?<|im_end|>
+<|im_start|>assistant
+<think>'
+0.00.366.029 I srv          init: init: chat template, thinking = 1
+0.00.366.052 I srv          init: preserve_reasoning kwarg: true
+0.00.366.053 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
+0.00.366.075 I srv  server_run_i: model loaded
+0.00.366.188 I srv  server_on_li: listening on http://127.0.0.1:51462
+0.00.366.214 I srv  update_slots: all slots are idle
