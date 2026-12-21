@@ -325,6 +325,19 @@ class HistoryTests(unittest.TestCase):
         raw.write_text(original)
         self.assertEqual(self.saved(report).rows_checked, 3)
 
+    def test_history_cannot_recover_a_saved_answer_from_beyond_the_end_of_the_stream(self):
+        report = self.documents()
+        raw = self.private / "load-1/profile_export_raw.jsonl"
+        records = lane._jsonl(raw)
+        responses = records[0]["responses"]
+        end = responses[-1]["packets"]
+        for marker in end:  # stop or [DONE], before any visible answer
+            responses[0]["packets"].append(marker)
+            raw.write_text("".join(json.dumps(row) + "\n" for row in records))
+            with self.subTest(marker=marker), self.assertRaisesRegex(lane.HarnessError, "requests"):
+                self.saved(report)
+            responses[0]["packets"].pop()
+
     def test_text_and_stop_must_belong_to_one_completion(self):
         report = self.documents()
         raw = self.private / "load-1/profile_export_raw.jsonl"
