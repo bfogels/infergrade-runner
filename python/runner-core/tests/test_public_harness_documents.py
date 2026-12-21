@@ -266,7 +266,7 @@ class LoadCheckTests(unittest.TestCase):
         self.assertEqual((found["result"], found["confirmation"]["cut_off_or_unread_check"]["in_either_run"]), ("no_loss_beyond_margin", 0))
         other = self.run_at("other", 4, range(24, 26), items=[{}] * 24 + [{"answer_read": False, "reply_sha256": "another"}] * 2)
         self.assertEqual(self.check(alone, other)["result"], "holds_only_as_graded")
-        cut = [{}] * 24 + [{"answer_read": False, "reply_sha256": "same", "hit_token_cap": True, "output_tokens": 4096}] * 2
+        cut = [{}] * 24 + [{"answer_read": False, "reply_sha256": "same", "hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}] * 2
         self.assertEqual(self.check(self.run_at("one", 1, range(24, 26), items=cut), self.run_at("two", 4, range(24, 26), items=cut))["result"], "holds_only_as_graded")
 
     def test_only_a_verdict_that_changes_makes_a_result_depend_on_the_count(self):

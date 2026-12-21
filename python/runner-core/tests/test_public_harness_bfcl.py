@@ -146,7 +146,14 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.ingest(sample)[0]["status"], "ungraded", "the cap was ignored in the first reply")
         sample["events"][0]["output"]["usage"]["output_tokens"] = CAP
         item = self.ingest(sample)[0]
+        self.assertEqual((item["status"], item["hit_token_cap"], item["replies_cut_off"], item["output_tokens"]), ("graded", False, 0, CAP + 14),
+                         "the server says this reply ended by itself, at exactly the limit")
+        sample["events"][0]["output"]["choices"][0]["stop_reason"] = "max_tokens"
+        item = self.ingest(sample)[0]
         self.assertEqual((item["status"], item["hit_token_cap"], item["replies_cut_off"], item["output_tokens"]), ("graded", True, 1, CAP + 14))
+        sample["events"][0]["output"]["choices"][0]["stop_reason"] = "unknown"
+        item = self.ingest(sample)[0]
+        self.assertEqual((item["status"], item["hit_token_cap"], item["replies_cut_off"]), ("ungraded", True, 1), "no usable reason at the limit: counted as cut off")
 
     def test_anything_but_one_graded_conversation_never_scores(self):
         unfinished = talk("c1", turns=(("List the files.", [["ls", '{"a": true}']]),), metadata=self.good[0]["metadata"])

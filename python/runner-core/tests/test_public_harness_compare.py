@@ -390,13 +390,13 @@ class CompareTests(unittest.TestCase):
 
     def test_even_matching_totals_cannot_hide_impossible_single_replies(self):
         for change in ({"finish_reason": "error"}, {"finish_reason": "max_tokens"}, {"hit_token_cap": True},
-                       {"output_tokens": 4096}, {"output_tokens": 4097}, {"output_tokens": 0}, {"output_tokens": True},
+                       {"output_tokens": 4096, "hit_token_cap": True}, {"output_tokens": 4097}, {"output_tokens": 0}, {"output_tokens": True},
                        {"model_reply": "false"}, {"hit_token_cap": 0}, {"empty_answer": 0}, {"inline_think_tag": 0},
                        {"reasoning_characters": -1}, {"reasoning_characters": True}):
             with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "valid grade"):
                 pair.load(self.made("invalid", panel="mmlu-pro-28-v1", items=[change] * 28))
-        # A harness can report a stop at exactly the cap, or a length stop before it.
-        capped = [{"output_tokens": 4096, "hit_token_cap": True}, {"finish_reason": "max_tokens", "hit_token_cap": True}]
+        # A reply can end by itself at exactly the cap, and that one is whole. A harness can also report a length stop before the cap.
+        capped = [{"output_tokens": 4096}, {"output_tokens": 4096, "finish_reason": "max_tokens", "hit_token_cap": True}, {"finish_reason": "max_tokens", "hit_token_cap": True}]
         report = pair.load(self.made("capped", panel="mmlu-pro-28-v1", items=capped))
         self.assertEqual(report["summary"]["hit_token_cap"], 2)
 
@@ -695,7 +695,7 @@ class CompareTests(unittest.TestCase):
 
     def test_a_derived_curve_is_checked_against_a_real_run(self):
         long = self.made("8k", range(10), limit=8192, items=[{}] * 20 + [{"output_tokens": 5000}, {"output_tokens": 4096}, {"output_tokens": 300}])
-        real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "hit_token_cap": True}] * 2 + [{"output_tokens": 300}])
+        real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "finish_reason": "max_tokens", "hit_token_cap": True}, {"output_tokens": 4096}, {"output_tokens": 300}])
         found = pair.check_curve(long, real)
         self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
         self.assertEqual(found["weak_spots"], {"longer": [], "shorter": []})

@@ -936,6 +936,56 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
 
 
+class CutOffTests(unittest.TestCase):
+    """The server's finish reason says whether a reply ran into its limit. Its length decides only without one."""
+    CAP = 1024
+
+    def item(self, stop, tokens, error=None):
+        return lane._item("q", "The answer is (A).", stop, 200, tokens, 1.5, error, {"correct": 1.0}, ("correct",), self.CAP)
+
+    def shown(self, stop, tokens):
+        item = self.item(stop, tokens)
+        return item["hit_token_cap"], item["model_reply"], item["status"], public_harness_evidence.finished(item)
+
+    def test_a_reply_that_ended_by_itself_at_exactly_the_limit_is_whole(self):
+        self.assertEqual(self.shown("stop", self.CAP), (False, True, "graded", True))
+
+    def test_a_reply_the_server_stopped_at_the_limit_is_cut_off(self):
+        self.assertEqual(self.shown("max_tokens", self.CAP), (True, True, "graded", False))
+        self.assertEqual(self.shown("max_tokens", self.CAP - 1), (True, True, "graded", False), "the reason decides, also below the limit")
+
+    def test_without_a_usable_reason_reaching_the_limit_counts_as_cut_off(self):
+        for stop in (None, "", "unknown", "length", "model_length", "tool_calls", "content_filter"):
+            with self.subTest(stop=stop):
+                self.assertEqual(self.shown(stop, self.CAP), (True, False, "ungraded", False))
+                self.assertEqual(self.shown(stop, self.CAP - 1)[:3], (False, False, "ungraded"))
+
+    def test_a_reply_that_ended_by_itself_below_the_limit_is_whole(self):
+        for tokens in (1, self.CAP - 1):
+            self.assertEqual(self.shown("stop", tokens), (False, True, "graded", True))
+
+    def test_a_reply_longer_than_the_limit_is_still_no_reply_whatever_the_reason(self):
+        for stop in ("stop", "max_tokens", None):
+            with self.subTest(stop=stop):
+                self.assertEqual(self.shown(stop, self.CAP + 1), (True, False, "ungraded", False))
+
+    def test_a_reply_without_a_length_is_not_called_cut_off_by_its_length(self):
+        self.assertEqual(self.shown("stop", None)[:3], (False, False, "ungraded"))
+        self.assertEqual(self.shown("max_tokens", None)[:3], (True, False, "ungraded"))
+
+    def test_the_summary_counts_only_replies_that_were_cut_off(self):
+        items = [self.item("stop", self.CAP), self.item("stop", 5), self.item("max_tokens", self.CAP), self.item(None, self.CAP), self.item("stop", self.CAP + 1),
+                 {"item_id": "never asked", "status": "missing", "scores": None}]
+        summary = lane.summarize(items, ("correct",))
+        self.assertEqual((summary["scheduled"], summary["graded"], summary["ungraded"], summary["missing"], summary["hit_token_cap"]), (6, 3, 2, 1, 3))
+        whole = [self.item("stop", self.CAP), self.item("stop", self.CAP)]
+        self.assertEqual(lane.summarize(whole, ("correct",))["hit_token_cap"], 0)
+        seen = public_harness_evidence.observed(whole, ("correct",), (), self.CAP)
+        self.assertEqual((seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct_and_finished"]), (2, 0, 2))
+        # The curve counts replies that finished in fewer tokens, so its last point leaves these two out.
+        self.assertEqual(seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": self.CAP, "items": 0, "share": 0.0})
+
+
 class AccountingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

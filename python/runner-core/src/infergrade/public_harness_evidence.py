@@ -39,7 +39,7 @@ def spread(values: Sequence[Optional[float]]) -> Dict[str, Any]:
 
 
 def within(item: Mapping[str, Any], metric: str, tokens: int) -> bool:
-    """Correct, and finished in fewer tokens. A limit of exactly the reply's length would have cut it off."""
+    """Correct, and finished in fewer tokens. A reply that ended by itself at exactly this length is left out, so the curve can only be too low."""
     length = measured(item, "output_tokens")
     return finished(item) and item["scores"][metric] == 1 and length is not None and length < tokens
 

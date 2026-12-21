@@ -89,7 +89,7 @@ first turn. Length, time and ending cover all its turns and calls:
 | `response_seconds` | Time the model spent on its replies, summed. The summary calls the total `generation_seconds` |
 | `input_tokens`, `output_tokens`, `reply_tokens` | Sums over all replies, and the length of each |
 | `user_turns`, `replies`, `tool_calls`, `refused_tool_calls` | Counts |
-| `hit_token_cap` | Some reply was cut off, or the conversation was stopped |
+| `hit_token_cap` | Some reply was cut off, or the conversation was stopped. A reply is cut off when the server stopped it at the limit, not when it ended by itself at exactly that length |
 | `empty_answer` | Some reply had neither words nor a call |
 | `grading_note` | Why the checker failed it: `state` or `response` |
 

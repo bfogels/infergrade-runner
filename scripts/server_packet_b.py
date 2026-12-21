@@ -963,7 +963,7 @@ def question_is_sound(item: Mapping[str, Any], metrics: Sequence[str], cap: int)
         first._positive(item["output_tokens"], item["input_tokens"]) and item["output_tokens"] <= cap
         and (item["seconds"] is None or first._positive(item["seconds"]))
         and item["finish_reason"] in lane._ANSWERED
-        and item["hit_token_cap"] is (item["finish_reason"] == "max_tokens" or item["output_tokens"] >= cap)
+        and item["hit_token_cap"] is lane.cut_off(item["finish_reason"], item["output_tokens"], cap)
         and set(item["scores"]) == set(metrics) and all(score in (0, 1) for score in item["scores"].values()))
 
 
