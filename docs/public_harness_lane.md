@@ -387,6 +387,9 @@ keep their names and meaning, and the rest is new. Reports made before `observed
 can still be compared: the same numbers are worked out from their items. A report that
 lacks what this needs is refused.
 
+Still version 2: a comparison of runs that name [KV cache types](kv_cache_precision.md)
+adds `differs_in` and `kv_cache`. No other comparison has them, and nothing else changed.
+
 ## SciCode
 
 65 research problems, each split into 1 to 15 steps. The model writes one Python function per

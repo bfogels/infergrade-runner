@@ -2,8 +2,8 @@
 
 llama-server takes one data type for the keys (K) and one for the values (V) of its
 attention cache. A request names both. Runner passes them on, asks for flash attention
-by name, and then reads this attempt's part of the server's log: the types the server
-says it allocated, their sizes, and whether flash attention stayed on. A run counts only
+by name, and then reads what the server logged while it loaded in this attempt: the types
+it says it allocated, their sizes, and whether flash attention stayed on. A run counts only
 if the log confirms the request. There is no prompt, parser or scorer here.
 See docs/kv_cache_precision.md.
 """
@@ -23,6 +23,8 @@ FLASH_ATTENTION = "on"
 # The words of llama-server b13368. A build that logs differently confirms nothing, and its runs get no score.
 _CACHE = re.compile(rb"llama_kv_cache: size = +[\d.]+ MiB \( *(\d+) cells, +(\d+) layers, +\d+/\d+ seqs\), K \((\w+)\): +([\d.]+) MiB, V \((\w+)\): +([\d.]+) MiB")
 _FLASH = re.compile(rb"llama_context: flash_attn += (\w+)")
+# The server's last word about loading. What it writes later is not about what this run was started with.
+_LOADED = re.compile(rb"srv +\w+: model loaded\r?\n")
 _PROBE = re.compile(rb"resolve_fused_ops: Flash Attention (enabled|not supported, set to disabled)")
 _ROTATION = {side: re.compile(rb"llama_kv_cache: n_rot_%s = (\d+)" % side.encode()) for side in "kv"}
 _GRAPH = re.compile(rb"sched_reserve: graph[^:\n]*: nodes = [^,\n]*, splits = ([\d /]+),")
@@ -53,17 +55,32 @@ def _only(found: List[bytes]) -> Optional[str]:
     return values.pop() if len(values) == 1 else None
 
 
-def read(log: bytes) -> Dict[str, Any]:
-    """What one attempt's part of the server's log says about its cache. Whatever the log does not settle stays null.
+def load_part(log: bytes) -> bytes:
+    """One attempt's log up to the server's word that its model is loaded.
 
-    A model can have two caches, one for layers that look at a short window. If they differ in type, no type is settled.
+    The server answers /health just before it writes that word, so a run can read the log without it. All it has
+    then is load lines too. A build that never writes it is read to the end.
     """
+    loaded = _LOADED.search(log)
+    return log[:loaded.end()] if loaded else log
+
+
+def read(log: bytes) -> Dict[str, Any]:
+    """What the server wrote about its cache while it loaded in one attempt. Whatever the log does not settle stays null.
+
+    `log` starts where the attempt starts. Only its load part is read, by the run and by every later check, so
+    a line the server writes afterwards cannot change the record.
+    A model can have two caches, one for layers that look at a short window. If they differ in type, no type is settled.
+    Flash attention counts as on only if the log says it was asked for by name, as every run that names cache types
+    does. A server that was left to choose logs `auto`, so the log of a run that named no types confirms nothing here.
+    """
+    log = load_part(log)
     caches = _CACHE.findall(log)
     asked, probe = _only(_FLASH.findall(log)), {found.decode() for found in _PROBE.findall(log)}
     flash = None
     if asked == "disabled" or "not supported, set to disabled" in probe:
         flash = "disabled"
-    elif asked == "enabled" or (asked == "auto" and probe == {"enabled"}):
+    elif asked == "enabled":
         flash = "enabled"
     rotation = {side: _only(_ROTATION[side].findall(log)) for side in "kv"}
     return {"k": _only([cache[2] for cache in caches]), "v": _only([cache[4] for cache in caches]), "flash_attention": flash,
@@ -86,6 +103,17 @@ def problem(server: Mapping[str, Any], seen: Mapping[str, Any]) -> Optional[str]
     if found.get("flash_attention") != "enabled":
         return "the server did not confirm flash attention, which every run that names cache types asks for"
     return None
+
+
+def change(seen: Mapping[str, Any], earlier: List[Mapping[str, Any]]) -> Optional[str]:
+    """Why this server's replies must not join those of earlier attempts: its cache record is not theirs.
+
+    `earlier` holds the server records of the attempts that asked questions. A finished run needs one record for all of them.
+    """
+    if FIELD not in seen:
+        return None
+    changed = sorted({name for server in earlier for name in _EVIDENCE if (server.get(FIELD) or {}).get(name) != (seen[FIELD] or {}).get(name)})
+    return "the server's KV cache record changed since the earlier attempt (%s); resume on a server that logs the same, or start a new folder" % ", ".join(changed) if changed else None
 
 
 def section(server: Mapping[str, Any], seen: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -143,15 +171,16 @@ def pair_problem(first: Mapping[str, Any], second: Mapping[str, Any], one_reply_
 
     The sizes are the server's count of the bytes it allocated, so they check the type names: a cache of the
     same shape holds the same number of values, and its size must follow the bits of its type.
+    llama-server prints each size from a 32-bit float with two decimals. Both roundings are allowed for:
+    half a hundredth of a MiB for each cache, and one part in eight million of the size.
     """
     one, two = (report["reported_server"][FIELD] for report in (first, second))
     if one["cells"] != two["cells"] or one["layers"] != two["layers"]:
         return "the servers' caches differ in cells or layers, so more than their types differs"
     for side in "kv":
-        bits = [BITS[found[side]] for found in (one, two)]
-        # Each logged size is rounded to a hundredth of a MiB.
-        slack = 0.0051 * len(one["cells"]) * (1 / bits[0] + 1 / bits[1])
-        if abs(one[side + "_mib"] / bits[0] - two[side + "_mib"] / bits[1]) > slack:
+        bits, sizes = [BITS[found[side]] for found in (one, two)], [found[side + "_mib"] for found in (one, two)]
+        slack = sum((0.0051 * len(one["cells"]) + size * 2.0 ** -23) / bit for size, bit in zip(sizes, bits))
+        if abs(sizes[0] / bits[0] - sizes[1] / bits[1]) > slack:
             return "the sizes of the servers' %s caches do not follow their types" % side.upper()
     if one_reply_per_item and [item["input_tokens"] for item in first["items"]] != [item["input_tokens"] for item in second["items"]]:
         return "a question reached the two servers at different lengths"

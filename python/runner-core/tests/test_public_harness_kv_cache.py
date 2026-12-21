@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,13 +20,21 @@ from infergrade import agent_tasks
 from infergrade import endpoint_compare
 from infergrade import endpoint_performance as perf
 from infergrade import experimental_jobs
+from infergrade import index_components
 from infergrade import paired_difference as paired
 from infergrade import public_harness as lane
 from infergrade import public_harness_compare as pair
 from infergrade import public_harness_kv_cache as kv_cache
+from infergrade import public_harness_load
 from test_public_harness import FAKE_HARNESS, make_request
 
 REAL_LOG = Path(__file__).with_name("llama_server_b13368_kv_cache.txt")  # saved from llama-server b13368 loading LFM3-1.7B with its default cache
+# Lines the real server could write after it has loaded. None of them is about what the run was started with.
+LATER = (b"0.09.000.000 I sched_reserve: graph: nodes = 1038, splits = 5, input objects = 4, input tensors = 13\n",
+         b"0.09.000.000 I llama_kv_cache: size =   96.00 MiB (  8192 cells,   6 layers,  1/1 seqs), K (f16):   48.00 MiB, V (f16):   48.00 MiB\n",
+         b"0.09.000.000 I llama_context: flash_attn            = disabled\n",
+         b"0.09.000.000 I llama_kv_cache: n_rot_k = 512, n_embd_head_k_all = 128\n")
+LOADED = b"I srv  server_run_i: model loaded\n"
 # Answers the same command line as EvalScope for MRCR: a whole conversation per item and a fraction as its score, read from scores.json beside it.
 FAKE_MRCR = r'''#!%s
 import json, sys, urllib.request
@@ -165,6 +174,12 @@ class GuideTests(unittest.TestCase):
         self.assertEqual([twelve(-drop)["verdict"] for drop in (0.6, 0.7)], ["unresolved", "damage_beyond_margin"])
         self.assertIn("only a mean drop of about\n  0.7 of the score's range reads as damage", self.text)
         self.assertEqual(twelve(0.15)["verdict"], "unresolved", "twelve better conversations still clear nothing")
+        self.assertIn("only if the `f16` run's own mean is above about 0.7", self.text)
+        panel = lane.load_panel("longbench-v2-docs-24-v1")
+        self.assertIn("passes %d of %d" % (panel["same_letter_passes"], len(panel["item_ids"])), self.text)
+        self.assertEqual((pair.MAX_CUT_OFF, lane.documents.MAX_UNREAD), (0.10, 0.10))
+        self.assertIn("than 10% of the replies of either run are cut off or empty", self.text)
+        self.assertIn("`k_mib` and `v_mib` at %s%% of the `f16` run's for `q8_0` and at\n  %s%% for `q4_0`" % (100 * 8.5 / 16, 100 * 4.5 / 16), self.text)
 
 
 class LogTests(unittest.TestCase):
@@ -175,12 +190,15 @@ class LogTests(unittest.TestCase):
 
     def test_reads_the_real_servers_log_lines(self):
         found = kv_cache.read(self.real)
-        self.assertEqual(found, {"k": "f16", "v": "f16", "flash_attention": "enabled", "k_mib": 51.75, "v_mib": 51.75, "cells": [8192, 768], "layers": [6, 5],
+        self.assertEqual(found, {"k": "f16", "v": "f16", "flash_attention": None, "k_mib": 51.75, "v_mib": 51.75, "cells": [8192, 768], "layers": [6, 5],
                                  "rotation_k": 0, "rotation_v": 0, "graph_splits": "2"})
         # That model stores 512 values per token and layer on each side. Size follows from cells, layers and the bits of the type.
         self.assertEqual([kv_cache.megabytes("f16", cells, layers, 512) for cells, layers in zip(found["cells"], found["layers"])], [48.0, 3.75])
         self.assertEqual([kv_cache.megabytes(kind, 8192, 6, 512) for kind in ("f32", "q8_0", "q4_0")], [96.0, 25.5, 13.5])
-        self.assertIsNone(kv_cache.problem({"kv_cache": {"k": "f16", "v": "f16"}}, {"kv_cache": found}))
+        # That run named no cache types, so its server chose flash attention itself. Such a log never confirms a run that names them.
+        asked = {"kv_cache": {"k": "f16", "v": "f16"}}
+        self.assertIn("did not confirm flash attention", kv_cache.problem(asked, {"kv_cache": found}))
+        self.assertIsNone(kv_cache.problem(asked, {"kv_cache": kv_cache.read(self.real.replace(b"= auto", b"= enabled"))}))
 
     def test_a_log_that_is_missing_mixed_or_about_something_else_settles_nothing(self):
         quantized = self.real.replace(b"K (f16)", b"K (q8_0)").replace(b"V (f16)", b"V (q4_0)")
@@ -196,14 +214,14 @@ class LogTests(unittest.TestCase):
 
     def test_flash_attention_is_confirmed_only_by_the_servers_own_words(self):
         def flash(asked, *probes):
-            lines = [line for line in self.real.split(b"\n") if b"flash_attn" not in line and b"Flash Attention" not in line]
-            lines += [b"0.00 I llama_context: flash_attn            = " + asked] if asked else []
-            lines += [b"0.00 I resolve_fused_ops: Flash Attention " + probe for probe in probes]
+            lines = [b"0.00 I llama_context: flash_attn            = " + asked] if asked else []
+            lines += [b"0.00 I resolve_fused_ops: Flash Attention " + probe for probe in probes]  # while loading, as the real server writes them
+            lines += [line for line in self.real.split(b"\n") if b"flash_attn" not in line and b"Flash Attention" not in line]
             return kv_cache.read(b"\n".join(lines))["flash_attention"]
 
         self.assertEqual(flash(b"enabled"), "enabled")
-        self.assertEqual(flash(b"auto", b"enabled"), "enabled")
-        self.assertEqual(flash(b"auto"), None, "asked to choose, and never said what it chose")
+        self.assertEqual(flash(b"auto", b"enabled"), None, "the server chose it. A run that names cache types asks for it by name, and the log has to say so")
+        self.assertEqual(flash(b"auto"), None)
         self.assertEqual(flash(b"auto", b"not supported, set to disabled"), "disabled")
         self.assertEqual(flash(b"auto", b"over K/V rows enabled"), None, "another feature")
         self.assertEqual(flash(b"disabled"), "disabled")
@@ -215,7 +233,7 @@ class LogTests(unittest.TestCase):
         asked = {"kv_cache": {"k": "q8_0", "v": "q4_0"}}
 
         def problem(**changes):
-            found = {**kv_cache.read(self.real.replace(b"K (f16)", b"K (q8_0)").replace(b"V (f16)", b"V (q4_0)")), **changes}
+            found = {**kv_cache.read(self.real.replace(b"= auto", b"= enabled").replace(b"K (f16)", b"K (q8_0)").replace(b"V (f16)", b"V (q4_0)")), **changes}
             return kv_cache.problem(asked, {"kv_cache": found})
 
         self.assertIsNone(problem())
@@ -233,8 +251,66 @@ class LogTests(unittest.TestCase):
             request = {"server": {"mode": "managed", "kv_cache": {"k": "q8_0", "v": "q8_0"}}}
             base = "http://127.0.0.1:%d/v1" % lane._free_port()  # nobody answers: only the log is read
             self.assertEqual(lane.observe_server(base, request, log, len(earlier))["kv_cache"]["k"], "f16")
-            self.assertIsNone(lane.observe_server(base, request, log)["kv_cache"]["k"], "both loads together settle nothing")
+            self.assertEqual(lane.observe_server(base, request, log)["kv_cache"]["k"], "q8_0", "read from the earlier attempt's start, only its own load counts")
             self.assertNotIn("kv_cache", lane.observe_server(base, {"server": {"mode": "managed"}}, log))
+
+
+class LoadPartTests(unittest.TestCase):
+    """Only what the server wrote while it loaded says what the run was started with."""
+
+    def setUp(self):
+        self.named = REAL_LOG.read_bytes().replace(b"= auto", b"= enabled")
+        self.end = self.named.index(LOADED) + len(LOADED)
+        self.record = kv_cache.read(self.named)
+
+    def test_lines_after_the_servers_word_that_it_is_loaded_change_nothing(self):
+        self.assertEqual((self.record["k"], self.record["flash_attention"], self.record["graph_splits"]), ("f16", "enabled", "2"))
+        for later in LATER:
+            with self.subTest(later=later):
+                self.assertEqual(kv_cache.read(self.named + later), self.record)
+                self.assertEqual(kv_cache.read(self.named[:self.end] + later + self.named[self.end:]), self.record)
+                before = self.named.rindex(b"\n", 0, self.end - 1) + 1
+                self.assertNotEqual(kv_cache.read(self.named[:before] + later + self.named[before:]), self.record, "the same line inside the load part is part of the record")
+
+    def test_a_run_that_reads_before_that_word_is_written_gets_the_same_record(self):
+        """The real server answers /health just before it writes the word, so a run can read the log without it."""
+        early = self.named[:self.named.rindex(b"\n", 0, self.end - 1) + 1]
+        self.assertNotIn(b"model loaded", early)
+        self.assertEqual(kv_cache.read(early), self.record)
+        # A build that never writes the word is read to the end of the attempt, as before.
+        self.assertNotEqual(kv_cache.read(early + LATER[0]), self.record)
+
+
+class SizeTests(unittest.TestCase):
+    """llama-server prints each size from a 32-bit float with two decimals. An honest pair must never be refused for that."""
+
+    @staticmethod
+    def printed(size):
+        single = struct.unpack("f", struct.pack("f", size))[0]  # (float)bytes
+        return float("%.2f" % struct.unpack("f", struct.pack("f", single / 1048576.0))[0])
+
+    def report(self, kind, values, caches=1):
+        size = values * {"f16": 2, "q8_0": 34 / 32, "q4_0": 18 / 32}[kind]
+        return {"items": [], "reported_server": {"kv_cache": {"k": kind, "v": kind, "k_mib": round(caches * self.printed(size), 2), "v_mib": round(caches * self.printed(size), 2),
+                                                               "cells": [8] * caches, "layers": [1] * caches}}}
+
+    def test_honest_pairs_of_any_size_pass_and_a_wrong_label_does_not(self):
+        # Two honest pairs as the server would print them, 14.4 and 14.7 GiB a side at f16. The first allowance, for the two decimals alone, refused both.
+        for kind, blocks, sizes in (("q4_0", 241311987, (14728.51, 4142.4)), ("q8_0", 246647439, (15054.17, 7997.52))):
+            self.assertEqual((self.printed(32 * blocks * 2), self.printed(32 * blocks * {"q4_0": 18, "q8_0": 34}[kind] / 32)), sizes)
+            self.assertIsNone(kv_cache.pair_problem(self.report("f16", 32 * blocks), self.report(kind, 32 * blocks), True), kind)
+        # From 32 values to hundreds of GiB a side, in steps that land on every kind of rounding.
+        blocks = [*range(1, 3000), *(10 ** 6 + 7919 * n for n in range(3000)), *(2 * 10 ** 8 + 104729 * n for n in range(3000)), *(3 * 10 ** 9 + 1299709 * n for n in range(3000))]
+        for count in blocks:
+            for kind in ("q8_0", "q4_0"):
+                for caches in (1, 2):
+                    self.assertIsNone(kv_cache.pair_problem(self.report("f16", 32 * count, caches), self.report(kind, 32 * count, caches), True), (count, kind, caches))
+        # The allowance stays far below what a wrong label costs: a cache as large as another type's is refused at every size.
+        for count in (1000, 10 ** 6, 241311987, 3 * 10 ** 9):
+            for real, called in (("f16", "q4_0"), ("f16", "q8_0"), ("q8_0", "q4_0")):
+                labelled = self.report(real, 32 * count)
+                labelled["reported_server"]["kv_cache"].update(k=called, v=called)
+                self.assertIn("do not follow their types", kv_cache.pair_problem(self.report("f16", 32 * count), labelled, True), (count, real, called))
 
 
 class Lane:
@@ -398,6 +474,85 @@ class LaneTests(Lane, unittest.TestCase):
         self.assertIn("where each attempt begins", changed(lambda report: report["attempts"][0].pop("server_log_start")))
         self.assertTrue(self.regrade("q4")["harness_regrade_identical"])
 
+    def test_lines_written_after_loading_do_not_undo_a_finished_run(self):
+        self.finished("q4", "q4_0")
+        log = self.work / "q4/private/server.log"
+        honest = log.read_bytes()
+        end = honest.index(LOADED) + len(LOADED)
+        for later in LATER:
+            with self.subTest(later=later):
+                log.write_bytes(honest + later)
+                self.assertTrue(self.regrade("q4")["harness_regrade_identical"])
+                log.write_bytes(honest[:end] + later + honest[end:])  # right after loading, before the first question
+                self.assertTrue(self.regrade("q4")["harness_regrade_identical"])
+                before = honest.rindex(b"\n", 0, end - 1) + 1
+                log.write_bytes(honest[:before] + later + honest[before:])
+                with self.assertRaisesRegex(lane.HarnessError, "saved server log says about the cache"):
+                    self.regrade("q4")
+        log.write_bytes(honest)
+        self.assertTrue(pair.load(self.work / "q4"))
+
+    def test_a_resume_on_a_server_with_another_cache_record_is_refused_before_any_question(self):
+        """Once it finished as complete, and only the regrade then said that the attempts did not agree."""
+        (self.home / "venv/bin/fail").write_text("")
+        request = self.request("q8_0")
+        self.assertEqual(self.run_lane("out", request)["attempts"][0]["outcome"], "harness_failed")
+        (self.home / "venv/bin/fail").unlink()
+        asked = Path(request["model"]["path"] + ".requests").read_bytes()
+        for behavior, changed in (({"splits": 7}, "graph_splits"), ({"splits": "2 / 3"}, "graph_splits")):
+            with self.subTest(behavior=behavior), self.assertRaisesRegex(lane.HarnessError, r"KV cache record changed since the earlier attempt \(%s\); resume on a server that logs the same" % changed):
+                self.run_lane("out", self.request("q8_0", **behavior), resume=True)
+            record = lane._load(self.work / "out/run.json")
+            self.assertEqual((record["state"], record["attempts"][-1]["outcome"][:7], "asked" in record["attempts"][-1]), ("incomplete", "refused", False))
+            self.assertEqual(Path(request["model"]["path"] + ".requests").read_bytes(), asked, "no question reached the other server")
+        second = self.run_lane("out", self.request("q8_0"), resume=True)  # the refused attempts asked nothing, so the folder is not lost
+        self.assertEqual((second["state"], [bool(attempt.get("asked")) for attempt in second["attempts"]]), ("complete", [True, False, False, True]))
+        self.assertTrue(self.regrade("out")["harness_regrade_identical"])
+
+    def test_the_log_of_a_run_that_named_no_types_cannot_confirm_a_report_rewritten_to_name_them(self):
+        """A server started without cache types logs f16 and chooses flash attention itself. That is not the run a named report claims."""
+        self.assertEqual(self.run_lane("plain", self.request(logs_cache=True))["state"], "complete")
+        self.assertTrue(self.regrade("plain")["harness_regrade_identical"])
+        report = lane._load(self.work / "plain/report.json")
+        self.assertNotIn("kv_cache", report)
+        logged = (self.work / "plain/private/server.log").read_bytes()
+        self.assertIn(b"flash_attn            = auto", logged)
+        self.assertIn(b"Flash Attention enabled", logged)
+        claimed = {**kv_cache.read(logged), "flash_attention": "enabled"}
+        self.assertEqual((claimed["k"], claimed["v"]), ("f16", "f16"))
+        report["identity"]["server"]["kv_cache"] = {"k": "f16", "v": "f16"}
+        report["identity_sha256"] = lane._digest(report["identity"])
+        report["requested_server"]["arguments"] += ["-ctk", "f16", "-ctv", "f16", "-fa", "on"]
+        report["reported_server"]["kv_cache"] = claimed
+        for attempt in report["attempts"]:
+            attempt["server"]["kv_cache"], attempt["server_log_start"] = claimed, 0
+        report["kv_cache"] = kv_cache.section(report["identity"]["server"], report["reported_server"])
+        self.assertIsNone(kv_cache.recorded_problem(report), "the rewritten report agrees with itself")
+        (self.work / "plain/report.json").write_text(json.dumps(report))
+        with self.assertRaisesRegex(lane.HarnessError, "saved server log says about the cache"):
+            self.regrade("plain")
+
+    def test_the_index_refuses_runs_that_name_cache_types_and_the_curve_check_shows_them(self):
+        named, plain = self.finished("store/named", "f16"), self.finished("store/plain")
+        sha = lane._load(plain / "report.json")["identity"]["model"]["sha256"]
+        setups = index_components.check_setups([{"setup": "ash", "family": "Ash", "checkpoint": "Ash-4B", "quant": "Q4", "strong": False, "gpus": 1, "model_sha256": sha}])
+        runs, refused = index_components.read_runs(self.work / "store", setups)
+        self.assertEqual([run.folder for run in runs], ["plain"])
+        self.assertEqual([(entry["run"], entry["because"]) for entry in refused],
+                         [("named", "the index has no rules for runs that name KV cache types; keep such runs in another folder")])
+        pair.load(named)  # a sound run of the benchmark lane. Only the index has no rules for it
+        # The curve check takes two runs of one setup, so both name the same types. It has to say which.
+        request = self.request("f16")
+        self.run_lane("store/shorter", {**request, "limits": {**request["limits"], "output_tokens_per_item": 128}})
+        self.regrade("store/shorter")
+        found = pair.check_curve(named, self.work / "store/shorter")
+        self.assertEqual(found["kv_cache"], {name: lane._load(folder / "report.json")["kv_cache"] for name, folder in (("longer", named), ("shorter", self.work / "store/shorter"))})
+        self.assertEqual(found["kv_cache"]["longer"]["requested"], {"k": "f16", "v": "f16", "flash_attention": "on"})
+        request = self.request()
+        self.run_lane("store/plain-shorter", {**request, "limits": {**request["limits"], "output_tokens_per_item": 128}})
+        self.regrade("store/plain-shorter")
+        self.assertNotIn("kv_cache", pair.check_curve(plain, self.work / "store/plain-shorter"), "checks of runs that name no types keep their exact fields")
+
     def test_only_the_cache_types_may_differ_and_the_output_says_so(self):
         full, small = self.finished("f16", "f16"), self.finished("q4", "q4_0")
         found = pair.run(full, small, 0.03, 0.05)
@@ -417,6 +572,9 @@ class LaneTests(Lane, unittest.TestCase):
         with self.assertRaisesRegex(lane.HarnessError, "repeat is not the same setup"):
             pair.run(full, small, 0.03, 0.05, middle)
         self.assertEqual(pair.run(full, small, 0.03, 0.05, self.finished("q4-again", "q4_0"))["repeat"]["repeats"], "candidate")
+        same = pair.run(small, self.work / "q4-again", 0.03, 0.05)  # one file, one pair of types: nothing was changed
+        self.assertEqual((same["differs_in"], same["same_model_file"], pair.CACHE_NOTE in same["notes"]), (None, True, False))
+        self.assertEqual(same["kv_cache"]["candidate"]["requested"], {"k": "q4_0", "v": "q4_0", "flash_attention": "on"})
 
         plain = self.finished("plain")
         self.assertNotIn("kv_cache", lane._load(plain / "report.json"))
@@ -505,6 +663,38 @@ class LaneTests(Lane, unittest.TestCase):
         self.assertIsNone(verdict(self.run_lane("plain", request)), "the same run without the field is what the packet takes")
 
 
+class LoadCheckTests(unittest.TestCase):
+    """The load check takes two runs of one setup at different loads. Runs that name cache types have to show them.
+
+    These reports are the load check's own hand-built ones, with a cache record read from the real server's log.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def run_at(self, name, concurrency, types=None):
+        import test_public_harness_compare as finished
+        import test_public_harness_documents as loads
+        made = type("Made", (), {"work": self.work, "made": finished.CompareTests.made, "seal": finished.CompareTests.seal, "run_at": loads.LoadCheckTests.run_at})()
+        if not types:
+            return made.run_at(name, concurrency)
+        server = {"mode": "managed", "context_tokens": 32768, "gpu_layers": 9, "kv_cache": {"k": types, "v": types}}
+        seen = {"kv_cache": kv_cache.read(REAL_LOG.read_bytes().replace(b"= auto", b"= enabled").replace(b"(f16)", b"(%s)" % types.encode()))}
+        launch = lane.server_command({"model": {"label": "a", "path": "<model>"}, "server": {**server, "binary": "<llama-server>"}}, ord("a"), concurrency)
+        return made.run_at(name, concurrency, identity={"server": server}, server=seen, kv_cache=kv_cache.section(server, seen), requested_server={"arguments": launch}, model_label="a")
+
+    def test_the_load_check_shows_the_cache_types_of_both_runs(self):
+        found = public_harness_load.run(self.run_at("alone", 1, "q8_0"), self.run_at("loaded", 4, "q8_0"), 0.1, 0.05)
+        self.assertEqual(found["result"], "no_loss_beyond_margin")
+        self.assertEqual([found["kv_cache"][side]["requested"] for side in ("alone", "loaded")], [{"k": "q8_0", "v": "q8_0", "flash_attention": "on"}] * 2)
+        self.assertEqual(found["kv_cache"]["loaded"]["effective"]["k"], "q8_0")
+        self.assertNotIn("kv_cache", public_harness_load.run(self.run_at("plain-alone", 1), self.run_at("plain-loaded", 4), 0.1, 0.05))
+        with self.assertRaisesRegex(lane.HarnessError, "also differ in: server"):
+            public_harness_load.run(self.run_at("alone-f16", 1, "f16"), self.work / "loaded", 0.1, 0.05)
+
+
 class ContinuousTests(Lane, unittest.TestCase):
     """MRCR's score is a fraction. A comparison of cache types has to keep it one."""
 
@@ -572,6 +762,13 @@ class SpeedLaneTests(unittest.TestCase):
                 perf.run(self.request(*types, **behavior), self.work / ("out-%d" % number), self.work / "cache")
             self.assertFalse((self.work / ("out-%d" % number) / "private/load-1").exists())
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout)
+
+    def test_a_speed_report_names_the_code_that_read_the_cache(self):
+        request = self.request("f16", "f16")
+        plain = perf.validate_request({**request, "server": {name: value for name, value in request["server"].items() if name != "kv_cache"}})
+        self.assertEqual(sorted(perf.runner_identity(plain)), ["card_readings_sha256", "performance_sha256", "version"])
+        named = perf.runner_identity(perf.validate_request(request))
+        self.assertEqual(named, {**perf.runner_identity(plain), "kv_cache_sha256": lane._sha256_file(Path(kv_cache.__file__))})
 
     def observed(self, k, v, slots=2, **behavior):
         """Start the stand-in as the speed lane does, and return what its checks see."""

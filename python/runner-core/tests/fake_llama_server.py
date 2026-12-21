@@ -282,6 +282,7 @@ def log_cache():
     all other tests stay as they were. As that build does, it switches flash attention on for a quantized V cache, or stops if flash attention was switched off.
     Switches for builds that do otherwise: "kv_types" [K, V] logs those whatever was asked, "kv_swapped" exchanges them,
     "kv_silent" logs no cache line, "kv_second" [K, V] gives the second cache other types, "flash" is "disabled", "unsupported" or "silent".
+    "logs_cache" writes the lines for a start without cache types too, as the real server does, and "never_loaded" leaves out its last word.
     """
     bits, quantized = {"f32": 32, "f16": 16, "q8_0": 8.5, "q4_0": 4.5}, ("q8_0", "q4_0")
     k, v = BEHAVIOR.get("kv_types") or [option("-ctk", "f16"), option("-ctv", "f16")]
@@ -306,9 +307,11 @@ def log_cache():
     if flash == "auto" or how == "unsupported":
         print("0.00.296.090 I resolve_fused_ops: Flash Attention %s" % ("not supported, set to disabled" if how == "unsupported" else "enabled"))
     print("0.00.303.220 I sched_reserve: graph: nodes = 1038, splits = %s, input objects = 4, input tensors = 13" % BEHAVIOR.get("splits", 2), flush=True)
+    if not BEHAVIOR.get("never_loaded"):  # the real server's last word about loading. It answers /health just before it writes this
+        print("0.00.366.075 I srv  server_run_i: model loaded", flush=True)
 
 
-if "-ctk" in sys.argv:
+if "-ctk" in sys.argv or BEHAVIOR.get("logs_cache"):
     log_cache()
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):

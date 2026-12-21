@@ -45,16 +45,24 @@ differ in the types alone. A quantized V cache does not work without it.
 
 ## What is checked
 
-The command line proves nothing. Before the first question Runner reads this attempt's
-part of the server's log, and asks nothing unless it shows:
+The command line proves nothing. Before the first question Runner reads what the server
+logged **while it loaded** in this attempt, up to its line `model loaded`, and asks
+nothing unless that shows:
 
 - one type for the K cache and one for the V cache, **equal to the requested ones**. A
   model can have two caches. If they differ in type, nothing is confirmed;
-- **flash attention on**: either asked for and not switched off, or chosen by the server
-  itself and confirmed in its own words.
+- **flash attention asked for by name and left on**: `llama_context: flash_attn = enabled`.
+  A server that is left to choose logs `auto`. So the log of a run that named no cache
+  types can never confirm a report that names them.
 
 If a line is missing, the run is refused: a build that logs differently gets no score
 until its words are added. Each attempt of a resumed run has to confirm the types again.
+A resume is also refused, before any question, if the server's record differs from an
+earlier attempt's in any field, such as `graph_splits`. That attempt asked nothing, so the
+folder can still be resumed on a server that matches.
+
+What the server writes after loading is not read, by the run or by any later check. A
+build that never writes `model loaded` is read to the end of the attempt.
 
 The report then holds both sides:
 
@@ -77,8 +85,8 @@ The report then holds both sides:
 | `graph_splits` | Into how many parts the server cut its work between devices |
 
 The same record is in `reported_server.kv_cache` and in each attempt. `rescore` reads
-every attempt's part of the saved server log again and refuses a report that says
-anything else. The numbers above are an example worked out with the formula below, not a
+the load part of every attempt in the saved server log again and refuses a report that
+says anything else. The numbers above are an example worked out with the formula below, not a
 measurement.
 
 ## What llama-server b13368 does
@@ -94,6 +102,7 @@ runs only.
 | At load it logs `llama_kv_cache: size = ... MiB (... cells, ... layers, .../... seqs), K (f16): ... MiB, V (f16): ... MiB`, once for each cache, and `llama_context: flash_attn = auto` | Real logs of this build, and the same text in the source and in the binary |
 | The sizes in that line are the bytes of the allocated cache tensors, so they follow from the type | Source, `llama_kv_cache::size_k_bytes` |
 | `/props` and `/slots` do not report the cache types | No mention in the server's sources. Only the log has them |
+| The server starts to answer `/health` and then writes `model loaded`. A run can therefore read the log just before that line is there | Source, `server.cpp`, and real logs, where it is the last line of each load |
 | A quantized V cache with flash attention on `auto` switches it on and logs `enabling flash_attn since it is required for quantized V cache`. With `off` the server refuses to load | Source, `llama_init_from_model` |
 | A quantized K cache alone does not need flash attention. On `auto`, a server that finds no support logs `Flash Attention not supported, set to disabled` and goes on with plain attention | Source, `resolve_fused_ops` |
 | With `-fa on` the server does not test whether the device supports it | Source: the test runs only on `auto` |
@@ -116,7 +125,8 @@ infergrade public-benchmark compare --comparator runs/f16 --candidate runs/q4 --
 `compare` still refuses two runs that differ in anything but the model file. From the
 command line it now also takes **two runs of one model file whose only difference is the
 KV cache types**. It then says `"differs_in": "kv_cache"` and shows both sides'
-`requested` and `effective` records. It refuses:
+`requested` and `effective` records. For two files started with the same types it says
+`"model_file"`, and null where one file ran twice with the same types. It refuses:
 
 - a pair of which only one names its types;
 - a pair that differs in the model file **and** in the types;
@@ -130,6 +140,16 @@ KV cache types**. It then says `"differs_in": "kv_cache"` and shows both sides'
 
 Question ids and order are checked for each run against the pinned panel, as always.
 
+**The size check and rounding.** llama-server prints each size from a 32-bit float, with
+two decimals. The check allows for both: half a hundredth of a MiB for each cache, and one
+part in eight million of the size. Without the second part an honest pair could be
+refused once a side passed about 4 GiB at `f16`, and a search found the first such pairs
+near 14 GiB. With it, no size is known at which an honest pair is refused: pairs up to
+about 400 GiB a side are tested. The example below has 0.7 GiB a side.
+
+The output keeps `compare_version` 2. `differs_in` and `kv_cache` appear only where both
+sides name their types, and every other field keeps its name and meaning.
+
 The statistics are those of every comparison: see
 [paired difference](paired_difference.md). MRCR's score stays a fraction from 0 to 1 and is
 never turned into pass or fail. Whole conversations are resampled, and the interval is
@@ -138,6 +158,11 @@ widened for kinds of conversation that a small panel may have missed. A repeat g
 
 Code that compares model files or engine builds, such as `index-components` and engine
 qualification, does not get this exception and refuses such a pair as before.
+
+**Sets of runs that all name the same types.** `check-curve` and `check-load` take two
+runs of one setup. They show both runs' records under `kv_cache`. `index-components`, and
+the confirmation report built on it, has no rules for such runs yet and sets each one
+aside by name, also when every run names the same types.
 
 ## Speed and memory
 
@@ -188,7 +213,8 @@ layers saves more: 36 such layers would take 5,760 MiB at `f16`.
 
 **Purpose.** Find out whether the three settings run at all on this machine, whether the
 server confirms them, whether the memory matches the table, and whether anything
-collapses. It is too small to show that a cache type does no harm.
+collapses. **It is a check of feasibility, memory and timing only.** It is too small to
+show that a cache type does no harm, and in many cases too small to show harm.
 
 **Setup.** One model file, the same weights for every run, `paired_v1`, one slot, a
 context of 40,960 tokens, every layer on the GPU. Three runs for each panel:
@@ -236,7 +262,12 @@ gets a quarter of the error rate.
 2. `effective.k_mib` and `v_mib` should match the formula. If not, stop and find out why.
 3. `hit_token_cap` has to be 0 on MRCR: a reply that is cut off still earns part of the score.
 4. If `graph_splits` differs between the settings, treat every time as suspect.
-5. Only `damage_beyond_margin` counts as a finding. Any other outcome means "not shown".
+5. Only `damage_beyond_margin` counts as a finding about quality. Any other outcome means
+   "not shown".
+6. Read `weak_spots`, `hit_token_cap` and `side_by_side` beside every verdict. If more
+   than 10% of the replies of either run are cut off or empty, or on LongBench hold no
+   answer that EvalScope could read, the verdict is `withheld`. That is also what a
+   collapse looks like when the model stops answering, so `withheld` is not "no finding".
 
 **What it can show**
 
@@ -246,6 +277,10 @@ gets a quarter of the error rate.
   conversations is widened by about 38 points either way, so only a mean drop of about
   0.7 of the score's range reads as damage. On 24 questions, 8 lost and none gained
   reads as damage, and 7 does not.
+- Not even that for a weak model. A score cannot fall by more than it is, so MRCR-12
+  can show damage only if the `f16` run's own mean is above about 0.7. On LongBench,
+  naming one letter every time passes 11 of 24. A model near that has no 8 answers
+  to lose.
 - Roughly how long each setting takes for a question, from `observed`.
 
 **What it cannot show**
@@ -263,7 +298,32 @@ gets a quarter of the error rate.
 **Cost.** Not measured for long prompts. An earlier run of a 4B model on this Mac read
 about 410 prompt tokens a second at 2K to 3K tokens and wrote 26. If long prompts read at
 300, one setting takes about 45 to 55 minutes for both panels, and all three about 2.5 to
-3 hours. A quantized cache may be slower or faster. That is one of the things to find out.
+3 hours. **The 300 tokens a second for prompts of 16K to 32K tokens is a guess. Nobody
+has measured it.** A quantized cache may be slower or faster. That is one of the things
+to find out.
+
+**What to look for in the first real run.** In `private/server.log`, before `model loaded`:
+
+- `llama_context: flash_attn            = enabled`.
+- `llama_kv_cache: size = ... K (q4_0): ... MiB, V (q4_0): ... MiB`, with the requested
+  types. Twice for a model with window layers.
+- `llama_kv_cache: n_rot_k = ...` and `n_rot_v = ...` above 0 for a quantized type, and 0
+  for `f16`.
+- `sched_reserve: graph: nodes = ..., splits = N` with the same N as the `f16` run.
+- In the report, `k_mib` and `v_mib` at 53.125% of the `f16` run's for `q8_0` and at
+  28.125% for `q4_0`, give or take the rounding of each line.
+
+No real quantized log has been seen yet, so any of these refusals could be a false one.
+Keep the folder and the log, and compare the lines above with what the server wrote:
+
+| Refusal | It is false if |
+|---|---|
+| `does not show one type for its K cache and one for its V cache` | the log has the cache line in other words, or one cache of a model keeps another type by design |
+| `did not confirm flash attention` | the log says that flash attention is on in other words than `flash_attn = enabled` |
+| `the sizes of the servers' K caches do not follow their types` | the server's own sizes are right and include something the formula leaves out |
+| `differ in cells or layers` | a quantized cache is laid out with other cells or layers than the `f16` one for the same context |
+| `KV cache record changed since the earlier attempt` | the same server, started twice in the same way, logs another `graph_splits` or size |
+| `a question reached the two servers at different lengths` | the server counts prompt tokens differently with another cache type |
 
 **After it.** A comparison that could clear a margin needs a larger pinned MRCR panel,
 chosen by a written rule before any model runs on it, and the 64 confirmation questions
@@ -279,3 +339,5 @@ of `longbench-v2-docs-88-v1`. Neither exists as a KV cache plan yet.
 - Peak memory of the whole server is not recorded on a Mac.
 - Split K and V types are allowed in a request, but untested on a real server.
 - A Hub cannot queue these runs, and does not show the new fields.
+- The reader of earlier sessions (`session_history`) takes a run that names cache types
+  like any other and does not show the types.

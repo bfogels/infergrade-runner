@@ -98,6 +98,7 @@ def check(alone: pair.Report, loaded: pair.Report, margin: float, alpha: float =
     return {"load_check_version": LOAD_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": pair._analysis(documents.__file__, __file__),
             "panel_id": panel["panel_id"], "protocol": alone["identity"]["protocol"], "model": alone["identity"]["model"], "server": alone["identity"]["server"],
             "load": {"alone": alone["load"], "loaded": loaded["load"]}, "identity_sha256": {"alone": alone["identity_sha256"], "loaded": loaded["identity_sha256"]},
+            **pair.cache_records({"alone": alone, "loaded": loaded}),
             "margin": margin, "alpha": alpha, "result": confirmation["result"] if confirmation else "withheld", "says": says, "confirmation": confirmation,
             "selection": {**_counts(_part(alone, 0, chosen), _part(loaded, 0, chosen)), "note": "settings may have been chosen on these questions, so they take no part in the result"},
             "notes": ["The result holds only if no setting was chosen after seeing answers to the confirmation questions. Nothing here can check that.",
