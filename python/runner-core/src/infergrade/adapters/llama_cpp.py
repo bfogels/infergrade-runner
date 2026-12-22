@@ -2594,6 +2594,10 @@ def _request_answer_grammar(
     return constraint_fields(constraint)
 
 
+def _stream_error(payload: Dict[str, Any]) -> bool:
+    return payload.get("error") is not None or payload.get("type") == "error" or payload.get("object") == "error"
+
+
 def _stream_server_completion(
     base_url: str,
     prompt: str,
@@ -2630,7 +2634,7 @@ def _stream_server_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if text.startswith("event:") and text[6:].strip() == "error":
+                if text.startswith("error:") or (text.startswith("event:") and text[6:].strip() == "error"):
                     conflicting_finish = True
                 if not text.startswith("data:"):
                     continue
@@ -2639,7 +2643,7 @@ def _stream_server_completion(
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp streaming JSON: %s" % text) from exc
                 content = chunk_payload.get("content")
-                if chunk_payload.get("error") is not None or (final_payload is not None and content):
+                if _stream_error(chunk_payload) or (final_payload is not None and content):
                     conflicting_finish = True
                 if first_token_ms is None or first_content_ms is None:
                     first_token_ms, first_content_ms = _observe_first_times(
@@ -2773,7 +2777,7 @@ def _stream_server_chat_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if text.startswith("event:") and text[6:].strip() == "error":
+                if text.startswith("error:") or (text.startswith("event:") and text[6:].strip() == "error"):
                     conflicting_finish = True
                 if not text.startswith("data:"):
                     continue
@@ -2786,7 +2790,7 @@ def _stream_server_chat_completion(
                     raise RuntimeError("Malformed llama.cpp chat streaming JSON: %s" % text) from exc
                 # Keep the original answer and counts. Only unambiguous streams
                 # can establish a natural end for completion timing.
-                if chunk_payload.get("error") is not None:
+                if _stream_error(chunk_payload):
                     conflicting_finish = True
                 if "id" in chunk_payload:
                     current = chunk_payload["id"]
@@ -2804,12 +2808,13 @@ def _stream_server_chat_completion(
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
                 index = choice.get("index", 0)
-                if len(choices) != 1 or type(index) is not int or index != 0 or choice.get("error") is not None:
+                if len(choices) != 1 or type(index) is not int or index != 0 or _stream_error(choice):
                     conflicting_finish = True
-                # A repeated terminal choice can carry its final text. A new
-                # nonterminal generation after a finish is contradictory.
-                generated = ("content", "reasoning_content", "reasoning", "tool_calls", "function_call")
-                if finish_reason is not None and choice.get("finish_reason") is None and any(delta.get(k) for k in generated):
+                # Preserve the legacy empty finish followed by the sole terminal
+                # answer. Once text exists, even a repeated finish cannot add more.
+                repeated = choice.get("finish_reason") is not None
+                resumed = any(delta.get(k) for k in ("reasoning_content", "reasoning", "tool_calls", "function_call"))
+                if finish_reason is not None and (resumed or (delta.get("content") and (content_chunks or not repeated))):
                     conflicting_finish = True
                 content = delta.get("content")
                 reasoning_chars += len(str(delta.get("reasoning_content") or ""))

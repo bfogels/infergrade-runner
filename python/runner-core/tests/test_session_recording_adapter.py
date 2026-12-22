@@ -268,10 +268,10 @@ class AdapterRecordingTests(unittest.TestCase):
                 ([first, b": event: error\n\n", stop], "A", True, False),
                 ([first, limit, stop], "A", None, None),
                 ([first, stop, chunk("B")], "AB", None, None),
-                ([first, stop, chunk("B", "stop")], "AB", None if native else True, None if native else False),
+                ([first, stop, chunk("B", "stop")], "AB", None, None),
                 ([first, error, limit], "A", False, True),
             ]
-            for problem in (error, event):
+            for problem in (error, event, frame(type="error", message="failed"), frame(object="error", message="failed")):
                 cases.extend([([first, problem, stop], "A", None, None), ([first, stop, problem], "A", None, None)])
             for parts, text, natural, exhausted in cases:
                 with self.subTest(native=native, parts=parts):
