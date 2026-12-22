@@ -34,6 +34,9 @@ import {
 
   assignmentWaiting,
   assignmentUnconfirmed,
+  huggingFaceRefused,
+  stoppedForSpace,
+  stoppedRunStays,
   savedRunPanel,
   savedRunStanding,
   assignmentTitleFromRunId,
@@ -182,6 +185,7 @@ const assignmentStages = [...document.querySelectorAll("[data-assignment-stage]"
 const assignmentCheck = document.querySelector("[data-assignment-check]");
 const assignmentStartListeningButton = document.querySelector("[data-assignment-start-listening]");
 const assignmentInstallRuntimeButton = document.querySelector("[data-assignment-install-runtime]");
+const assignmentDismissButton = document.querySelector("[data-assignment-dismiss]");
 const assignmentOpenHubButton = document.querySelector("[data-assignment-panel] [data-open-hub]");
 const observedRuntimeEndpointInput = document.querySelector('[name="observedRuntimeEndpoint"]');
 const observedRuntimeStartButton = document.querySelector("[data-observed-runtime-start]");
@@ -424,7 +428,7 @@ function renderPrimaryReadiness() {
   renderHubDisplay();
   updateHome({paired,pairingRead,pairingRetrying,connectedBefore:savedTokenAvailable||runnerProfileAvailable,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
-    hasRun:assignmentPanel&&!assignmentPanel.hidden,
+    hasRun:assignmentPanel&&!assignmentPanel.hidden,runStopped:Boolean(assignmentPanel&&!assignmentPanel.hidden)&&assignmentStopped(currentAssignmentPhase),
     savedRun:savedRunStanding({visible:Boolean(assignmentPanel&&!assignmentPanel.hidden),runId:currentAssignmentRunId,phase:currentAssignmentPhase,hubState:hubRun.state(currentAssignmentRunId)}),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&currentAssignmentPhase!=='Complete'&&!assignmentWaiting(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
@@ -616,7 +620,7 @@ function renderAssignmentActive({
   currentAssignmentRunId = nextRunId;
   currentAssignmentPhase = phase;
   if (assignmentKicker) {
-    assignmentKicker.textContent = waitingForListener ? "Action needed" : "Current run";
+    assignmentKicker.textContent = waitingForListener ? "Action needed" : assignmentStopped(phase) ? "Last run" : "Current run";
   }
   if (assignmentTitle) {
     assignmentTitle.textContent = title;
@@ -656,6 +660,10 @@ function renderAssignmentActive({
       : pendingManagedRuntimeRepair
       ? "Repair runtime and retry"
       : "Install required runtime";
+  }
+  if (assignmentDismissButton) {
+    // A run that came through a Hub link keeps its place until Hub settles it.
+    assignmentDismissButton.hidden = !assignmentStopped(phase) || Boolean(currentFirstRunUploadRunId());
   }
   if (assignmentOpenHubButton && phase !== "Complete") {
     assignmentOpenHubButton.textContent = phase === "Ready to retry" ? "Retry in Hub" : "Open in Hub";
@@ -1190,6 +1198,7 @@ async function clearModelCache() {
   if (!payload) return null;
   const removed = payload.removed_count || 0;
   setPageState('models',{cacheStatus:removed ? `Cleared ${removed} download${removed === 1 ? "" : "s"}, ${formatBytes(payload.removed_bytes)}.` : "Nothing was cleared."});
+  if (removed) setPageState('home',{lowDisk:false});
   appendLog(`Cleared ${removed} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
   return payload;
 }
@@ -1939,12 +1948,23 @@ function assignmentTimingSummary(timing = {}) {
   return `${phaseLabels[phaseId] || "Benchmark in progress"}${elapsedCopy}`;
 }
 
+// Hub has just told this machine there is nothing for it to claim.
+function renderNothingToClaim() {
+  hubRun.nothingToClaim();
+  if (stoppedRunStays({ phase: currentAssignmentPhase, runId: currentAssignmentRunId })) return;
+  setPageState('home',{lowDisk:false,needsHf:false});
+  currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
+}
+
+function dismissStoppedRun() {
+  setPageState('home',{lowDisk:false,needsHf:false});
+  renderAssignmentIdle();
+  setStatus(childProcess ? "Ready" : "Ready to listen", "good");
+}
+
 function renderAssignmentFromListenerEvent(payload = {}) {
   if (payload.type === "assignment_idle") {
-    setPageState('home',{lowDisk:false,needsHf:false});
-    // Hub has just told this machine there is nothing for it to claim.
-    hubRun.nothingToClaim();
-    currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
+    renderNothingToClaim();
     return;
   }
   if (payload.type !== "assignment_update") {
@@ -1954,8 +1974,7 @@ function renderAssignmentFromListenerEvent(payload = {}) {
   const runId = payload.run_id || payload.runId || "";
   renderModelPreflightFromAssignment(payload);
   const recovery = phase === "Needs attention" ? assignmentEventRecovery(payload) : null;
-  const error=String(payload.error_code||payload.description||'').toLowerCase();
-  setPageState('home',{lowDisk:/disk|no space/.test(error),needsHf:/hugging|hf.token|gated/.test(error)});
+  setPageState('home',{lowDisk:recovery ? stoppedForSpace(payload) : false,needsHf:false});
   if (recovery) {
     pendingRequiredRuntime = recovery.requiredRuntime;
     pendingManagedRuntimeRepair = ["repair_saved_runtime", "install_managed_runtime"].includes(recovery.kind);
@@ -2005,6 +2024,10 @@ function renderAssignmentFromListenerLine(line = "") {
   if (applyHubAuthenticationFailure(trimmed)) {
     setStatus(pairingAuthFailure?.title || "Pairing expired", "error");
     return true;
+  }
+  if (currentAssignmentPhase === "Needs attention" && huggingFaceRefused([...runnerStartupLines, trimmed])) {
+    setPageState('home',{needsHf:true});
+    renderPrimaryReadiness();
   }
   const claimed = trimmed.match(/^Claimed run ([^\.\s]+)\.?/);
   if (claimed) {
@@ -2114,8 +2137,7 @@ function renderAssignmentFromListenerLine(line = "") {
     return true;
   }
   if (trimmed === "No matching run jobs are awaiting execution.") {
-    hubRun.nothingToClaim();
-    currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
+    renderNothingToClaim();
     return true;
   }
   return false;
@@ -3358,6 +3380,8 @@ async function resetPairing() {
     await clearStoredToken().catch((error) => appendLog(`Reset pairing could not clear stored token: ${error.message || error}`));
   }
   window.localStorage.setItem(API_URL_STORAGE_KEY, readApiUrl());
+  // A run from the connection that is gone cannot be looked up or retried any more.
+  if (assignmentStopped(currentAssignmentPhase) && !currentFirstRunUploadRunId()) dismissStoppedRun();
   pairState.textContent = wasListening
     ? "Pairing reset. Listener stop requested. Paste a fresh one-time code from Hub."
     : "Pairing reset. Paste a fresh one-time code from Hub.";
@@ -3626,6 +3650,12 @@ runtimeInstallManagedButton?.addEventListener("click", () => {
     .finally(() => {
       setRuntimeActionDisabled(false);
     });
+});
+
+assignmentDismissButton?.addEventListener("click", () => {
+  dismissStoppedRun();
+  // The button is gone with the panel.
+  document.querySelector('[data-primary-state-title]')?.focus({ preventScroll: true });
 });
 
 assignmentInstallRuntimeButton?.addEventListener("click", () => {

@@ -545,3 +545,11 @@ test("every runtime install goes through the one-at-a-time queue", () => {
   assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 3);
   assert.match(main, /setRuntimeActionDisabled\(busy\);\n  renderLocalReadinessChecklist\(\);/);
 });
+
+test("nothing to do in Hub never clears a failed run from the screen, by event or by text", () => {
+  const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  // Both ways in which the worker says that there is nothing to claim use the same rule.
+  assert.equal(js.match(/hubRun\.nothingToClaim\(\);/g).length, 1);
+  assert.equal(js.match(/renderNothingToClaim\(\);/g).length, 2);
+  assert.match(js, /function renderNothingToClaim\(\) \{[\s\S]{0,200}?if \(stoppedRunStays\(\{ phase: currentAssignmentPhase, runId: currentAssignmentRunId \}\)\) return;/);
+});

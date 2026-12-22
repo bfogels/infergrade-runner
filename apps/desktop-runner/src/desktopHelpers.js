@@ -821,6 +821,29 @@ export function assignmentStopped(phase = "") {
   return ["needs attention", "interrupted"].includes(String(phase || "").toLowerCase());
 }
 
+// The worker asks Hub for more work right after a failed run, and Hub usually has none.
+// That says nothing about the failure, so its reason and its repair stay on screen.
+// An interrupted run ended together with its listener. A new listener starts clean.
+export function stoppedRunStays({ phase = "", runId = "" } = {}) {
+  return String(phase).toLowerCase() === "needs attention" && Boolean(runId);
+}
+
+// The worker names a full or unwritable disk by code. Its sentence about it says neither
+// "disk" nor "no space", and other failures can say "disk".
+export function stoppedForSpace(payload = {}) {
+  return [payload.recovery_kind, payload.error_code, payload.check_name].includes("insufficient_disk")
+    || /no space left on device|insufficient free disk space/i.test(String(payload.description || ""));
+}
+
+// The worker's advice names Hugging Face after every failed download. Only an answer from
+// Hugging Face itself says that access is missing. curl reports it some lines further down.
+export function huggingFaceRefused(lines = []) {
+  const last = lines.map((line) => /^Run \S+ failed: /.test(line)).lastIndexOf(true);
+  if (last < 0) return false;
+  return /https:\/\/(?:[\w-]+\.)*(?:huggingface\.co|hf\.co)\//.test(lines.slice(last).join("\n"))
+    && /returned error: 40[13]\b/.test(lines[lines.length - 1]);
+}
+
 // A run that is waiting for something outside it before any work can happen:
 // to be claimed or started, retried from Hub, given a runtime, or queued again.
 // It is not running and it has not stopped part-way, so it has no stage, no

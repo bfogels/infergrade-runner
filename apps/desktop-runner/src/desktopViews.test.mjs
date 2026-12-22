@@ -406,3 +406,23 @@ test("An empty library is said once, after both lists have been read", () => {
   // Nothing tracks when another app last used its own file.
   assert.doesNotMatch(renderLibrary({ found: [{ name: "a.gguf" }] }), /Last used/);
 });
+
+test("after a failed run Home says that it did not finish and leads to the reason", () => {
+  const listening = { paired: true, listening: true, runtimeAvailable: true, verified: true, hasRun: true, failed: true, runStopped: true };
+  const shown = homePresentation(listening);
+  assert.equal(shown.title, "Needs attention");
+  assert.equal(shown.sentence, "The last benchmark did not finish. The reason is below.");
+  assert.equal(shown.action, "See why");
+  assert.equal(shown.target, "run");
+  // Something else that failed is not blamed on the run on screen.
+  assert.doesNotMatch(homePresentation({ ...listening, runStopped: false }).sentence, /benchmark did not finish/);
+  // A cause with its own next step comes first. Neither sentence claims more than is known.
+  assert.equal(homePresentation({ ...listening, lowDisk: true }).target, "models");
+  assert.match(homePresentation({ ...listening, lowDisk: true }).sentence, /could not write to this disk/);
+  assert.equal(homePresentation({ ...listening, needsHf: true }).target, "token");
+  assert.match(homePresentation({ ...listening, needsHf: true }).sentence, /Hugging Face refused/);
+});
+
+test("a stopped run can be dismissed, and the button is there only then", () => {
+  assert.match(renderHome({}), /data-assignment-dismiss[^>]*hidden/);
+});
