@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Keeps the reason for a failed run on the desktop app's Home, with its repair button, until
+  another run starts or you dismiss it. Both vanished about a second after the failure. A full
+  disk now leads to model storage, and a Hugging Face token is asked for only when Hugging
+  Face refused the download.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.

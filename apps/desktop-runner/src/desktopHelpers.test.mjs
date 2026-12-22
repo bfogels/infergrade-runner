@@ -10,6 +10,9 @@ import {
   assignmentStopped,
   assignmentWaiting,
   assignmentUnconfirmed,
+  huggingFaceRefused,
+  stoppedForSpace,
+  stoppedRunStays,
   hubRunState,
   savedRunPanel,
   savedRunStanding,
@@ -903,4 +906,38 @@ test("setup passing adds nothing to a run that is not waiting for this machine",
   for (const [status, kind] of [["paused", "assignment_paused"], ["completed", "terminal_handoff_cleared"]]) {
     assert.equal(assignmentPreflightPresentation({ ...waiting, status, hubState: "none" }).kind, kind);
   }
+});
+
+test("only a failed run keeps its reason on screen when Hub has nothing else to do", () => {
+  assert.equal(stoppedRunStays({ phase: "Needs attention", runId: "run_a" }), true);
+  // An interrupted run ended with its listener. A new listener starts clean.
+  for (const phase of ["Interrupted", "Running", "Complete", "Ready to claim", "idle", ""]) assert.equal(stoppedRunStays({ phase, runId: "run_a" }), false, phase);
+  assert.equal(stoppedRunStays({ phase: "Needs attention", runId: "" }), false);
+  assert.equal(stoppedRunStays(), false);
+});
+
+test("a full disk is known by the worker's code, and other failures that name a disk are not one", () => {
+  assert.equal(stoppedForSpace({ recovery_kind: "insufficient_disk", description: "The runner could not write to the output or cache path. Free space or change the path, then retry." }), true);
+  assert.equal(stoppedForSpace({ check_name: "insufficient_disk", description: "Preflight found an unwritable or full artifact cache path." }), true);
+  // Older workers sent text only.
+  assert.equal(stoppedForSpace({ description: "[Errno 28] No space left on device" }), true);
+  assert.equal(stoppedForSpace({ recovery_kind: "worker_execution_failed", description: "Could not read the disk image of the model." }), false);
+  assert.equal(stoppedForSpace({ recovery_kind: "artifact_download_failed", description: "Artifact download failed." }), false);
+  assert.equal(stoppedForSpace(), false);
+});
+
+test("a token is asked for only when Hugging Face itself refused the download", () => {
+  const start = "Run run_a failed: curl failed while downloading https://huggingface.co/org/model/resolve/main/a.gguf:   % Total    % Received";
+  for (const code of [401, 403]) assert.equal(huggingFaceRefused([start, "  0     0    0     0", "curl: (22) The requested URL returned error: " + code]), true);
+  assert.equal(huggingFaceRefused(["Run run_a failed: curl failed while downloading https://cdn-lfs.hf.co/x: curl: (22) The requested URL returned error: 403"]), true);
+  // Not found, no network, another host, and the worker's own advice are no refusal.
+  assert.equal(huggingFaceRefused([start, "curl: (22) The requested URL returned error: 404"]), false);
+  assert.equal(huggingFaceRefused([start, "curl: (6) Could not resolve host: huggingface.co"]), false);
+  assert.equal(huggingFaceRefused(["Run run_a failed: curl failed while downloading https://example.com/huggingface.co/a: curl: (22) The requested URL returned error: 403"]), false);
+  assert.equal(huggingFaceRefused(["Artifact download failed: verify the artifact reference and reconnect Hugging Face if access is required."]), false);
+  // What an earlier run said does not count for this one.
+  assert.equal(huggingFaceRefused([start, "curl: (22) The requested URL returned error: 403", "Claimed run run_b.", "Run run_b failed: The model server stopped."]), false);
+  // The refusing line says it once. Later lines do not say it again, for example after a token was saved.
+  assert.equal(huggingFaceRefused([start, "curl: (22) The requested URL returned error: 403", "No matching run jobs are awaiting execution."]), false);
+  assert.equal(huggingFaceRefused([]), false);
 });

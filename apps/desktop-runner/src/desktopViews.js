@@ -32,14 +32,14 @@ export function homePresentation(state = {}) {
     return {
       title: "Needs attention",
       sentence:
-        "Disk space is low; clear unkept downloads before the next benchmark.",
+        "The last benchmark could not write to this disk. Free some space before the next one.",
       action: "Manage model storage",
       target: "models",
     };
   if (state.needsHf)
     return {
       title: "Needs attention",
-      sentence: "This model needs a Hugging Face token before it can download.",
+      sentence: "Hugging Face refused this model’s download. It may need a token with access to it.",
       action: "Add Hugging Face token",
       target: "token",
     };
@@ -65,6 +65,14 @@ export function homePresentation(state = {}) {
       sentence: "Current work can finish; new benchmarks will wait.",
       action: "Resume new benchmarks",
       target: "resume",
+    };
+  // This machine goes on taking work after a failed run, so it is the run that needs a look.
+  if (state.runStopped)
+    return {
+      title: "Needs attention",
+      sentence: "The last benchmark did not finish. The reason is below.",
+      action: "See why",
+      target: "run",
     };
   if (state.failed || state.privateFailed || state.authFailure)
     return {
@@ -183,7 +191,7 @@ export function renderHome(state = {}) {
        `<li data-assignment-stage="${id}" data-state="${stageState(id, state.assignment)}"><span></span><small>${label}</small></li>`,
    )
    .join("")}</ol><p class="hint" data-assignment-check hidden></p></div>
- <p class="destination">Results go to your paired Hub; local checks stay on this machine.</p><div class="actions">${button("data-assignment-start-listening", "Start listening", "hidden")}${button("data-assignment-install-runtime", "Install runtime and retry", "hidden")}${button('data-open-hub data-hub-target="assignment"', "View in Hub")}${button("data-view-logs", "View logs", 'class="ghost"')}${button("data-retry-first-run-upload", "Retry upload", "hidden")}${button("data-copy-artifact-path", "Copy artifact path", "hidden")}${button("data-first-run-again", "Check again", "hidden")}${button("data-first-run-another-model", "Choose another model", "hidden")}</div></section>
+ <p class="destination">Results go to your paired Hub; local checks stay on this machine.</p><div class="actions">${button("data-assignment-start-listening", "Start listening", "hidden")}${button("data-assignment-install-runtime", "Install runtime and retry", "hidden")}${button("data-assignment-dismiss", "Dismiss", "hidden")}${button('data-open-hub data-hub-target="assignment"', "View in Hub")}${button("data-view-logs", "View logs", 'class="ghost"')}${button("data-retry-first-run-upload", "Retry upload", "hidden")}${button("data-copy-artifact-path", "Copy artifact path", "hidden")}${button("data-first-run-again", "Check again", "hidden")}${button("data-first-run-another-model", "Choose another model", "hidden")}</div></section>
  <div data-slot="private-running">${slot(state, "private-running")}</div><section class="card" data-home-recent><div data-home-steps ${showsSteps(state) ? "" : "hidden"}><h2>How benchmarks work</h2><ol class="steps"><li>Approve this machine in your browser.</li><li>Choose a model and a task in Hub.</li><li>Runner downloads the model if needed, runs it here and sends the result to Hub.</li></ol></div><div data-home-results ${showsSteps(state) ? "hidden" : ""}><h2>Recent results</h2><div data-slot="home-results"><p class="meta">Your accepted results appear here after a benchmark.</p></div></div></section>
  <div class="duo"><section class="card"><h2>This machine</h2><strong data-machine-hardware>${escapeHtml(state.hardware || "Checking hardware…")}</strong><p class="meta" data-machine-fit>Model fit is checked before each benchmark.</p></section><section class="card"><h2>Models on this machine</h2><div data-home-models>${homeModels(state)}</div>${button("data-go-models", "View model library", 'class="ghost"')}</section></div>`;
 }
