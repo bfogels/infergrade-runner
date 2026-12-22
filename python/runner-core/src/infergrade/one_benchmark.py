@@ -2,6 +2,7 @@
 
 Every experimental lane holds benchmark.lock while it measures. A job from the Hub's normal queue
 holds it too. Without that, each could slow the other down and still look like a clean measurement.
+A run that a person starts directly shares it with other such runs only.
 """
 
 import contextlib
@@ -16,12 +17,16 @@ _LOOK_AGAIN_SECONDS = 15.0
 _MOST_UNCONFIRMED = 20  # looks at a free machine without an answer from Hub, 5 to 15 minutes
 
 
+class Busy(RuntimeError):
+    """A run that a person starts directly cannot start now."""
+
+
 class Unconfirmed(Exception):
     """The machine is free, but nobody confirms that the job that waited may still run."""
 
 
 @contextlib.contextmanager
-def _lock() -> Iterator[Optional[str]]:
+def _lock(shared: bool = False) -> Iterator[Optional[str]]:
     """Yield None while holding the lock, or the reason why it could not be taken.
 
     A lock that cannot be opened counts as taken: a measurement that opened it earlier may still hold it.
@@ -31,7 +36,7 @@ def _lock() -> Iterator[Optional[str]]:
         try:
             folder = default_cache()
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            stack.enter_context(file_lock(folder / "benchmark.lock", blocking=False, busy_message=BUSY))
+            stack.enter_context(file_lock(folder / "benchmark.lock", shared=shared, blocking=False, busy_message=BUSY))
         except (OSError, RuntimeError) as error:
             obstacle = BUSY if str(error) == BUSY else (
                 "Runner cannot check whether another benchmark is running (%s). "
@@ -44,6 +49,18 @@ def obstacle() -> Optional[str]:
     """Say why no job can start now, or None. Lets go of the lock at once, so a measurement can still start."""
     with _lock() as reason:
         return reason
+
+
+@contextlib.contextmanager
+def by_hand() -> Iterator[None]:
+    """For a run that a person starts directly: refuse beside a measurement or a Hub job, and keep both from starting.
+
+    Several such runs may still share the machine, for example one per card.
+    """
+    with _lock(shared=True) as reason:
+        if reason:
+            raise Busy("%s Start this one again when it has finished." % reason if reason == BUSY else reason)
+        yield
 
 
 @contextlib.contextmanager

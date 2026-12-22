@@ -22,6 +22,12 @@ from infergrade.models import CapabilityExecution, DeploymentExecution, Fidelity
 from infergrade import runner as runner_module
 from infergrade.runner import run_infergrade
 from infergrade.speed_bench import EXIT_DEFERRED, assess_readiness
+from own_harness_cache import use_own_harness_cache
+
+
+def setUpModule():
+    use_own_harness_cache()
+
 
 PROFILES = ["interactive_chat_v1", "batch_generation_v1"]
 METRICS = {

@@ -2,12 +2,12 @@
   "signatures": [
     {
       "keyid": "snapshot",
-      "sig_hex": "d91fbf2cfcd083e499d013fe9b3084d28f0405d4fd19e3958c65f8b8a3808ca1a04b7d17a6c2ea19026ca2a00fee8f696bd82b49e7c244557904dbd8eac44907"
+      "sig_hex": "409bea349a956307a5e3ec3dddcadb17445c0278129bfcf13018fbf01de6177bc3ce8a5b746d792392f675b9e5a2ac62d00d8277b50c985abb2df0aa195d9209"
     }
   ],
   "signed": {
     "_type": "snapshot",
-    "expires_unix": 1792454400,
+    "expires_unix": 1805414400,
     "meta": {
       "targets.json": {
         "length": 7106,
@@ -16,6 +16,6 @@
       }
     },
     "spec_version": "infergrade_runtime_catalog_v1",
-    "version": 8
+    "version": 9
   }
 }
