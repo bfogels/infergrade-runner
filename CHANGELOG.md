@@ -7,9 +7,15 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
+  small program in front of the benchmark, so the benchmark and its model server went on
+  in the background while the app said that it had ended.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
+- Adds the experimental `experimental-setup` command. It writes the setup file that
+  `experimental-worker` reads, with the SHA-256 of the model and the server, so nobody
+  has to type it by hand.
 - Adds two public instruction benchmarks, scored by their authors' unmodified code:
   IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
   diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have

@@ -233,11 +233,19 @@ class RunTests(Lane):
         chat = "Received request chatcmpl-foreign: params: SamplingParams(%s), lora_request: None."
         for name, behavior, requests, tokens in (("tokens", {"also_generates": 12}, 4, 20), ("one token", {"also_generates": 1}, 4, 9), ("requests", {"also_logs": [chat] * 4}, 8, 8), ("both", {"also_logs": [chat] * 4, "also_generates": 12}, 8, 20),
                                                  ("one request", {"also_logs": [chat]}, 5, 8), ("another kind", {"also_logs": [chat.replace("chatcmpl", "cmpl")]}, 5, 8)):
-            with self.subTest(name):
+            # The early check already sees a request of another kind, and may stop the run before the last reply. Here the final check has to find it by itself.
+            with self.subTest(name), mock.patch.object(on_vllm, "early_problem", return_value=None):
                 report = self.run_lane(make_request(self.work / ("model-" + name), **behavior), "out-" + name)
                 self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "server_logged_more_than_this_run"))
                 found = report["accounting"]
                 self.assertEqual((found["replies"], found["requests_logged"], found["reply_tokens"], found["tokens_counted"], report["summary"]["graded"]), (4, requests, 8, tokens, 4), "the diagnosis is kept")
+
+    def test_a_request_of_another_kind_stops_the_run_after_the_first_replies(self):
+        foreign = "Received request cmpl-foreign: params: SamplingParams(%s), lora_request: None."
+        report = self.run_lane(make_request(self.work / "model", also_logs=[foreign], delay=0.3))
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "server_logged_more_than_this_run"))
+        self.assertGreater(report["summary"]["missing"], 0)
+        self.assertGreater(report["accounting"]["requests_logged"], report["accounting"]["replies"], "the diagnosis is kept")
 
     def test_replies_that_are_not_shown_to_be_from_this_server_get_no_score(self):
         for name, behavior, outcome, known, models in (

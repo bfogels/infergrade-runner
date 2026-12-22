@@ -112,15 +112,23 @@ def build_request(job: Mapping[str, Any], setups: Mapping[str, Mapping[str, Any]
 # One job ----------------------------------------------------------------------------------------
 
 class Stop:
-    """Why a running job has to end early: "interrupted" here, or "lost" because the Hub took it back."""
+    """An interruption, a lost claim or an explicit refusal of worker access."""
 
     def __init__(self) -> None:
-        self.reason: Optional[str] = None
-        self.halt = False  # someone wants this worker to end, whatever happens to the job
+        self._claim_end: Optional[str] = None
+        self.halt = False
+
+    @property
+    def reason(self) -> Optional[str]:
+        # A heartbeat can return after Ctrl-C. Only the Hub decides whether
+        # we can still report or release this claim, even while stopping.
+        return self._claim_end or ("interrupted" if self.halt else None)
 
     def request(self, reason: str) -> None:
-        self.reason = self.reason or reason
-        self.halt = self.halt or reason == "interrupted"
+        if reason in ("denied", "lost"):
+            self._claim_end = reason
+        if reason in ("interrupted", "denied"):
+            self.halt = True
 
 
 def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
@@ -189,6 +197,8 @@ class Queue:
         except transport.RunnerTokenInvalidError:
             if path == "/claim":
                 raise
+            if path.endswith("/heartbeat"):
+                return 401, {}
             raise Unreachable("this machine is no longer paired") from None  # a finished result stays saved
         if status == 429 or status >= 500:
             raise Unreachable("the Hub is busy (HTTP %d)" % status)
@@ -250,8 +260,11 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
                 os.kill(os.getpid(), signal.SIGTERM)  # the lanes turn this into an orderly stop
             elif time.monotonic() - last >= HEARTBEAT_SECONDS:
                 last = time.monotonic()
-                with contextlib.suppress(RuntimeError):  # unreachable, or a token that no longer works
-                    if queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id})[0] in (404, 409, 410):
+                with contextlib.suppress(Unreachable):
+                    status, _ = queue.call("/%s/heartbeat" % job_id, {"claim_id": claim_id})
+                    if status in (401, 403):
+                        stop.request("denied")
+                    elif status in (404, 409, 410):
                         stop.request("lost")
 
     def interrupted(number: int, _frame: Any) -> None:
@@ -318,6 +331,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         write_json_atomic(str(folder / "job.json"), job, durable=True)
         with _kept_alive(queue, job_id, claim_id, stop):
             report = run_job(job, folder, setups, cache, say)
+        if stop.reason == "denied":
+            return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
             return "lost", None
         if queue.complete(job_id, claim_id, report):
@@ -327,6 +342,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
     except ClaimEnded:
         return "lost", None
     except (InterruptedError, RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+        if stop.reason == "denied":
+            return "unconfirmed", "worker access refused"
         if stop.reason == "lost":
             return "lost", None
         if stop.reason == "interrupted" or isinstance(error, InterruptedError):
