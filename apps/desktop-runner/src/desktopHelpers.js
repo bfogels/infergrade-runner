@@ -564,13 +564,13 @@ export function assignmentUnconfirmed(phase = "") {
 // What the ready hero may say about the run on screen: "queued" only when Hub
 // confirmed that very run, "hub" when Hub holds it for a decision there, and
 // "unconfirmed" for any other run that is saved here and has not begun.
-export function savedRunStanding({ visible = false, runId = "", phase = "", hubRunId = "", hubState = "" } = {}) {
+export function savedRunStanding({ visible = false, runId = "", phase = "", hubState = "" } = {}) {
   if (!visible || !runId) return "";
   const normalized = String(phase || "").trim().toLowerCase();
   if (["hub action needed", "check in hub"].includes(normalized)) return "hub";
   if (assignmentUnconfirmed(phase)) return "unconfirmed";
   if (!["ready to claim", "ready to start", "handoff received", "listening paused"].includes(normalized)) return "";
-  return runId === hubRunId && hubState === "queued" ? "queued" : "unconfirmed";
+  return hubState === "queued" ? "queued" : "unconfirmed";
 }
 
 export function assignmentPreflightPresentation({
