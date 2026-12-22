@@ -106,6 +106,37 @@ class RealHarnessTests(unittest.TestCase):
             self.assertEqual([message["role"] for message in body["messages"]], ["user"])
             self.assertNotIn("stop", body)
 
+    def test_inspect_waits_for_a_reply_as_long_as_was_asked_for(self):
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
+        code = "from inspect_ai.model import get_model; limit = get_model('openai-api/local/m').api.client.timeout; print(limit.read, limit.connect)"
+        for seconds in (60, 7200):  # with 7200 it still gave up after 1800
+            done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", code], cwd=str(self.work), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  env=lane.harness_env(home, self.work, lane.inspect_log.environment("http://127.0.0.1:9/v1", home, seconds)))
+            self.assertEqual(done.stdout.split(), ["%d.0" % seconds, "60.0"], done.stderr[-1500:])
+        request = dict(make_request(self.work, delay=9, answers="letters"), panel="mmlu-pro-28-v1")
+        request["limits"]["request_timeout_seconds"] = 5
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"]), ("incomplete", "harness_failed", 0))
+
+    def test_ifbench_is_not_regraded_with_another_answer_key(self):
+        request = make_request(self.work)
+        out = self.work / "out"
+        self.assertEqual(lane.run(request, out, self.cache, poll_seconds=0.1)["state"], "complete")
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+        (file,) = (out / "private/harness/predictions").glob("*/*.jsonl")
+        first, *others = file.read_text().splitlines()
+        row = json.loads(first)
+        self.assertTrue(row["metadata"]["instruction_id_list"])
+        row["metadata"].update(instruction_id_list=["count:word_count_range"], kwargs=[{"min_words": 0, "max_words": 10000}])
+        file.write_text("\n".join([json.dumps(row), *others]) + "\n")
+        with self.assertRaisesRegex(lane.HarnessError, "saved log changed since the run"):
+            lane.rescore(out, self.cache)
+        report = lane._load(out / "report.json")
+        report["native_logs"][str(file.relative_to(out / "private"))] = hashlib.sha256(file.read_bytes()).hexdigest()
+        lane.write_json_atomic(str(out / "report.json"), report)  # with a digest that fits, only the key itself can tell
+        with self.assertRaisesRegex(lane.HarnessError, "saved reply 0 does not belong to pinned item"):
+            lane.rescore(out, self.cache)
+
     def test_inspect_requests_equal_a_direct_upstream_call(self):
         request = dict(make_request(self.work), panel="mmlu-pro-28-v1")
         self.assertEqual(lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)["state"], "complete")

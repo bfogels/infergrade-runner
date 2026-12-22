@@ -446,7 +446,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], 
     with file_lock(private / "scicode.lock", blocking=False, busy_message="This run is being regraded already."), \
             bench(scratch, cache, private) as extra, lane._replay(_saved_replies(private / "harness"), sent_digest) as base:
         lane._offline(command(home / "venv/bin/python", panel, label, lane.generation_config(request), logs),
-                      lane.harness_env(home, scratch, {**inspect_log.environment(base, home), **extra}), scratch,
+                      lane.harness_env(home, scratch, {**inspect_log.environment(base, home, lane.LIMITS["request_timeout_seconds"][1]), **extra}), scratch,
                       "the harness could not regrade the saved replies", timeout=allowed)
     again = ingest(logs, panel, cap)
     if [item.get("reply_sha256") for item in again] != [item["reply_sha256"] for item in before]:

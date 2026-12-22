@@ -21,6 +21,10 @@ too small to compare models.
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 
+**Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
+the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
+for up to five. IFBench has a strict and a loose score. Runner puts the loose one first, EvalScope the strict one. Reports show both.
+
 Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
 comparison says so. `index-components` shows them beside the components of a capability index but never judges
 them. Code that combines results of several benchmarks has to use `public_harness.headline_reports`,
@@ -181,6 +185,12 @@ Unknown fields are refused. There is no simulated mode.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
   earlier attempts and killed ones. The total-token limit is checked after each
   reply, so one reply can pass it; that run gets no score.
+- **One reply's time.** `request_timeout_seconds` (5 to 7200) is how long the harness waits for one reply. If it takes longer,
+  the harness gives up on it and the run gets no score. On Inspect panels made before this was fixed, a shorter value
+  was not enforced, and no reply could take longer than 1800 seconds, whatever the request said.
+- **The reply limit's name.** Inspect takes a model name with an "o" before a digit, such as `olmo3`, or with `gpt-5`, for
+  an OpenAI reasoning model. It then sends `max_completion_tokens` instead of `max_tokens`. The code of llama-server and of vLLM
+  reads both. Another attached server may not, and then a reply can pass the limit. Such a run gets no score.
 - **A calm machine.** On macOS a run starts only at normal memory pressure, and
   stops at critical pressure. No run starts beside another benchmark. A managed run
   also refuses to start beside another local model server. An attached run cannot
@@ -194,7 +204,8 @@ that the report says about the server is worked out again from the saved log, re
 For managed llama.cpp the saved server log is read again too: each attempt must say what its own part of the
 log says, and the log must show every reply, at its length and under the requested sampler. A run from before
 `run.json` kept the place where each attempt begins is checked on the sum of its attempts.
-The answers to grade against always come from the pinned dataset, not from the copy in the run's folder.
+The answers to grade against always come from the pinned dataset. For IFBench the harness reads the rules to check from the
+run's folder, so Runner first compares them with the pinned ones and refuses any other.
 This finds a report that does not fit its own folder. It is no proof of where the folder came from:
 someone who changes every file to fit is not found out.
 

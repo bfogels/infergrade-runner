@@ -1222,6 +1222,27 @@ class InspectLogTests(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
                 self.ingest(samples)
 
+    def test_inspect_is_told_how_long_to_wait_for_a_reply(self):
+        """Its --timeout only ends its retries. The real one is read from the environment, and is 1800 seconds without it."""
+        panel = {"benchmark": "mmlu_pro"}
+        self.assertEqual(lane._inspect_env(Path("h"), panel, "u", Path("f"), 60)["INSPECT_HTTP_REQUEST_TIMEOUT"], "60")
+        self.assertEqual(lane._inspect_env(Path("h"), panel, "u", Path("f"))["INSPECT_HTTP_REQUEST_TIMEOUT"], "7200")  # a regrade
+
+    def test_the_answer_key_that_ifbench_is_regraded_with_is_the_pinned_one(self):
+        """EvalScope puts the saved row's own values over those of the dataset."""
+        row = {"key": "7", "prompt": "Say it.", "instruction_id_list": ["count:words", "format:x"], "kwargs": [{"N": 3}, {}]}
+        asked = [{"role": "user", "content": "Say it."}]
+
+        def refused(**changes):
+            saved = {**row, **changes}
+            return lane._binding_problem("ifbench", row, asked, {name: value for name, value in saved.items() if value is not None})
+        self.assertFalse(refused())
+        self.assertFalse(refused(kwargs=[{"N": 3.0, "keyword": None}, {"N": None, "keyword": None}]))  # as a table with one column for each name gives it
+        for changes in ({"instruction_id_list": ["count:words"]}, {"instruction_id_list": ["format:x", "count:words"]}, {"instruction_id_list": None}, {"kwargs": [{"N": 2}, {}]},
+                        {"kwargs": [{}, {}]}, {"kwargs": [{"N": 3}]}, {"kwargs": None}, {"kwargs": [{"N": 3}, {"keyword": "a"}]}):
+            with self.subTest(changes):
+                self.assertTrue(refused(**changes))
+
     def test_settings_inspect_picked_up_elsewhere_are_noticed(self):
         generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
         good = {"model": "openai-api/local/m", "model_generate_config": dict(generation, max_connections=1, max_retries=2, stop_seqs=None)}

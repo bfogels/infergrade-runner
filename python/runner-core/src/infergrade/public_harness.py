@@ -917,9 +917,10 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
 
 
-def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path) -> Dict[str, str]:
+def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, reply_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
+    """`reply_seconds` is for a run. A regrade asks no model, so there is nothing to wait for and nothing to limit."""
     own = _OWN.get(panel["benchmark"])
-    return {**inspect_log.environment(base, home), **(own.environment(home, folder) if own is bfcl else {})}
+    return {**inspect_log.environment(base, home, reply_seconds), **(own.environment(home, folder) if own is bfcl else {})}
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -960,8 +961,13 @@ def _reply(prediction: Mapping[str, Any]) -> Tuple[str, str]:
     return _split(prediction["model_output"]["choices"][0]["message"]["content"])
 
 
+def _answer_key(row: Mapping[str, Any]) -> Tuple[Any, List[Dict[str, Any]]]:
+    """Which instructions IFBench checks, and with which values. EvalScope may add every other instruction's names, without a value."""
+    return row.get("instruction_id_list"), [{name: value for name, value in one.items() if value is not None} for one in row.get("kwargs") or []]
+
+
 def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorded: Any) -> bool:
-    """True unless a log row names the pinned item and carries its exact question."""
+    """True unless a log row names the pinned item and carries its exact question, and for IFBench its answer key: EvalScope regrades with the saved one."""
     question = asked[0].get("content") if isinstance(asked, list) and asked and isinstance(asked[0], dict) else None
     key = _ROW_ID[benchmark]
     if not isinstance(recorded, dict) or recorded.get(key) != row[key] or question is None:
@@ -974,6 +980,8 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
         return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
     if benchmark == documents.BENCHMARK:
         return not documents.asked_whole(row, _split(question)[0])
+    if _answer_key(recorded) != _answer_key(row):
+        return True
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
@@ -1429,7 +1437,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             # On disk before the first question, so replies always have a recorded author.
             attempt.update(server=seen, asked=True, **({"server_log_start": log_start} if documents.load_of(request) else {}))
             write_json_atomic(str(record_path), record)
-            extra = _inspect_env(home, panel, base, private) if panel["harness"] == "inspect" else {}
+            extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
             child = stack.enter_context(leashed(
