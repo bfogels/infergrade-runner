@@ -43,6 +43,17 @@ A run is now placed by, in order, what its phase states, the worker's own struct
 
 Checked with the fixture's event bridge in Chromium at 1000×700, replaying fourteen events as the worker serializes them plus two more failures; 134 tests, the build, the capability test and the acceptance script pass; axe reports no violations on the nine Home states and four pages in both themes.
 
+## Fourth pass: every screen measured
+
+Every state and page was measured at 1000×700, 1280×800 and 1600×1000 in both themes, with short and with long names, and with everything that starts folded opened. No sideways scroll, no cut-off text. Four small faults, now fixed:
+
+| Before | After |
+| --- | --- |
+| The live log could be scrolled only with a mouse or trackpad | It takes keyboard focus and has a name |
+| The model library called a file 2.6 GB where Storage called it 2.6 GiB, and small files 0.0 GB | One size function; the unit matches the arithmetic (1024s, like the download cap), and small files read in MiB |
+| Activity's buttons started 6px to the right of the text above them | They start on the same edge |
+| Switches were 22px high to click | 24px, drawn the same |
+
 ## What it keeps
 
 Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).

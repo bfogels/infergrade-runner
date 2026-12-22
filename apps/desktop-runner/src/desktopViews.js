@@ -1,5 +1,5 @@
 // Pages own their markup; command controllers hydrate stable controls in named slots.
-import { assignmentProgressStage } from "./desktopHelpers.js";
+import { assignmentProgressStage, formatBytes } from "./desktopHelpers.js";
 // Strings from the machine or Hub must pass through escapeHtml.
 export const escapeHtml = (value) =>
   String(value ?? "").replace(
@@ -195,7 +195,7 @@ function renderEndpoint() {
   return `<section data-observed-runtime-panel><h2>Check a local model endpoint</h2><label>Local API URL<input name="observedRuntimeEndpoint" type="url" placeholder="http://127.0.0.1:8000/v1"></label><p class="meta">The address and full responses stay on this machine.</p>${button("data-observed-runtime-start", "Run endpoint check", "disabled")}${button('data-observed-runtime-open-hub data-open-hub data-hub-target="build"', "View in Hub", "hidden")}<p data-observed-runtime-status role="status">Choose an endpoint check in Hub to begin.</p></section>`;
 }
 export function renderActivity(state = {}) {
-  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output>Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div></details>`;
+  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div></details>`;
 }
 export function renderSettings(state = {}) {
   return `<h1 tabindex="-1">Settings</h1><p class="sub">Changes save automatically.</p>
@@ -215,7 +215,7 @@ export function renderLibrary({ found = [], downloads = [], page = 0 } = {}) {
   ];
   const bytes = (value) =>
     Number.isFinite(value)
-      ? `${(value / 1024 ** 3).toFixed(1)} GB`
+      ? formatBytes(value)
       : "Size unavailable";
   const pages = Math.max(1, Math.ceil(rows.length / 5));
   page = Math.min(page, pages - 1);

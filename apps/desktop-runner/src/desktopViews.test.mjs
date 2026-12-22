@@ -10,7 +10,7 @@ import {
   renderLibrary,
   modelDisplayName,
 } from "./desktopViews.js";
-import { renderStartup, renderGpu, renderAdmission, renderMachine } from "./settingViews.js";
+import { renderStartup, renderGpu, renderAdmission, renderMachine, renderStorage } from "./settingViews.js";
 import { renderActivityList } from "./activityView.js";
 import { renderHomeResults } from "./homeResults.js";
 const ready = {
@@ -318,4 +318,18 @@ test("the ready hero speaks of a run on screen only as far as Hub has confirmed 
   // States that need attention first still come first.
   assert.equal(homePresentation({ ...ready, savedRun: "queued", running: true }).title, "Running");
   assert.notEqual(homePresentation({ ...ready, savedRun: "queued", authFailure: true }).title, "Ready");
+});
+
+test("The library and Storage give one file the same size in the same unit", () => {
+  const size = 2_800_000_000;
+  const row = renderLibrary({ downloads: [{ name: "a.gguf", artifact_id: "a", managed: true, size_bytes: size }] });
+  const storage = renderStorage({ saved: { managed_bytes: size, limit_bytes: 50 * 1024 ** 3, limit_gb: 50, kept_bytes: 0, reserved_bytes: 0, disk_free_bytes: size } });
+  assert.match(row, / · 2\.6 GiB · /);
+  assert.match(storage, />2[.,]6 GiB in InferGrade downloads</);
+  assert.doesNotMatch(row + storage, /\d (GB|MB|KB)\b/);
+  assert.match(renderLibrary({ found: [{ name: "b.gguf", size_bytes: 40_000_000 }] }), / · 38 MiB · /);
+});
+
+test("The live log can be reached and scrolled from the keyboard", () => {
+  assert.match(renderActivity({}), /<pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">/);
 });
