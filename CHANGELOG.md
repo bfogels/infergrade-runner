@@ -7,10 +7,6 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
-- Fixes the desktop app acting without asking. Delete, Clear unkept downloads, Stop
-  listening and Disconnect while listening took effect on one click, because the question
-  before them never appeared. The download cap could not be set below what is in use for the
-  same reason. The app now asks, waits for the answer, and changes nothing without a yes.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
@@ -79,6 +75,13 @@ incremental changes only — see the git history.
   it ended by itself at exactly the reply limit. The server's finish reason decides; the
   length decides only when no usable reason was recorded. `rescore` and `compare` refuse a
   stored run whose marks follow the old rule for such a reply.
+
+## 0.3.74 (contract 0.3.43)
+
+- Runner now waits for confirmation before deleting downloads, clearing the
+  cache, stopping an active listener or disconnecting while listening. If a
+  dialog cannot open, Runner leaves the operation cancelled. Lowering the
+  download limit also requires confirmation before removing files.
 
 ## 0.3.73 (contract 0.3.43)
 
