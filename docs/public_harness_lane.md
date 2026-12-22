@@ -66,7 +66,7 @@ that is cut off still earns part of the score,** so check that `hit_token_cap` i
 To use a server you already run, give `"model": {"label": "..."}` and
 `"server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "..."}`.
 Loopback only. Runner leaves that server running and labels the result
-`community_observation`.
+`community_observation`. On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
 
 Three protocols. They differ in the sampler and in the thinking switch,
 `chat_template_kwargs.enable_thinking`, which two of them send with every request and the
@@ -188,7 +188,14 @@ Unknown fields are refused. There is no simulated mode.
 
 `rescore` grades the saved replies again without a model server. First it reads every reply's
 length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
-anything else.
+anything else. The report must also be what the run left in its folder: the same settings and attempts as in
+`run.json`, a last attempt that finished, and clear about who started the server. For managed vLLM everything
+that the report says about the server is worked out again from the saved log, replies and settings.
+This finds a report that does not fit its own folder. It is no proof of where the folder came from:
+someone who changes every file to fit is not found out.
+
+If Runner was killed in the moment between writing the report and `run.json`, `rescore` refuses and says so.
+Continue the run with `--resume`. A run on managed vLLM cannot be resumed and has to be made again.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is
@@ -210,6 +217,83 @@ anything else.
 This proves the grading of the saved text, not where the text came from.
 
 An item the model left unanswered counts as wrong, as in both harnesses.
+
+## vLLM
+
+**State:** built and tested with stand-ins for Docker, the cards and the server. No NVIDIA card and no
+real vLLM has run it yet, so there is no CUDA result.
+
+This asks the same questions on the same pinned container that
+[`endpoint-performance`](endpoint_performance.md#vllm) times, started with the same command. So the
+quality of a vLLM setup can be checked at the setting and load that its speed was measured at. Image, model files,
+machine needs, options and names of failures are described there. Take `model` and `server` from the speed run's request:
+
+```json
+"protocol": "paired_v1",
+"model": {"label": "my-model", "repository": "ORG/MODEL", "revision": "<commit>",
+          "folder": "/models/my-model", "files": {"config.json": "<sha256>", "model.safetensors": "<sha256>"}},
+"server": {"mode": "managed_vllm", "cards": [0], "format": "bfloat16", "context_tokens": 49152,
+           "max_sessions": 4, "memory_share": 0.9, "prefix_caching": false},
+"concurrency": 4
+```
+
+`concurrency` is for [document panels](document_questions.md) only. Every other panel asks one question at a time.
+
+**Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
+`concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
+and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
+
+**What the report adds.** `operating_point` has one line for each of model, weight format, engine build, image, chat
+template, cards, context, KV cache precision, sessions, batch size and prefix caching:
+
+| `state` | Meaning |
+|---|---|
+| `confirmed` | The server shows what was requested |
+| `observed` | Nothing was requested; this is what the server shows |
+| `unknown` | Nothing shows it. `observed` is null and is never filled in from the request |
+| `differs` | Not as requested. Such a server is refused before the first question |
+
+`source` says where it was read. The KV cache precision is usually `unknown`: vLLM says `auto`, which is a rule and
+not a precision. `sessions` rests on the options as the server read them. The model line shows the folder the server read,
+beside the digest of the weights Runner found there before the start.
+
+**What a score needs.** All settings are read again after the last question and must be the same. Docker must confirm that
+the container is gone. And the container's whole log and token counter must fit the saved replies exactly:
+
+- **Sampler.** vLLM logs 24 settings for each request. All must be the expected ones for plain greedy answers with the full
+  reply limit. Any other value, a missing setting or one that Runner does not know gives `server_used_another_sampler`.
+- **Requests and tokens.** The server belongs to this run, so there must be one request per reply, and as many counted
+  tokens as the replies hold together. More gives `server_logged_more_than_this_run`, fewer
+  `server_log_does_not_account_for_every_reply`. A question that the harness had to ask twice also leaves too many, so
+  such a run gets no score.
+- **Origin.** vLLM returns the ID that it logs. The IDs of the saved replies and of the logged requests must be the same
+  ones, each once, in any order, or the outcome is `replies_are_not_from_this_server`. Every reply must name the served
+  model (`replies_name_another_model`). A missing ID or model name gives `replies_do_not_say_where_they_came_from`.
+  EvalScope and Inspect both save the two fields, and a harness that is not known to is refused before the start.
+
+Without a score the replies stay in the report, and `accounting` shows both sides of the count, how many saved IDs are
+in the log and one digest over them. The IDs themselves stay in the private folder. After the first two replies Runner
+looks at the sampler once, only to stop a wrong run early. Passing that proves nothing.
+
+**What the server does not show**, listed in `accounting` too: the length of each single reply, which llama-server
+does log; the question of each request, so an ID ties a reply to this server and not to its question; `logit_bias`,
+`allowed_token_ids`, `repetition_detection` and `trace_decode_token_ids`, which vLLM accepts but does not log and
+Runner never asks for; and the end tokens that vLLM adds from the model's own files after it has logged the request.
+
+vLLM can log each reply with its ID (`--enable-log-outputs`), and the number of its tokens only in its debug log. Runner uses
+neither, because the container is started exactly as for a speed run. So tokens are compared in total, not per reply.
+
+**The load** of a document run is read from vLLM's log, where Runner has it write once per second how many requests are
+running. `most_at_once` is therefore a sample: it can miss a very short peak. Requests that wait for memory do not count. The log has to
+show exactly the requested load, also if `max_sessions` allows more. Less gives no score (`load_was_not_reached`), and
+neither does more (`server_did_more_at_once_than_asked`), because then the server did other work too. `rescore` checks this again
+and refuses a document report that does not state its load.
+
+**Stopping.** The container is removed after the run, after Ctrl-C at any point, when Runner is killed, and after a refusal.
+`server_removed` is Docker's confirmation. A stopped run keeps its replies but **cannot be resumed**: vLLM's counters
+start again with each container, so they could not account for the earlier replies. Choose a new folder.
+
+**Not yet:** `compare`, `check-load` and the [experimental worker](experimental_worker.md) refuse these runs. `rescore` takes them.
 
 ## Compare two runs
 
@@ -526,6 +610,8 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
   take defaults from the model's `generation_config.json`.
 - llama-server does not log the seed, so a run cannot prove that it took effect. A
   comparison is withheld if two seeds gave exactly the same replies.
+- For managed vLLM, the readers of its log follow the wording in the source of the pinned release, not a recorded log.
+  If the real one differs, a run is refused or gets no score.
 - The log check reads llama-server's format at b13368. A build that logs differently
   gets no score until its format is added.
 - The server is identified by the digest of its binary and of the shared libraries

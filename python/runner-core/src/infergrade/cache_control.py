@@ -205,13 +205,13 @@ def managed_status(cache_dir=None):
         values = _read_metadata(root)
         artifacts = []
         for path in sorted(root.iterdir()):
-            if (
-                path.is_symlink()
-                or not path.is_file()
-                or path.suffix in {".tmp", ".download"}
-            ):
+            if path.is_symlink() or not path.is_file():
                 continue
-            identity = _identity(path)
+            try:
+                identity = _identity(path)
+            except FileNotFoundError:
+                # An in-flight download may have been renamed since enumeration.
+                continue
             match = next(
                 (
                     (key, row)
@@ -222,6 +222,10 @@ def managed_status(cache_dir=None):
                 ),
                 None,
             )
+            # Final downloads can also have temporary-looking names. An exact
+            # install record makes them eligible for Keep and Clear.
+            if match is None and path.suffix in {".tmp", ".download"}:
+                continue
             artifacts.append(
                 {
                     "name": path.name,

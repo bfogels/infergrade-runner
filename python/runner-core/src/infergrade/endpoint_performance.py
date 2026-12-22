@@ -657,7 +657,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
                 if managed and reason is None:
                     replies = [row for level in levels for row in level["requests"] if row["outcome"] in ("answered", "no_answer")]
                     if replies:  # nothing to prove if the server refused every request
-                        reason = vllm.evidence_problem(request, vllm._text(log, log_start), first_count, count, replies) if container else lane.evidence_problem(
+                        reason = vllm.evidence_problem(request, vllm._text(log, log_start), first_count, count, replies, sum(len(level["requests"]) for level in levels) - len(replies)) if container else lane.evidence_problem(
                             {"protocol": "paired_v1"}, lane._server_evidence(log), [{"model_reply": True, "output_tokens": row["tokens"]} for row in replies])
                         confirmed = reason is None
                 if reason:

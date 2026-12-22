@@ -7,7 +7,7 @@ async page=>{
   window.__TAURI_INTERNALS__.invoke=(command,args)=>command==='desktop_model_cache_status'?Promise.reject(Error('Fixture read failure')):window.cacheRecoveryInvoke(command,args);
   window.dispatchEvent(new Event('focus'));
  });
- const retry=page.getByRole('button',{name:'Retry downloads',exact:true});
+ const retry=page.getByRole('button',{name:'Reload list',exact:true});
  await retry.waitFor();
  await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.getByRole('button',{name:'Models',exact:true}).click();

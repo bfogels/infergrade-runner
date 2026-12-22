@@ -29,6 +29,7 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Paired difference (experimental)](paired_difference.md)
 - [Planned comparison of several setups (experimental)](planned_comparison.md)
 - [Public benchmark lane (experimental)](public_harness_lane.md)
+- [HELMET fixed-passage questions (experimental)](helmet_rag.md)
 - [BFCL multi-turn and the audit of its checker (experimental)](bfcl_multi_turn.md)
 - [Document questions at a chosen load (experimental)](document_questions.md)
 - [KV cache precision (experimental)](kv_cache_precision.md)

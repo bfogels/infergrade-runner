@@ -115,6 +115,7 @@ EXIT_CODES = {"complete": 0, "incomplete": 3}
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _LOOPBACK = {"127.0.0.1", "localhost"}
+_VLLM = "managed_vllm"  # the pinned container. Its code builds on this module, so it is imported where it is used
 # Matched against running programs, not against text that merely mentions them.
 _BENCHMARKS = {"llama-bench", "llama-batched-bench", "llama-perplexity", "harbor", "evalscope", "inspect", "inspect_ai", "aiperf"}
 _SERVERS = {"llama", "llama-server", "llama-cli", "llama-completion", "vllm", "sglang", "mlx_lm"}
@@ -162,10 +163,11 @@ def _exact(value: Any, where: str, required: Mapping[str, type], optional: Mappi
     return dict(value)
 
 
-def validate_request(payload: Any, cache_types: bool = False) -> Dict[str, Any]:
+def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False) -> Dict[str, Any]:
     """Return a checked copy. Unknown fields are refused, never ignored.
 
     `cache_types` lets a managed server name its KV cache types. Only a caller that records and compares them may allow it.
+    `vllm` allows the managed vLLM container. Only a caller that can start it may, or it would be taken for an attached server.
     """
     request = _exact(payload, "request", {
         "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
@@ -211,8 +213,11 @@ def validate_request(payload: Any, cache_types: bool = False) -> Dict[str, Any]:
         if (url.scheme != "http" or url.hostname not in _LOOPBACK or url.username or url.password
                 or url.query or url.fragment or not url.port):
             raise HarnessError("server.url must be a plain http loopback address with a port")
+    elif mode == _VLLM and vllm:
+        from infergrade import managed_vllm
+        model, server = managed_vllm.validate(request["model"], request["server"])
     else:
-        raise HarnessError("server.mode must be managed or attach")
+        raise HarnessError("server.mode must be managed or attach" if not vllm else "server.mode must be managed, managed_vllm or attach")
     if not _LABEL.fullmatch(model["label"]):
         raise HarnessError("model.label may use letters, digits, dots, dashes and underscores only")
     return {**request, "model": model, "server": server, "limits": limits}
@@ -1170,18 +1175,22 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
 
 def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int]) -> Dict[str, Any]:
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
+    engine: List[str] = []
+    if server["mode"] == _VLLM:
+        from infergrade import managed_vllm, public_harness_vllm
+        server["image_digest"], engine = managed_vllm.load_pin()["digest"], [managed_vllm.__file__, public_harness_vllm.__file__]
     if "model_name" in request["server"]:  # often a local path, so only its digest is kept
         server["model_name_sha256"] = hashlib.sha256(request["server"]["model_name"].encode()).hexdigest()
     if "binary" in request["server"]:
         server["beside_binary_sha256"] = _libraries_digest(Path(request["server"]["binary"]))
-    model = {key: value for key, value in request["model"].items() if key != "path"}
+    model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
     adapter = documents if panel["benchmark"] == documents.BENCHMARK else _OWN.get(panel["benchmark"])
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
-            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache]])}}
+            "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]])}}
 
 
 def _libraries_digest(binary: Path) -> str:
@@ -1253,7 +1262,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
         say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0) -> Dict[str, Any]:
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
-    request = validate_request(request_payload, cache_types=True)
+    request = validate_request(request_payload, cache_types=True, vllm=True)
     output = output.resolve()
     if output.exists() and not (output / "run.json").is_file() and any(p.name != ".lock" for p in output.iterdir()):
         raise HarnessError("the output folder is not empty and holds no earlier run")
@@ -1279,6 +1288,12 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     request, problem = documents.with_load(request, panel)
     if problem:
         raise HarnessError(problem)
+    container = request["server"]["mode"] == _VLLM
+    if container:
+        from infergrade import managed_vllm as vllm, public_harness_vllm as on_vllm
+        problem = on_vllm.request_problem(request, panel)
+        if problem:
+            raise HarnessError(problem)
     slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
@@ -1286,15 +1301,21 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     managed = request["server"]["mode"] == "managed"
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
+    if previous and container:  # vLLM's counters start again with each container, so they could not account for the earlier replies
+        raise HarnessError("this folder already holds a run, and a run on managed vLLM cannot be resumed; choose a new folder")
     if previous and not resume:
         raise HarnessError("this folder already holds a run; pass --resume to continue it, or choose a new folder")
     if resume and not previous:
         raise HarnessError("there is no earlier run to resume in this folder")
     if previous and previous["state"] == "complete":
         raise HarnessError("this run is already complete")
+    cards: List[Dict[str, Any]] = []
     if managed:
         check_files(request)
-    port = None if not managed else previous["identity"]["port"] if previous else _free_port()
+    elif container:  # also removes what a killed run left behind
+        owner = vllm.owner_of(cache)
+        cards = vllm.check_machine(request, owner)
+    port = _free_port() if container else None if not managed else previous["identity"]["port"] if previous else _free_port()
     identity = _identity(request, panel, harness, port)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
@@ -1315,7 +1336,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if spent >= request["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, competing_benchmark(servers=managed))
+    problem = readiness_problem(before, competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])
@@ -1333,14 +1354,14 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             _trim_partial_line(path)
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
                       ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]))
-    base = "http://127.0.0.1:%d/v1" % port if managed else request["server"]["url"].rstrip("/")
+    base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
     started, reason, seen = time.monotonic(), None, None
     deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
     peak = {"pressure_level": before["pressure_level"], "swap_used_mb": before["swap_used_mb"]}
     # Recorded first, so even a killed Runner leaves a resumable record.
     attempt: Dict[str, Any] = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0,
                                "outcome": "running", "items_already_answered": done_before, "machine_before": before}
-    if managed:
+    if managed or container:
         attempt["server_log_start"] = log_start
     record = {"identity": identity, "identity_sha256": _digest(identity), "state": "incomplete",
               "attempts": attempts + [attempt]}
@@ -1354,20 +1375,30 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             saved[0] = time.monotonic()
             write_json_atomic(str(record_path), record)
 
+    process: Any = None
+    count = last_count = ""  # vLLM's own counters, before the first question and after the last
     try:
         with _Stop() as stop, contextlib.ExitStack() as stack:
-            process = None
-            if managed:
+            if managed or container:
                 with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), 1):
                     raise HarnessError("port %d, which this run must reuse, is taken; try again later" % port)
+            if managed:
                 process = stack.enter_context(leashed(server_command(request, port, slots), _base_env({"HOME": str(private / "home")}),
                                                       server_log, private))
                 say("loading the model")
                 _wait_ready(base[:-3] + "/health", process, stop, min(time.monotonic() + 600, deadline), tick)
+            elif container:
+                process = stack.enter_context(vllm.container(request, cards, port, server_log, owner))
+                say("loading the model")
+                vllm.wait_ready(base, process, stop, min(time.monotonic() + vllm.LOAD_SECONDS, deadline), server_log, tick)
+                seen = vllm.observe(base, request, process, server_log)
+                vllm.check_settings(request, seen)
+                count = vllm.metrics(base[:-3])
             else:
                 _wait_ready(base + "/models", None, stop, min(time.monotonic() + 10, deadline), tick)
-            seen = observe_server(base, request, server_log if managed else None, log_start)
-            if documents.load_of(request) and not managed:
+            if not container:
+                seen = observe_server(base, request, server_log if managed else None, log_start)
+            if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
             problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
@@ -1386,7 +1417,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 harness_env(home, private / "home", extra),
                 private / "harness.log", private))
             own_check = panel["benchmark"] == documents.BENCHMARK
-            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not own_check
+            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
                 answered, tokens = progress(work, label, panel)
@@ -1395,7 +1426,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if now[key] is not None:
                         peak[key] = max(peak[key] or 0, now[key])
                 if not checked and answered - carried >= 2:  # do not spend an hour to find out
-                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed else None
+                    checked, reason = True, early_problem(request, _server_evidence(server_log, log_start)) if managed \
+                        else on_vllm.early_problem(request, vllm._text(server_log)) if container else None
                     if own_check and reason is None:
                         reason = documents.run_problem(request, panel, ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]), None)
                 if answered != shown:
@@ -1404,7 +1436,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 tick()
                 if stop.reason:
                     reason = stop.reason
-                elif managed and process.poll() is not None:
+                elif process is not None and process.poll() is not None:
                     reason = "server_exited"
                 elif _over_limit(request, spent + attempt["wall_seconds"], tokens):
                     reason = _over_limit(request, spent + attempt["wall_seconds"], tokens)
@@ -1414,9 +1446,17 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 reason = "finished" if child.returncode == 0 else "harness_failed"
                 if panel["harness"] == "inspect" and inspect_log.newest_status(work) != "success":
                     reason = "harness_failed"
+            if container:
+                if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
+                    reason = "server_exited"  # its web server can outlive the engine and refuse every question politely
+                last_count = vllm.metrics(base[:-3])
+                if reason == "finished":  # all settings again. A container that was started a second time has two start-ups in its log
+                    attempt["server_after"] = vllm.observe(base, request, process, server_log)
+                    if _replaced(seen, attempt["server_after"]) or not vllm.still_as_requested(request, attempt["server_after"]):
+                        reason = "server_changed_during_the_run"
             # A managed server is ours from start to stop. An attached one can be replaced meanwhile,
             # so look again however the attempt ended. No answer proves nothing either way.
-            if not managed and reason != "memory_pressure_critical":
+            if not managed and not container and reason != "memory_pressure_critical":
                 attempt["server_after"] = observe_server(base, request, None)
                 if reason == "finished" and _replaced(seen, attempt["server_after"]):
                     reason = "server_changed_during_the_run"
@@ -1426,6 +1466,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     finally:
         attempt.update(outcome=reason or "failed", wall_seconds=round(time.monotonic() - started, 3), server=seen,
                        server_logged=_without_lengths(_server_evidence(server_log, log_start)) if managed else None, machine_peak=peak, machine_after=machine_sample())
+        if container:
+            attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
+            attempt["server_removed"] = process.stopped if process else None
         write_json_atomic(str(record_path), record)
     items = ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"])
     summary = summarize(items, METRICS[panel["benchmark"]])
@@ -1434,9 +1477,12 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     # Over the whole log, so replies carried from any earlier attempt need evidence too.
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
+    if container and reason == "finished":
+        reason = on_vllm.evidence_problem(request, vllm._text(server_log), count, last_count, items, on_vllm.origins(work, label, panel)) \
+            or (None if process.stopped else "server_could_not_be_removed") or reason
     load = None
     if panel["benchmark"] == documents.BENCHMARK:
-        load = documents.load_seen(request, panel, items, server_log if managed else None, record["attempts"])
+        load = documents.load_seen(request, panel, items, server_log if managed or container else None, record["attempts"])
         if reason == "finished":
             reason = documents.run_problem(request, panel, items, load["most_at_once"]) or reason
     if reason == "finished" and panel["harness"] == "inspect":
@@ -1457,7 +1503,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             entry.pop("server_log_start", None)
     report = {
         "report_version": REPORT_VERSION, "state": record["state"], "experimental": True,
-        "evidence_tier": "managed_local_run" if managed else "community_observation",
+        "evidence_tier": "managed_local_run" if managed or container else "community_observation",
         "publishable": False, "model_label": label, "identity": identity, "identity_sha256": record["identity_sha256"],
         "requested_server": None if not managed else {
             "arguments": server_command({**request, "model": {**request["model"], "path": "<model>"},
@@ -1469,6 +1515,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
+    if container:
+        report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
     write_json_atomic(str(output / "report.json"), report)
@@ -1477,6 +1525,42 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
 
 
 # Offline regrading -------------------------------------------------------------------------
+
+def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Whether the report is what this run left behind: its settings, its attempts and the server that it names.
+
+    In every version of this lane the attempts of a complete report are those of run.json, except that a report can leave the log
+    offsets out. This finds a report that contradicts itself or its own folder. It cannot find a folder in which every file was
+    changed to fit.
+    """
+    identity, server, attempts, record = report["identity"], report["identity"]["server"], report["attempts"], output / "run.json"
+    if report["identity_sha256"] != _digest(identity):
+        return "the digest of the settings is not theirs"
+    saved = _load(record) if record.is_file() else {}
+    if _digest(saved.get("identity")) != _digest(identity) or saved.get("identity_sha256") != report["identity_sha256"]:
+        return "run.json holds other settings"
+    if saved["state"] != "complete":  # the report is written first, so a stop between the two leaves this
+        return "run.json does not say that the run was completed"
+    if len(saved["attempts"]) != len(attempts) or any(_digest({name: value for name, value in earlier.items() if name != "server_log_start" or name in entry}) != _digest(entry)
+                                                      for entry, earlier in zip(attempts, saved["attempts"])):
+        return "run.json holds other attempts"
+    if not attempts or attempts[-1]["outcome"] != "finished" or _digest(attempts[-1]["server"]) != _digest(report["reported_server"]):
+        return "its last attempt did not finish, or on another server"
+    if any(type(entry.get("started_unix")) is not int or entry["started_unix"] <= 0 for entry in attempts):
+        return "an attempt does not say when it started"
+    attached = server["mode"] == "attach"
+    if server["mode"] not in ("managed", _VLLM, "attach") or report["evidence_tier"] != ("community_observation" if attached else "managed_local_run") or any(
+            attached != sign for sign in (identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
+        return "it is not clear whether Runner started the server"
+    if not attached and (type(identity["port"]) is not int or not 0 < identity["port"] < 65536):
+        return "it does not name the port of the server"
+    if (server["mode"] == _VLLM) != (report.get("engine") == "vllm"):
+        return "it is not clear which engine ran"
+    if server["mode"] == _VLLM:
+        from infergrade import managed_vllm, public_harness_vllm as on_vllm
+        return on_vllm.saved_problem(report, panel, managed_vllm._text(output / "private/server.log"), on_vllm.origins(output / "private/harness", report["model_label"], panel))
+    return None
+
 
 def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
@@ -1503,14 +1587,22 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
     logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
-    if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
+    if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
-            or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
+            or _digest(report.get("load")) != _digest(documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
+                                      if benchmark == documents.BENCHMARK else None):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
+    if benchmark == documents.BENCHMARK:
+        problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
+        if problem:
+            raise HarnessError("this run should have had no score: %s" % problem)
     if kv_cache.FIELD in identity["server"]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
             raise HarnessError(problem)
+    problem = _record_problem(output, report, panel)
+    if problem:
+        raise HarnessError("the report is not what this run left behind: %s" % problem)
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)

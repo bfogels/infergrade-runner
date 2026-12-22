@@ -66,6 +66,32 @@ class CacheControlTests(unittest.TestCase):
         self.assertFalse(owned.exists())
         self.assertTrue(unknown.exists() and partial.exists() and external.exists())
 
+    def test_partial_suffix_only_hidden_without_matching_install(self):
+        installed = {}
+        for suffix in (".tmp", ".download"):
+            partial = self.root / ("infergrade-artifact-active" + suffix)
+            partial.write_bytes(b"partial")
+            final, artifact_id = self.install("verified-model" + suffix)
+            installed[artifact_id] = final
+
+        preview = clear_unkept(self.root, dry_run=True)
+        self.assertCountEqual(installed, [row["artifact_id"] for row in preview["removed"]])
+        status = preview["status"]
+        self.assertEqual(2, status["artifact_count"])
+        self.assertCountEqual(installed, [row["artifact_id"] for row in status["artifacts"]])
+        for artifact_id in installed:
+            status = set_keep(artifact_id, True, self.root)
+        self.assertTrue(all(row["keep"] for row in status["artifacts"]))
+        self.assertEqual(0, clear_unkept(self.root, dry_run=True)["removed_count"])
+        for final in installed.values():
+            final.write_bytes(b"replacement")
+        self.assertEqual(0, managed_status(self.root)["artifact_count"])
+
+    def test_partial_disappearing_during_status_does_not_break_listing(self):
+        (self.root / "infergrade-artifact-active.tmp").write_bytes(b"partial")
+        with mock.patch("infergrade.cache_control._identity", side_effect=FileNotFoundError):
+            self.assertEqual(0, managed_status(self.root)["artifact_count"])
+
     def test_replaced_or_modified_managed_file_is_not_deleted(self):
         path, _ = self.install()
         path.write_bytes(b"changed ownership")

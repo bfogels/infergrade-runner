@@ -155,7 +155,8 @@ class LoadTests(unittest.TestCase):
         for label, change, at_once, problem in (
                 ("fine", {}, 4, None), ("cut off at the limit", {"finish_reason": "max_tokens", "output_tokens": 2048}, 4, None), ("reuse unknown", {"reused_input_tokens": None}, 4, "did_not_say_whether"),
                 ("context full", {"finish_reason": "max_tokens", "output_tokens": 900}, 4, "context_was_full"), ("half a document", {"input_tokens": 500}, 4, "whole_document"),
-                ("length unknown", {"input_tokens": None}, 4, "whole_document"), ("reused", {"reused_input_tokens": 30}, 4, "reused_prompts"), ("three at once", {}, 3, "load_was_not_reached")):
+                ("length unknown", {"input_tokens": None}, 4, "whole_document"), ("reused", {"reused_input_tokens": 30}, 4, "reused_prompts"), ("three at once", {}, 3, "load_was_not_reached"),
+                ("nothing seen", {}, 0, "load_was_not_reached"), ("five at once", {}, 5, "more_at_once_than_asked"), ("nine at once", {}, 9, "more_at_once_than_asked")):
             with self.subTest(label):
                 found = documents.run_problem(asked, panel, [good, dict(good, **change)], at_once)
                 self.assertTrue(found is None if problem is None else problem in found, found)
