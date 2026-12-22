@@ -394,6 +394,11 @@ body {
   display: flex;
   flex-direction: column;
   padding: 24px 10px 12px;
+  /* In a low window, everything here can still be reached. */
+  overflow-y: auto;
+}
+.desktop-side > * {
+  flex-shrink: 0;
 }
 .desktop-brand {
   display: flex;

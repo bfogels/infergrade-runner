@@ -13,6 +13,17 @@ test("a llama.cpp update installs the offered build and rechecks the notice afte
 
 const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
 
+test("the window fits a small laptop screen, and its side column can always be reached", () => {
+  // A 1080p screen at 150% leaves about 1280 by 670 points once the taskbar is gone, title bar included.
+  const [main] = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.windows;
+  assert.ok(main.minWidth <= 1000 && main.minHeight <= 560, "the smallest window has to fit that screen");
+  // Tauri shrinks a new window to the free part of the screen, but never below the minimum.
+  // The margin is in physical pixels. It leaves room for the title bar, which Tauri does not count on a Mac.
+  assert.ok(main.preventOverflow.height >= 56);
+  const side = readFileSync(new URL("./styles.css", import.meta.url), "utf8").match(/\n\.desktop-side \{([^}]*)\}/)[1];
+  assert.match(side, /overflow-y: auto/);
+});
+
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {
   const capability = JSON.parse(
     readFileSync(new URL("../src-tauri/capabilities/default.json", import.meta.url), "utf8")
