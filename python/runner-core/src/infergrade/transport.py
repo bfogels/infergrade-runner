@@ -726,6 +726,30 @@ def heartbeat_run_job(
     return payload
 
 
+def run_claim_held(
+    api_url: str, run_id: str, worker_id: str, *, message: str, api_token: str = None, run_token: str = None
+) -> Optional[bool]:
+    """Send a heartbeat for a job that waits. True: Hub confirmed the claim. False: Hub refused it. None: no clear answer."""
+    try:
+        status, payload = _json_request(
+            api_url,
+            "/v1/runs/%s/heartbeat" % run_id,
+            method="POST",
+            payload={"worker_id": worker_id, "stage": "waiting_for_benchmark", "message": message},
+            api_token=api_token,
+            run_token=run_token,
+            timeout=30,
+        )
+    except RunnerTokenInvalidError:
+        raise
+    except (OSError, HTTPException, ValueError, RuntimeError):
+        return None
+    run = payload.get("run") if isinstance(payload, dict) else None
+    if 200 <= status < 300 and isinstance(run, dict) and run.get("status") == "running":
+        return True
+    return False if 400 <= status < 500 and status not in (408, 425, 429) else None
+
+
 def _completed_run(status: int, payload: Any, run_id: str, bundle_id: str) -> bool:
     run = payload.get("run") if isinstance(payload, dict) else None
     return (200 <= status < 300 and isinstance(run, dict) and run.get("status") == "completed"

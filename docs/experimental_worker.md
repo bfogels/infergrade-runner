@@ -55,6 +55,12 @@ confirms the job, the claim and the digest of the exact report.
 | The machine is busy or short of memory | The worker does not take a job, or gives it back. This does not count as an attempt. It looks again every minute. |
 | Ten attempts without a result | The Hub marks the job as failed. |
 
+**Beside the normal listener.** `infergrade start`, also when Desktop runs it, and this worker can be
+on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no
+job. While a normal job runs, from download to upload, this worker gives its job back and tries again
+every minute. They see each other through one lock file, so both must run as the same user with the same
+`INFERGRADE_HARNESS_CACHE_DIR`. A benchmark started by hand with `infergrade run-job` does not take the lock.
+
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
 in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is
 how the worker knows what it already ran, so use one folder per machine and keep it.
