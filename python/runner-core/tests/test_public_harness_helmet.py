@@ -449,7 +449,8 @@ class StandInTests(Cases, Setup):
 
     def test_files_changed_together_with_the_report_do_not_grade_again(self):
         request, out = self.request(self.server(), GOOD), self.work / "out"
-        report, private = self.run_it(request), out / "private"
+        self.run_it(request)
+        private = out / "private"
         record, plan = lane._load(out / "run.json"), lane._load(private / "plan.json")
 
         def rebuild():
