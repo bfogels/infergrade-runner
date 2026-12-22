@@ -376,8 +376,8 @@ class RegradeTests(Lane):
                     state["settings"]["max_sessions"][key] = value
             return change
 
-        def carried(report):
-            report["attempts"][0]["items_already_answered"] = 1
+        def carried(value):
+            return lambda report: report["attempts"][0].update(items_already_answered=value)
 
         def raised(report):  # what was asked for says 8 in every place, what the server said stays 2
             server(max_sessions=8)(report)
@@ -396,7 +396,8 @@ class RegradeTests(Lane):
                 ("another model file", lambda report: report["operating_point"]["model"].update(weights_sha256_read_by_runner="0" * 64), "another server than its attempt"),
                 ("nothing reported", lambda report: report.update(reported_server=None), "does not show the server"),
                 ("no look at the end", lambda report: report["attempts"][0].pop("server_after"), "does not show the server"),
-                ("raised", raised, "another session limit"), ("raised twice", raised_twice, "another session limit"), ("carried over", carried, "carries nothing over")):
+                ("raised", raised, "another session limit"), ("raised twice", raised_twice, "another session limit"),
+                *(("carried over: %r" % value, carried(value), "carries nothing over") for value in (1, False, None))):
             with self.subTest(name):
                 self.saved_as(*case(change))
                 with self.assertRaisesRegex(lane.HarnessError, message):

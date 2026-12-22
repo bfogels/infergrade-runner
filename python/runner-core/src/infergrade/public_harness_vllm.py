@@ -126,7 +126,7 @@ def saved_problem(identity: Mapping[str, Any], report: Mapping[str, Any], panel:
     problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
     if problem:
         return problem
-    if len(attempts) != 1 or attempts[0]["number"] != 1 or attempts[0]["items_already_answered"] != 0:
+    if not lane.public_harness_evidence.same([[entry.get("number"), entry.get("items_already_answered")] for entry in attempts], [[1, 0]]):  # true is not 1
         return "a run on managed vLLM has one attempt and carries nothing over"
     options = report["requested_server"]["arguments"]
     if ("--max-num-seqs", str(server["max_sessions"])) not in zip(options, options[1:]) or vllm._arguments(text).get("max_num_seqs") not in (None, server["max_sessions"]):
