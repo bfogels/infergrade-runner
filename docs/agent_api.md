@@ -1,19 +1,7 @@
 # Agent API
 
-## Why This Exists
-
-InferGrade should be useful to agents directly, not only through a human-facing website.
-
-That means the product needs machine-native primitives for:
-
-- discovering what InferGrade can do
-- searching benchmark evidence
-- requesting recommendations
-- generating executable run configs
-- estimating likely performance before a run
-- comparing stored evidence
-
-This is the first slice of that work.
+Hub exposes the HTTP API for discovery, comparison and job creation.
+See [Run jobs](run_jobs.md) for how Runner claims work and reports results.
 
 ## Current Scope
 
@@ -111,32 +99,7 @@ If the same key is reused with a different payload:
 
 This makes agent retries safer.
 
-## Why MCP Is Not First
+## Limits
 
-MCP is still a strong direction, but we are deliberately not leading with it.
-
-The right order is:
-
-1. stabilize the agent API contract
-2. prove the decision/planning semantics
-3. add job-state resources
-4. add MCP as a thin wrapper
-
-That way the MCP surface wraps something stable instead of freezing unstable orchestration behavior too early.
-
-## Deliberately Deferred
-
-These are still planned rather than implemented:
-
-- event streams for active jobs
-- agent-native upload/publish flows
-- MCP server implementation
-- true provider-managed worker provisioning rather than externally started workers
-
-## Next Logical Step
-
-Once cloud execution becomes a true provider-managed orchestration flow, the next major agent milestone should be:
-
-- event/state streaming
-- stronger control semantics for active jobs
-- an MCP server that wraps this API cleanly
+Use the HTTP endpoints for discovery and polling. This API does not provide
+an MCP server, event streaming or on-demand cloud worker provisioning.

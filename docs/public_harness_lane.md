@@ -442,12 +442,16 @@ elapsed problem time separately.
 questions that were correct and finished in fewer than N tokens. It stops at the run's own
 limit. A reply that ended by itself at exactly N tokens is whole at a limit of N, but it is
 not among the replies that finished in fewer than N, so each point can be too low by those
-replies and never too high. It is not the score a cut-off reply would get. To see whether such a curve
-holds, run the same setup at a smaller limit and compare the two question by question:
+replies and never too high. It is not the score a cut-off reply would get. To see whether one point of such a curve
+holds, run the same setup with that number of tokens as its limit and compare the two question by question:
 
 ```bash
 infergrade public-benchmark check-curve --longer runs/q4-8k --shorter runs/q4-4k
 ```
+
+`holds_at_the_shorter_limit` is about that one limit, here 4,096 tokens, and so is `beyond_these_questions`. The table shows lower points too, with the number of questions
+that differ at each. They are worked out from both runs, so a difference there means that replies got longer or shorter from one run to the other. Agreement there
+does **not** show what a run with such a limit would do. To know that, run it.
 
 ### A repeat
 

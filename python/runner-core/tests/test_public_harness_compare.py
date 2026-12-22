@@ -1,6 +1,7 @@
 """Comparing finished runs: only fair pairs, no verdict from runs that cannot carry one, and every result with its limit."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -744,25 +745,42 @@ class CompareTests(unittest.TestCase):
         long = self.made("8k", range(10), limit=8192, items=[{}] * 20 + [{"output_tokens": 5000}, {"output_tokens": 4096}, {"output_tokens": 300}])
         real = self.made("4k", range(10), items=[{}] * 20 + [{"output_tokens": 4096, "finish_reason": "max_tokens", "hit_token_cap": True}, {"output_tokens": 4096}, {"output_tokens": 300}])
         found = pair.check_curve(long, real)
-        self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
+        self.assertEqual((found["limits"], found["metrics"]["correct"]["holds_at_the_shorter_limit"]), ({"derived_from": 8192, "real": 4096}, True))
+        self.assertIn("Only the point at 4096 tokens was tried as a real limit.", found["scope"])
         self.assertEqual(found["weak_spots"], {"longer": [], "shorter": []})
         # 350 questions without a difference still leave about 1% open. A 3-point claim needs to know that.
         beyond = found["metrics"]["correct"]["beyond_these_questions"]
         self.assertAlmostEqual(beyond["share_that_could_differ"], 0.01086, places=5)
-        self.assertEqual(beyond["questions"], 350)
+        self.assertEqual((beyond["questions"], beyond["tokens"]), (350, 4096))
         self.assertIn("independent", beyond["assumes"])
         weak = pair.check_curve(long, self.made("4k-weak", items=[{"inline_think_tag": True}] * 10))["weak_spots"]
         self.assertEqual((weak["longer"], len(weak["shorter"])), ([], 1))
-        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "derived": 337, "real": 337})
-        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "derived": 338, "real": 338})
+        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "longer_run": 337, "shorter_run": 337, "items_that_differ": 0})
+        self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "longer_run": 338, "shorter_run": 338, "items_that_differ": 0})
         moved = pair.check_curve(long, self.made("4k-b", range(1, 11), items=[{}] * 20 + [{"finish_reason": "max_tokens", "hit_token_cap": True}] * 2))["metrics"]["correct"]
-        self.assertEqual((moved["holds"], len(moved["items_that_differ"])), (False, 2), "equal totals, other questions")
+        self.assertEqual((moved["holds_at_the_shorter_limit"], len(moved["items_that_differ"])), (False, 2), "equal totals, other questions")
+        self.assertEqual([step["items_that_differ"] for step in moved["correct_and_finished_within_tokens"]], [3, 2, 2, 2, 2])  # one more reply took 300 tokens in the longer run only
         self.assertGreater(moved["beyond_these_questions"]["share_that_could_differ"], 0.02)
-        self.assertEqual(len({step["tokens"]: step for step in moved["correct_and_finished_within_tokens"] if step["derived"] == step["real"]}), 5 - 1)
+        self.assertEqual(len({step["tokens"]: step for step in moved["correct_and_finished_within_tokens"] if step["longer_run"] == step["shorter_run"]}), 5 - 1)
         for label, pair_of, message in (("the wrong way round", (real, long), "larger"), ("another file", (long, self.made("x", model="b")), "differ in: model"),
                                         ("another engine", (long, self.made("y", server={"build": "b2"})), "build")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
                 pair.check_curve(*pair_of)
+
+    def test_agreement_at_the_real_limit_says_nothing_about_lower_points(self):
+        """WD-255. All 350 answers are right and finish in time in both runs, but at 256 tokens the two runs differ by half, or in every single question."""
+        def made(name, lengths, **options):
+            return self.made(name, items=[{"output_tokens": length, "reply_sha256": hashlib.sha256(b"%d:%d" % (n, length)).hexdigest()} for n, length in enumerate(lengths)], **options)
+        long = made("long", [180, 380] * 175, limit=8192)
+        for name, lengths, at_256 in (("same", [180, 380] * 175, (175, 175, 0)), ("slower", [380] * 350, (175, 0, 175)), ("swapped", [380, 180] * 175, (175, 175, 350))):
+            with self.subTest(name):
+                found = pair.check_curve(long, made(name, lengths))
+                answer = found["metrics"]["correct"]
+                self.assertNotIn("holds", answer, "it would sound like the whole curve")
+                self.assertEqual((answer["holds_at_the_shorter_limit"], answer["items_that_differ"], answer["beyond_these_questions"]["tokens"]), (True, [], 4096))
+                first, *middle, last = answer["correct_and_finished_within_tokens"]
+                self.assertEqual(first, dict(zip(("tokens", "longer_run", "shorter_run", "items_that_differ"), (256, *at_256))))
+                self.assertEqual({(step["longer_run"], step["shorter_run"], step["items_that_differ"]) for step in (*middle, last)}, {(350, 350, 0)})
 
     def test_the_sizes_in_the_docs_are_computed(self):
         text = (Path(__file__).resolve().parents[3] / "docs/public_harness_lane.md").read_text(encoding="utf-8")
@@ -787,7 +805,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((json.loads(out.getvalue())["seeds"], json.loads(out.getvalue())["repeat"]["seeds"]), ([1, 2], [1, 3]))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["public-benchmark", "check-curve", "--longer", str(self.made("8k", limit=8192)), "--shorter", str(self.work / "q8")]), 0)
-        self.assertTrue(json.loads(out.getvalue())["metrics"]["correct"]["holds"])
+        self.assertTrue(json.loads(out.getvalue())["metrics"]["correct"]["holds_at_the_shorter_limit"])
 
 
 if __name__ == "__main__":

@@ -6,8 +6,11 @@ The builder pins Python3.12.13, the vendored Google source, official dataset sna
 
 The offline bootstrap requires the packaged interpreter invoked with `-I -B`. It uses bundle dependencies and tokenizer paths, refuses NLTK downloads, and gives the shared container adapter a trusted runpy global source root. Container defaults remain `/opt`. The receipt contains file/link hashes, target, Python/manifest identity and a distinct `ifeval_native_packaged_v1` protocol. That receipt is build evidence; runtime verification, sanitized subprocess environment, preflight, scoring identity/artifact integration and signed distribution remain required before activation.
 
-## Evidence
+## Evaluator parity
 
-The Mac ARM bundle materialized from the pinned archive and imports langdetect metadata version1.0.9. Offline selection prepares25,100 and541 cases. Mechanical stdlib tests cover archive traversal/symlinks, dependency overlap, metadata/notices preservation, cached digest/size verification, platform wheel selection and source/attribution pins. Five stdlib packaging tests pass. Clean ./scripts/test_all.sh passes1207 tests and tier/product audits for code08eb58c. Actual offline differential checks against local0.3.66 container image7f3dfb83b6b5 match cases/input/metadata and every strict/loose output for all25/100/541 cases across seven synthetic response forms; /tmp/infergrade-native-ifeval-parity/receipt.json records digests. They are evaluator checks and are not benchmark/model evidence. Container parity remains explicitly unqualified across Python/platforms.
-
-Native dependency integration and actual no-Docker Linux/Mac benchmark acceptance are not proven by this packaging slice. No release tag, installed app or managed platform support promotion is implied.
+The Apple silicon bundle and the 0.3.66 container produced matching case
+inputs, metadata and strict and loose outputs for 25, 100 and 541 cases
+across seven synthetic response forms. This comparison covers those
+evaluator builds only. Recheck parity when changing platform or Python
+version. See [native execution](native_ifeval_execution.md) for the
+separate execution checks.
