@@ -711,6 +711,14 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
     hubState: hubRun.state(runId),
   });
   if (!presentation) {
+    // The panel may still show what an earlier check found: ready to start, paused, or running elsewhere.
+    const standing = savedRunStanding({ visible: true, runId: currentAssignmentRunId, phase: currentAssignmentPhase });
+    if (standing) {
+      if (hubRun.state(currentAssignmentRunId) !== "queued") modelPreflightReadiness = PREFLIGHT_NOTHING_TO_CLAIM;
+      // Paused, or running elsewhere, kept this machine from starting. Neither holds now.
+      if (standing === "hub" && !childProcess) setRunnerButtonsDisabled("start", false);
+      renderAssignmentFromHandoff({ force: true });
+    }
     return null;
   }
   if (presentation.kind === "runtime_repaired") {
@@ -1079,9 +1087,9 @@ function renderLocalReadinessChecklist() {
     modelPathStatus.textContent = modelPathReadiness;
   }
   if (modelPreflightStatus) {
-    // A claim is pending only until Hub says there is nothing to claim, which can come at any time.
-    const ruledOut = modelPreflightReadiness === PREFLIGHT_PENDING_CLAIM && hubRun.state(currentFirstRunUploadRunId()) === "none";
-    modelPreflightStatus.textContent = ruledOut ? PREFLIGHT_NOTHING_TO_CLAIM : modelPreflightReadiness;
+    // A claim is pending only while Hub has the saved run waiting, and Hub can change that at any time.
+    const over = modelPreflightReadiness === PREFLIGHT_PENDING_CLAIM && hubRun.state(currentFirstRunUploadRunId()) !== "queued";
+    modelPreflightStatus.textContent = over ? PREFLIGHT_NOTHING_TO_CLAIM : modelPreflightReadiness;
   }
   renderFirstRunChecklist();
   renderPrimaryReadiness();
