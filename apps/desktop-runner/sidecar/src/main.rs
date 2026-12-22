@@ -895,11 +895,18 @@ fn python_programs() -> &'static [&'static str] {
     }
 }
 
+/// Commands that the desktop stops with a signal to this process. Python must take its place, or the signal
+/// would end only this wrapper and leave the run and its model server behind.
 #[cfg(unix)]
 fn is_long_running_command(args: &[OsString]) -> bool {
     args.first()
         .and_then(|value| value.to_str())
-        .map(|value| matches!(value, "start" | "observe-runtime"))
+        .map(|value| {
+            matches!(
+                value,
+                "start" | "observe-runtime" | "benchmark-local" | "experimental-worker"
+            )
+        })
         .unwrap_or(false)
 }
 
