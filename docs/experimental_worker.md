@@ -59,7 +59,8 @@ confirms the job, the claim and the digest of the exact report.
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no
 job. While a normal job runs, from download to upload, this worker gives its job back and tries again
 every minute. They see each other through one lock file, so both must run as the same user with the same
-`INFERGRADE_HARNESS_CACHE_DIR`. A benchmark started by hand with `infergrade run-job` does not take the lock.
+`INFERGRADE_HARNESS_CACHE_DIR`. Benchmarks started by hand take part too, see
+[machine admission](machine_admission.md).
 
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
 in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is

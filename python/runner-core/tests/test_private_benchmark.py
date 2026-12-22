@@ -11,6 +11,11 @@ from unittest import mock
 
 from infergrade.cli import main
 from infergrade.private_benchmark import CHECKS, run_private_benchmark
+from own_harness_cache import use_own_harness_cache
+
+
+def setUpModule():
+    use_own_harness_cache()
 
 
 class PrivateBenchmarkTests(unittest.TestCase):
