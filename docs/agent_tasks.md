@@ -79,8 +79,8 @@ the kernel calls down is left out, and a card whose state cannot be read counts.
 there is no rated speed and a run with a traffic limit does not start. A try whose grade was read but could not be proven (the server log shows fewer tokens than the agent
 reports, the log cannot be read, or an attached server went away or changed) is kept in `set_aside` with its
 grade and `unproven`, and the run stops for good: running the task again could give the opposite grade. The
-same holds for a Runner killed after it read a grade, found from the trial folder at resume. A task runs again only
-on proof that its earlier try left no grade: every folder that could hold a result is listed, and every file there
+same holds for a Runner killed after it read a grade, found from the trial folder at resume. A task whose Runner was
+killed runs again only on proof that its earlier try had not ended: every folder that could hold a result is listed, and every file there
 read, with any error stopping the run instead (`earlier_try`). Only regular files of the shapes Harbor writes count,
 and no link is followed; a folder or result the Runner once saw for the try (`trying.seen`), and that is gone, is never
 proof of an empty try, nor is a missing job folder or trial folder for a try the server already answered (Harbor makes
@@ -95,7 +95,8 @@ although the server answered, rewards without their verifier folder, a pass with
 and gone), nothing is recorded as "no result": the run stops with `a_trial_could_not_be_read`, the try stays in
 `trying`, and the next `--resume` reads it again, exactly as after a kill. A run whose traffic is already unknown for
 good keeps saying `traffic_cannot_be_counted` instead; it stays stopped either way. A grade found then is final and unproven, so that run stays incomplete; no grade found
-then makes it an interrupted try (`interrupted:a_trial_could_not_be_read`), which runs again. With a traffic limit the
+then records the try with the ending that Harbor wrote. Only a try that had not ended is an interrupted one
+(`interrupted:a_trial_could_not_be_read`), which runs again. With a traffic limit the
 usage is unknown after such a stop, as after a kill. Files that stay unreadable keep the run stopped for good; that is
 meant, because a rerun could replace a grade that is there. The task's test listing is read only where it decides: when
 the result names a reward for an agent that took a turn. Missing beside a reward of 0, right after Harbor ended and
@@ -103,39 +104,33 @@ never seen by the Runner, it means `tests_did_not_start`; missing beside a rewar
 of another shape, it is not known. Harbor 0.30.0 writes `result.json` once, in place, at the very end of a trial; a
 half-written one needs a hard kill within about a millisecond of that write. Stopping on it is right.
 
-**Two losses that are not caught.** A grade on disk is protected against files that cannot be read, and against
+**What was asked for is checked against what ran.** The Runner keeps a digest of each try's `job.json`, made before Harbor
+starts. A result counts only if that file is unchanged and Harbor's own lock and result name the same agent, version,
+model, address, options, time limits, task and guard file, with nothing added. Otherwise the run stops with
+`a_trial_could_not_be_read`. Harbor writes its lock from the job file, so this finds files of another run or a changed
+job file. It cannot show what the agent's code did with a setting.
+
+**Two losses that cost a grade.** A grade on disk is protected against files that cannot be read, and against
 anything that is gone although the Runner saw it or the server log proves it. Two losses read, in the files this lane
-looks at, exactly like honest endings. They are not refused, because refusing them on those files alone would stop
-every honest crash and every task whose test tools could not be installed:
+looks at, exactly like honest endings:
 
 1. `result.json` removed before the Runner ever saw it (it looks once a second while Harbor runs, and once more when
-   Harbor ends) reads as Harbor ending without a result. The try is recorded as `no_result` and the task runs again.
-2. `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads as `tests_did_not_start`. The task
-   gets its one more try.
+   Harbor ends) reads as Harbor ending without a result: `no_result`.
+2. `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads as `tests_did_not_start`.
 
-In both, a grade that was on disk is replaced by the outcome of the rerun. The files of every try are kept, so the
-first result is still on disk beside the second, and each try's folder is made for its owner alone (mode 0700, as is
-the output folder when the Runner makes it). With an attached server there is no server log, so "the server answered
-this try" is not available as evidence either.
+In both the task stays without a grade, and so does the run. Neither can earn a second answer: a task runs again only if
+the model never answered in its first try. Until 22 December 2026 it did run again, so a lost failure could become a pass.
 
-Who can cause them differs. The next two points are read from Harbor's source at tag v0.30.0, not observed in a
-run.
+The next two points are read from Harbor's source at tag v0.30.0, not observed in a run.
 
-- **Limit 2 is open to the task itself.** Harbor binds the trial's `verifier/`, `agent/` and artifacts folders
-  read-write into the task's container for the whole trial and sets them to mode 0777, and its default verifier mode
-  is shared: the tests run in the agent's own container. So a task's container can reach its own verifier folder. A
-  process that the agent leaves running could delete `ctrf.json` beside a reward of 0 and earn the one more try that
-  every ungraded task gets, never more. The same mount lets such a process write `reward.txt` and `ctrf.json`
-  directly. That is Harbor's shared-verifier design and upstream of this lane: the lane reads what Harbor's verifier
-  folder holds and cannot tell who wrote it.
-- **Limit 1 is not open to the task's container.** `result.json` sits in the trial's folder, which is not mounted,
-  and Harbor writes it once, after the environment has stopped. Only something else on this machine with access to
-  the run's folder could remove it. Apart from the three mounted subfolders, nothing but Harbor and the Runner
-  writes there.
-
-Limit 1 is also not strictly beyond the files. Harbor's job-level `job/result.json` counts the trials it completed,
-so "one completed trial, and no trial result" would show the loss. This second witness exists, the lane does not
-read it yet, and using it is the planned follow-up.
+- **The task's container can write its own verifier folder.** Harbor binds the trial's `verifier/`, `agent/` and
+  artifacts folders read-write into the task's container for the whole trial and sets them to mode 0777, and its default
+  verifier mode is shared: the tests run in the agent's own container. A process that the agent leaves running could
+  delete `ctrf.json`, which costs the grade, or write `reward.txt` and `ctrf.json` directly. That is Harbor's
+  shared-verifier design and upstream of this lane: the lane reads what Harbor's verifier folder holds and cannot tell
+  who wrote it. For the same reason the Runner never waits for a pipe or follows a link in these folders.
+- **`result.json` is not open to the container.** It sits in the trial's folder, which is not mounted, and Harbor writes
+  it once, after the environment has stopped.
 
 The report carries the server log's own total (`summary.server_log_output_tokens`) beside the tries' total. After the
 server has stopped, its whole log is read once more, and only once: that one count is charged, decides whether the
@@ -143,7 +138,7 @@ run is complete and within its token limit, and is the one shown. While the log 
 complete and nothing is changed. Every limit, the log included, is checked again after a task's image was fetched
 and before Harbor starts, and only then does that try's token count begin. An interrupted try is
 kept in `set_aside` with its time and server tokens, marked `interrupted`, and does not use up the task's
-one more try.
+one more try. `cut_short_after_replies` counts those in which the model had begun to answer, or may have.
 `free_disk_gb` is checked for the output folder and for the disk with Docker's images.
 
 Names are looked up through public DNS servers (1.1.1.1 and 8.8.8.8). Where a network
@@ -156,6 +151,8 @@ blocks those, tasks do not start.
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
 | `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here. `tests_lost_to: package_lock` says that a package install was still running, most likely the agent's own |
+| `no_reply_on_record`: the agent ended by itself, and nothing shows a reply | `ungraded`, whatever Harbor wrote (`harbor_wrote`) |
+| `stopped_during_its_tests`: a stop or a kill after the answer was whole | `ungraded` |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
 **A missed deadline stays visible.** Each try has `agent_out_of_time`, also if it got no grade, and the summary counts
@@ -163,9 +160,17 @@ the scheduled trials with such a try. Null means that another error hides it. Th
 December 2026 a model on a Mac ran `apt-get install` until its 900 seconds were over. The tests could not get the package
 lock, none ran, and Harbor wrote 0. That is a missed deadline and no grade, not a failed task.
 
-There is no score unless every scheduled task was graded. Nothing is retried within a
-run. `--resume` runs an interrupted task again from scratch, and an ungraded one **once**.
-An ungraded one gets no second try if its agent ran out of time or left the package lock held: the model had its turn.
+There is no score unless every scheduled task was graded. Nothing is retried within a run. With `--resume`:
+
+- **A try that ended without a grade runs again once, only if the model never answered in it:** the container did not
+  start, or the server's log shows no reply. An attached server has no log here. Then an error, no token and no second
+  turn in the agent's own record have to show it, which is weaker.
+- **A model that answered had its turn,** whatever then took the grade: its deadline, the package lock, a network that
+  failed under the tests, tests out of time or a lost result. A second answer could pass where the first had failed. So the
+  task stays without a grade and the run without a score. Start a new run for a new answer.
+- **A try that was cut short runs again from scratch,** as Harbor's own resume does. That is a stop, a limit or a kill
+  while the agent still worked. If it had ended or its tests had begun, it counts as ended.
+
 A graded task is never repeated. Repeating until something passes would inflate the
 score, so a task that stays ungraded leaves the run without one. The summary shows
 `run_again` and `tries_used_up`, and `set_aside` lists the first tries. The files of
@@ -196,7 +201,7 @@ closed terminal they can stay behind until you run `--resume`.
 - Harbor has no token limit per task. `total_output_tokens` covers the whole run, and a
   run that passes it gets no score, even in its last task. An attached server has no log
   to count from, so there the agent's own count is used, and only between tasks. That
-  count is a minimum, so rely on `wall_seconds` there. If a try ends without any count,
+  count is a minimum, so rely on `wall_seconds` there. `token_limit_kept` is then null if it can miss replies. If a try ends without any count,
   also because you stopped it, Runner was killed, or the container failed, the run ends
   as `output_tokens_unknown` and cannot go on.
 - A run on an attached server can be resumed only if the server identifies its build,
@@ -204,7 +209,8 @@ closed terminal they can stay behind until you run `--resume`.
   a run in one go. A change that the server reports ends the run. A model swapped under
   the same name without any sign of it cannot be noticed, so do not touch the server.
 - `output_tokens` is the agent's own count, which leaves out replies cut off at the
-  length limit. `server_output_tokens` comes from the server's log and is the better
+  length limit and those of a try that broke off. The summary gives a total only if nothing can be missing. Otherwise it is
+  null, and `output_tokens_at_least` has the sum that is known. `server_output_tokens` comes from the server's log and is the better
   number. It leaves out a reply that was cut short. A server that Runner started handles one
   at a time, so every try that did not finish normally (a timeout, a stop, a kill, a failed
   container) is charged one reply of the maximum length (`unlogged_tokens_at_most`), which

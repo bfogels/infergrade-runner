@@ -65,15 +65,11 @@ If you forget, the run stops within seconds and prints these two commands with y
   The same holds if a task's result files cannot be read when Harbor ends (a full or failing disk, changed
   permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
   the step stops, and nothing more runs in it until the files can be read.
-- Two losses are not caught: a task's `result.json` removed before the Runner ever saw it reads as Harbor
-  ending without a result, and its `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads
-  as test tools that were not installed. In both the task runs again and its first grade is replaced; the
-  files of every try are kept. The second is open to the task itself: Harbor (read from its source at v0.30.0,
-  not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
-  task's container, so a process the agent leaves running could delete its test listing and earn the one more
-  try, never more, or write the reward itself; that is Harbor's shared-verifier design, upstream of this
-  packet. The first is not open to the container: `result.json` is not mounted. Harbor's job-level result
-  would show that loss; the lane does not read it yet, which is the planned follow-up. Keep the packet's
+- A task that the model answered gets no second answer, whatever then took its grade: a deadline, a network that failed
+  under its tests, or a lost result file. The step then has no score in this folder. Harbor (read from its source at
+  v0.30.0, not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
+  task's container, so a process the agent leaves running could delete its test listing, which costs the grade, or write
+  the reward itself; that is Harbor's shared-verifier design, upstream of this packet. Keep the packet's
   folder private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
@@ -144,7 +140,7 @@ after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a me
   budget for three replies lost in broken attempts. When that is used up, its checkpoint is kept and it can
   only be measured again in a new folder. What has a grade is
   never asked again. A task container that fails to start before any network exists is an ordinary try
-  without a grade, and gets its one more try.
+  without a grade in which the model never answered, and gets its one more try.
 - **An agent step that was cut off still counts for cost,** also the usual stop by the 5-hour limit in the
   middle of a task. The interrupted try's time and tokens are charged, its finished tasks are reported, the
   others are named, and the forecast is marked "from a part".

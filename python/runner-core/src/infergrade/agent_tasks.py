@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from datetime import datetime
 import json
 import math
 import os
@@ -39,6 +40,15 @@ PULL_AHEAD = 2 * 10**9  # booked while an image is fetched, because Docker does 
 # How a trial can end and still be a result of this setup. The task's tests ran in each case.
 _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
 _LABEL = "infergrade.agent-run"
+# What Harbor 0.30.0 writes into a trial's lock where a job file says nothing.
+_HARBOR_ENVIRONMENT = {"cpu_enforcement_policy": "auto", "memory_enforcement_policy": "auto"}
+_HARBOR_VERIFIER = {"environment_mode": "shared"}
+TERMINUS = {"name": "terminus-2", "version": "2.0.0"}  # the pinned Harbor fixes the version
+NO_REPLY = "no_reply_on_record"  # the agent ended by itself, and neither it nor the server's log shows a reply
+CANCELLED, TESTS_CUT = "error:CancelledError", "stopped_during_its_tests"
+# How a try ends that was stopped before its answer was whole. Harbor's own resume runs exactly these again. A try that
+# was stopped during its tests is stricter here: Harbor would run it again, but its answer was given.
+CUT_SHORT = ("no_result", CANCELLED)
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
 # In the output of the tests' own setup: an install that the agent left running still holds the package manager.
 _PACKAGE_LOCK = re.compile(rb"Could not get lock /var/(?:lib|cache)/(?:dpkg|apt)/|Unable to acquire the dpkg frontend lock")
@@ -95,14 +105,14 @@ def _as_panel(request: Mapping[str, Any]) -> Dict[str, Any]:
 
 def job_config(request: Mapping[str, Any], task: Mapping[str, Any], dataset: Path, guard: Path, jobs: Path, base: str, context: int) -> Dict[str, Any]:
     """One Harbor job: one task, once, with no retry."""
-    settings, limits = lane.generation_config(_as_panel(request)), request["limits"]
+    settings, limits, room = lane.generation_config(_as_panel(request)), request["limits"], _room(context, request["limits"])
     # A client timeout inside a turn can make Harbor ask again without a logged generation.
     # Let the trial or Runner stop it first, including the one-second deadline polling interval.
     reply_timeout = max(settings["timeout"], limits["wall_seconds"] + 60)
-    agent = {"name": "terminus-2", "model_name": "openai/" + (request["server"].get("model_name") or request["model"]["label"]), "base_url": base,
+    agent = {"name": TERMINUS["name"], "model_name": "openai/" + (request["server"].get("model_name") or request["model"]["label"]), "base_url": base,
              "kwargs": {"max_turns": limits["turns_per_task"], "suppress_max_turns_warning": True, "record_terminal_session": False,
                         "temperature": settings["temperature"],
-                        "model_info": {"max_input_tokens": _room(context, limits), "max_output_tokens": limits["output_tokens_per_reply"],
+                        "model_info": {"max_input_tokens": room, "max_output_tokens": limits["output_tokens_per_reply"],
                                        "input_cost_per_token": 0, "output_cost_per_token": 0},
                         "llm_call_kwargs": {"max_tokens": limits["output_tokens_per_reply"], "seed": settings["seed"], "extra_body": settings["extra_body"],
                                             "timeout": reply_timeout}}}
@@ -508,19 +518,23 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
     return folder / source["folder"]
 
 
-def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False) -> Dict[str, Any]:
+def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None) -> Dict[str, Any]:
     """The outcome of one Harbor job, read right after Harbor ended. Only numbers and known names; no text from the
     model or the task.
 
     Read as strictly as after a kill (`_try_outcome`): it raises whenever it cannot tell, and then the try's outcome
     is not known. "No result" is an answer only when the listings prove that Harbor left none, and nothing the
     Runner already knows says otherwise: `seen` is what it saw of this try while it ran, `answered` whether the
-    server logged replies for it (or that this is not known).
+    server logged replies for it (or that this is not known), `asked` the digest of the job file that it wrote.
     """
     if not _is_folder(os.stat(job.parent, follow_symlinks=False)):
         raise lane.HarnessError("the trial folder is not a folder")
-    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True)
-    return outcome or {"status": "ungraded", "passed": None, "ending": "no_result"}
+    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True, asked=asked)
+    if outcome:
+        return outcome
+    inside = _entries(job.parent)
+    tried = job.name in inside and any(_is_folder(info) for info in _entries(job).values())
+    return {"status": "ungraded", "passed": None, "ending": "no_result", "agent_started": None if tried else False}  # Harbor makes the folder first
 
 
 def _entries(folder: Path) -> Dict[str, os.stat_result]:
@@ -536,17 +550,21 @@ def _is_folder(info: os.stat_result) -> bool:
 
 
 def _no_link(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))  # a pipe in its place would block for good
 
 
-def _read_json(path: Path, info: os.stat_result) -> Any:
+def _read_bytes(path: Path, info: os.stat_result, most: int = -1) -> bytes:
     """One read of a regular file: so the listing said, and so says the file that was opened, without following a link."""
     if not stat.S_ISREG(info.st_mode):
         raise lane.HarnessError("%s is not a regular file" % path.name)
     with open(path, "rb", opener=_no_link) as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise lane.HarnessError("%s is not a regular file" % path.name)
-        return json.loads(handle.read().decode("utf-8"))
+        return handle.read(most)
+
+
+def _read_json(path: Path, info: os.stat_result) -> Any:
+    return json.loads(_read_bytes(path, info).decode("utf-8"))
 
 
 def _shaped(result: Any, lock: Any) -> None:
@@ -580,7 +598,7 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
 
 
 def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
-                 job: str = "job", at_once: bool = False) -> Optional[Dict[str, Any]]:
+                 job: str = "job", at_once: bool = False, asked: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
@@ -591,7 +609,8 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
     (the job folder, a trial folder, a result, a test listing): what was seen must be found, and the result read and
     graded, in this same pass; its name in a listing is no grade. `answered` says that the server logged replies
     for this try, or that this is not known: Harbor makes the job folder and the trial's folder before the agent
-    asks anything, so an answered try without them lost them.
+    asks anything, so an answered try without them lost them. `asked` is the digest that the Runner kept of this try's
+    job file before Harbor started.
 
     The test listing decides only where the result itself names a reward for an agent that took a turn; a result
     that can earn no grade needs none. Where it decides, it must be read. Without it, a reward of 0 is the try whose
@@ -609,7 +628,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         return None  # Harbor never started here: nothing can have been graded
     if not _is_folder(inside[job]):
         raise lane.HarnessError("the trial's job is not a folder")
-    outcome, trials = None, 0
+    outcome, trials, testing = None, 0, False
     for run_name, run_info in sorted(_entries(folder / job).items()):
         if not _is_folder(run_info):
             continue
@@ -617,6 +636,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         run = folder / job / run_name
         files = _entries(run)
         if "result.json" not in files:
+            testing = testing or _tests_began(run, files)
             continue  # no result yet: Harbor writes it last
         if outcome is not None:
             raise lane.HarnessError("more than one result for one try")
@@ -624,30 +644,84 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
             raise lane.HarnessError("a result without its lock")
         result, lock = _read_json(run / "result.json", files["result.json"]), _read_json(run / "lock.json", files["lock.json"])
         _shaped(result, lock)
-        outcome = grade(result, lock, None, task)
+        _ran_as_asked(_job_settings(folder, asked), result, lock)
+        outcome = grade(result, lock, None, task, answered)
         if outcome["ending"] == "tests_did_not_start":  # all but the test listing says there is a grade: now it decides
             listing = _test_listing(run, files, seen)
             if listing is None and not (at_once and result["verifier_result"]["rewards"]["reward"] == 0):
                 raise lane.HarnessError("rewards without their test listing")
-            outcome = grade(result, lock, listing, task)
+            outcome = grade(result, lock, listing, task, answered)
             if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
                 outcome["tests_lost_to"] = "package_lock"
+        if outcome["ending"] == CANCELLED and _tests_began(run, files):
+            outcome["ending"] = TESTS_CUT
     if not trials and ("trial" in seen or answered):
         raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
     if outcome is None and "result" in seen:
         raise lane.HarnessError("the try's result was there and was not read")
+    if outcome is None and testing:
+        return {"status": "ungraded", "passed": None, "ending": TESTS_CUT, "agent_started": True}
     return outcome
+
+
+def _job_settings(folder: Path, asked: Optional[str]) -> Mapping[str, Any]:
+    """The job file that Runner wrote for this try, before Harbor started. A changed one says nothing about the request."""
+    entries = _entries(folder)
+    if "job.json" not in entries:
+        raise lane.HarnessError("the try's job file is gone, so nothing says what was asked for")
+    settings = _read_json(folder / "job.json", entries["job.json"])
+    if asked is not None and lane._digest(settings) != asked:
+        raise lane.HarnessError("the try's job file is not the one that was written for it")
+    return settings
+
+
+def _tests_began(run: Path, files: Mapping[str, os.stat_result]) -> bool:
+    """Whether Harbor had started the task's tests: their output goes to this file from the first second."""
+    return "verifier" in files and _is_folder(files["verifier"]) and "test-stdout.txt" in _entries(run / "verifier")
+
+
+def _added(found: Mapping[str, Any], asked: Mapping[str, Any]) -> Optional[str]:
+    """The first setting in Harbor's own record that is not the one asked for, or that nobody asked for and is not empty."""
+    for name in sorted({*found, *asked}):
+        if found.get(name) != asked[name] if name in asked else found[name] not in (None, False, "", [], {}):
+            return name
+    return None
+
+
+def _ran_as_asked(settings: Mapping[str, Any], result: Mapping[str, Any], lock: Mapping[str, Any]) -> None:
+    """Harbor's lock and result are the only witness of what ran. Every setting in them must be this try's, or Harbor's default.
+
+    Harbor 0.30.0 writes the lock from the settings it was given. So this finds files of another run, another Harbor
+    and a changed job file. It cannot show what the agent's code then did with a setting.
+    """
+    (agent,), environment = settings["agents"], settings["environment"]
+    info = result.get("agent_info") or {}
+    model = info.get("model_info") or {}
+    parts = {"agent": (lock.get("agent"), agent), "environment": (lock.get("environment"), {**_HARBOR_ENVIRONMENT, **environment}), "verifier": (lock.get("verifier"), _HARBOR_VERIFIER),
+             "extra_docker_compose": ({item["path"]: item["digest"] for item in lock.get("extra_docker_compose") or ()},
+                                      {name: "sha256:" + lane._sha256_file(Path(name)) for name in environment["extra_docker_compose"]})}
+    rest = {name: value for name, value in lock.items() if name not in parts and name != "task"}
+    wrong = _added(rest, {"schema_version": 2, "timeout_multiplier": 1.0, "agent_timeout_multiplier": settings["agent_timeout_multiplier"]})
+    for name, (found, asked) in parts.items():
+        wrong = wrong or (_added(found, asked) if isinstance(found, dict) else name)
+    version = agent["kwargs"].get("version", TERMINUS["version"])
+    if wrong or lock["task"].get("name") != Path(settings["tasks"][0]["path"]).name or lock["task"].get("type") != "local" \
+            or (info.get("name"), info.get("version")) != (agent["name"], version) or "%s/%s" % (model.get("provider"), model.get("name")) != agent["model_name"]:
+        raise lane.HarnessError("Harbor's record of this try has another %s than the one asked for" % (wrong or "task, agent, version or model"))
 
 
 def _package_lock_held(output: Path) -> bool:
     """Whether the tests' setup said that another process held the package manager. It explains a missing grade and never makes one."""
-    with contextlib.suppress(OSError), open(output, "rb", opener=_no_link) as handle:
-        return stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and bool(_PACKAGE_LOCK.search(handle.read(1 << 20)))
+    with contextlib.suppress(OSError, lane.HarnessError):
+        return bool(_PACKAGE_LOCK.search(_read_bytes(output, os.lstat(output), 1 << 20)))
     return False
 
 
-def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any]) -> Dict[str, Any]:
-    """The outcome from what Harbor wrote, already read: its result, its lock and its test listing (None if absent)."""
+def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], answered: bool = False) -> Dict[str, Any]:
+    """The outcome from what Harbor wrote, already read: its result, its lock and its test listing (None if absent).
+
+    `answered` says that the server logged replies for this try, or that this is not known.
+    """
     row: Dict[str, Any] = {"status": "ungraded", "passed": None, "ending": "no_result"}
     if lock["task"]["digest"] != task["digest"]:
         raise lane.HarnessError("Harbor ran other files than the pinned task %s" % task["name"])
@@ -659,7 +733,16 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any]) -> Dict
                input_tokens=_count(used.get("n_input_tokens")), output_tokens=_count(used.get("n_output_tokens")), turns=_count(details.get("n_episodes")),
                context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
                setup_seconds=_total(_seconds(result.get("environment_setup")), _seconds(result.get("agent_setup"))), test_seconds=_seconds(result.get("verifier")))
-    if error in _SCORED_ENDINGS and set(rewards) == {"reward"} and rewards["reward"] in (0, 1) and row["turns"]:
+    late, reward = error == "AgentTimeoutError", rewards["reward"] if set(rewards) == {"reward"} and rewards["reward"] in (0, 1) else None
+    # Whether Harbor started the agent at all, and the reward it wrote, also where that is no grade here.
+    row.update(agent_started=bool(result.get("agent_execution") or result.get("agent_result")), harbor_wrote=reward)
+    # Terminus 2 counts a turn before it asks, and Harbor writes a clean 0 if its terminal was gone by then. Its second
+    # turn needs a reply. A deadline without a reply is different: the model had all its time.
+    replied = bool(row["turns"] and (row["turns"] > 1 or row["output_tokens"] or answered))
+    if error is None and not replied:
+        row["ending"] = NO_REPLY
+        return row
+    if error in _SCORED_ENDINGS and reward is not None and (replied or late):
         if _tests_ran(listing):
             row.update(status="graded", passed=bool(rewards["reward"]))
         else:
@@ -684,7 +767,6 @@ def _tests_ran(listing: Any) -> bool:
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
     """Times are only shown, so one that cannot be read, or runs backwards, is missing and never costs a grade."""
-    from datetime import datetime
     with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
         start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
         return round((end - start).total_seconds(), 1) if end >= start else None
@@ -716,11 +798,18 @@ def unreadable_replies(job: Path) -> int:
     """Replies the agent could not read and asked again for. A high count points at the model's format, not its skill."""
     count = 0
     for path in job.glob("*/agent/trajectory*.json"):
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            for step in lane._load(path).get("steps") or []:
+        with contextlib.suppress(OSError, ValueError, AttributeError, lane.HarnessError):  # the task's container can write there
+            for step in _read_json(path, os.lstat(path)).get("steps") or []:
                 if not step.get("is_copied_context") and "Previous response had parsing errors" in json.dumps(step.get("observation") or step.get("message") or ""):
                     count += 1
     return count
+
+
+def _own_count(row: Mapping[str, Any], name: str) -> Optional[int]:
+    """The agent's own token count of one try, or None if it can miss some: a reply that was cut is in no agent's count."""
+    if never_answered(row):
+        return 0
+    return row.get(name) or None if row.get("agent_out_of_time") is False else None
 
 
 def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Mapping[str, Any]] = (), *, interrupted_tries: int = 0) -> Dict[str, Any]:
@@ -736,8 +825,14 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
         result["time_per_task"].update(partial=True, total_seconds=None)
     # Count a task once for its grade, but charge every recorded try.
     attempts = [*rows, *set_aside]
-    for name in ("input_tokens", "output_tokens", "server_output_tokens", "turns", "unreadable_replies"):
+    # Tries that a stop or a kill cut short after the model had begun to answer, or may have. Their trials started again.
+    result["cut_short_after_replies"] = sum(bool(row.get("interrupted")) and row.get("server_output_tokens") != 0 for row in set_aside)
+    for name in ("server_output_tokens", "turns", "unreadable_replies"):
         result[name] = round(sum(row.get(name) or 0 for row in attempts), 1)
+    for name in ("input_tokens", "output_tokens"):
+        counts = [_own_count(row, name) for row in attempts]
+        result[name] = None if None in counts else sum(counts)
+        result[name + "_at_least"] = sum(row.get(name) or 0 for row in attempts)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
         result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
@@ -845,12 +940,14 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if managed:
         # The log's own total beside the rows' total, so that a reader sees when they differ (None: not readable).
         summary["server_log_output_tokens"] = logged
+    # Runner counts an attached server's tokens from the agent alone. Where that count can miss some, nobody knows the total.
+    summary["token_limit_kept"] = False if reason == "output_token_limit" else True if managed or summary["output_tokens"] is not None else None
     complete = reason is None and summary["graded"] == schedule
     if not complete:
         summary.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
     report = {"report_version": REPORT_VERSION, "experimental": True, "publishable": False, "state": "complete" if complete else "incomplete", "stopped_by": reason,
               "evidence_tier": "managed_local_run" if request["server"]["mode"] == "managed" else "community_observation", "benchmark": pins["benchmark"],
-              "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
+              "agent": dict(TERMINUS), "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
               "wall_seconds": round(record["wall_seconds"], 1), "machine_before": before, "machine_after": lane.machine_sample(), "summary": summary, "traffic": record.get("traffic"), "trials": record["trials"], "set_aside": record["set_aside"]}
     write_json_atomic(str(output / "report.json"), report)
     return report
@@ -951,36 +1048,33 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         if problem:
             write_json_atomic(str(output / "run.json"), record)
             return problem
-    last = _last_try(record)
-    # A trial without a grade says nothing yet, so resuming runs it again, once. Trying until it passes would bias the score.
-    again = [row for row in record["trials"] if may_run_again(row, record["set_aside"])]
-    record["trials"] = [row for row in record["trials"] if row not in again]
-    record["set_aside"] += again
-    _point_to(record, last)  # the same row, wherever it is now
-    done = {(row["task"], row["trial"]) for row in record["trials"]}
     by_name = {task["name"]: task for task in chosen_tasks(pins, request["tasks"])}
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         trying = record["trying"]
         logged_for_try = None if logged_now is None or "output_tokens" not in trying else logged_now - trying["output_tokens"]
         # Tries already on record were read and proven when they ended: they are not judged again.
         answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try,
-                                    skip=frozenset(record.get("folders") or ()))
+                                    skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {})
         if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
             # A run whose traffic is already unknown for good keeps saying so; it stays stopped either way.
             return "traffic_cannot_be_counted" if traffic_was_unknown else "a_trial_could_not_be_read"
-        found = found if answer == GRADED else None
+        ended, found = found if answer == ENDED else None, found if answer == GRADED else None
         if not found and trying.get("graded"):
             return "a_graded_try_cannot_be_found"  # its grade was read once; it may never run again
         logged = logged_now if managed else None
         tokens = None if logged is None or "wall_seconds" not in trying else logged - trying["output_tokens"]
         if found:  # killed after Harbor wrote a grade: kept, never run again
             record["set_aside"].append(unproven_row(found, trying["task"], trying["trial"], tokens, "a_graded_try_was_not_proven"))
+        elif ended:  # killed after it had ended without a grade. That is how it counts, so its answer is not replaced
+            record["trials"].append({"task": trying["task"], "trial": trying["trial"], **ended, "server_output_tokens": tokens})
         else:
             record["interrupted_tries"] += 1
             if "wall_seconds" in trying:  # charged up to the last save, a second before the kill at most
                 record["set_aside"].append(interrupted_row(trying["task"], trying["trial"], record["wall_seconds"] - trying["wall_seconds"], tokens,
                                                            "a_trial_could_not_be_read" if trying.get("unread") else "killed"))
-        if "wall_seconds" in trying or found:
+        if ended:
+            record["last_try"] = ["trials", len(record["trials"]) - 1]
+        elif "wall_seconds" in trying or found:
             record["last_try"] = ["set_aside", len(record["set_aside"]) - 1]
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
         record["unlogged_tokens"] += limits["output_tokens_per_reply"]
@@ -993,15 +1087,25 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             record["output_tokens"] = logged_now  # the killed try took everything logged since its start
     if record["complete"] and record["tokens_unknown"]:
         record["complete"] = False
+    last = _last_try(record)
+    # Resuming runs a trial again, once, if the model never answered in it. Trying until it passes would bias the score.
+    again = [row for row in record["trials"] if may_run_again(row, record["set_aside"])]
+    record["trials"] = [row for row in record["trials"] if row not in again]
+    record["set_aside"] += again
+    _point_to(record, last)  # the same row, wherever it is now
+    done = {(row["task"], row["trial"]) for row in record["trials"]}
     # A grade that was read but never proven is final: running the task again could give the opposite grade.
     # This also finds it in a checkpoint an older Runner left, from the trial folder.
     recorded = {(row["task"], row["trial"]) for row in [*record["trials"], *record["set_aside"]] if row["status"] == "graded"}
     for name, trial in sorted({(task["name"], trial) for task, trial in schedule} - done - recorded):
-        answer, found = earlier_try(private, by_name[name], trial, skip=frozenset(record.get("folders") or ()))
+        answer, found = earlier_try(private, by_name[name], trial, skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {})
         if answer == UNKNOWN:
             return "a_trial_could_not_be_read"
         if answer == GRADED:  # its tokens were counted for the run, but not for this try
             record["set_aside"].append(unproven_row(found, name, trial, None, "a_graded_try_was_not_proven"))
+        elif answer == ENDED:
+            record["trials"].append({"task": name, "trial": trial, **found, "server_output_tokens": None})
+            done.add((name, trial))
     final = next((row["unproven"] for row in record["set_aside"] if row.get("unproven")), None)
     if final:
         record["complete"] = False
@@ -1116,7 +1220,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 if jobs.exists():  # Preserve the interrupted attempt and its original paths.
                     jobs = private / ("%s-%s-%d" % (task["name"], uuid.uuid4().hex, trial))
                 jobs.mkdir(mode=0o700)
-                write_json_atomic(str(jobs / "job.json"), job_config(request, task, dataset, guard, jobs, base, context))
+                settings = job_config(request, task, dataset, guard, jobs, base, context)
+                write_json_atomic(str(jobs / "job.json"), settings)
+                record.setdefault("job_files", {})[jobs.name] = lane._digest(settings)  # what was asked for, also if the file changes later
                 try:
                     try:
                         if traffic.limit:  # stays booked if this fails or is killed
@@ -1181,7 +1287,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 log_problem = refresh()
                 logged_here = managed and log_problem is None and record["output_tokens"] > tokens_before
                 try:
-                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)))
+                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)), record["job_files"][jobs.name])
                 except Exception as error:  # noqa: BLE001 - whatever failed, the outcome of this try is not known
                     # Not known is not "no result": a grade may be there. The try stays on record as begun, so that
                     # nothing runs and nothing is concluded until it can be read, exactly as after a kill.
@@ -1200,11 +1306,14 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     # The server handles one reply at a time and never logs one that was cut short, so charge the most it can have been.
                     record["unlogged_tokens"] += limits["output_tokens_per_reply"]
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
-                    if outcome.get("output_tokens") is None:
+                    if never_answered(outcome):
+                        pass  # Harbor never started the agent, so there is nothing to charge
+                    elif outcome.get("output_tokens") is None:
                         record["tokens_unknown"] = True  # for good: this run can no longer show that it kept its limit
                     else:
                         record["output_tokens"] += outcome["output_tokens"]
-                interrupted = reason and outcome["status"] != "graded"
+                # A stop can come in the second in which a try ended. An ended one is recorded as what it is.
+                interrupted = reason and outcome["ending"] in CUT_SHORT
                 # Without a network no task could move anything. But a try in which the agent worked, or which the
                 # server answered, had one that was never counted. The row keeps the mark, for replies logged later.
                 no_network = {"no_network_seen": True} if traffic.limit and traffic.bridge is None else {}
@@ -1237,17 +1346,13 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
                     save()
                     return problem
-                if problem:
-                    record["trying"] = None
-                    record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
-                    return problem
                 record["trials"].append(row)
                 record["last_try"], record["trying"] = ["trials", len(record["trials"]) - 1], None
                 record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
                 save()
                 say("   %s, %s" % ("passed" if row["passed"] else "not passed" if row["status"] == "graded" else "no result", row["ending"]))
-                if reason:
-                    return reason
+                if problem or reason:
+                    return problem or reason
             settle()
             reason = over(process, stop)  # a limit passed in the last task counts too
             record["complete"] = False  # set in `run` once the final log is settled
@@ -1304,14 +1409,16 @@ def _reported_context(base: str, server: Mapping[str, Any]) -> int:
     raise lane.HarnessError("this server does not report its context size, which the agent needs")
 
 
-EMPTY, GRADED, UNKNOWN = "proven_empty", "has_a_grade", "cannot_tell"
+EMPTY, GRADED, ENDED, UNKNOWN = "proven_empty", "has_a_grade", "ended_without_a_grade", "cannot_tell"
 
 
 def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Optional[Mapping[str, Any]] = None,
-                tokens: Optional[int] = None, skip: frozenset = frozenset()) -> Tuple[str, Any]:
-    """Whether an earlier try of this task left a grade. The one place that decides whether a task may run again.
+                tokens: Optional[int] = None, skip: frozenset = frozenset(), asked: Optional[Mapping[str, str]] = None) -> Tuple[str, Any]:
+    """Whether an earlier try of this task ended, and with a grade or without. The one place that decides that a task
+    whose Runner was killed may run again.
 
-    Returns (EMPTY, None), (GRADED, outcome) or (UNKNOWN, why). EMPTY needs positive proof: every directory that
+    Returns (EMPTY, None), (GRADED, outcome), (ENDED, outcome) or (UNKNOWN, why). EMPTY is a try that was cut short,
+    or one that Harbor never began. It needs positive proof: every directory that
     could hold a result was listed with a call that raises on failure, and every file there was read and parsed
     with errors propagating (`_try_outcome`, which also reads a try for the first time). Anything else, an error,
     an entry that cannot be listed, statted or read, a file half written or gone between listing and reading, is
@@ -1321,7 +1428,7 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
     # What the Runner itself saw while the try ran. Missing is proof of nothing only for what was never there.
     known = trying or {}
     seen, own = frozenset(known.get("seen") or ()), known.get("folder")
-    found = None
+    found = ended = None
     try:
         if not _is_folder(os.stat(private, follow_symlinks=False)):
             raise lane.HarnessError("the private folder is not a folder")
@@ -1336,14 +1443,16 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
                 if mine:
                     raise lane.HarnessError("the try's own folder is not a folder")
                 continue
-            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False)
+            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False, asked=None if asked is None else asked.get(name, ""))
             if outcome and outcome["status"] == "graded":
                 if found:
                     raise lane.HarnessError("two grades for one task")
                 found = {**outcome, "unreadable_replies": unreadable_replies(private / name / "job")}
+            elif outcome and outcome["ending"] not in CUT_SHORT:
+                ended = {**outcome, "unreadable_replies": unreadable_replies(private / name / "job")}
     except Exception as error:  # noqa: BLE001 - every failure means the answer is not known
         return UNKNOWN, "%s: %s" % (type(error).__name__, error)
-    return (GRADED, found) if found else (EMPTY, None)
+    return (GRADED, found) if found else (ENDED, ended) if ended else (EMPTY, None)
 
 
 def glob_escape(text: str) -> str:
@@ -1373,13 +1482,28 @@ def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
     return sum(not old.get("interrupted") and (old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
 
 
-def may_run_again(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> bool:
-    """Whether a trial without a grade gets its one more try. Not if the model had its turn and lost the grade by it.
+def _reply_seen(row: Mapping[str, Any]) -> bool:
+    """Whether anything shows a reply in this try, or the model had all its time."""
+    return bool(row.get("output_tokens") or row.get("server_output_tokens") or row.get("agent_out_of_time") or row.get("interrupted"))
 
-    It used its whole time, or a package install of its own still blocked the tests: another answer would then hide a
-    deadline that the user saw missed.
+
+def never_answered(row: Mapping[str, Any]) -> bool:
+    """Proof that the model gave this try no reply: Harbor never started the agent, or the server's own log has none."""
+    return not _reply_seen(row) and (row.get("agent_started") is False or row.get("server_output_tokens") == 0)
+
+
+def may_run_again(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> bool:
+    """Whether a trial without a grade gets its one more try: only if the model never answered in it.
+
+    A model that answered had its chance, whatever then took the grade: its deadline, an install of its own that
+    blocked the tests, a network that failed under them, or tests out of time. A second answer would replace the first,
+    and could pass where that had failed. Harbor's own error table does not retry a lost test result either.
+
+    An attached server has no log here. Then an error and the agent's own record have to show it: no token, and no
+    second turn. That is weaker, because Terminus 2 does not count a reply that was cut at the length limit.
     """
-    return row["status"] != "graded" and not row.get("agent_out_of_time") and not row.get("tests_lost_to") and tries(row, set_aside) + 1 < MAX_TRIES
+    silent = never_answered(row) or (not _reply_seen(row) and row["ending"].startswith("error") and row.get("output_tokens") == 0 and (row.get("turns") or 0) <= 1)
+    return row["status"] != "graded" and silent and tries(row, set_aside) + 1 < MAX_TRIES
 
 
 def _agent_worked(outcome: Mapping[str, Any]) -> bool:

@@ -39,6 +39,25 @@ def agent_request(work, tasks="log-summary-date-ranges", trials=1, limits=None, 
                        "free_disk_gb": 5, **(limits or {})}}
 
 
+# A container that did not start: the model was never asked, so this trial may run once more.
+NOT_STARTED = {"error": "RuntimeError", "rewards": None, "agent": False, "tests": None}
+GUARD = lane._resources() / "agent_tasks/network-guard.yaml"
+
+
+def harbor_records(settings, digest):
+    """(lock, agent_info) as Harbor 0.30.0 writes them for this job file: the settings it was given, and its own defaults."""
+    agent = settings["agents"][0]
+    lock = {"schema_version": 2, "install_only": False, "timeout_multiplier": 1.0, "agent_timeout_multiplier": settings["agent_timeout_multiplier"], "artifacts": [], "bridge_inputs": {},
+            "task": {"name": Path(settings["tasks"][0]["path"]).name, "type": "local", "digest": digest, "path": settings["tasks"][0]["path"]},
+            "agent": {**agent, "extra_allowed_hosts": [], "mcp_servers": [], "resume_trajectory": False, "skills": [], "skip_model_parsing": False},
+            "environment": {**settings["environment"], "cpu_enforcement_policy": "auto", "memory_enforcement_policy": "auto", "extra_allowed_hosts": [], "force_build": False,
+                            "kwargs": {}, "record": False, "stream": False},
+            "extra_docker_compose": [{"path": name, "digest": "sha256:" + lane._sha256_file(Path(name))} for name in settings["environment"]["extra_docker_compose"]],
+            "override_error_policy": {}, "skills": [], "verifier": {"disable": False, "environment_mode": "shared"}}
+    provider, _, name = agent["model_name"].partition("/")
+    return lock, {"name": agent["name"], "version": agent["kwargs"].get("version", "2.0.0"), "model_info": {"name": name, "provider": provider}}
+
+
 class AccountingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -49,13 +68,17 @@ class AccountingTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, printed=None):
-        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests, printed=printed)
+    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, printed=None, tokens=5):
+        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests, tokens, printed=printed)
         return agents.read_trial(self.work / "job", TASK)
 
     def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True, printed=None):
         """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed."""
         shutil.rmtree(job, ignore_errors=True)
+        job.parent.mkdir(parents=True, exist_ok=True)
+        if not (job.parent / "job.json").exists():  # Runner writes it before every try
+            (job.parent / "job.json").write_text(json.dumps(agents.job_config(agent_request(self.work), TASK, Path("/tasks"), GUARD, job.parent, "http://127.0.0.1:1/v1", 32768)))
+        lock, info = harbor_records(json.loads((job.parent / "job.json").read_text()), digest)
         for n in range(copies):
             folder = job / ("trial-%d" % n)
             folder.mkdir(parents=True)
@@ -64,8 +87,8 @@ class AccountingTests(unittest.TestCase):
                 (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
             if printed is not None:
                 (folder / "verifier/test-stdout.txt").write_bytes(printed)
-            (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
-            (folder / "result.json").write_text(json.dumps({
+            (folder / "lock.json").write_text(json.dumps(lock))
+            (folder / "result.json").write_text(json.dumps({"agent_info": info,
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
                 "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}} if agent else None,
                 "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"},
@@ -79,10 +102,11 @@ class AccountingTests(unittest.TestCase):
                 ({"error": "AgentTimeoutError"}, "graded", True, "out_of_time"), ({"error": "VerifierTimeoutError"}, "ungraded", None, "error:VerifierTimeoutError"),
                 ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
-                ({"turns": 0}, "ungraded", None, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
+                ({"turns": 0}, "ungraded", None, "no_reply_on_record"), ({"turns": 1, "tokens": 0}, "ungraded", None, "no_reply_on_record"),
+                ({"turns": 1, "tokens": 0, "error": "AgentTimeoutError", "rewards": {"reward": 0}}, "graded", False, "out_of_time"), ({"turns": 2, "tokens": 0}, "graded", True, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
                 ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"),
                 # A result that can earn no grade needs no test listing, whatever shape that has.
-                ({"error": "VerifierTimeoutError", "tests": "x"}, "ungraded", None, "error:VerifierTimeoutError"), ({"turns": 0, "tests": "x"}, "ungraded", None, "finished")):
+                ({"error": "VerifierTimeoutError", "tests": "x"}, "ungraded", None, "error:VerifierTimeoutError"), ({"turns": 0, "tests": "x"}, "ungraded", None, "no_reply_on_record")):
             with self.subTest(change=change):
                 row = self.trial(**change)
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
@@ -118,15 +142,80 @@ class AccountingTests(unittest.TestCase):
                 self.assertNotIn("496", json.dumps(row), "no text of the task is copied")
 
     def test_a_model_that_had_its_turn_gets_no_second_answer(self):
-        lost = {"rewards": {"reward": 0}, "tests": None}
-        for name, ending, starts, missed in (("late", {**lost, "error": "AgentTimeoutError"}, 1, 1), ("lock", {**lost, "printed": LOCKED}, 1, 0), ("unknown reason", lost, 2, 0)):
+        lost, no_result = {"rewards": {"reward": 0}, "tests": None}, {"error": "RewardFileNotFoundError", "rewards": None}
+        for name, ending, starts, missed in (
+                ("late", {**lost, "error": "AgentTimeoutError"}, 1, 1), ("lock", {**lost, "printed": LOCKED}, 1, 0), ("tests had no network", lost, 1, 0),
+                ("tests out of time", {"error": "VerifierTimeoutError", "rewards": None}, 1, 0), ("no reward file", no_result, 1, 0), ("server lost midway", {**no_result, "error": "APIConnectionError"}, 1, 0),
+                # The model was never asked, or nothing shows a reply: one more try, and it counts.
+                ("container did not start", NOT_STARTED, 2, 0), ("server lost before a reply", {**no_result, "error": "APIConnectionError", "tokens": 0, "turns": 1}, 2, 0)):
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 ran, reports = self.whole_runs(self.attached(), [ending, {}], 2)
                 self.assertEqual((len(ran), reports[-1]["state"]), (starts, "complete" if starts == 2 else "incomplete"))
                 first = reports[0]["summary"]
                 self.assertEqual((first["agent_out_of_time"], first["ungraded"], first["passed"], first["rate"]), (missed, 1, None, None))
+                self.assertEqual(reports[-1]["trials"][0]["status"], "graded" if starts == 2 else "ungraded")
                 self.assertEqual(first["tries_used_up"], 2 - starts, "says whether a resume can still earn a grade")
+
+    def test_a_pipe_in_the_place_of_a_file_never_holds_the_runner_up(self):
+        """The task's container can write in these folders. Opening a pipe waits for a writer that never comes."""
+        late = {"error": "AgentTimeoutError", "rewards": {"reward": 0}, "tests": None}
+        for name in ("verifier/test-stdout.txt", "agent/trajectory.json"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                self.trial_into(self.work / "job", **late)
+                (self.work / "job/trial-0/agent").mkdir()
+                os.mkfifo(self.work / "job/trial-0" / name)
+                found = []
+                reader = threading.Thread(target=lambda: found.append((agents.read_trial(self.work / "job", TASK), agents.unreadable_replies(self.work / "job"))), daemon=True)  # noqa: B023
+                reader.start()
+                reader.join(10)
+                self.assertFalse(reader.is_alive(), "the Runner waits for the pipe")
+                self.assertEqual((found[0][0]["ending"], found[0][0]["agent_out_of_time"], found[0][0].get("tests_lost_to"), found[0][1]), ("tests_did_not_start", True, None, 0))
+
+    def test_a_try_with_other_settings_than_asked_for_is_not_read(self):
+        """Harbor's own record against the job file. The control is every other test: they all read such a record."""
+        def lock(change):
+            return lambda result, lock: change(lock)
+        cases = {"agent": lock(lambda lock: lock["agent"].update(name="pi")), "version": lambda result, lock: result["agent_info"].update(version="2.0.1"),
+                 "model": lambda result, lock: result["agent_info"]["model_info"].update(name="other"), "address": lock(lambda lock: lock["agent"].update(base_url="http://127.0.0.1:2/v1")),
+                 "seed": lock(lambda lock: lock["agent"]["kwargs"]["llm_call_kwargs"].update(seed=2)), "a setting nobody asked for": lock(lambda lock: lock["agent"]["kwargs"].update(enable_summarize=False)),
+                 "added option": lock(lambda lock: lock["agent"].update(override_timeout_sec=9.0)), "turns": lock(lambda lock: lock["agent"]["kwargs"].update(max_turns=9)),
+                 "time": lock(lambda lock: lock.update(agent_timeout_multiplier=2.0)), "all times": lock(lambda lock: lock.update(timeout_multiplier=2.0)), "tests' time": lock(lambda lock: lock.update(verifier_timeout_multiplier=2.0)),
+                 "guard": lock(lambda lock: lock["extra_docker_compose"][0].update(digest="sha256:0")), "no guard": lock(lambda lock: lock.pop("extra_docker_compose")),
+                 "memory": lock(lambda lock: lock["environment"].update(override_memory_mb=1)), "verifier": lock(lambda lock: lock["verifier"].update(environment_mode="separate")),
+                 "tests switched off": lock(lambda lock: lock["verifier"].update(disable=True)), "regraded": lock(lambda lock: lock.update(source_trial={"action": "regrade"})),
+                 "task": lock(lambda lock: lock["task"].update(name="fix-git")), "no agent": lock(lambda lock: lock.pop("agent"))}
+        for name, change in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                self.trial_into(self.work / "job")
+                paths = [self.work / "job/trial-0" / file for file in ("result.json", "lock.json")]
+                records = [json.loads(path.read_text()) for path in paths]
+                change(*records)
+                for path, record in zip(paths, records):
+                    path.write_text(json.dumps(record))
+                with self.assertRaisesRegex(lane.HarnessError, "than the one asked for"):
+                    agents.read_trial(self.work / "job", TASK)
+        self.trial_into(self.work / "job")
+        (self.work / "job.json").unlink()
+        with self.assertRaisesRegex(lane.HarnessError, "job file is gone"):
+            agents.read_trial(self.work / "job", TASK)
+
+    def test_an_agents_own_count_is_a_total_only_if_nothing_can_be_missing(self):
+        def row(tokens, **values):
+            return {"task": "a", "status": "ungraded", "passed": None, "ending": "finished", "output_tokens": tokens, "input_tokens": 1, "agent_out_of_time": False, "agent_started": True, **values}
+        for rows, total, least in (([row(5), row(6)], 11, 11), ([row(5), row(6, agent_out_of_time=True)], None, 11), ([row(5), row(0)], None, 5), ([row(5), row(None, agent_out_of_time=None)], None, 5),
+                                   ([row(5), row(None, agent_out_of_time=None, agent_started=False)], 5, 5), ([row(5), row(None, interrupted=True)], None, 5), ([], 0, 0)):
+            found = agents.summarize(rows, 3)
+            self.assertEqual((found["output_tokens"], found["output_tokens_at_least"]), (total, least), rows)
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            for number, (ending, kept) in enumerate((({}, True), ({"error": "AgentTimeoutError"}, None))):
+                self.work = Path(folder) / str(number)
+                self.work.mkdir()
+                report = self.whole_runs(self.attached(), [ending], 1)[1][0]
+                self.assertEqual((report["state"], report["summary"]["token_limit_kept"], report["agent"]), ("complete", kept, {"name": "terminus-2", "version": "2.0.0"}))
 
     def test_missed_deadlines_are_counted_once_for_each_trial(self):
         def row(trial, missed, **more):
@@ -139,7 +228,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_no_score_unless_every_trial_was_graded(self):
         def row(task, passed, status="graded"):
-            return {"task": task, "status": status, "passed": passed, "ending": "finished", "output_tokens": 5}
+            return {"task": task, "status": status, "passed": passed, "ending": "finished", "output_tokens": 5, "agent_out_of_time": False}
         full = agents.summarize([row("a", True), row("b", False)], 2)
         self.assertEqual((full["passed"], full["rate"], full["output_tokens"]), (1, 0.5, 10))
         self.assertIsNotNone(full["wilson_95"])
@@ -149,7 +238,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_successful_retry_has_one_grade_and_both_tries_cost_resources(self):
         final = {"task": "a", "trial": 0, "status": "graded", "passed": True, "ending": "finished", "turns": 2,
-                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 19, "unreadable_replies": 1}
+                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 19, "unreadable_replies": 1, "agent_out_of_time": False}
         first = dict(final, status="ungraded", passed=None, ending="tests_did_not_start", server_output_tokens=30)
         found = agents.summarize([final], 1, [first])
         self.assertEqual((found["graded"], found["passed"], found["run_again"]), (1, 1, 1))
@@ -233,6 +322,9 @@ class AccountingTests(unittest.TestCase):
         @contextlib.contextmanager
         def harbor(_command, _env, log, _cwd):
             ran.append(log.parent)
+            if killed == "after it ended":  # Harbor wrote everything, and the Runner had not read it yet
+                self.trial_into(log.parent / "job", **endings.pop(0))
+                raise SystemExit
             if killed:
                 # Harbor makes its job folder and the trial's folder first, before the agent asks anything
                 (log.parent / "job/trial-0").mkdir(parents=True, exist_ok=True)
@@ -276,7 +368,7 @@ class AccountingTests(unittest.TestCase):
         return dict(agent_request(self.work, limits=limits), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
 
     def test_an_ungraded_trial_gets_one_more_try_and_never_a_made_up_grade(self):
-        for ending in ({"error": "VerifierTimeoutError"}, {"rewards": {"reward": 0}, "tests": None}):
+        for ending in (NOT_STARTED, {"error": "APIConnectionError", "rewards": None, "tokens": 0, "turns": 1}):
             with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 ran, reports = self.whole_runs(self.attached(), [ending] * 5, 4)
@@ -289,7 +381,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_trials_from_two_attached_servers_never_share_a_score(self):
         anonymous = dict(self.IDENTIFIED, build=None, chat_template_sha256=None, context_tokens_per_slot=None, vllm=131072)
-        fail = {"error": "VerifierTimeoutError"}
+        fail = NOT_STARTED
         for label, seen, stopped in (("the same server", [self.IDENTIFIED] * 2, None), ("another model", [self.IDENTIFIED, dict(self.IDENTIFIED, served_model_sha256="x")], "server_cannot"),
                                      ("another context", [self.IDENTIFIED, dict(self.IDENTIFIED, context_tokens_per_slot=32768)], "server_cannot"),
                                      ("a server that does not say who it is", [anonymous] * 2, "server_cannot")):
@@ -345,7 +437,7 @@ class AccountingTests(unittest.TestCase):
             self.assertEqual(self.whole_runs(self.attached(), [{"tokens": 0}], 1)[1][0]["state"], "complete")
 
     def test_trials_from_two_gpus_never_share_a_score(self):
-        fail = {"error": "VerifierTimeoutError"}
+        fail = NOT_STARTED
         for machines, state in (([["RTX 4090"], ["RTX 4090"]], "complete"), ([["RTX 4090"], ["RTX 3060"]], "incomplete")):
             with self.subTest(machines=machines), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
@@ -962,9 +1054,105 @@ class AccountingTests(unittest.TestCase):
             def leave(_watch, *_args):
                 self.generate(request, 19)
             with mock.patch.object(agents.TrafficWatch, "__enter__", enter), mock.patch.object(agents.TrafficWatch, "__exit__", leave):
-                _ran, (first,) = self.whole_runs(request, [{"error": "RuntimeError", "turns": 0}], 1, polls=[None, 0])
+                _ran, (first,) = self.whole_runs(request, [{"error": "CancelledError", "rewards": None, "turns": 0}], 1, polls=[None, 0])
         self.assertEqual(first["stopped_by"], "memory_pressure_critical")
         self.assertEqual([(row.get("interrupted"), row["server_output_tokens"]) for row in first["set_aside"]], [(True, 19)])
+
+    PASSED = {"turns": 3}
+
+    def stopped(self, ending, tokens=0, killed=None):
+        """One managed run that is stopped, or killed, just when Harbor wrote `ending`. Then it resumes twice with a task that would pass."""
+        request = agent_request(self.work)
+        real = self.trial_into
+
+        def answered(job, **options):
+            count = 5 if options == self.PASSED else tokens
+            if count:
+                self.generate(request, count)
+            real(job, **options)
+        with mock.patch.object(self, "trial_into", answered), mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}) as sample, mock.patch.object(agents.time, "sleep"):
+            def enter(watch):
+                sample.return_value = {"pressure_level": 4}
+                return watch
+            if killed:
+                with self.assertRaises(SystemExit):
+                    self.whole_runs(request, [ending], 1, killed=killed)
+                first = None
+            else:
+                with mock.patch.object(agents.TrafficWatch, "__enter__", enter):
+                    _ran, (first,) = self.whole_runs(request, [ending], 1, polls=[None, 0])
+                self.assertEqual(first["stopped_by"], "memory_pressure_critical")
+            sample.return_value = {"pressure_level": 0}
+            ran, reports = self.whole_runs(request, [dict(self.PASSED)] * 2, 2, resumed=True)
+        return len(ran), first, reports[-1]
+
+    def test_a_try_that_ended_keeps_its_ending_through_a_stop_and_a_kill(self):
+        """WD-295: an answer that cannot be graded is not replaced by a second one, whatever stopped the Runner next."""
+        none = {"rewards": None}
+        for label, ending, tokens, more, kept in (
+                ("tests out of time", {"error": "VerifierTimeoutError", **none}, 60, 0, "error:VerifierTimeoutError"), ("no reward file", {"error": "RewardFileNotFoundError", **none}, 60, 0, "error:RewardFileNotFoundError"),
+                ("server lost midway", {"error": "APIConnectionError", **none}, 20, 0, "error:APIConnectionError"), ("late and never tested", {"error": "AgentTimeoutError", **none}, 60, 0, "out_of_time"),
+                ("stopped during its tests", {"error": "CancelledError", **none, "printed": b"x"}, 60, 0, agents.TESTS_CUT),
+                # The model was never asked: one more try, and it counts.
+                ("container did not start", NOT_STARTED, 0, 1, "error:RuntimeError"),
+                # Cut while the agent worked. Harbor's own resume runs it again as well. The report says that it happened.
+                ("stopped while it worked", {"error": "CancelledError", **none}, 60, 1, None), ("stopped before a reply", {"error": "CancelledError", **none, "turns": 1, "tokens": 0}, 0, 1, None)):
+            for killed in (None, "after it ended"):
+                with self.subTest(label, killed=killed), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    ran, first, last = self.stopped(ending, tokens, killed)
+                    self.assertEqual((ran, last["state"], last["summary"]["passed"]), (more, "complete" if more else "incomplete", 1 if more else None))
+                    rows = [*last["trials"], *last["set_aside"]]
+                    self.assertEqual([row["ending"] for row in rows if not row.get("interrupted") and row["status"] != "graded"], [kept] if kept else [])
+                    self.assertEqual((last["summary"]["cut_short_after_replies"], last["summary"]["server_output_tokens"]), (int(not kept and bool(tokens)), tokens + 5 * more))
+                    if first and kept and not more:
+                        self.assertEqual([(row["ending"], row["server_output_tokens"]) for row in first["trials"]], [(kept, tokens)])
+
+    def test_a_kill_during_the_tests_gives_no_second_answer(self):
+        """No result was written. But the tests' output shows that the answer was whole."""
+        for tested, more in ((True, 0), (False, 1)):
+            with self.subTest(tested=tested), tempfile.TemporaryDirectory() as folder:
+                self.work, real = Path(folder), self.trial_into
+
+                def unfinished(job, tested=tested, **options):
+                    self.generate(agent_request(self.work), 5)
+                    real(job, **options)
+                    if len(list((self.work / "out/private").glob("*/job"))) == 1:
+                        (job / "trial-0/result.json").unlink()
+                        shutil.rmtree(job / "trial-0/verifier", ignore_errors=True)
+                        if tested:
+                            (job / "trial-0/verifier").mkdir()
+                            (job / "trial-0/verifier/test-stdout.txt").write_text("")
+                with mock.patch.object(self, "trial_into", unfinished), mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+                    with self.assertRaises(SystemExit):
+                        self.whole_runs(agent_request(self.work), [{}], 1, killed="after it ended")
+                    ran, reports = self.whole_runs(agent_request(self.work), [{}, {}], 2, resumed=True)
+                self.assertEqual((len(ran), reports[-1]["state"], reports[-1]["trials"][0]["ending"]), (more, *(("complete", "finished") if more else ("incomplete", agents.TESTS_CUT))))
+
+    def test_a_job_file_that_was_changed_with_harbors_record_is_not_read(self):
+        """WD-299: the file and the lock agree with each other, and neither is what this run asked for."""
+        real = self.trial_into
+
+        def changed(job, **options):
+            settings = json.loads((job.parent / "job.json").read_text())
+            settings["agents"][0]["kwargs"]["max_turns"] = 200
+            (job.parent / "job.json").write_text(json.dumps(settings))
+            real(job, **options)
+        for killed in (False, "after it ended"):
+            with self.subTest(killed=killed), tempfile.TemporaryDirectory() as folder, mock.patch.object(self, "trial_into", changed):
+                self.work = Path(folder)
+                with contextlib.suppress(SystemExit):
+                    self.whole_runs(self.attached(), [{}], 1, killed=killed)
+                ran, (report,) = self.whole_runs(self.attached(), [{}], 1, resumed=True)
+                self.assertEqual((ran, report["stopped_by"], report["summary"]["passed"], report["trials"]), ([], "a_trial_could_not_be_read", None, []))
+
+    def test_a_lost_result_on_a_swapped_server_is_kept_as_a_try(self):
+        """It was dropped from the record, so the task ran again once the first server was back."""
+        swapped = dict(self.IDENTIFIED, served_model_sha256="x")
+        _ran, (first,) = self.whole_runs(self.attached(), [{"error": "VerifierTimeoutError", "rewards": None}], 1, after=swapped)
+        self.assertEqual((first["stopped_by"], [row["ending"] for row in first["trials"]]), ("server_changed_during_the_run", ["error:VerifierTimeoutError"]))
+        ran, (after,) = self.whole_runs(self.attached(), [{}], 1, resumed=True)
+        self.assertEqual((ran, after["state"], after["summary"]["passed"]), ([], "incomplete", None))
 
     def test_late_tokens_found_at_resume_are_charged_to_the_last_try(self):
         request = agent_request(self.work)
@@ -972,8 +1160,8 @@ class AccountingTests(unittest.TestCase):
             _ran, (first,) = self.whole_runs(request, [{"error": "VerifierTimeoutError"}], 1)
         self.generate(request, 19)  # as the server shut down, after the last save
         with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
-            _ran, (after,) = self.whole_runs(request, [{}], 1, resumed=True)
-        self.assertEqual(after["set_aside"][0]["server_output_tokens"], 19)
+            ran, (after,) = self.whole_runs(request, [{}], 1, resumed=True)
+        self.assertEqual((ran, after["set_aside"], after["trials"][0]["server_output_tokens"]), ([], [], 19), "the model did answer, so there is no second try")
         self.assertEqual(after["summary"]["server_output_tokens"], lane._load(self.work / "out/run.json")["output_tokens"])
 
     def test_a_used_up_budget_starts_no_task_but_a_last_task_may_meet_it_exactly(self):
@@ -1091,7 +1279,7 @@ class AccountingTests(unittest.TestCase):
         or one it never saw and the server answered."""
         paths = {"private": "", "trial folder": "log-summary-date-ranges-0", "job": "log-summary-date-ranges-0/job",
                  "run folder": "log-summary-date-ranges-0/job/trial-0", "result.json": "log-summary-date-ranges-0/job/trial-0/result.json",
-                 "lock.json": "log-summary-date-ranges-0/job/trial-0/lock.json", "verifier": "log-summary-date-ranges-0/job/trial-0/verifier",
+                 "lock.json": "log-summary-date-ranges-0/job/trial-0/lock.json", "job.json": "log-summary-date-ranges-0/job.json", "verifier": "log-summary-date-ranges-0/job/trial-0/verifier",
                  "ctrf.json": "log-summary-date-ranges-0/job/trial-0/verifier/ctrf.json"}
         trying = {"folder": "log-summary-date-ranges-0", "seen": ["job", "result"]} if seen else {"folder": "log-summary-date-ranges-0"} if answered else None
         real_open, real_scandir = open, os.scandir
@@ -1429,12 +1617,12 @@ class AccountingTests(unittest.TestCase):
                     for after in later:  # the files are readable again: the first grade is found, and it is final
                         self.assertEqual((after["state"], after["stopped_by"], after["summary"]["passed"]), ("incomplete", "a_graded_try_was_not_proven", None))
                         self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [won])
-        for won in (False, True):  # a try that really ended without a grade is read as that, and runs once more
+        for won in (False, True):  # a try that really ended without a grade is read as that. The model had answered it
             with self.subTest("verifier timeout", won=won), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 launches, trying, first, later = self._first_read(lambda job: lambda: None, won, {"error": "VerifierTimeoutError", "rewards": {}})
-                self.assertEqual((launches, trying, first["stopped_by"], first["trials"][0]["ending"]), (2, None, None, "error:VerifierTimeoutError"))
-                self.assertEqual([(after["state"], after["summary"]["passed"]) for after in later], [("complete", int(not won))] * 2)
+                self.assertEqual((launches, trying, first["stopped_by"], first["trials"][0]["ending"]), (1, None, None, "error:VerifierTimeoutError"))
+                self.assertEqual([(after["state"], after["summary"]["passed"], after["set_aside"]) for after in later], [("incomplete", None, [])] * 2)
 
     def test_a_first_read_follows_no_link(self):
         """links97: each folder and file of the try replaced by a link to itself, moved elsewhere in the same temporary folder."""
@@ -1481,23 +1669,22 @@ class AccountingTests(unittest.TestCase):
                         self.assertEqual((after["state"], after["stopped_by"], after["summary"]["passed"]), ("incomplete", "a_graded_try_was_not_proven", None))
                         self.assertEqual([row["passed"] for row in after["set_aside"] if row.get("unproven")], [won])
 
-    def test_honest_endings_without_a_result_or_without_test_tools_still_run_again(self):
-        """The two endings that the files alone cannot tell from a loss, and that are therefore not refused: Harbor ended
-        without a result although the server had answered (a crash), and a reward of 0 without a test listing (the test
-        tools were not installed). Both are documented limits: a result, or a listing beside a reward of 0, that
-        went away before the Runner ever saw it reads the same."""
+    def test_a_lost_result_or_missing_test_tools_after_an_answer_never_run_again(self):
+        """Two endings read like a loss: Harbor ended without a result although the server had answered (a crash), and a
+        reward of 0 without a test listing (the test tools were not installed). Neither is refused, and neither gives the
+        model a second answer. So a result that went away before the Runner saw it costs the grade and cannot change it."""
         def crashed(job):
             self._places(job)["result"].unlink()
             return lambda: None
         launches, trying, first, later = self._first_read(crashed, True)
         self.assertEqual((launches, trying, first["stopped_by"], [(row["ending"], row["server_output_tokens"]) for row in first["trials"]]),
-                         (2, None, None, [("no_result", 5)]))
-        self.assertEqual([(after["state"], after["summary"]["passed"]) for after in later], [("complete", 0)] * 2)
+                         (1, None, None, [("no_result", 5)]))
+        self.assertEqual([(after["state"], after["summary"]["passed"], after["set_aside"]) for after in later], [("incomplete", None, [])] * 2)
         with tempfile.TemporaryDirectory() as folder:
             self.work = Path(folder)
             launches, trying, first, later = self._first_read(lambda job: lambda: None, False, {"rewards": {"reward": 0}, "tests": None})
-            self.assertEqual((launches, trying, first["stopped_by"], first["trials"][0]["ending"]), (2, None, None, "tests_did_not_start"))
-            self.assertEqual([(after["state"], after["summary"]["passed"]) for after in later], [("complete", 1)] * 2)
+            self.assertEqual((launches, trying, first["stopped_by"], first["trials"][0]["ending"]), (1, None, None, "tests_did_not_start"))
+            self.assertEqual([(after["state"], after["summary"]["passed"], after["set_aside"]) for after in later], [("incomplete", None, [])] * 2)
 
     def test_a_test_listing_the_runner_saw_and_that_is_gone_is_not_missing_test_tools(self):
         """The poll saw the try's trial folder and its test listing; the listing is gone when the result is read."""
@@ -1553,12 +1740,11 @@ class AccountingTests(unittest.TestCase):
                                      ("a_graded_try_was_not_proven", [won]))
 
     def test_a_first_try_on_record_is_not_judged_again_when_its_retry_is_killed(self):
-        """e1: the first try ended with a reward of 0 and no test listing, read and recorded as `tests_did_not_start`.
-        Its honest retry is killed. The recovery reads the killed try, not the recorded one again."""
+        """e1: the first try ended before its container started, read and recorded as that. Its honest retry is killed. The recovery reads the killed try, not the recorded one again."""
         request = agent_request(self.work)
         with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
-            _ran, (first,) = self.whole_runs(request, [{"rewards": {"reward": 0}, "tests": None}], 1)
-            self.assertEqual(([row["ending"] for row in first["trials"]], first["stopped_by"]), (["tests_did_not_start"], None))
+            _ran, (first,) = self.whole_runs(request, [NOT_STARTED], 1)
+            self.assertEqual(([row["ending"] for row in first["trials"]], first["stopped_by"]), (["error:RuntimeError"], None))
             with self.assertRaises(SystemExit):
                 self.whole_runs(request, [], 1, resumed=True, killed=True)
             record = lane._load(self.work / "out/run.json")
@@ -1566,7 +1752,7 @@ class AccountingTests(unittest.TestCase):
             with mock.patch.object(agents, "read_trial", side_effect=lambda *args, read=agents.read_trial: (self.generate(request, 5), read(*args))[1]):
                 ran, (after,) = self.whole_runs(request, [{"rewards": {"reward": 1}}], 1, resumed=True)
         self.assertEqual((len(ran), after["state"], after["stopped_by"], after["summary"]["passed"]), (1, "complete", None, 1))
-        self.assertEqual([row["ending"] for row in after["set_aside"]], ["tests_did_not_start", "interrupted:killed"])
+        self.assertEqual([row["ending"] for row in after["set_aside"]], ["error:RuntimeError", "interrupted:killed"])
 
     def test_a_result_the_runner_saw_must_be_read_in_the_same_pass(self):
         """snapshot114: after a kill, the result is out of sight for one listing only. Its name in a later listing is no grade."""
