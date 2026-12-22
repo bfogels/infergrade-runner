@@ -109,8 +109,10 @@ class ReportContracts(unittest.TestCase):
             count = len(lane.load_panel(request["panel"])["item_ids"])
         else:
             count = request["load"]["requests_per_level"] * len(request["load"]["concurrency"])
-        evidence = {"samplers": [lane.sampler(self.base)], "sampler_chains": ["test -> greedy"],
-                    "lengths": [5] * count, "generations": count, "output_tokens": 5 * count}
+        expected = folder / "expected.log"
+        expected.write_text(self.reply_logged("test -> greedy") * count)
+        evidence = lane._server_evidence(expected)
+        self.assertEqual(evidence["lengths"], [5] * count)
         with mock.patch.object(lane, "observe_server", return_value=observed), mock.patch.object(lane, "_server_evidence", return_value=evidence):
             written = worker.run_job(job, folder, setups, self.cache, lambda line: None)
         report = json.loads((folder / "run-1/report.json").read_text())
@@ -126,8 +128,14 @@ class ReportContracts(unittest.TestCase):
             logged = report["attempts"][0]["server_logged"]
             self.assertEqual(logged["generations"], len(report["items"]))
             self.assertEqual(logged["output_tokens"], sum(item["output_tokens"] for item in report["items"]))
+            expected.replace(folder / "run-1/private/server.log")  # the regrade reads the log itself, not what the run was told it holds
             self.regrades[name] = lane.rescore(folder / "run-1", self.cache)
         return report
+
+    def reply_logged(self, chain):
+        """What llama-server logs for one reply of five tokens under the sampler of the panels."""
+        params = ", ".join("%s = %s" % ("temp" if key == "temperature" else key, value) for key, value in lane.sampler(self.base).items())
+        return "sampler chain: %s\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / 5 tokens\n" % (chain, params)
 
     def panel_request(self):
         return {**self.base, "server": first.server_request(self.found, "cpu", 8192),
@@ -138,8 +146,7 @@ class ReportContracts(unittest.TestCase):
         out = self.work / "interrupted"
         log = out / "private/server.log"
         panel = self.panel_request()
-        params = ", ".join("%s = %s" % ("temp" if key == "temperature" else key, value) for key, value in lane.sampler(panel).items())
-        reply = "sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / 5 tokens\n" % params
+        reply = self.reply_logged("logits -> greedy")
         write = lane.write_json_atomic
 
         def interrupt(path, record):

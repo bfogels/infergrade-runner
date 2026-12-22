@@ -191,6 +191,9 @@ length, time, ending, thinking and grade from the saved logs again, and refuses 
 anything else. The report must also be what the run left in its folder: the same settings and attempts as in
 `run.json`, a last attempt that finished, and clear about who started the server. For managed vLLM everything
 that the report says about the server is worked out again from the saved log, replies and settings.
+For managed llama.cpp the saved server log is read again too: each attempt must say what its own part of the
+log says, and the log must show every reply, at its length and under the requested sampler. A run from before
+`run.json` kept the place where each attempt begins is checked on the sum of its attempts.
 This finds a report that does not fit its own folder. It is no proof of where the folder came from:
 someone who changes every file to fit is not found out.
 

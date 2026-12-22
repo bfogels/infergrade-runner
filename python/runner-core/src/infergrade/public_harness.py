@@ -1201,9 +1201,9 @@ def _libraries_digest(binary: Path) -> str:
     return _digest([[name, _sha256_file(folder / name)] for name in names])
 
 
-def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
+def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Dict[str, Any]:
     """What llama-server itself logged: the length of every generation and each sampler it used."""
-    data = log.read_bytes()[start:] if log.is_file() else b""
+    data = log.read_bytes()[start:end] if log.is_file() else b""
     lengths = [int(n) for n in re.findall(rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens", data)]
     samplers = set()
     for block in re.findall(rb"sampler params:([^|]*)", data):
@@ -1562,6 +1562,28 @@ def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str,
     return None
 
 
+def _saved_log_problem(output: Path, identity: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
+    """The run checked llama-server's log before it gave a score. Check it again, because everyone after this trusts the report's copy.
+
+    run.json says where each attempt begins in the one log, so each must say what its own part says. Earlier versions did not
+    always keep that place. An attempt without one belongs to the part before it, and only their sum can be checked.
+    """
+    log, parts = output / "private/server.log", [(0, [])]
+    for attempt in _load(output / "run.json")["attempts"]:
+        if "server_log_start" in attempt:
+            parts.append((attempt["server_log_start"], []))
+        parts[-1][1].append(attempt.get("server_logged") or {})
+    places = [start for start, _said in parts] + [log.stat().st_size]
+    if any(type(place) is not int for place in places) or places != sorted(places):
+        return "run.json does not say where each attempt begins in server.log"
+    for (start, said), end in zip(parts, places[1:]):
+        seen = _server_evidence(log, start, end)
+        if any(sum(one.get(count, 0) for one in said) != seen[count] for count in ("generations", "output_tokens")) or any(
+                {_digest(value) for one in said for value in one.get(name, [])} != set(map(_digest, seen[name])) for name in ("samplers", "sampler_chains")):
+            return "its attempts do not say what server.log says"
+    return evidence_problem(_asked(identity), _server_evidence(log), items)
+
+
 def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
@@ -1601,6 +1623,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         if problem:
             raise HarnessError(problem)
     problem = _record_problem(output, report, panel)
+    if not problem and identity["server"]["mode"] == "managed":
+        problem = _saved_log_problem(output, identity, logged)
     if problem:
         raise HarnessError("the report is not what this run left behind: %s" % problem)
     original = [item["scores"] for item in report["items"]]
