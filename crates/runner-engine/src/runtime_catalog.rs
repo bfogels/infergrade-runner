@@ -987,13 +987,14 @@ mod tests {
             },
             Some(root),
             None,
-            1_785_000_000,
+            // Inside the lifetime of this generation. Generation 8 had expired by then.
+            1_798_000_000,
         )
         .expect("production catalog generation must verify");
 
         assert_eq!(catalog.versions.root, 1);
-        assert_eq!(catalog.versions.timestamp, 8);
-        assert_eq!(catalog.versions.snapshot, 8);
+        assert_eq!(catalog.versions.timestamp, 10);
+        assert_eq!(catalog.versions.snapshot, 9);
         assert_eq!(catalog.versions.targets, 8);
         assert_eq!(catalog.signing_environment, "production");
         assert!(catalog
