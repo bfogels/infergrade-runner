@@ -243,7 +243,16 @@ class PlannedRunsTests(unittest.TestCase):
         recorded = planned.digest(json.loads(plan.read_text()))
         self.assertIn("Digest of this file: %s\n" % recorded, out)
         self.assertIn("exactly these questions, and no others", out)
-        self.assertRegex(out, r"with a chance of at least \d+%")
+        self.assertRegex(out, r"An example, not a promise: .* in about \d+% of cases .* down to never")
+        self.assertNotIn("at least", out)
+        # The example knows neither partial grades nor groups, so nothing is said about their chance.
+        for panel, metric in (("mrcr-2needle-12-v1", "mrcr_score"), ("scicode-59-v1", "subproblems")):
+            there = {name: {**setup, "panel_id": panel, "panel_sha256": lane._digest(lane.load_panel(panel))} for name, setup in setups.items()}
+            with mock.patch.object(planned, "setup_of", side_effect=lambda request, cache, there=there: there[request["asked"]]):
+                code, out, errors = say("plan", "--panel", panel, "--metric", metric, *words[5:-1], self.work / (panel + ".json"))
+            self.assertEqual((code, errors), (0, ""))
+            self.assertIn("Method: unit_margin", out)
+            self.assertNotIn("%", out)
         self.assertEqual(say(*words)[0], 2)  # never overwritten
         started = json.loads(plan.read_text())["made_unix"]
         base, other = self.run_of("base", started=started + 10), self.run_of("other", range(3), model="b", started=started + 1000)

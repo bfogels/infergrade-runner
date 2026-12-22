@@ -73,9 +73,10 @@ def main(arguments=None) -> int:
             plan, questions = made["plan"], made["plan"]["questions"]
             print("Digest of this file: %s\nRecord it elsewhere before the first run. Nothing else can show later that the plan came first.\nMethod: %s. The answers will be about %s"
                   % (planned_runs.digest(made), plans.method(plan), plans._covers(plan)))
-            if plan["claim"] == plans.NO_DAMAGE and questions["unit"] == "question" and plans.method(plan) == "unit_margin":
+            if plan["claim"] == plans.NO_DAMAGE and questions["unit"] == "question" and questions["grades"] == "right_or_wrong" and plans.method(plan) == "unit_margin":
                 level = plan["alpha"] / 2 / len(plan["candidates"])
-                print("If nothing really changed and %g%% of the answers change, one named setup gets \"no damage\" with a chance of at least %.0f%%."
+                print("An example, not a promise: if every question had the same chance of %g%% to change, each on its own, with gains as likely as losses, one named setup would get "
+                      "\"no damage\" in about %.0f%% of cases at the correction's strictest step. Real questions differ, and then it can be far lower, down to never."
                       % (100 * plan["expected_spread"], 100 * unit_margin.chance_to_clear(questions["count"], plan["margin"], plan["expected_spread"], plan["expected_spread"], level)))
             return 0
         names = [name for name, _folders in asked.candidate]

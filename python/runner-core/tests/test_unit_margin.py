@@ -169,6 +169,12 @@ class UnitMarginTests(unittest.TestCase):
         for most in (0, True, 10.0):
             self.assertRaises(ValueError, unit.questions_needed, .1, .1, most=most)
 
+    def test_the_chance_is_an_example_and_no_limit(self):
+        """WD-248: the same share of changed answers and no real loss, but always the same questions change."""
+        self.assertAlmostEqual(unit.chance_to_clear(700, .03, .1, .1, .025), .32787, places=5)
+        always = singles(35, 35, 700)
+        self.assertGreater(unit.p_values(always, .03, .1)["no_damage_beyond_margin"], .025)
+
     def test_what_it_refuses(self):
         fine = [(1, .5)]
         for units, at, placed, largest in (([], .1, fine, 1), ([(1.5, 1)], .1, fine, 1), ([(math.nan, 1)], .1, fine, 1), ([(1, 2)], .1, fine, 1), ([(1, 0)], .1, fine, 1), ([(1, True)], .1, fine, 1),

@@ -61,11 +61,12 @@ replacement. It is on the safe side: in a search over many fixed panels and grou
 search cannot prove that, the proof does.
 
 **`--expected-spread` is the share of answers that you expect to change.** Only `unit_margin` uses it. A wrong guess costs questions and never makes an answer less safe.
-Guess high: twice too large costs at most 3% more questions in the table below, half as large as it is costs about a quarter more.
+Guess high: twice too large costs at most 3% more questions in the example below, half as large as it is costs about a quarter more.
 
 ## How many questions
 
-For an 80% chance of "no damage" when nothing really changed:
+These tables are **examples, not promises**. They assume single right-or-wrong questions that each change with the same chance, independently, and gain
+as often as they lose. For an 80% chance of "no damage" they need:
 
 | Margin | Answers that change | Random sample, one setup | Fixed set or groups, one setup | The same, five setups | Ten setups |
 |---|---|---:|---:|---:|---:|
@@ -77,11 +78,14 @@ For an 80% chance of "no damage" when nothing really changed:
 | 10 points | 10% | 79 | 172 | 215 | 236 |
 | 10 points | 20% | 157 | 303 | 380 | 419 |
 
+**Real questions differ, and then the chance can be far lower.** With 700 questions, 3 points and 10% changed the example gives 33%. If always the same 35 questions gain and
+the same 35 lose, there is no loss either, and the answer is never "no damage". Groups and partial grades are not covered by any figure here.
+
 The first column of numbers is today's planning formula, which falls short of 80% when few answers change
 (see [paired difference](paired_difference.md)). The others are exact for single questions, with the spread guessed right for one setup and 1.5 times too large for the lists.
 For lists they assume the strictest step of the correction, so the real chance is higher. The chance does not rise evenly with the size.
 
-What the panels we have can say about their own questions, if 5% of the answers change and nothing really changed:
+What panels of these sizes can say about their own questions in the same example, if 5% of the answers change:
 
 | Questions | 3 points, one setup / five | 5 points | 10 points |
 |---:|---:|---:|---:|
@@ -90,7 +94,7 @@ What the panels we have can say about their own questions, if 5% of the answers 
 | 350 | 20% / 6% | 82% / 60% | 100% / 100% |
 | 1,000 | 88% / 73% | 100% / 100% | 100% / 100% |
 
-**So the 88 LongBench v2 documents have almost no chance to clear a setup at 3 or 5 points.** At 10 points the chance is fair, and they can show large damage.
+**So do not expect the 88 LongBench v2 documents to clear a setup at 3 or 5 points.** At 10 points it is possible, and they can show large damage.
 
 ## The correction
 

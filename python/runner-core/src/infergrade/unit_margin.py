@@ -103,7 +103,9 @@ def p_values(units: Sequence[Unit], margin: float, spread: float, largest: int =
 
 
 def chance_to_clear(questions: int, margin: float, changed: float, spread: float, level: float) -> float:
-    """The exact chance that `questions` single questions show "no damage", if a share `changed` changes and half of those are gains."""
+    """The chance of "no damage" in one example: single right-or-wrong questions, each of which changes independently with the same chance `changed`,
+    and is then as likely a gain as a loss. For other questions it is neither a forecast nor a limit. With 700 questions, a margin of 3 points and 10%
+    changed it is 33%. If 35 of them always gain and 35 always lose, "no damage" never comes. It says nothing about groups or fractions."""
     placed, factorials, total = bets(margin, spread)[0], exact._factorials(questions), 0.0
     ups = [(weight, math.log1p(stake), math.log1p(-stake), -questions * math.log1p(-stake * margin)) for weight, stake in placed]
     for k in exact._terms(questions, changed, changed):
@@ -117,8 +119,8 @@ def chance_to_clear(questions: int, margin: float, changed: float, spread: float
 
 
 def questions_needed(margin: float, changed: float, spread: Optional[float] = None, level: float = 0.025, power: float = 0.8, most: int = 20_000) -> Optional[int]:
-    """A size up to `most` with that chance, found by doubling and halving. It need not be the smallest, and null does not prove that there is none:
-    the chance does not rise evenly. So compute the size you plan."""
+    """A size up to `most` with that chance in the same example, found by doubling and halving. It need not be the smallest, and null does not prove
+    that there is none: the chance does not rise evenly. So compute the size you plan."""
     if type(most) is not int or most < 1:
         raise ValueError("most must be a whole number from 1")
     guess = changed if spread is None else spread
