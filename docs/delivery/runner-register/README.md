@@ -27,14 +27,13 @@ Styles only. No markup, copy or behaviour changed.
 
 | Before | After |
 | --- | --- |
-| Tertiary actions ("Check a model offline", "View model library", "Clear unkept downloads") were grey text, like a caption, and sat one button-padding in from the text above them | They take the accent, underline on hover, and their labels start on the same edge as the text around them |
-| In Settings, rows labelled with `<strong>` (Theme, Local endpoint, Logs & support) were bold beside rows labelled with a heading | Every row label has one weight |
-| The elapsed time, result figures and storage figures shifted sideways as digits changed | They use equal-width digits |
+| Tertiary actions ("Check a model offline", "View logs", "Update llama.cpp", "View model library", "Clear unkept downloads") were grey text, like a caption | They take the accent and underline on hover |
+| A tertiary action that starts a row ("View model library", "Clear unkept downloads", "Update llama.cpp") sat one button-padding in from the text above it | Its label starts on the same edge as that text. One that follows a bordered button keeps a gap instead |
+| In Settings, rows labelled with `<strong>` (Theme, Local endpoint, Logs & support, Updates, and the account row) were 14px bold beside 13px medium rows labelled with a heading | Every row label is 13px medium, with or without a description under it |
+| The elapsed time shifted sideways as its digits changed, and figures did not line up | Equal-width digits for the run's progress line, result figures on Home and Activity, and the storage figures |
 | The stylesheet carried rules for classes no markup uses: `.spin`, `.mark.amber`, `.mark.red`, `.pill.amber`, `.button-primary`, `.button-row`, `.desktop-sub`, `.cache-ownership`, `.discovered-model` | Removed. The `spin` animation stays; the hero mark uses it |
 
 Checked the same way as the first pass, on the same nine Home states and four pages in both themes: 131 tests and the build, the capability test, the acceptance script, 0 axe violations, no console errors, no horizontal overflow. The screens and `browser-receipts.json` in this folder are from this pass.
-
-Cards stay boxed here too. The Hub's Register pages kept boxed cards with the same radius, so the two now match.
 
 ## What it keeps
 
@@ -62,5 +61,5 @@ Screens: [light, first launch](light-first-launch.png), [ready](light-ready.png)
 ## Decisions
 
 - **Token names stay.** Tests and scripts read the stylesheet; only values moved.
-- **Cards stay boxed.** Register's own panels are ruled, not boxed. Converting each card is a layout change per page and belongs in a later pass.
+- **Cards stay boxed.** Register's own panels are ruled, not boxed. The Hub's Register pages kept boxed cards with the same radius, so the Runner matches them and no later pass converts these.
 - **Orange is never a warning.** In Register, orange marks a comparison or the user's own setup. The Runner has neither yet, so `--own` is defined for parity with Hub and not used. The focus ring has the same colour through its own token, `--focus`.

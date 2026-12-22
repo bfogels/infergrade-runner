@@ -542,13 +542,15 @@ button.ghost {
   background: transparent;
   color: var(--accent);
   padding-inline: 4px;
-  margin-inline: -4px 0;
+  /* Padding plus the 1px border, so the label itself starts on the text edge. */
+  margin-inline: -5px 0;
 }
 button.ghost:hover:not(:disabled) {
   border-color: transparent;
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+/* After a bordered button there is no edge to line up with, only a gap to keep. */
 .actions > button:not(.ghost):not([hidden]) + button.ghost {
   margin-inline-start: 4px;
 }
@@ -657,8 +659,10 @@ button.ghost:hover:not(:disabled) {
 .setting-row:first-child {
   border-top: 0;
 }
-/* Rows built from a heading and rows built from <strong> read as one list. */
-.setting-row > strong {
+/* Rows labelled with a heading and rows labelled with <strong> read as one
+   list: one size and one weight, with or without a description under them. */
+.setting-row strong {
+  font-size: 13px;
   font-weight: 500;
 }
 .setting-row h2 {
@@ -811,8 +815,6 @@ meter {
 .cache-list li {
   border-top: 1px solid var(--line);
   padding: 12px 0;
-}
-.cache-list li {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -991,10 +993,14 @@ pre {
 .home-result strong {
   flex: 1;
 }
+.home-result p,
+.activity-result p,
+.desktop-storage p {
+  font-variant-numeric: tabular-nums;
+}
 .home-result p {
   margin: 0;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .status-dot[data-state="Needs attention"] {
