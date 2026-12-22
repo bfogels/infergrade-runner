@@ -58,6 +58,19 @@ to the queue and does not fail. A finished result is still sent. Questions that 
 as Inspect, fail with that reason before a server starts, because the Hub's queue does not say which
 questions a machine can ask.
 
+## Which GPUs the worker uses
+
+For a managed llama.cpp server, the worker uses the cards saved on this machine
+in their saved order. An explicit `CUDA_VISIBLE_DEVICES` takes precedence,
+including an empty value. Without either, CUDA keeps its usual visibility.
+A missing or replaced selected card blocks new work. If the selection changes
+during a claim or between attempts, queue a new job. Finished results can still
+be sent. The worker cannot change the placement of an already attached server.
+
+The worker keeps a digest of the requested visibility with local job state.
+It does not send the card UUIDs to Hub. Visibility alone cannot establish
+whether a server actually ran on each selected card.
+
 ## What the Hub can ask for
 
 A job is a type, a setup name, and names and numbers from a closed list. A path, an

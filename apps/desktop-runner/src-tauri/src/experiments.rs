@@ -177,6 +177,22 @@ const SENTENCES: &[(&str, &str)] = &[
         "A job failed: this machine has no such setup.",
     ),
     (
+        "Selected GPU hardware changed",
+        "The chosen graphics card is missing or was replaced. Choose the cards again.",
+    ),
+    (
+        "Cannot verify the saved GPU selection",
+        "The chosen graphics cards cannot be checked. Look at the GPU settings.",
+    ),
+    (
+        "GPU selection changed during this job",
+        "A job failed: the choice of graphics cards changed while it ran. Queue it again.",
+    ),
+    (
+        "The earlier panel has no saved GPU selection",
+        "A job failed: it is not known on which graphics cards it began. Queue it again.",
+    ),
+    (
         "unknown panel",
         "A job failed: this app does not carry these questions.",
     ),

@@ -364,7 +364,8 @@ class OnlyReadyTests(Files):
         self.assertEqual(self.offers.pop(), {"types": [], "setups": ["small-q4"], "ready": ["small-q4"]})
         self.prepare("aiperf", "evalscope")
         self.model.unlink()
-        self.assertEqual(self.once(), {"claimed": False, "status": "busy", "reason": "the model file is not a GGUF file that can be read"})
+        with mock.patch.object(jobs, "_saved_cuda_mask", side_effect=AssertionError("no setup is offered, so no card matters")):
+            self.assertEqual(self.once(), {"claimed": False, "status": "busy", "reason": "the model file is not a GGUF file that can be read"})
         self.assertEqual(self.offers.pop(), {"types": both, "setups": [], "ready": []})
 
     def test_an_unknown_earlier_claim_gets_no_work_that_cannot_run(self):
@@ -392,6 +393,25 @@ class OnlyReadyTests(Files):
             self.assertEqual(self.settled.pop(), ("release", why, False))
             self.assertFalse((self.state / "claim.json").exists() or (self.state / "xjob-1234567/failed.json").exists())
             (self.state / "xjob-1234567/job.json").unlink()
+
+    def test_a_job_that_went_back_is_not_tied_to_the_graphics_cards_of_that_moment(self):
+        self.write()
+        examples = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text(encoding="utf-8"))["valid"]
+        self.answer = {"job_id": "xjob-1234567", "job": {**examples[0], "setup": "small-q4"}}
+        self.complete = lambda _job_id, _claim_id, _report: True
+        seen = []
+
+        def run(*_unused):
+            seen.append(os.environ.get("CUDA_VISIBLE_DEVICES"))
+            return {"state": "complete"}
+        with mock.patch.object(jobs, "run_job", run), mock.patch.object(jobs, "_kept_alive", lambda *_unused: contextlib.nullcontext()):
+            self.prepare()
+            with mock.patch.object(jobs, "_saved_cuda_mask", return_value="GPU-a"):
+                self.assertEqual(self.once()["status"], "released")
+            self.prepare("evalscope")
+            with mock.patch.object(jobs, "_saved_cuda_mask", return_value="GPU-b"):
+                self.assertEqual(self.once()["status"], "completed")
+        self.assertEqual(seen, ["GPU-b"])
 
     def test_a_finished_result_is_sent_even_if_nothing_could_run_now(self):
         self.write()

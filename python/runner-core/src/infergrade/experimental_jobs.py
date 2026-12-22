@@ -24,7 +24,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from . import endpoint_performance as perf, public_harness as lane, transport
+from . import cuda_device_policy, endpoint_performance as perf, public_harness as lane, transport
 from .atomic_json import write_json_atomic
 from .process_locks import file_lock
 
@@ -129,6 +129,52 @@ class Stop:
             self._claim_end = reason
         if reason in ("interrupted", "denied"):
             self.halt = True
+
+
+def _saved_cuda_mask() -> Optional[str]:
+    # Even an empty inherited mask is an explicit restriction. Never widen it.
+    if "CUDA_VISIBLE_DEVICES" in os.environ:
+        return None
+    try:
+        policy = cuda_device_policy.load_policy()
+        if policy is None:
+            return None
+        cards = {card.uuid: card for card in cuda_device_policy.inventory()}
+        chosen = policy["devices"]
+        for device in chosen:
+            card = cards.get(device["uuid"])
+            if card is None or card.model != device["model"] or card.memory_mib != device["memory_mib"]:
+                raise JobError("Selected GPU hardware changed. Select the cards again before benchmarking.")
+        return ",".join(device["uuid"] for device in chosen)
+    except JobError:
+        raise
+    except (ValueError, OSError, RuntimeError):
+        raise JobError("Cannot verify the saved GPU selection. Check GPU settings before benchmarking.") from None
+
+
+def _device_key(mask: Optional[str]) -> str:
+    # Local only. Do not combine attempts made with different device visibility.
+    return lane._digest([mask, "PCI_BUS_ID"] if mask else
+                        [os.environ.get("CUDA_VISIBLE_DEVICES"), os.environ.get("CUDA_DEVICE_ORDER")])
+
+
+@contextlib.contextmanager
+def _worker_devices(mask: Optional[str]):
+    # The worker is a dedicated single-job process. Both lanes inherit these
+    # two settings for llama-server. Restore them before reporting or polling.
+    if mask is None:
+        yield
+        return
+    order = os.environ.get("CUDA_DEVICE_ORDER")
+    try:
+        os.environ.update(CUDA_VISIBLE_DEVICES=mask, CUDA_DEVICE_ORDER="PCI_BUS_ID")
+        yield
+    finally:
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        if order is None:
+            os.environ.pop("CUDA_DEVICE_ORDER", None)
+        else:
+            os.environ["CUDA_DEVICE_ORDER"] = order
 
 
 def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
@@ -298,15 +344,19 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         raise JobError("the worker must run in the main thread, or it could not be stopped")
     with file_lock(state / "worker.lock", blocking=False, busy_message="another experimental worker uses this folder"):
         pending = state / "claim.json"
-        claim_id = None
+        claim_id = offered_devices = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            claim_id = lane._load(pending)["claim_id"]
+            record = lane._load(pending)
+            claim_id = record["claim_id"]
+            offered_devices = record.get("devices")
         types, offered, missing = usable.now() if usable else (list(TYPES), setups, None)
         ready, problem = sorted(setups), None  # an earlier claim has to be finished first
         if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
+            if any(setup["server"].get("mode") == "managed" for setup in offered.values()):
+                offered_devices = _device_key(_saved_cuda_mask())
             ready, problem = ready_now(offered)
             claim_id = uuid.uuid4().hex
-            write_json_atomic(str(pending), {"claim_id": claim_id}, durable=True)  # kept until this claim is settled
+            write_json_atomic(str(pending), {"claim_id": claim_id, "devices": offered_devices}, durable=True)  # kept until this claim is settled
         elif usable:
             ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
         claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready})
@@ -318,14 +368,14 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s" % job_id)
-        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, usable)
+        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, offered_devices, usable)
         if status != "unconfirmed":
             pending.unlink()
         return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
-            say: Callable[[str], None], usable: Any = None) -> Tuple[str, Optional[str]]:
+            say: Callable[[str], None], offered_devices: Optional[str], usable: Any = None) -> Tuple[str, Optional[str]]:
     """Run the job, or finish what an earlier attempt left, and tell the Hub. Returns (status, reason)."""
     job_id, failed = claimed["job_id"], folder / "failed.json"
     try:
@@ -340,7 +390,19 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             types, offered, _missing = usable.now()
             if job["type"] not in types or job["setup"] not in offered:
                 raise lane.HarnessError("not started: this machine is not ready for this job")
-        with _kept_alive(queue, job_id, claim_id, stop):
+        managed = setups.get(job["setup"], {}).get("server", {}).get("mode") == "managed"
+        mask = None
+        if managed and not (folder / "result.json").is_file():
+            mask = _saved_cuda_mask()
+            key = _device_key(mask)
+            saved = folder / "devices.json"
+            if offered_devices not in (None, key) or (saved.exists() and lane._load(saved) != key):
+                raise JobError("GPU selection changed during this job. Queue it again.")
+            if not saved.exists():
+                if job["type"] == "public-benchmark" and any(folder.glob("run-*/run.json")):
+                    raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
+                write_json_atomic(str(saved), key, durable=True)
+        with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop):
             report = run_job(job, folder, setups, cache, say)
         if stop.reason == "denied":
             return "unconfirmed", "worker access refused"
