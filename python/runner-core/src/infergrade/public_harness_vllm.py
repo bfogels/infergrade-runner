@@ -118,6 +118,31 @@ def operating_point(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Dict
         "prefix_caching": setting("prefix_caching")}
 
 
+def saved_problem(identity: Mapping[str, Any], report: Mapping[str, Any], panel: Mapping[str, Any], text: str) -> Optional[str]:
+    """Why a finished report does not show the server that its settings ask for. The same rules as during the run, on what was saved."""
+    server, attempts = identity["server"], report["attempts"]
+    asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
+    asked["cards"] = len(server["cards"])
+    problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
+    if problem:
+        return problem
+    if len(attempts) != 1 or attempts[0]["number"] != 1 or attempts[0]["items_already_answered"] != 0:
+        return "a run on managed vLLM has one attempt and carries nothing over"
+    options = report["requested_server"]["arguments"]
+    if ("--max-num-seqs", str(server["max_sessions"])) not in zip(options, options[1:]) or vllm._arguments(text).get("max_num_seqs") not in (None, server["max_sessions"]):
+        return "vLLM was started with another session limit"
+    seen = report["reported_server"]
+    try:
+        for state in (seen, attempts[0]["server"], attempts[0]["server_after"]):
+            if any(state["settings"][name]["requested"] != value for name, value in asked.items()) or not vllm.still_as_requested(identity, state):
+                return "the server did not confirm the settings"
+        if attempts[0]["server"] != seen or not lane.public_harness_evidence.same(operating_point(identity, seen), report["operating_point"]):
+            return "the report shows another server than its attempt"
+    except (KeyError, TypeError, AttributeError):
+        return "the report does not show the server"
+    return None
+
+
 def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]], outcome: str, removed: Optional[bool], text: str,
                   items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any], saved: Sequence[Tuple[Any, Any]],
                   cards: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:

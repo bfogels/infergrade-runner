@@ -1538,21 +1538,19 @@ def _settings_problem(output: Path, report: Mapping[str, Any], panel: Mapping[st
     saved = _load(record) if record.is_file() else {}
     if saved.get("identity") != identity or saved.get("identity_sha256") != report["identity_sha256"]:
         return "run.json holds other settings"
-    kept = [{name: entry[name] for name in ("number", "started_unix", "server_log_start") if name in entry} for entry in report["attempts"]]
-    if len(saved["attempts"]) != len(kept) or any(earlier.get(name) != value for entry, earlier in zip(kept, saved["attempts"]) for name, value in entry.items()):
+    # Reports leave the log offset out where nothing needs it. Number and start time are always there.
+    if [(entry.get("number"), entry.get("started_unix")) for entry in report["attempts"]] != [(entry["number"], entry["started_unix"]) for entry in saved["attempts"]] \
+            or any("server_log_start" in entry and entry["server_log_start"] != earlier.get("server_log_start") for entry, earlier in zip(report["attempts"], saved["attempts"])):
         return "run.json holds other attempts"
     attached = server["mode"] == "attach"
-    if server["mode"] not in ("managed", _VLLM, "attach") or any(attached != sign for sign in (
-            report["evidence_tier"] == "community_observation", identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
+    if server["mode"] not in ("managed", _VLLM, "attach") or report["evidence_tier"] != ("community_observation" if attached else "managed_local_run") or any(
+            attached != sign for sign in (identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
         return "it is not clear whether Runner started the server"
     if (server["mode"] == _VLLM) != (report.get("engine") == "vllm"):
         return "it is not clear which engine ran"
     if server["mode"] == _VLLM:
-        from infergrade import public_harness_vllm as on_vllm
-        options = report["requested_server"]["arguments"]
-        if ("--max-num-seqs", str(server["max_sessions"])) not in zip(options, options[1:]):
-            return "vLLM was started with another session limit"
-        return on_vllm.request_problem(identity, panel) or documents.with_load(identity, panel)[1]
+        from infergrade import managed_vllm, public_harness_vllm
+        return public_harness_vllm.saved_problem(identity, report, panel, managed_vllm._text(output / "private/server.log"))
     return None
 
 

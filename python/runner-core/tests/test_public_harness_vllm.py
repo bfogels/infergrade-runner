@@ -350,6 +350,9 @@ class RegradeTests(Lane):
                 ("run.json has another digest", (honest, {**record, "identity_sha256": "0" * 64}), "run.json holds other settings"),
                 ("run.json has other settings", (honest, {**record, "identity": {**record["identity"], "port": 1}}), "run.json holds other settings"),
                 ("another start time", case(lambda report: report["attempts"][0].update(started_unix=1)), "run.json holds other attempts"),
+                ("no start time", case(lambda report: report["attempts"][0].pop("started_unix")), "run.json holds other attempts"),
+                ("no number", case(lambda report: report["attempts"][0].pop("number")), "run.json holds other attempts"),
+                ("an unknown kind of evidence", case(lambda report: report.update(evidence_tier="other")), "whether Runner started the server"),
                 ("one attempt less", case(lambda report: report.update(attempts=[])), "run.json holds other attempts"),
                 ("said to be attached", case(server(mode="attach")), "whether Runner started the server"),
                 ("said to be attached everywhere", case(attached), "whether Runner started the server"),  # but it left a server log
@@ -364,6 +367,49 @@ class RegradeTests(Lane):
                 with self.assertRaisesRegex(lane.HarnessError, message):
                     self.regrade()
                 self.assertFalse((self.out / "rescore.json").exists())
+
+        def limit(where, key, value):
+            def change(report):
+                attempt = report["attempts"][0]
+                for state in {"reported": [report["reported_server"]], "at the start": [attempt["server"]], "at the end": [attempt["server_after"]],
+                              "everywhere": [report["reported_server"], attempt["server"], attempt["server_after"]]}[where]:
+                    state["settings"]["max_sessions"][key] = value
+            return change
+
+        def carried(report):
+            report["attempts"][0]["items_already_answered"] = 1
+
+        def raised(report):  # what was asked for says 8 in every place, what the server said stays 2
+            server(max_sessions=8)(report)
+            options = report["requested_server"]["arguments"]
+            options[options.index("--max-num-seqs") + 1] = "8"
+
+        def raised_twice(report):
+            raised(report)
+            limit("everywhere", "requested", 8)(report)
+
+        # What the server itself said about the session limit, in every place that keeps it.
+        for name, change, message in (
+                *(("%s, %s: %s" % (where, key, value), limit(where, key, value), "did not confirm the settings")
+                  for where in ("reported", "at the start", "at the end", "everywhere") for key in ("effective", "requested") for value in (1, None)),
+                ("only the overview", lambda report: report["operating_point"]["sessions"].update(observed=1), "another server than its attempt"),
+                ("another model file", lambda report: report["operating_point"]["model"].update(weights_sha256_read_by_runner="0" * 64), "another server than its attempt"),
+                ("nothing reported", lambda report: report.update(reported_server=None), "does not show the server"),
+                ("no look at the end", lambda report: report["attempts"][0].pop("server_after"), "does not show the server"),
+                ("raised", raised, "another session limit"), ("raised twice", raised_twice, "another session limit"), ("carried over", carried, "carries nothing over")):
+            with self.subTest(name):
+                self.saved_as(*case(change))
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.regrade()
+        # The server's own log names the limit too. Where it does not, its saved answers still decide.
+        log = self.out / "private/server.log"
+        text = log.read_text()
+        self.assertEqual(vllm._arguments(text)["max_num_seqs"], 2)
+        with mock.patch.object(vllm, "_arguments", return_value={}):
+            for change in (raised, raised_twice):
+                self.saved_as(*case(change))
+                with self.assertRaisesRegex(lane.HarnessError, "did not confirm the settings"):
+                    self.regrade()
         self.saved_as(honest, record)
         (self.out / "run.json").unlink()
         with self.assertRaisesRegex(lane.HarnessError, "run.json holds other settings"):
