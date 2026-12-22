@@ -21,6 +21,28 @@ Register is the direction chosen in the December design review and is shared wit
 | The native storage meter was the browser's default green | It takes the accent. The markup sets no thresholds, so it is one colour at any fill |
 | Two late `--faint` overrides patched contrast for the old palette | Removed; the new value passes on every ground |
 
+## Second pass: small things on each screen
+
+Styles only. No markup, copy or behaviour changed.
+
+| Before | After |
+| --- | --- |
+| Tertiary actions ("Check a model offline", "View logs", "Update llama.cpp", "View model library", "Clear unkept downloads") were grey text, like a caption | They take the accent and underline on hover |
+| A tertiary action that starts a row ("View model library", "Clear unkept downloads", "Update llama.cpp") sat one button-padding in from the text above it | Its label starts on the same edge as that text. One that follows a bordered button keeps a gap instead |
+| In Settings, rows labelled with `<strong>` (Theme, Local endpoint, Logs & support, Updates, and the account row) were 14px bold beside 13px medium rows labelled with a heading | Every row label is 13px medium, with or without a description under it |
+| The elapsed time shifted sideways as its digits changed, and figures did not line up | Equal-width digits for the run's progress line, result figures on Home and Activity, and the storage figures |
+| The stylesheet carried rules for classes no markup uses: `.spin`, `.mark.amber`, `.mark.red`, `.pill.amber`, `.button-primary`, `.button-row`, `.desktop-sub`, `.cache-ownership`, `.discovered-model` | Removed. The `spin` animation stays; the hero mark uses it |
+
+Checked the same way as the first pass, on the same nine Home states and four pages in both themes: 131 tests and the build, the capability test, the acceptance script, 0 axe violations, no console errors, no horizontal overflow. The screens and `browser-receipts.json` in this folder are from this pass.
+
+## Third pass: a stopped run says where it stopped
+
+Behaviour, not style, found while reviewing the screens above. The worker sends progress 100 with every failure and interruption, and the app read any progress of 90 or more as the Upload stage. A failed download showed Download to Benchmark as done and Upload blocked; an interrupted run showed Upload under a "Running" heading; a benchmark at 93% showed Upload before any upload began.
+
+A run is now placed by, in order, what its phase states, the worker's own structured stage (`preflight.stage`), then the wording of the phase and check. Progress is never read as a stage. A stopped run ("Needs attention" or "Interrupted") is placed only by what its failure names, with an empty bar, and no stage is claimed when nothing names one. Stages before the current one are marked done only when the run's order proves it: a runtime check can fail in the readiness pass before anything is downloaded, so a run blocked at Check leaves Download unconfirmed, and the readiness pass itself names no stage. The two "needs attention" screens in this folder are from this pass: the fixture's failure carries only the text "The model could not load", so no stage is marked.
+
+Checked with the fixture's event bridge in Chromium at 1000×700, replaying fourteen events as the worker serializes them plus two more failures; 134 tests, the build, the capability test and the acceptance script pass; axe reports no violations on the nine Home states and four pages in both themes.
+
 ## What it keeps
 
 Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).
@@ -47,5 +69,5 @@ Screens: [light, first launch](light-first-launch.png), [ready](light-ready.png)
 ## Decisions
 
 - **Token names stay.** Tests and scripts read the stylesheet; only values moved.
-- **Cards stay boxed.** Register's own panels are ruled, not boxed. Converting each card is a layout change per page and belongs in a later pass.
+- **Cards stay boxed.** Register's own panels are ruled, not boxed. The Hub's Register pages kept boxed cards with the same radius, so the Runner matches them and no later pass converts these.
 - **Orange is never a warning.** In Register, orange marks a comparison or the user's own setup. The Runner has neither yet, so `--own` is defined for parity with Hub and not used. The focus ring has the same colour through its own token, `--focus`.

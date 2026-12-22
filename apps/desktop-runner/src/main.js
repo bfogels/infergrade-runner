@@ -22,7 +22,9 @@ import {
   assignmentEventRecovery,
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
-  assignmentProgressStage,
+  assignmentStageStates,
+
+  assignmentStopped,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -385,8 +387,8 @@ function renderPrimaryReadiness() {
   renderHubDisplay();
   updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
-    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
-    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
+    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
+    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry'].includes(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }
 
@@ -447,23 +449,11 @@ function formatBytes(value = 0) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
-
-function renderAssignmentStages({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
+function renderAssignmentStages({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
   if (!assignmentStages.length) return;
-  const currentId = assignmentProgressStage({ phase, checkName, progress, waitingForListener });
-  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(currentId);
-  const isComplete = String(phase || "").toLowerCase() === "complete";
-  const isBlocked = String(phase || "").toLowerCase() === "needs attention";
+  const states = assignmentStageStates({ phase, checkName, waitingForListener, preflightStage });
   assignmentStages.forEach((item) => {
-    const itemIndex = ASSIGNMENT_STAGE_ORDER.indexOf(item.dataset.assignmentStage || "");
-    const stateName = !currentId
-      ? "pending"
-      : isComplete || itemIndex < currentIndex
-        ? "complete"
-        : itemIndex === currentIndex
-          ? isBlocked ? "blocked" : "current"
-          : "pending";
+    const stateName = states[item.dataset.assignmentStage || ""] || "pending";
     item.dataset.state = stateName;
     item.setAttribute("aria-current", stateName === "current" || stateName === "blocked" ? "step" : "false");
   });
@@ -572,6 +562,7 @@ function renderAssignmentActive({
   remaining = "",
   runId = "",
   waitingForListener = false,
+  preflightStage = "",
 } = {}) {
   if (!assignmentPanel) {
     return;
@@ -618,10 +609,11 @@ function renderAssignmentActive({
     startAssignmentClock();
   }
   if (assignmentProgressBar) {
-    const boundedProgress = Math.max(0, Math.min(100, Number(progress) || 0));
+    // A stopped run reports 100 wherever it stopped. An empty bar claims nothing.
+    const boundedProgress = assignmentStopped(phase) ? 0 : Math.max(0, Math.min(100, Number(progress) || 0));
     assignmentProgressBar.style.width = `${boundedProgress}%`;
   }
-  renderAssignmentStages({ phase, checkName, progress, waitingForListener });
+  renderAssignmentStages({ phase, checkName, waitingForListener, preflightStage });
   setPageState('home',{assignment:{state:waitingForListener?'waiting-for-listener':'active',title,phase,description,progress,checkName,waitingForListener,time:assignmentTime?.textContent||''}});
   renderPrimaryReadiness();
   if (assignmentStartListeningButton) {
@@ -640,7 +632,7 @@ function renderAssignmentActive({
   }
   if (assignmentCheck) {
     assignmentCheck.hidden = !checkName;
-    assignmentCheck.textContent = checkName ? `Current check: ${checkName}` : "";
+    assignmentCheck.textContent = checkName ? `${assignmentStopped(phase) ? "Stopped" : "Current check"}: ${checkName}` : "";
   }
 }
 
@@ -1872,16 +1864,20 @@ function renderAssignmentFromListenerEvent(payload = {}) {
     pendingRequiredRuntime = recovery.requiredRuntime;
     pendingManagedRuntimeRepair = ["repair_saved_runtime", "install_managed_runtime"].includes(recovery.kind);
   }
+  // A stopped run's check name is the worker's error code. The description already says it in words.
+  const reportedCheck = String(payload.check_name || payload.checkName || payload.stage || "");
   renderAssignmentActive({
     title: redactSecrets(payload.title || assignmentTitleFromRunId(runId)),
     phase,
     description: redactSecrets(recovery?.description || payload.description || "Runner is processing Hub-assigned work."),
     progress: Number.isFinite(payload.progress) ? payload.progress : phase === "Complete" ? 100 : 32,
-    checkName: redactSecrets(recovery?.checkName || payload.check_name || payload.checkName || payload.stage || ""),
+    checkName: redactSecrets(recovery?.checkName || (phase === "Interrupted" ? "Interrupted · check this run in Hub before retrying" : "")
+      || (assignmentStopped(phase) && /^[a-z0-9]+(_[a-z0-9]+)+$/.test(reportedCheck) ? "" : reportedCheck)),
+    preflightStage: String(payload.preflight?.stage || ""),
     remaining: redactSecrets(payload.remaining || assignmentTimingSummary(payload.lifecycle_timing)),
     runId,
   });
-  if (phase === "Needs attention") {
+  if (assignmentStopped(phase)) {
     setStatus("Needs attention", "error");
   } else if (phase === "Complete") {
     const publishedResultIds = Array.isArray(payload.published_result_ids) ? payload.published_result_ids : [];
