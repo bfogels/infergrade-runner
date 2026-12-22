@@ -749,11 +749,44 @@ export function userSafeStartFailure(message = "") {
   return "Pairing is saved. Runner could not start automatically; inspect Logs, then start listening again.";
 }
 
-export function assignmentProgressStage({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
+// A run that stopped without completing: the worker reports "Needs attention"
+// for a failure and "Interrupted" when it was cut off. Either way it is no
+// longer running, and it reports progress 100 whatever stage it stopped at.
+export function assignmentStopped(phase = "") {
+  return ["needs attention", "interrupted"].includes(String(phase || "").toLowerCase());
+}
+
+// The worker names its own pre-execution stage. Its word outranks any guess
+// from the wording of a check.
+// "non_executing" is the readiness check before any bytes are fetched. It is
+// not a stage of the strip, so it names none.
+const PREFLIGHT_STAGES = {
+  artifact: "download",
+  runtime_lock: "verify",
+  model_load: "load",
+  complete: "benchmark",
+};
+
+// The stage a run is at, or "" when nothing says. In order: what the phase
+// itself states, the worker's structured stage, then the wording of the phase
+// and the check. The progress figure is never read as a stage. A stopped run
+// reports 100 wherever it stopped, and a benchmark at 93% of its iterations has
+// not started to upload.
+export function assignmentProgressStage({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
   if (waitingForListener) return "";
   const normalizedPhase = String(phase || "").toLowerCase();
   const normalizedCheck = String(checkName || "").toLowerCase();
+  const stopped = assignmentStopped(phase);
   if (normalizedPhase === "complete") return "complete";
+  if (
+    normalizedPhase.includes("upload")
+    || normalizedPhase.includes("publish")
+    || normalizedCheck.includes("upload")
+    || normalizedCheck.includes("completion unconfirmed")
+  ) return "publish";
+  // A stopped run is placed by what its failure names, not by the last stage it reported.
+  const structured = stopped ? "" : PREFLIGHT_STAGES[String(preflightStage || "")] || "";
+  if (structured) return structured;
   if (
     normalizedPhase.includes("retry")
     || normalizedCheck.includes("runtime")
@@ -762,8 +795,36 @@ export function assignmentProgressStage({ phase = "", checkName = "", progress =
     || normalizedCheck.includes("verify")
     || normalizedCheck.includes("artifact identity")
   ) return "verify";
-  if (normalizedPhase.includes("upload") || normalizedPhase.includes("publish") || Number(progress) >= 90) return "publish";
+  // "Downloading" contains "loading": ask about the download first.
+  if (normalizedCheck.includes("download") || normalizedPhase.includes("download")) return "download";
   if (normalizedCheck.includes("model load") || normalizedCheck.includes("loading") || normalizedPhase.includes("load")) return "load";
-  if (normalizedPhase.includes("running") || normalizedCheck.includes("benchmark") || normalizedCheck.includes("suite")) return "benchmark";
-  return "download";
+  if (
+    normalizedPhase.includes("running")
+    || normalizedPhase.includes("finaliz")
+    || normalizedCheck.includes("benchmark")
+    || normalizedCheck.includes("suite")
+  ) return "benchmark";
+  // Preparing is not downloading: readiness checks come first. Nothing names a stage yet.
+  return "";
+}
+
+export const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
+
+// The state of every stage in the strip: complete, current, blocked or pending.
+// Stages before the current one are complete when the run's order proves it.
+// It does not for a run blocked at Check: a runtime check can fail in the
+// readiness pass, before anything is downloaded, so Download stays unconfirmed.
+export function assignmentStageStates({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
+  const current = assignmentProgressStage({ phase, checkName, waitingForListener, preflightStage });
+  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(current);
+  const complete = String(phase || "").toLowerCase() === "complete";
+  const blocked = assignmentStopped(phase);
+  const earlier = blocked && current === "verify" ? "pending" : "complete";
+  return Object.fromEntries(ASSIGNMENT_STAGE_ORDER.map((stage, index) => [stage,
+    !current ? "pending"
+      : complete ? "complete"
+        : index < currentIndex ? earlier
+          : index === currentIndex ? (blocked ? "blocked" : "current")
+            : "pending",
+  ]));
 }
