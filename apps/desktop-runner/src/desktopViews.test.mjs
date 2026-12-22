@@ -91,7 +91,8 @@ test("Models renders a combined paged library and preserves ownership actions", 
   assert.match(html, /data-library-delete="artifact_1" disabled/);
   assert.match(html, /Last used unavailable/);
   assert.match(html, /Check a model offline/);
-  assert.match(html, /Chat & reasoning/);
+  assert.match(html, />Assistant</);
+  assert.doesNotMatch(html, /Chat (?:&|&amp;) reasoning/);
   assert.match(html, /data-observed-runtime-start/);
   assert.match(
     renderLibrary({
@@ -175,7 +176,8 @@ test("Activity renders queue, history, use case, time, scoped results and per-ru
   const html = renderActivity({
     components: { activity: { state: activity, render: renderActivityList } },
   });
-  assert.match(html, /Chat &amp; reasoning/);
+  assert.match(html, /Assistant/);
+  assert.doesNotMatch(html, /Chat (?:&|&amp;) reasoning/);
   assert.match(html, /Run details & logs/);
   assert.match(html, /50.0 \/ 100 · 2.00 s\/task/);
   assert.match(html, /Context only/);
