@@ -283,25 +283,38 @@ a {
   background: var(--redbg);
   color: var(--red);
 }
-.examples {
-  display: flex;
-  flex-wrap: wrap;
+.steps {
+  margin: 8px 0 2px;
+  padding-left: 20px;
+  display: grid;
   gap: 6px;
-  margin-top: 8px;
 }
-.examples span {
-  font-size: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--rc);
-  padding: 3px 8px;
-  background: var(--card);
+.home-model {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 0;
+}
+.home-model > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.home-model > .meta {
+  flex: none;
+}
+.pause-help {
+  margin: 8px 0 0;
 }
 .switch {
   position: relative;
   width: 38px;
-  height: 22px;
+  height: 24px;
   flex-shrink: 0;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+}
+.model-row label {
+  min-height: 24px;
 }
 .switch input {
   appearance: none;
@@ -381,6 +394,11 @@ body {
   display: flex;
   flex-direction: column;
   padding: 24px 10px 12px;
+  /* In a low window, everything here can still be reached. */
+  overflow-y: auto;
+}
+.desktop-side > * {
+  flex-shrink: 0;
 }
 .desktop-brand {
   display: flex;
@@ -869,7 +887,7 @@ meter {
   margin-right: 12px;
 }
 .desktop-history-row button {
-  margin: 6px;
+  margin: 6px 0;
 }
 .desktop-history section {
   margin: 12px 0;
@@ -979,6 +997,9 @@ pre {
 .desktop-admission {
   padding: 0;
   border: 0;
+}
+.desktop-admission > .pause-label {
+  flex: 1 1 100%;
 }
 .desktop-storage > p:not([data-storage-status]):last-of-type {
   font-size: 12px;
