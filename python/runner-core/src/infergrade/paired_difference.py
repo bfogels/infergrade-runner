@@ -207,6 +207,8 @@ def worst_errors(items: int, margin: float, alpha: float = 0.05) -> Optional[Dic
     The true loss equals the margin, or is zero for `loss_detected`. Gains are the mirror image. The worst over
     flip rates from the margin (0.1 points for zero) in steps of 0.1 points to 10% and of 2 points to 50%, so
     a rate in between could be a little worse. None above 1,000 items: not computed.
+    Every item has the same chances here, as if drawn at random from one population. A fixed set of unequal items can
+    do worse: see "A fixed set of questions" in docs/paired_difference.md.
     """
     if items > 1000:
         return None
@@ -269,6 +271,7 @@ def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0
 
     `items` counts different questions. Counts cannot show whether some of them are repeats, other seeds
     or other models on one question, and those give false answers: use compare_groups, one group a question.
+    The stated confidence is for items drawn at random from the population that the answer is about.
     """
     answer = _answer(score_interval(gains, losses, items, alpha), (gains - losses) / items, margin, alpha)
     rate, plausible = (gains + losses) / items, plausible_flip_rate(gains + losses, items)

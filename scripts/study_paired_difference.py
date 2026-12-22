@@ -5,6 +5,7 @@ Development tool. Needs numpy, which Runner itself does not. Its statistics are 
 from Tango (1998) and docs/paired_difference.md, so that the module is not checked against itself.
 
     python3 scripts/study_paired_difference.py exact            # enumeration: no simulation error
+    python3 scripts/study_paired_difference.py fixed            # enumeration, for a fixed set of unequal questions
     python3 scripts/study_paired_difference.py misuse           # exact where marked, else 200,000 draws or as printed
     python3 scripts/study_paired_difference.py grouped --runs 4000
 
@@ -91,6 +92,36 @@ def exact():
                 100 * margin, 100 * flips, clear, *(100 * Table(clear, margin).chance(name, flips, 0.0) for name in ("no damage", "equivalent")), equal, 100 * Table(equal, margin).chance("equivalent", flips, 0.0)))
     print("Named cells: 134 items, 3 points, 3.8%% changed, a true 3-point loss called damage: %.5f%%" % (100 * Table(134, 0.03).chance("damage", 0.038, -0.03)))
     print("300 items, 3 points, losses only, a true 3-point loss called no damage: %.5f%%" % (100 * Table(300, 0.03).chance("no damage", 0.03, -0.03)))
+
+
+def _uneven(job):
+    """m questions always change, each with one chance of a gain. All others never change. The expected difference is `truth`."""
+    margin, items = job
+    z, found = quantile(0.975), {}
+    for name, truth in (("no damage", -margin), ("damage", -margin), ("equivalent", -margin), ("loss detected", 0.0)):
+        cells = [(0.0, 0, 0.0)]
+        for m in range(max(1, math.ceil(items * abs(truth) - 1e-9)), min(items, 100) + 1):
+            gain = (1 + items * truth / m) / 2
+            b = np.arange(m + 1)
+            low, middle, high = (score(b, m - b, items, at) for at in (-margin, 0.0, margin))
+            says = {"no damage": low > z, "damage": low < -z, "equivalent": (low > z) & (high < -z), "loss detected": middle < -z}[name]
+            logs = LOG_FACTORIAL[m] - LOG_FACTORIAL[b] - LOG_FACTORIAL[m - b]
+            weights = np.exp(logs + b * math.log(gain) + (m - b) * math.log1p(-gain)) if 0 < gain < 1 else (b == (m if gain >= 1 else 0)).astype(float)
+            cells.append((float(weights[says].sum()), m, 1 - gain))
+        found[name] = max(cells)
+    return margin, items, found
+
+
+def fixed():
+    print("Exact, for a fixed set: some questions always change, each with the same chance of a loss, and the rest never do. All are independent, and the\n"
+          "expected difference is exactly the margin (zero for a loss detected). At most 100 questions change. The worst case of this one kind, not a maximum.")
+    with ProcessPoolExecutor(4) as pool:
+        rows = list(pool.map(_uneven, [(margin, items) for margin in (0.03, 0.05) for items in SIZES], chunksize=8))
+    bands = ((10, 1000), (10, 99), (100, 400), (401, 1000), *((items, items) for items in (64, 88, 134, 350, 1000)))
+    for name in ("no damage", "damage", "equivalent", "loss detected"):
+        for first, last in bands:
+            (p, changing, loss), items, margin = max((row[2][name], row[1], row[0]) for row in rows if first <= row[1] <= last)
+            print("%-13s %4d-%4d items: %.2f%% at %d items, %g points, %d change, each a loss with chance %.3f" % (name, first, last, 100 * p, items, 100 * margin, changing, loss))
 
 
 # Simulated ---------------------------------------------------------------------------------------
@@ -309,7 +340,7 @@ def grouped(runs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("study", choices=("exact", "misuse", "grouped"))
+    parser.add_argument("study", choices=("exact", "fixed", "misuse", "grouped"))
     parser.add_argument("--runs", type=int, default=4000)
     chosen = parser.parse_args()
-    grouped(chosen.runs) if chosen.study == "grouped" else {"exact": exact, "misuse": misuse}[chosen.study]()
+    grouped(chosen.runs) if chosen.study == "grouped" else {"exact": exact, "fixed": fixed, "misuse": misuse}[chosen.study]()

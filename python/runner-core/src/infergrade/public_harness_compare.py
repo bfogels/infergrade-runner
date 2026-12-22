@@ -498,7 +498,7 @@ def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dic
         real[plan] = chances[place] if chances else None
     return {**checked, "worst_error": dict(worst) if worst else None,
             "worst_error_from": "not computed for %d questions: over 1,000" % questions if not worst else
-            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, see docs/paired_difference.md. Not a proven maximum" % questions,
+            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, for questions drawn at random from one population. A fixed set of unequal questions can do worse, see docs/paired_difference.md. Not a proven maximum" % questions,
             "plans": {"method": "normal approximation", "aimed_at": 0.8, "assumed_share_of_changed_answers": rate, "exact_chance_if_nothing_really_changed": real}}
 
 
