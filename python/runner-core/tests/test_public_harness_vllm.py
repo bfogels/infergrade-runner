@@ -594,6 +594,32 @@ class CompareTests(Lane):
         with self.assertRaisesRegex(lane.HarnessError, "run `rescore` first"):
             self.compare("one", "two")
 
+    def test_one_folder_that_vllm_loaded_in_another_way_is_no_repeat(self):
+        """WD-258. The files and every setting are the same, so a difference here would pass as the noise of a repeat."""
+        self.finished("full")
+        for name in ("awq", "again"):
+            self.finished(name, AWQ, weights=b"small", quantized=True, **AWQ_CONFIG)
+        found = self.compare("full", "awq", repeat=self.work / "again")
+        self.assertEqual((found["repeat"]["repeats"], found["repeat"]["weak_spots"]), ("candidate", []))
+        self.assertEqual(self.compare("awq", "again")["same_model_file"], True)
+        for name, change, field in (("other-type", {"dtype": "torch.bfloat16"}, "compute_dtype"), ("other-method", {"quantization": "awq_marlin"}, "quantization_method"), ("other-cache", {"kv_cache_dtype": "fp8"}, "kv_cache_dtype")):
+            self.world(logged=change)
+            report = self.finished(name, AWQ, weights=b"small", quantized=True, **AWQ_CONFIG)
+            self.assertEqual(report["identity"]["model"]["files"], lane._load(self.work / "awq/report.json")["identity"]["model"]["files"])
+            with self.subTest(name):
+                with self.assertRaisesRegex(lane.HarnessError, "not the same setup as either side.*candidate: .*different values for: " + field):
+                    self.compare("full", "awq", repeat=self.work / name)
+                for pair in (("awq", name), (name, "awq")):
+                    with self.assertRaisesRegex(lane.HarnessError, "different values for: " + field):
+                        self.compare(*pair)
+                self.assertEqual(self.compare("full", name)["same_model_file"], False)  # another folder may be loaded in its own way
+        self.world()
+        report = lane._load(self.work / "awq/report.json")
+        for field in ("architecture", "weight_format"):
+            other = copy.deepcopy(report)
+            other["reported_server"][field] = "other"
+            self.assertEqual(on_vllm.unlike(report, other), [field])
+
     def test_servers_that_really_differed_are_refused(self):
         self.finished("full")
         for name, options, message in (("template", {"template": "{{ other }}"}, "chat_template_sha256"), ("sessions", {"server": {"max_sessions": 3}}, "differ in: server"),

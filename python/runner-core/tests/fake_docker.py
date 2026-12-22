@@ -50,7 +50,8 @@ def run():
         fail(WORLD["run_fails"], 125)
     image = next(place for place, word in enumerate(ARGS) if "@sha256:" in word)
     mount = dict(part.split("=", 1) for part in values("--mount")[0].split(",") if "=" in part)
-    environment = {"PATH": os.environ["PATH"], "FAKE_MODEL_DIR": mount["source"], "FAKE_LOGS": WORLD["logs"], "FAKE_HOST": "127.0.0.1", "FAKE_PORT": values("--publish")[0].split(":")[1]}
+    environment = {"PATH": os.environ["PATH"], "FAKE_MODEL_DIR": mount["source"], "FAKE_LOGS": WORLD["logs"], "FAKE_HOST": "127.0.0.1", "FAKE_PORT": values("--publish")[0].split(":")[1],
+                   "FAKE_LOGGED": json.dumps(WORLD.get("logged", {}))}  # what vLLM says about itself, whatever lies in the model folder
     server = subprocess.Popen([sys.executable, WORLD["server"], *ARGS[image + 1:]], env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
     record = {"labels": values("--label"), "pid": server.pid, "cards": values("--gpus")[0].strip('"').removeprefix("device=").split(",")}
     save("container", name, record)

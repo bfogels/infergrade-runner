@@ -212,12 +212,15 @@ def saved_problem(report: Mapping[str, Any], panel: Mapping[str, Any], text: str
 
 _SAME = ("build", "chat_template_sha256", "context_tokens_per_slot", "slots", "tokens_per_batch", "cards_reach_each_other")
 _WEIGHTS = (".safetensors", ".safetensors.index.json")
+# What vLLM makes of a model folder and a format. Two starts with the same ones have to agree on it, or something else has changed.
+_LOADED = ("architecture", "quantization_method", "compute_dtype", "kv_cache_dtype", "weight_format")
 
 
 def unlike(first: Mapping[str, Any], second: Mapping[str, Any]) -> List[str]:
     """What the two servers did not have in common, although nobody asked for a difference."""
     one, two = first.get("reported_server") or {}, second.get("reported_server") or {}
-    return [name for name in _SAME if one.get(name) != two.get(name)] + (["cards or their driver"] if first.get("cards") != second.get("cards") else [])
+    folders = [lane._digest([report["identity"]["model"].get("files"), report["identity"]["server"].get("format")]) for report in (first, second)]
+    return [name for name in (*_SAME, *(_LOADED if folders[0] == folders[1] else ())) if one.get(name) != two.get(name)] + (["cards or their driver"] if first.get("cards") != second.get("cards") else [])
 
 
 def compared(first: Mapping[str, Any], second: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
