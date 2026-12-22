@@ -259,14 +259,22 @@ the container is gone. And the container's whole log and token counter must fit 
   tokens as the replies hold together. More gives `server_logged_more_than_this_run`, fewer
   `server_log_does_not_account_for_every_reply`. A question that the harness had to ask twice also leaves too many, so
   such a run gets no score.
+- **Origin.** vLLM returns the ID that it logs. The IDs of the saved replies and of the logged requests must be the same
+  ones, each once, in any order, or the outcome is `replies_are_not_from_this_server`. Every reply must name the served
+  model (`replies_name_another_model`). A missing ID or model name gives `replies_do_not_say_where_they_came_from`.
+  EvalScope and Inspect both save the two fields, and a harness that is not known to is refused before the start.
 
-Without a score the replies stay in the report, and `accounting` shows both sides of the count. After the first two
-replies Runner looks at the sampler once, only to stop a wrong run early. Passing that proves nothing.
+Without a score the replies stay in the report, and `accounting` shows both sides of the count, how many saved IDs are
+in the log and one digest over them. The IDs themselves stay in the private folder. After the first two replies Runner
+looks at the sampler once, only to stop a wrong run early. Passing that proves nothing.
 
 **What the server does not show**, listed in `accounting` too: the length of each single reply, which llama-server
-does log; which request belongs to which reply; `logit_bias`, `allowed_token_ids`, `repetition_detection` and
-`trace_decode_token_ids`, which vLLM accepts but does not log and Runner never asks for; and the end tokens that vLLM
-adds from the model's own files after it has logged the request.
+does log; the question of each request, so an ID ties a reply to this server and not to its question; `logit_bias`,
+`allowed_token_ids`, `repetition_detection` and `trace_decode_token_ids`, which vLLM accepts but does not log and
+Runner never asks for; and the end tokens that vLLM adds from the model's own files after it has logged the request.
+
+vLLM can log each reply with its ID (`--enable-log-outputs`), and the number of its tokens only in its debug log. Runner uses
+neither, because the container is started exactly as for a speed run. So tokens are compared in total, not per reply.
 
 **The load** of a document run is read from vLLM's log, where Runner has it write once per second how many requests are
 running. `most_at_once` is therefore a sample: it can miss a very short peak, and never shows too much. Requests that

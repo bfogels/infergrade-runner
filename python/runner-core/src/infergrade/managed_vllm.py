@@ -95,8 +95,8 @@ _GREEDY: Dict[str, Any] = {
 NOT_IN_THE_LOG = {
     "logit_bias, allowed_token_ids, repetition_detection and trace_decode_token_ids": "vLLM does not print them. Runner asks for none of them",
     "end tokens": "vLLM adds those the model's own files name after it has written the line",
-    "tokens of one request": "only the total of all requests is counted",
-    "which request belongs to which reply": "the line holds neither the question nor the answer"}
+    "tokens of one request": "with Runner's options the log has no count per ID, so tokens are checked in total only",
+    "question of one request": "the line does not hold it. The ID ties a saved reply to a request, not the request to its question"}
 
 # The keeper owns the container. It ends it when Runner closes the pipe or dies, also before the
 # container exists, and it is in its own session, so Ctrl-C in the terminal never reaches it.
@@ -596,9 +596,9 @@ def alive(root: str) -> bool:
     return False
 
 
-def logged_requests(text: str) -> List[Optional[str]]:
-    """The sampler of every request that vLLM logged for generation. None is a request no client of this run sends."""
-    found: List[Optional[str]] = []
+def logged_requests(text: str) -> List[Optional[Tuple[str, str]]]:
+    """ID and sampler of every request that vLLM logged for generation. None is a request no client of this run sends."""
+    found: List[Optional[Tuple[str, str]]] = []
     for line in text.split("\n"):
         if "Received request " not in line:
             continue
@@ -607,7 +607,7 @@ def logged_requests(text: str) -> List[Optional[str]]:
         if parts and parts.group(1).startswith("tokenize-") and parts.group(2) == "None":
             continue  # Runner's own look at the chat template. It generates nothing
         sampler = re.fullmatch(r"SamplingParams\((.*)\)", parts.group(2)) if parts and parts.group(1).startswith("chatcmpl-") else None
-        found.append(sampler.group(1) if sampler else None)
+        found.append((parts.group(1), sampler.group(1)) if parts and sampler else None)
     return found
 
 
@@ -630,7 +630,7 @@ def sampler_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
     for line in logged:
         if line is None:
             return "server_logged_more_than_this_run"
-        found = _sampler(line)
+        found = _sampler(line[1])
         if found is None or list(found) != list(_GREEDY):
             return "server_used_another_sampler"
         room = found.pop("max_tokens")

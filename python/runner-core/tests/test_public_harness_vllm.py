@@ -1,7 +1,7 @@
 """Quality runs on the managed vLLM container, with stand-ins for Docker, nvidia-smi, the server and the harness.
 
 No card, image or model is involved, so nothing here is evidence about CUDA or about vLLM itself. The tests at
-the end use the real, pinned EvalScope and are opt-in like those in test_public_harness_real.
+the end use the real, pinned EvalScope and Inspect and are opt-in like those in test_public_harness_real.
 """
 import contextlib
 import copy
@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -70,6 +71,13 @@ class Lane(machine.Host):
         self.assertFalse(list(self.out.glob("private/harness/predictions/*/*")), "a question was asked")
         return caught.exception
 
+    def saved(self, field):
+        """What the harness kept of the server's replies, in the order of its file."""
+        return [row["model_output"][field] for path in self.out.glob("private/harness/predictions/*/*.jsonl") for row in map(json.loads, path.read_text().splitlines())]
+
+    def logged_ids(self):
+        return re.findall(r"Received request (chatcmpl-[^:]+):", (self.out / "private/server.log").read_text())
+
     def attempt(self):
         return json.loads((self.out / "run.json").read_text())["attempts"][0]
 
@@ -108,8 +116,8 @@ class RequestTests(Lane):
         self.assertFalse((self.state / "calls.jsonl").exists(), "Docker was asked")
         many = {"benchmark": "scicode"}
         self.assertIn("one reply per item", on_vllm.request_problem(good, many))
-        self.assertIn("max_sessions", on_vllm.request_problem({**good, "concurrency": 3}, {"benchmark": documents.BENCHMARK}))
-        self.assertIsNone(on_vllm.request_problem({**good, "concurrency": 2, "prompt_cache": True, "server": {**good["server"], "prefix_caching": True}}, {"benchmark": documents.BENCHMARK}))
+        self.assertIn("max_sessions", on_vllm.request_problem({**good, "concurrency": 3}, {"benchmark": documents.BENCHMARK, "harness": "evalscope"}))
+        self.assertIsNone(on_vllm.request_problem({**good, "concurrency": 2, "prompt_cache": True, "server": {**good["server"], "prefix_caching": True}}, {"benchmark": documents.BENCHMARK, "harness": "evalscope"}))
 
     def test_documents_need_room_for_the_longest_one_and_a_free_place_each(self):
         panel = {"panel_id": "x", "benchmark": documents.BENCHMARK, "prompt_tokens": [9000]}
@@ -127,7 +135,9 @@ class RunTests(Lane):
         self.assertEqual((report["summary"]["scores"]["prompt_level_loose"]["passed"], report["summary"]["graded"]), (2, 4))  # the stand-in passes rows 0 and 3
         self.assertEqual(report["attempts"][0]["server_logged"], {"requests": 4, "output_tokens": 8, "preemptions": 0})
         self.assertEqual({key: value for key, value in report["accounting"].items() if key != "not_shown_by_the_server"},
-                         {"replies": 4, "requests_logged": 4, "reply_tokens": 8, "tokens_counted": 8})
+                         {"replies": 4, "requests_logged": 4, "reply_tokens": 8, "tokens_counted": 8, "reply_ids_in_the_log": 4, "models_named": 1,
+                          "reply_ids_sha256": lane._digest(sorted(self.saved("id")))})
+        self.assertEqual((len(set(self.saved("id"))), sorted(self.saved("id"))), (4, sorted(self.logged_ids())))
         self.assertEqual(set(report["accounting"]["not_shown_by_the_server"]), set(vllm.NOT_IN_THE_LOG))
         self.assertIn("Received request tokenize-", (self.out / "private/server.log").read_text(), "Runner's own probes are in the log and are not mistaken for questions")
         point = report["operating_point"]
@@ -141,7 +151,7 @@ class RunTests(Lane):
         self.assertEqual((identity["server"], identity["model"]), ({**request["server"], "image_digest": vllm.load_pin()["digest"]}, {key: value for key, value in request["model"].items() if key != "folder"}))
         self.assertEqual(report["requested_server"]["arguments"], vllm.serve_options(request))
         for text in ((self.out / "report.json").read_text(), (self.out / "run.json").read_text()):
-            for private in (str(self.work), "GPU-aaaa", "Blue", "question 1"):
+            for private in (str(self.work), "GPU-aaaa", "Blue", "question 1", "chatcmpl-", *(name.split("-")[1] for name in self.saved("id"))):
                 self.assertNotIn(private, text)
         ran = [call for call in self.calls() if call[0] == "run"]
         self.assertEqual(len(ran), 1)
@@ -218,6 +228,49 @@ class RunTests(Lane):
                 found = report["accounting"]
                 self.assertEqual((found["replies"], found["requests_logged"], found["reply_tokens"], found["tokens_counted"], report["summary"]["graded"]), (4, requests, 8, tokens, 4), "the diagnosis is kept")
 
+    def test_replies_that_are_not_shown_to_be_from_this_server_get_no_score(self):
+        for name, behavior, outcome, known, models in (
+                ("foreign", {"reply_ids": "foreign"}, "replies_are_not_from_this_server", 0, 1), ("all the same", {"reply_ids": "same"}, "replies_are_not_from_this_server", 0, 1),
+                ("logged twice", {"logs_one_id": True}, "replies_are_not_from_this_server", 0, 1), ("same on both sides", {"reply_ids": "same", "logs_one_id": True}, "replies_are_not_from_this_server", 1, 1),
+                ("other model", {"names_model": "other-model"}, "replies_name_another_model", 4, 1),
+                ("no ID", {"reply_ids": "none"}, "replies_do_not_say_where_they_came_from", 0, 1), ("no model", {"names_model": None}, "replies_do_not_say_where_they_came_from", 4, 0)):
+            with self.subTest(name):
+                report = self.run_lane(make_request(self.work / ("model-" + name), **behavior), "out-" + name)
+                self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, outcome))
+                found = report["accounting"]
+                self.assertEqual((found["replies"], found["requests_logged"], found["reply_tokens"], found["tokens_counted"]), (4, 4, 8, 8), "the totals alone show nothing")
+                self.assertEqual((found["reply_ids_in_the_log"], found["models_named"], report["summary"]["graded"]), (known, models, 4), "the diagnosis is kept")
+
+    def test_a_harness_that_is_not_known_to_save_the_id_is_refused(self):
+        with mock.patch.dict(on_vllm.REPLY_ID):
+            del on_vllm.REPLY_ID["evalscope"]
+            self.refused(make_request(self.work / "model"), "saves the server's ID of each reply, and evalscope is not known to")
+        self.assertFalse((self.state / "calls.jsonl").exists(), "Docker was asked something")
+
+    def test_the_order_of_the_saved_replies_does_not_matter(self):
+        harness = self.python.read_text()
+        backwards = harness.replace('if Path(sys.argv[0]).with_name("fail").exists()', 'files[0].write_text("".join(reversed(files[0].read_text().splitlines(True))))\nif Path(sys.argv[0]).with_name("fail").exists()')
+        self.assertNotEqual(harness, backwards)
+        self.python.write_text(backwards)
+        report = self.run_lane(make_request(self.work / "model"))
+        self.assertEqual(self.saved("id"), self.logged_ids()[::-1])
+        self.assertEqual((report["state"], report["summary"]["graded"], report["accounting"]["reply_ids_in_the_log"]), ("complete", 4, 4), report["attempts"])
+
+    def test_saved_and_logged_ids_must_be_the_same_ones_and_each_once(self):
+        def problem(logged, saved):
+            text = "".join("Received request %s: params: SamplingParams(%s), lora_request: None.\n" % (name, machine.EvidenceTests.GOOD) for name in logged)
+            return on_vllm.binding_problem({"model": {"label": "m"}}, text, saved)
+
+        a, b, c = "chatcmpl-a", "chatcmpl-b", "chatcmpl-c"
+        self.assertIsNone(problem([a, b, c], [(c, "m"), (a, "m"), (b, "m")]))
+        for logged, saved in (([a, a, b], [a, b, b]), ([a, b], [a]), ([a], [a, b]), ([a, b], [a, c]), ([a, b, b], [a, b]), ([a, b], [a, b, b]), ([], [a]), ([a], ["a"])):
+            with self.subTest(logged=logged, saved=saved):
+                self.assertEqual(problem(logged, [(name, "m") for name in saved]), "replies_are_not_from_this_server")
+        self.assertEqual(problem([a, b], [(a, "m"), (b, "M")]), "replies_name_another_model")
+        for nothing in ([], [(None, "m")], [("", "m")], [(a, None)], [(a, "")], [(1, "m")], [(a, ["m"])]):
+            with self.subTest(nothing):
+                self.assertEqual(problem([a], nothing), "replies_do_not_say_where_they_came_from")
+
     def test_a_reply_without_a_proper_end_is_not_an_answer(self):
         for finish in (None, "abort"):
             with self.subTest(finish):
@@ -240,12 +293,13 @@ class RunTests(Lane):
         line = "Received request chatcmpl-1: params: SamplingParams(%s), lora_request: None.\n" % machine.EvidenceTests.GOOD
         state = 'vllm:generation_tokens_total{engine="0"} %d\n'
         request, items = {"limits": {"output_tokens_per_item": 64}}, [{"model_reply": True, "output_tokens": 5}, {"model_reply": False, "output_tokens": 9}, {"status": "missing"}]
-        self.assertIsNone(on_vllm.evidence_problem(request, line, state % 10, state % 15, items))
-        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, state % 14, items), "server_log_does_not_account_for_every_reply")
-        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, state % 16, items), "server_logged_more_than_this_run")
-        self.assertEqual(on_vllm.evidence_problem(request, line * 2, state % 10, state % 15, items), "server_logged_more_than_this_run")
-        self.assertEqual(on_vllm.evidence_problem(request, "", state % 10, state % 15, items), "server_log_does_not_account_for_every_reply")
-        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, "", items), "server_log_does_not_account_for_every_reply")
+        request, saved = {**request, "model": {"label": "m"}}, [("chatcmpl-1", "m")]
+        self.assertIsNone(on_vllm.evidence_problem(request, line, state % 10, state % 15, items, saved))
+        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, state % 14, items, saved), "server_log_does_not_account_for_every_reply")
+        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, state % 16, items, saved), "server_logged_more_than_this_run")
+        self.assertEqual(on_vllm.evidence_problem(request, line * 2, state % 10, state % 15, items, saved), "server_logged_more_than_this_run")
+        self.assertEqual(on_vllm.evidence_problem(request, "", state % 10, state % 15, items, saved), "server_log_does_not_account_for_every_reply")
+        self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, "", items, saved), "server_log_does_not_account_for_every_reply")
 
 
 class StopTests(Lane):
@@ -429,6 +483,16 @@ class RealHarnessTests(machine.Host):
         # Comparing such runs is not built yet. It is refused, not guessed.
         with self.assertRaisesRegex(lane.HarnessError, "requires a managed server"):
             public_harness_compare.load(self.work / "out")
+
+    def test_both_harnesses_keep_the_ids_that_tie_a_reply_to_its_server(self):
+        for panel, size in (("mmlu-pro-28-v1", 28), ("ifbench-30-v1", 30)):
+            for ids, outcome, known in ((None, "finished", size), ("foreign", "replies_are_not_from_this_server", 0)):
+                with self.subTest(panel=panel, ids=ids):
+                    name = "%s-%s" % (panel, ids)
+                    report = lane.run(make_request(self.work / name, panel=panel, letters=True, reply_ids=ids), self.work / ("out-" + name), self.cache, poll_seconds=0.1)
+                    self.assertEqual((report["attempts"][0]["outcome"], report["accounting"]["reply_ids_in_the_log"], report["accounting"]["models_named"], report["summary"]["graded"]), (outcome, known, 1, size))
+                    self.assertEqual((report["state"], report["summary"]["scores"] is None), ("incomplete" if ids else "complete", bool(ids)))
+                    self.assertNotIn("chatcmpl-", (self.work / ("out-" + name) / "report.json").read_text())
 
     def test_documents_at_the_chosen_load(self):
         report = self.documents("model")

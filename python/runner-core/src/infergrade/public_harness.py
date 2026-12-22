@@ -1478,7 +1478,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if managed and reason == "finished":
         reason = evidence_problem(request, _server_evidence(server_log), items) or reason
     if container and reason == "finished":
-        reason = on_vllm.evidence_problem(request, vllm._text(server_log), count, last_count, items) \
+        reason = on_vllm.evidence_problem(request, vllm._text(server_log), count, last_count, items, on_vllm.origins(work, label, panel)) \
             or (None if process.stopped else "server_could_not_be_removed") or reason
     load = None
     if panel["benchmark"] == documents.BENCHMARK:
@@ -1516,7 +1516,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
     if container:
-        report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"]))
+        report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel)))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
     write_json_atomic(str(output / "report.json"), report)

@@ -15,6 +15,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 
 MODEL = Path(os.environ.get("FAKE_MODEL_DIR", "/model"))
 LOGS = Path(os.environ.get("FAKE_LOGS", str(Path(__file__).resolve().parent / "fixtures/vllm")))
@@ -152,9 +153,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         used = {name: value for name, value in used.items() if name != BEHAVIOR.get("sampler_without")}
         for line in BEHAVIOR.get("also_logs", []) if COUNT["requests"] == 1 else []:  # someone else's requests
             print("(APIServer pid=7) INFO 12-09 09:14:00 [request_logger.py:66] " + line % ", ".join("%s=%s" % pair for pair in used.items()) if "%s" in line else line, flush=True)
+        # vLLM logs the ID that it returns: the client's own, or a new one.
+        self.reply_id = "chatcmpl-" + (self.headers.get("X-Request-Id") or uuid.uuid4().hex)
+        logged = "chatcmpl-1" if BEHAVIOR.get("logs_one_id") else self.reply_id
+        self.reply_id = {"foreign": "chatcmpl-" + uuid.uuid4().hex, "same": "chatcmpl-1", "none": None}.get(BEHAVIOR.get("reply_ids"), self.reply_id)
         if not BEHAVIOR.get("silent"):
-            print("(APIServer pid=7) INFO 12-09 09:14:00 [request_logger.py:66] Received request chatcmpl-%d: params: SamplingParams(%s), lora_request: None."
-                  % (id(body), ", ".join("%s=%s" % pair for pair in used.items())), flush=True)
+            print("(APIServer pid=7) INFO 12-09 09:14:00 [request_logger.py:66] Received request %s: params: SamplingParams(%s), lora_request: None."
+                  % (logged, ", ".join("%s=%s" % pair for pair in used.items())), flush=True)
         with LOCK:
             same = max((next((n for n, (a, b) in enumerate(zip(words, old)) if a != b), min(len(words), len(old))) for old in SEEN), default=0) if CACHING else 0
             SEEN.append(words)
@@ -176,7 +181,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         time.sleep(BEHAVIOR.get("delay", 0))
         read = len(prompt) // BEHAVIOR["characters_per_token"] if BEHAVIOR.get("characters_per_token") else len(words)
         text = reply_to(prompt) if BEHAVIOR.get("letters") else "".join(part for _, field, part in script if field == "content")
-        payload = json.dumps({"id": "chatcmpl-x", "object": "chat.completion", "created": 1, "model": LABEL, "choices": [
+        payload = json.dumps({"id": self.reply_id, "object": "chat.completion", "created": 1, "model": BEHAVIOR.get("names_model", LABEL), "choices": [
             {"index": 0, "message": {"role": "assistant", "content": text, "reasoning": None, "tool_calls": []}, "logprobs": None, "finish_reason": BEHAVIOR.get("finish", "stop"), "stop_reason": None}],
             "usage": self.usage(words, read, len(script), same)}).encode()
         self.send_response(200)
@@ -193,7 +198,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
         def send(choices, **extra):
-            self.wfile.write(("data: %s\n\n" % json.dumps({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": LABEL, "choices": choices, **extra})).encode())
+            self.wfile.write(("data: %s\n\n" % json.dumps({"id": self.reply_id, "object": "chat.completion.chunk", "created": 1, "model": LABEL, "choices": choices, **extra})).encode())
             self.wfile.flush()
 
         send([{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}])

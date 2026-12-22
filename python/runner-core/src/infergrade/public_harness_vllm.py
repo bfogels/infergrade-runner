@@ -8,12 +8,16 @@ docs/public_harness_lane.md.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import managed_vllm as vllm
 from . import public_harness as lane
 
 PROTOCOL = "paired_v1"  # the log check knows the plain greedy sampler and no other
+# Where each harness saves the ID and the model name of the server's reply. Checked in the pinned releases:
+# EvalScope 1.16.0 models/utils/openai.py, Inspect 0.3.298 model/_openai.py.
+REPLY_ID = {"evalscope": "id", "inspect": "response_id"}
 
 
 def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
@@ -23,6 +27,8 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
         return "managed vLLM supports the %s protocol only" % PROTOCOL
     if panel["benchmark"] in lane.MANY_REPLIES:
         return "managed vLLM supports panels with one reply per item only"
+    if panel["harness"] not in REPLY_ID:
+        return "managed vLLM needs a harness that saves the server's ID of each reply, and %s is not known to" % panel["harness"]
     if server["max_sessions"] < request.get("concurrency", 1):
         return "server.max_sessions must be at least concurrency, or questions would wait for a free place"
     if server["prefix_caching"] != request.get("prompt_cache", False):
@@ -40,18 +46,40 @@ def _replies(items: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     return [{"tokens": item["output_tokens"]} for item in items if item.get("model_reply")]
 
 
+def origins(work: Path, label: str, panel: Mapping[str, Any]) -> List[Tuple[Any, Any]]:
+    """(ID, model name) of every reply, as the server sent them and the harness saved them. For checks only: IDs stay out of the report."""
+    if panel["harness"] == "inspect":
+        path = lane.inspect_log.latest_log(work)
+        outputs = [sample["output"] for sample in lane.inspect_log._finished(lane.inspect_log._read(path))] if path else []
+    else:
+        outputs = [row.get("model_output") or {} for path in lane._native_files(work, "predictions", label, panel["benchmark"]) for row in lane._jsonl(path)]
+    return [(output.get(REPLY_ID[panel["harness"]]), output.get("model")) for output in outputs]
+
+
+def binding_problem(request: Mapping[str, Any], text: str, saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
+    """vLLM returns the ID that it logs. So the saved replies and the logged requests must be the same IDs, each once, in any order."""
+    if not saved or any(not isinstance(part, str) or not part for reply in saved for part in reply):
+        return "replies_do_not_say_where_they_came_from"
+    if {model for _, model in saved} != {request["model"]["label"]}:
+        return "replies_name_another_model"
+    asked, answered = [entry[0] if entry else None for entry in vllm.logged_requests(text)], [name for name, _ in saved]
+    if len(set(asked)) < len(asked) or len(set(answered)) < len(answered) or set(asked) != set(answered):
+        return "replies_are_not_from_this_server"
+    return None
+
+
 def early_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
     """After the first replies: a wrong sampler stops the run. Passing proves nothing, because only the final check counts requests and tokens."""
     return vllm.sampler_problem(_sent(request), text[:text.rfind("\n") + 1])  # the server is still writing the last line
 
 
-def evidence_problem(request: Mapping[str, Any], text: str, before: str, after: str, items: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """The final check: every request and token of this server belongs to a saved reply, and every request was greedy.
+def evidence_problem(request: Mapping[str, Any], text: str, before: str, after: str, items: Sequence[Mapping[str, Any]], saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
+    """The final check: every request and token of this server belongs to a saved reply, every reply to one request, and every request was greedy.
 
     A question that was asked twice, or got no usable reply, leaves more than the replies explain, and then nothing is scored.
-    Weaker than for llama-server, whose log gives the length of each single reply. See vllm.NOT_IN_THE_LOG.
+    Still weaker than for llama-server, whose log gives the length of each single reply. See vllm.NOT_IN_THE_LOG.
     """
-    return vllm.evidence_problem(_sent(request), text, before, after, _replies(items))
+    return vllm.evidence_problem(_sent(request), text, before, after, _replies(items)) or binding_problem(request, text, saved)
 
 
 def logged(text: str, before: str, after: str) -> Dict[str, Any]:
@@ -91,13 +119,17 @@ def operating_point(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Dict
 
 
 def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]], outcome: str, removed: Optional[bool], text: str,
-                  items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any]) -> Dict[str, Any]:
+                  items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any], saved: Sequence[Tuple[Any, Any]]) -> Dict[str, Any]:
     """What a report on vLLM holds besides the fields of every report."""
-    pin, replies = vllm.load_pin(), _replies(items)
+    pin, replies, names = vllm.load_pin(), _replies(items), [name for name, _ in saved]
+    known = {entry[0] for entry in vllm.logged_requests(text) if entry}
     return {"engine": "vllm", "engine_image": {key: pin[key] for key in ("image", "digest", "engine_version", "cuda")},
             "requested_server": {"image": vllm.image_reference(pin), "arguments": vllm.serve_options(request)},  # holds no path of this machine
             "accounting": {"replies": len(replies), "requests_logged": recorded["requests"], "reply_tokens": sum(row["tokens"] or 0 for row in replies),
-                           "tokens_counted": recorded["output_tokens"], "not_shown_by_the_server": vllm.NOT_IN_THE_LOG},
+                           "tokens_counted": recorded["output_tokens"],
+                           "reply_ids_in_the_log": len(known & {name for name in names if isinstance(name, str)}),
+                           "reply_ids_sha256": lane._digest(sorted(names)) if names and all(isinstance(name, str) for name in names) else None,
+                           "models_named": len({model for _, model in saved if isinstance(model, str) and model}), "not_shown_by_the_server": vllm.NOT_IN_THE_LOG},
             "operating_point": operating_point(request, seen) if seen else None, "server_removed": removed,
             "server_failure": vllm.diagnose(text, loading=False) if outcome == "server_exited" else None,
             "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM}
