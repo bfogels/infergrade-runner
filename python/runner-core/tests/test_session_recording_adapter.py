@@ -251,6 +251,49 @@ class AdapterRecordingTests(unittest.TestCase):
                 self.assertIs(metrics["natural_stop"], expected)
                 self.assertEqual(metrics["latency_ms"], 9)
 
+    def test_invalid_streams_keep_text_and_final_limit_but_lose_natural_stop_credit(self):
+        for native in (False, True):
+            def chunk(text="", reason=None):
+                if native:
+                    return frame(content=text, stop=bool(reason), stop_type=reason)
+                return frame(id="x", choices=[dict(index=0, delta={"content": text}, finish_reason=reason)])
+
+            first = chunk("A")
+            stop, limit = chunk(reason="stop"), chunk(reason="length")
+            error = frame(error={"message": "failed"})
+            event = b"event: error\ndata: {}\n\n"
+            cases = [
+                ([first, stop, stop], "A", True, False),
+                ([first, chunk("B", "stop")], "AB", True, False),
+                ([first, b": event: error\n\n", stop], "A", True, False),
+                ([first, limit, stop], "A", None, None),
+                ([first, stop, chunk("B")], "AB", None, None),
+                ([first, stop, chunk("B", "stop")], "AB", None if native else True, None if native else False),
+                ([first, error, limit], "A", False, True),
+            ]
+            for problem in (error, event):
+                cases.extend([([first, problem, stop], "A", None, None), ([first, stop, problem], "A", None, None)])
+            for parts, text, natural, exhausted in cases:
+                with self.subTest(native=native, parts=parts):
+                    _, result = chat([(1_000_000, b"".join(parts))], native=native)
+                    self.assertEqual(result["text"], text)
+                    for deployment in (False, True):
+                        metrics = llama_cpp._metrics_from_server_completion(result, {}, None, None, deployment=deployment)
+                        self.assertIs(metrics["natural_stop"], natural)
+                        self.assertIs(metrics["token_budget_exhausted"], exhausted)
+
+    def test_chat_must_finish_the_same_single_choice(self):
+        answer = frame(id="x", choices=[dict(index=0, delta={"content": "A"})])
+        stop = dict(index=0, delta={}, finish_reason="stop")
+        for trailer in (frame(id="y", choices=[stop]), frame(choices=[stop, stop]),
+                        frame(choices=[dict(stop, index=False)]), frame(choices=[dict(stop, index=1)]),
+                        frame(choices=[dict(stop, error={"code": 500})]),
+                        frame(choices=[stop]) + frame(choices=[dict(delta={"reasoning_content": "later"})])):
+            with self.subTest(trailer=trailer):
+                _, result = chat([(1_000_000, answer + trailer)])
+                self.assertEqual(result["text"], "A")
+                self.assertIsNone(llama_cpp._metrics_from_server_completion(result, {}, None, None)["natural_stop"])
+
     def test_parser_success_cannot_hide_an_unobserved_read(self):
         # The adapter stops at [DONE]. The transport has another read it never consumed.
         chunks = [(1, frame(choices=[{"delta": {"content": "x"}, "finish_reason": "stop"}])),

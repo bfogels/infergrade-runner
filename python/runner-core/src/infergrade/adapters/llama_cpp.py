@@ -2621,6 +2621,7 @@ def _stream_server_completion(
     first_token_ms: Optional[float] = None
     first_content_ms: Optional[float] = None  # deployment TTFT clock; capabilities keep first_token_ms
     final_payload: Optional[Dict[str, Any]] = None
+    conflicting_finish = False
     content_chunks: List[str] = []
     try:
         with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
@@ -2629,13 +2630,17 @@ def _stream_server_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if not text or not text.startswith("data:"):
+                if text.startswith("event:") and text[6:].strip() == "error":
+                    conflicting_finish = True
+                if not text.startswith("data:"):
                     continue
                 try:
                     chunk_payload = json.loads(text[len("data:") :].strip())
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp streaming JSON: %s" % text) from exc
                 content = chunk_payload.get("content")
+                if chunk_payload.get("error") is not None or (final_payload is not None and content):
+                    conflicting_finish = True
                 if first_token_ms is None or first_content_ms is None:
                     first_token_ms, first_content_ms = _observe_first_times(
                         started, first_token_ms, first_content_ms,
@@ -2645,12 +2650,18 @@ def _stream_server_completion(
                 if content:
                     content_chunks.append(content)
                 if chunk_payload.get("stop"):
+                    if chunk_payload["stop"] is not True or (
+                        final_payload is not None and final_payload.get("stop_type") != chunk_payload.get("stop_type")
+                    ):
+                        conflicting_finish = True
                     final_payload = chunk_payload
     except urllib_error.HTTPError as exc:
         body = _decode_utf8_lossy(exc.read())
         raise RuntimeError("llama.cpp completion request failed: %s %s" % (exc.code, body))
     if final_payload is None:
         raise RuntimeError("llama.cpp streaming completion ended without a final payload.")
+    if conflicting_finish:
+        final_payload["conflicting_finish"] = True
     return {
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         "first_token_ms": first_token_ms,
@@ -2753,6 +2764,7 @@ def _stream_server_chat_completion(
     content_chunks: List[str] = []
     reasoning_chars = 0
     finish_reason: Optional[str] = None
+    completion_id: Optional[str] = None
     conflicting_finish = False
     try:
         with _open_server_request(request, timeout=_SERVER_REQUEST_TIMEOUT_SECONDS) as response:
@@ -2761,7 +2773,9 @@ def _stream_server_chat_completion(
                 if not line:
                     break
                 text = line.decode("utf-8", errors="replace").strip()
-                if not text or not text.startswith("data:"):
+                if text.startswith("event:") and text[6:].strip() == "error":
+                    conflicting_finish = True
+                if not text.startswith("data:"):
                     continue
                 event = text[len("data:") :].strip()
                 if event == "[DONE]":
@@ -2770,6 +2784,16 @@ def _stream_server_chat_completion(
                     chunk_payload = json.loads(event)
                 except json.JSONDecodeError as exc:
                     raise RuntimeError("Malformed llama.cpp chat streaming JSON: %s" % text) from exc
+                # Keep the original answer and counts. Only unambiguous streams
+                # can establish a natural end for completion timing.
+                if chunk_payload.get("error") is not None:
+                    conflicting_finish = True
+                if "id" in chunk_payload:
+                    current = chunk_payload["id"]
+                    if not isinstance(current, str) or not current or completion_id not in (None, current):
+                        conflicting_finish = True
+                    else:
+                        completion_id = current
                 if chunk_payload.get("timings"):
                     final_payload["timings"] = chunk_payload["timings"]
                 if chunk_payload.get("usage"):
@@ -2779,6 +2803,14 @@ def _stream_server_chat_completion(
                     continue
                 choice = choices[0]
                 delta = dict(choice.get("delta") or {})
+                index = choice.get("index", 0)
+                if len(choices) != 1 or type(index) is not int or index != 0 or choice.get("error") is not None:
+                    conflicting_finish = True
+                # A repeated terminal choice can carry its final text. A new
+                # nonterminal generation after a finish is contradictory.
+                generated = ("content", "reasoning_content", "reasoning", "tool_calls", "function_call")
+                if finish_reason is not None and choice.get("finish_reason") is None and any(delta.get(k) for k in generated):
+                    conflicting_finish = True
                 content = delta.get("content")
                 reasoning_chars += len(str(delta.get("reasoning_content") or ""))
                 if content:
@@ -2904,7 +2936,7 @@ def _metrics_from_server_completion(
     chat = final_payload.get("protocol") == "openai_chat_completions"
     if stop_type in {"limit", "length", "max_tokens"}:
         natural_stop, token_budget_exhausted = False, True
-    elif chat and final_payload.get("conflicting_finish"):
+    elif final_payload.get("conflicting_finish"):
         natural_stop, token_budget_exhausted = None, None
     elif stop_type == "stop" or (not chat and stop_type in {"eos", "word"}):
         natural_stop, token_budget_exhausted = True, False
