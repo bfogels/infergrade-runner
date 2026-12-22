@@ -155,11 +155,17 @@ blocks those, tasks do not start.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time | Passed or not passed, shown as `out_of_time` |
-| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here, but nothing shows whose fault it was |
+| `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here. `tests_lost_to: package_lock` says that a package install was still running, most likely the agent's own |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
+
+**A missed deadline stays visible.** Each try has `agent_out_of_time`, also if it got no grade, and the summary counts
+the scheduled trials with such a try. Null means that another error hides it. The try's time and tokens stay too. On 21
+December 2026 a model on a Mac ran `apt-get install` until its 900 seconds were over. The tests could not get the package
+lock, none ran, and Harbor wrote 0. That is a missed deadline and no grade, not a failed task.
 
 There is no score unless every scheduled task was graded. Nothing is retried within a
 run. `--resume` runs an interrupted task again from scratch, and an ungraded one **once**.
+An ungraded one gets no second try if its agent ran out of time or left the package lock held: the model had its turn.
 A graded task is never repeated. Repeating until something passes would inflate the
 score, so a task that stays ungraded leaves the run without one. The summary shows
 `run_again` and `tries_used_up`, and `set_aside` lists the first tries. The files of

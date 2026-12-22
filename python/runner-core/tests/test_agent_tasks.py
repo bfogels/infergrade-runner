@@ -22,6 +22,13 @@ from test_public_harness import make_request
 
 PINS = agents.load_tasks()
 TASK = next(task for task in PINS["tasks"] if task["name"] == "log-summary-date-ranges")
+# What the tests' setup printed on 21 December 2026, when the agent's own `apt-get install` still ran at its deadline.
+LOCKED = b"""Reading package lists...
+E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 496 (apt-get)
+E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?
+/tests/test.sh: line 8: curl: command not found
+/tests/test.sh: line 19: uvx: command not found
+"""
 
 
 def agent_request(work, tasks="log-summary-date-ranges", trials=1, limits=None, **behavior):
@@ -42,11 +49,11 @@ class AccountingTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4):
-        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests)
+    def trial(self, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, printed=None):
+        self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests, printed=printed)
         return agents.read_trial(self.work / "job", TASK)
 
-    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True):
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True, printed=None):
         """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed."""
         shutil.rmtree(job, ignore_errors=True)
         for n in range(copies):
@@ -55,6 +62,8 @@ class AccountingTests(unittest.TestCase):
             (folder / "verifier").mkdir()
             if tests is not None:
                 (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
+            if printed is not None:
+                (folder / "verifier/test-stdout.txt").write_bytes(printed)
             (folder / "lock.json").write_text(json.dumps({"task": {"digest": digest}}))
             (folder / "result.json").write_text(json.dumps({
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
@@ -86,6 +95,47 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
         with self.assertRaisesRegex(lane.HarnessError, "other files"):
             self.trial(digest="sha256:other")
+
+    def test_a_missed_deadline_stays_on_record_beside_a_missing_grade(self):
+        late, zero = {"error": "AgentTimeoutError"}, {"rewards": {"reward": 0}}
+        for name, change, status, ending, missed, lost in (
+                ("the Mac failure", {**late, **zero, "tests": None, "printed": LOCKED}, "ungraded", "tests_did_not_start", True, "package_lock"),
+                ("late, no reason printed", {**late, **zero, "tests": None}, "ungraded", "tests_did_not_start", True, None),
+                ("in time, lock still held", {**zero, "tests": None, "printed": LOCKED}, "ungraded", "tests_did_not_start", False, "package_lock"),
+                ("in time, network gone", {**zero, "tests": None, "printed": b"curl: (6) Could not resolve host: astral.sh"}, "ungraded", "tests_did_not_start", False, None),
+                ("late, tests failed", {**late, **zero}, "graded", "out_of_time", True, None),
+                ("late, tests passed", late, "graded", "out_of_time", True, None),
+                # The lock was free again before the tests ran: a grade is a grade.
+                ("tests failed after a lock message", {**zero, "printed": LOCKED}, "graded", "finished", False, None),
+                ("passed", {}, "graded", "finished", False, None),
+                ("another error hides it", {"error": "VerifierTimeoutError"}, "ungraded", "error:VerifierTimeoutError", None, None),
+                ("nothing was left", {"copies": 0}, "ungraded", "no_result", None, None)):
+            with self.subTest(name):
+                row = self.trial(**change)
+                self.assertEqual((row["status"], row["ending"], row.get("agent_out_of_time"), row.get("tests_lost_to")), (status, ending, missed, lost))
+                if row["ending"] == "tests_did_not_start":  # what it cost stays, and no outcome is made of it
+                    self.assertEqual((row["passed"], row["agent_seconds"], row["turns"], row["output_tokens"]), (None, 90.5, 3, 5))
+                self.assertNotIn("496", json.dumps(row), "no text of the task is copied")
+
+    def test_a_model_that_had_its_turn_gets_no_second_answer(self):
+        lost = {"rewards": {"reward": 0}, "tests": None}
+        for name, ending, starts, missed in (("late", {**lost, "error": "AgentTimeoutError"}, 1, 1), ("lock", {**lost, "printed": LOCKED}, 1, 0), ("unknown reason", lost, 2, 0)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(self.attached(), [ending, {}], 2)
+                self.assertEqual((len(ran), reports[-1]["state"]), (starts, "complete" if starts == 2 else "incomplete"))
+                first = reports[0]["summary"]
+                self.assertEqual((first["agent_out_of_time"], first["ungraded"], first["passed"], first["rate"]), (missed, 1, None, None))
+                self.assertEqual(first["tries_used_up"], 2 - starts, "says whether a resume can still earn a grade")
+
+    def test_missed_deadlines_are_counted_once_for_each_trial(self):
+        def row(trial, missed, **more):
+            return {"task": "a", "trial": trial, "status": "graded", "passed": True, "ending": "finished", "agent_out_of_time": missed, **more}
+        rows = [row(0, True, ending="out_of_time"), row(1, False), row(2, None)]
+        found = agents.summarize(rows, 3, [row(0, True, status="ungraded", passed=None, interrupted=True), row(1, True, status="ungraded", passed=None, interrupted=True)])
+        self.assertEqual((found["agent_out_of_time"], found["out_of_time"]), (2, 1))
+        older = [{key: value for key, value in one.items() if key != "agent_out_of_time"} for one in rows]
+        self.assertEqual(agents.summarize(older, 3)["passed"], 3, "a report made before this field is still read")
 
     def test_no_score_unless_every_trial_was_graded(self):
         def row(task, passed, status="graded"):

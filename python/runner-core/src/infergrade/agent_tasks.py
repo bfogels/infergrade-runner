@@ -40,6 +40,8 @@ PULL_AHEAD = 2 * 10**9  # booked while an image is fetched, because Docker does 
 _SCORED_ENDINGS = {None: "finished", "AgentTimeoutError": "out_of_time"}
 _LABEL = "infergrade.agent-run"
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
+# In the output of the tests' own setup: an install that the agent left running still holds the package manager.
+_PACKAGE_LOCK = re.compile(rb"Could not get lock /var/(?:lib|cache)/(?:dpkg|apt)/|Unable to acquire the dpkg frontend lock")
 
 
 def load_tasks() -> Dict[str, Any]:
@@ -628,11 +630,20 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
             if listing is None and not (at_once and result["verifier_result"]["rewards"]["reward"] == 0):
                 raise lane.HarnessError("rewards without their test listing")
             outcome = grade(result, lock, listing, task)
+            if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
+                outcome["tests_lost_to"] = "package_lock"
     if not trials and ("trial" in seen or answered):
         raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
     if outcome is None and "result" in seen:
         raise lane.HarnessError("the try's result was there and was not read")
     return outcome
+
+
+def _package_lock_held(output: Path) -> bool:
+    """Whether the tests' setup said that another process held the package manager. It explains a missing grade and never makes one."""
+    with contextlib.suppress(OSError), open(output, "rb", opener=_no_link) as handle:
+        return stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and bool(_PACKAGE_LOCK.search(handle.read(1 << 20)))
+    return False
 
 
 def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any]) -> Dict[str, Any]:
@@ -643,6 +654,8 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any]) -> Dict
     error, rewards = (result.get("exception_info") or {}).get("exception_type"), (result.get("verifier_result") or {}).get("rewards") or {}
     used, details = result.get("agent_result") or {}, (result.get("agent_result") or {}).get("metadata") or {}
     row.update(ending=_SCORED_ENDINGS.get(error, "error:%s" % error if str(error).isidentifier() else "error"),
+               # On its own, because `ending` has room for one reason. Null if another error hides it.
+               agent_out_of_time=error == "AgentTimeoutError" if error in _SCORED_ENDINGS else None,
                input_tokens=_count(used.get("n_input_tokens")), output_tokens=_count(used.get("n_output_tokens")), turns=_count(details.get("n_episodes")),
                context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
                setup_seconds=_total(_seconds(result.get("environment_setup")), _seconds(result.get("agent_setup"))), test_seconds=_seconds(result.get("verifier")))
@@ -715,7 +728,9 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     graded = [row for row in rows if row["status"] == "graded"]
     result: Dict[str, Any] = {"scheduled": scheduled, "graded": len(graded), "ungraded": len(rows) - len(graded), "not_run": scheduled - len(rows),
                               "out_of_time": sum(row["ending"] == "out_of_time" for row in rows),
-                              "run_again": sum(not row.get("interrupted") and not row.get("unproven") for row in set_aside), "tries_used_up": sum(row["status"] != "graded" and tries(row, set_aside) + 1 >= MAX_TRIES for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
+                              # Every scheduled trial whose agent missed its deadline in any try, graded or not.
+                              "agent_out_of_time": len({(row["task"], row.get("trial")) for row in (*rows, *set_aside) if row.get("agent_out_of_time")}),
+                              "run_again": sum(not row.get("interrupted") and not row.get("unproven") for row in set_aside), "tries_used_up": sum(row["status"] != "graded" and not may_run_again(row, set_aside) for row in rows), "passed": None, "passed_in_time": None, "rate": None, "wilson_95": None,
                               "time_per_task": time_per_task(rows, set_aside, scheduled)}
     if interrupted_tries > sum(bool(row.get("interrupted")) for row in set_aside):  # an old run kept no time for some of them
         result["time_per_task"].update(partial=True, total_seconds=None)
@@ -938,7 +953,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             return problem
     last = _last_try(record)
     # A trial without a grade says nothing yet, so resuming runs it again, once. Trying until it passes would bias the score.
-    again = [row for row in record["trials"] if row["status"] != "graded" and tries(row, record["set_aside"]) + 1 < MAX_TRIES]
+    again = [row for row in record["trials"] if may_run_again(row, record["set_aside"])]
     record["trials"] = [row for row in record["trials"] if row not in again]
     record["set_aside"] += again
     _point_to(record, last)  # the same row, wherever it is now
@@ -1356,6 +1371,15 @@ def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int]
 
 def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
     return sum(not old.get("interrupted") and (old["task"], old["trial"]) == (row["task"], row["trial"]) for old in set_aside)
+
+
+def may_run_again(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> bool:
+    """Whether a trial without a grade gets its one more try. Not if the model had its turn and lost the grade by it.
+
+    It used its whole time, or a package install of its own still blocked the tests: another answer would then hide a
+    deadline that the user saw missed.
+    """
+    return row["status"] != "graded" and not row.get("agent_out_of_time") and not row.get("tests_lost_to") and tries(row, set_aside) + 1 < MAX_TRIES
 
 
 def _agent_worked(outcome: Mapping[str, Any]) -> bool:
