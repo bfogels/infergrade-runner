@@ -5,6 +5,7 @@ import {initStartupSettings} from './startupSettings.js';
 import {initAdmissionSettings} from './admissionSettings.js';
 import {initGpuSettings} from './gpuSettings.js';
 import {initStorageControls} from './storageControls.js';
+import { askFirst } from './askFirst.js';
 import {initMachineSettings} from './machineSettings.js';
 import {initBackgroundSettings,listenerEventMatches} from './backgroundSettings.js';
 import { initModelDiscovery, selectableLocalModel } from './modelDiscovery.js';
@@ -16,6 +17,7 @@ import "./styles.css";
 import {pageState,setPageState} from "./desktopState.js";
 import {devicePairingController} from "./devicePairing.js";
 import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck} from "./desktopNavigation.js";
+import { modelDisplayName } from './desktopViews.js';
 initDesktopNavigation();
 import packageInfo from "../package.json";
 import {
@@ -1151,9 +1153,12 @@ function keepFocus(control) {
 }
 
 async function clearModelCache() {
-  if (!window.confirm("Clear managed Runner downloads without Keep? Legacy and external files are preserved. Finish active work and stop listening first.")) {
-    return null;
-  }
+  const yes = await askFirst({
+    title: "Clear unkept downloads?",
+    message: "This deletes the model files that Runner downloaded and that are not marked Keep. Your other files stay. You can download the models again.",
+    yes: "Clear downloads",
+  });
+  if (!yes) return null;
   const payload = await changeModelCache(clearModelCacheButton, (invoke) => invoke("clear_desktop_model_cache"), {
     failed: (error) => `Could not clear downloads: ${error.message || error}`,
     applied: (downloads) => !downloads.some((file) => file.managed && !file.keep),
@@ -3289,7 +3294,12 @@ async function resetPairing() {
   if(browserPairing?.isActive())await browserPairing.cancel();
   const wasListening = Boolean(childProcess);
   if (wasListening) {
-    if (await stopRunner() === false) return;
+    const stopped = await stopRunner({
+      title: "Disconnect this machine?",
+      message: "It stops listening, and a benchmark that is running will be interrupted. To use this machine with Hub again, you connect it again.",
+      yes: "Disconnect",
+    });
+    if (stopped === false) return;
     childProcess = null;
     setRunnerButtonsDisabled("start", false);
     setRunnerButtonsDisabled("stop", true);
@@ -3420,7 +3430,11 @@ async function runNativeFirstRun() {
   }
 }
 
-async function stopRunner() {
+async function stopRunner(question = {
+  title: "Stop listening?",
+  message: "A benchmark that is running will be interrupted. Partial results may be resumable.",
+  yes: "Stop listening",
+}) {
   if (!childProcess) {
     return;
   }
@@ -3435,7 +3449,10 @@ async function stopRunner() {
     return;
   }
 
-  if (!window.confirm("Stop listening? An active benchmark will be interrupted. Partial results may be resumable.")) return false;
+  const asked = childProcess;
+  if (!await askFirst(question)) return false;
+  // While the question was open, listening can have ended by itself, or started anew.
+  if (childProcess !== asked) return childProcess ? false : undefined;
   const invoke = await loadTauriInvoke();
   if (invoke && childProcess.rustManaged) {
     await invoke("stop_runner_listener");
@@ -3459,7 +3476,7 @@ pairButton.addEventListener("click", () => {
 
 resetPairingButtons.forEach((button) => button.addEventListener("click", () => {
   resetPairing().catch((error) => {
-    pairState.textContent = "Reset pairing could not finish. You can still paste a fresh code and try again.";
+    pairState.textContent = error.unasked ? error.message : "Reset pairing could not finish. You can still paste a fresh code and try again.";
     appendLog(`Could not reset pairing: ${error.message || error}`);
   });
 }));
@@ -3495,7 +3512,10 @@ assignmentStartListeningButton?.addEventListener("click", () => {
 });
 
 stopButtons.forEach((button) => button.addEventListener("click", () => {
-  stopRunner().catch((error) => appendLog(`Could not stop Runner: ${error.message || error}`));
+  stopRunner().catch((error) => {
+    if (error.unasked) pairState.textContent = error.message;
+    appendLog(`Could not stop Runner: ${error.message || error}`);
+  });
 }));
 
 clearLogsButton.addEventListener("click", () => {
@@ -3673,9 +3693,7 @@ modelCacheNextButton?.addEventListener("click", () => {
 
 clearModelCacheButton?.addEventListener("click", () => {
   clearModelCache().catch((error) => {
-    if (modelCacheStatus) {
-      modelCacheStatus.textContent = `Could not clear cached models: ${error.message || error}`;
-    }
+    setPageState('models',{cacheStatus:error.unasked ? error.message : `Could not clear downloads: ${error.message || error}`});
     appendLog(`Could not clear model cache: ${error.message || error}`);
   });
 });
@@ -3912,7 +3930,10 @@ library.addEventListener('click',async event=>{
  if(target.dataset.libraryPage){setPageState('models',{library:{...pageState('models').library,page:Number(target.dataset.libraryPage)}});library.querySelector('button:not(:disabled)')?.focus();return;}
  if(target.dataset.libraryCheck){openModelCheck();privateBenchmark.chooseFile(target.dataset.libraryCheck);return;}
  const id=target.dataset.libraryDelete;if(!id)return;
- if(!window.confirm('Delete this InferGrade download? It can be downloaded again.'))return;
+ const file=(pageState('models').library?.downloads||[]).find(one=>one.artifact_id===id);
+ try{
+  if(!await askFirst({title:'Delete this download?',message:`${modelDisplayName(file?.name||'This model file')} is deleted from this machine. You can download it again.`,yes:'Delete'}))return;
+ }catch(error){setPageState('models',{cacheStatus:error.message});return;}
  const updated=await changeModelCache(target,invoke=>invoke('clear_desktop_model_cache',{artifactId:id}),{
   failed:()=>'Could not delete the download. Try again.',applied:downloads=>!downloads.some(file=>file.artifact_id===id)});
  if(updated)setPageState('home',{lowDisk:false});

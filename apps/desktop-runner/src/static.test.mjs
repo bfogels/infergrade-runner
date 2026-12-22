@@ -164,7 +164,8 @@ test("desktop details drawer keeps runtime, logs, and support progressive", () =
   assert.equal(js.includes("form.elements.firstRunUploadRunId"), false);
   assert.equal(js.includes("form.elements.runtimeId"), false);
   assert.ok(js.includes("Paired through the OS credential store. Tokens stay out of this browser UI."));
-  assert.ok(js.includes("await stopRunner()"));
+  // Disconnect asks its own question, waits for the stop, and goes no further after a no.
+  assert.match(js, /const stopped = await stopRunner\(\{\s*title: "Disconnect this machine\?"[\s\S]{0,400}?\}\);\s*if \(stopped === false\) return;/);
   assert.ok(js.includes('invoke("llama_cpp_runtime_plan"'));
   assert.ok(js.includes('invoke("install_managed_llama_cpp_runtime"'));
   assert.ok(js.includes('invoke("remove_selected_llama_cpp_runtime"'));
