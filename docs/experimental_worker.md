@@ -70,9 +70,8 @@ confirms the job, the claim and the digest of the exact report.
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no
 job. While a normal job runs, from download to upload, this worker gives its job back and tries again
 every minute. They see each other through one lock file, so both must run as the same user with the same
-`INFERGRADE_HARNESS_CACHE_DIR`. A Hub job started by hand with `infergrade run-job` takes the lock like the
-listener. `run`, `run-config`, `benchmark-local`, `bench` and `observe-runtime` do not take it, so do not
-start them during a measurement. A Runner in a container has its own lock file and is not seen either.
+`INFERGRADE_HARNESS_CACHE_DIR`. Benchmarks started by hand take part too, see [machine admission](machine_admission.md).
+A Runner in a container has its own lock file and is not seen.
 
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
 in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is

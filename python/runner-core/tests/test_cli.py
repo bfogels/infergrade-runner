@@ -10,6 +10,11 @@ sys.path.insert(0, "python/runner-core/src")
 from infergrade.cli import main
 from infergrade.models import RunRequest
 from infergrade.transport import RunnerConnectionError
+from own_harness_cache import use_own_harness_cache
+
+
+def setUpModule():
+    use_own_harness_cache()
 
 
 class CliTests(unittest.TestCase):
