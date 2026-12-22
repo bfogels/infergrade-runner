@@ -586,8 +586,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         raise lane.HarnessError("the saved plan changed since the earlier attempt; start a new folder")
     carried = _carried(private, plan, {"identity": identity, "attempts": attempts}) if previous and plan else {}
     tokens_left = request["limits"]["total_output_tokens"] - tokens_spent(read_journal(private / "requests.jsonl"))
-    if plan and tokens_left <= 0 and sum(map(len, carried.values())) < len(plan):
-        raise lane.HarnessError("the output token limit of this run is used up, and items are still open; start a new folder")
+    # Over the limit no attempt can give a score. Right at the limit one can, if only the grading is missing.
+    if plan and (tokens_left < 0 or tokens_left == 0 and sum(map(len, carried.values())) < len(plan)):
+        raise lane.HarnessError("the output token limit of this run is used up; start a new folder")
     started, reason, seen, result = time.monotonic(), None, None, None
     deadline = started + request["limits"]["wall_seconds"] - spent
     attempt = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0, "outcome": "running", "replies_carried": sum(map(len, carried.values()))}

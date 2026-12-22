@@ -277,7 +277,7 @@ class Cases:
 
     def test_no_request_is_passed_on_once_the_tokens_are_spent(self):
         rows = [row("find g%d" % n, ["g%d" % n]) for n in range(70)]
-        for limit, outcome, most in ((1, "output_token_limit", 32), (96, "output_token_limit", 63), (210, "finished", 70)):  # 3 tokens each
+        for limit, outcome, most in ((1, "output_token_limit", 32), (96, "output_token_limit", 63), (209, "output_token_limit", 70), (210, "finished", 70)):  # 3 tokens each
             with self.subTest(limit):
                 server = self.server(delay=0.3)
                 request = self.request(server, rows)
