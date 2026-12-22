@@ -158,7 +158,9 @@ def _read_reply(body: Any) -> Optional[Dict[str, Any]]:
         counts = [usage["prompt_tokens"], usage["completion_tokens"]]
         if any(type(count) is not int or count < 0 for count in counts):  # HELMET takes any value here, Runner does not count with it
             return None
-        return {"has_content": content is not None, "finish": choice.get("finish_reason"), "input_tokens": counts[0],
+        named, ending = reply.get("model"), choice.get("finish_reason")
+        return {"choices": len(reply["choices"]), "model_sha256": hashlib.sha256(named.encode()).hexdigest() if isinstance(named, str) and named else None,
+                "has_text": bool(content), "has_content": content is not None, "finish": ending if ending in ("stop", "length") else "missing" if ending is None else "other", "input_tokens": counts[0],
                 "output_tokens": counts[1], "reasoning": bool(thought) or "</think>" in (content or "") or "<think>" in (content or ""),
                 "reply_sha256": hashlib.sha256((content or "").encode()).hexdigest()}
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -454,6 +456,24 @@ def request_problem(identity: Mapping[str, Any], entries: List[Mapping[str, Any]
     return None
 
 
+def reply_problem(identity: Mapping[str, Any], entries: List[Mapping[str, Any]]) -> Optional[str]:
+    """HELMET grades the text of any 200 answer. This asks whether the answers can be those of one model that kept to the request.
+
+    HELMET's own files and grades stay as they are; only the score is withheld.
+    """
+    replies = [entry["reply"] for entry in entries if usable(entry)]
+    if any(reply["choices"] != 1 for reply in replies):
+        return "server_sent_more_than_one_choice"
+    if any(reply["finish"] not in ("stop", "length") for reply in replies):  # a reply cut at the limit is an ordinary, counted one
+        return "server_did_not_end_a_reply_properly"
+    if any(not reply["input_tokens"] or reply["output_tokens"] > identity["generation"]["max_tokens"] or (reply["has_text"] and not reply["output_tokens"]) for reply in replies):
+        return "server_token_counts_do_not_fit_the_request"
+    names = {reply["model_sha256"] for reply in replies}
+    if None in names:
+        return "server_did_not_name_its_model"
+    return "server_named_more_than_one_model" if len(names) > 1 else None
+
+
 def evidence_class(request: Mapping[str, Any]) -> str:
     """A stand-in server or invented data can only show that the machinery works."""
     return "plumbing_check" if request["server"]["stand_in"] or request["data"]["origin"] == "synthetic" else "community_observation"
@@ -480,6 +500,9 @@ def _carried(private: Path, plan: List[Mapping[str, Any]], record: Mapping[str, 
         raise lane.HarnessError("HELMET finished this run, so there is nothing to continue; start a new folder")
     entries = read_journal(private / "requests.jsonl")
     saved = saved_replies(entries)
+    problem = reply_problem(record["identity"], entries)
+    if problem:
+        raise lane.HarnessError("the saved replies cannot give a score (%s); start a new folder" % problem)
     if any(not usable(entry) and entry.get("problem") != "stopped" and entry["key"] not in saved for entry in entries):
         raise lane.HarnessError("a request had already failed when this run stopped, and continuing would give it extra tries; start a new folder")
     wanted = Counter(item["key"] for item in plan)
@@ -502,7 +525,13 @@ def _verdict(request: Mapping[str, Any], identity: Mapping[str, Any], plan: List
         return "finished_without_every_item"
     if Counter(entry["key"] for entry in entries if usable(entry)) != Counter(item["key"] for item in plan):
         return "graded_replies_do_not_match_the_saved_ones"  # such as a reply whose token counts are not counts
-    return request_problem(identity, entries) or "finished"
+    return request_problem(identity, entries) or reply_problem(identity, entries) or "finished"
+
+
+def private_files(private: Path, number: int) -> Dict[str, str]:
+    """Digests of the files a run keeps: HELMET's own, the journal and the plan."""
+    files = [path for path in sorted((private / ("output-%d" % number)).glob("*")) + [private / "requests.jsonl", private / "plan.json"] if path.is_file()]
+    return {str(path.relative_to(private)): lane._sha256_file(path) for path in files}
 
 
 def build_report(request: Mapping[str, Any], identity: Mapping[str, Any], plan: List[Mapping[str, Any]], attempts: List[Mapping[str, Any]], private: Path) -> Dict[str, Any]:
@@ -511,13 +540,12 @@ def build_report(request: Mapping[str, Any], identity: Mapping[str, Any], plan: 
     name, complete = "output-%d" % attempt["number"], attempt["outcome"] == "finished"
     entries, result = _last(read_journal(private / "requests.jsonl"), attempt["number"]), read_output(private / name)
     items = match(plan, result, entries)
-    files = [path for path in sorted((private / name).glob("*")) + [private / "requests.jsonl", private / "plan.json"] if path.is_file()]
     return {"report_version": REPORT_VERSION, "state": "complete" if complete else "incomplete", "outcome": attempt["outcome"], "experimental": True, "publishable": False,
             "evidence_class": evidence_class(request), "measures": "answers from fixed passages; not retrieval, not end-to-end RAG",
             "configuration": configuration(request, plan), "identity": identity, "identity_sha256": lane._digest(identity),
             "plan_sha256": lane._digest(plan), "reported_server": attempt["server"], "summary": summarize(plan, items, entries, result, complete),
             "load": {"helmet_threads": 32, "most_requests_at_once": attempt["most_requests_at_once"], "extra_requests": max(0, len(entries) - len(plan))},
-            "items": items, "attempts": attempts, "private_files": {str(path.relative_to(private)): lane._sha256_file(path) for path in files}}
+            "items": items, "attempts": attempts, "private_files": private_files(private, attempt["number"])}
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool, say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
@@ -547,7 +575,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     plan = lane._load(private / "plan.json") if (private / "plan.json").is_file() else None
     if previous and plan and lane._digest(plan) != previous["plan_sha256"]:
         raise lane.HarnessError("the saved plan changed since the earlier attempt; start a new folder")
-    carried = _carried(private, plan, {"attempts": attempts}) if previous and plan else {}
+    carried = _carried(private, plan, {"identity": identity, "attempts": attempts}) if previous and plan else {}
     started, reason, seen, result = time.monotonic(), None, None, None
     deadline = started + request["limits"]["wall_seconds"] - spent
     attempt = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0, "outcome": "running", "replies_carried": sum(map(len, carried.values()))}
@@ -639,16 +667,21 @@ def rescore(output: Path, cache: Path, request_payload: Any) -> Dict[str, Any]:
     home = lane.harness_home(spec, cache)
     check_files(request)
     identity = _identity(request, lane.verify_prepared(home, spec), spec)
-    if record["identity"] != identity:
+    if lane._digest(record["identity"]) != lane._digest(identity):
         raise lane.HarnessError("the request, the tokenizer files, the prepared harness or this Runner is not the one of that run")
-    for name, digest in dict(report.get("private_files") or {}).items():
-        if not (private / name).is_file() or lane._sha256_file(private / name) != digest:
+    attempt = record["attempts"][-1]
+    found, listed = private_files(private, attempt["number"]), report.get("private_files")  # found first: no name is taken from the report
+    if not isinstance(listed, dict) or set(listed) != set(found):
+        raise lane.HarnessError("the report does not say what its saved files say: private_files")
+    for name, digest in found.items():
+        if listed[name] != digest:
             raise lane.HarnessError("a saved file changed since the run: %s" % name)
-    plan, entries, attempt = lane._load(private / "plan.json"), read_journal(private / "requests.jsonl"), record["attempts"][-1]
+    plan, entries = lane._load(private / "plan.json"), read_journal(private / "requests.jsonl")
     first = read_output(private / ("output-%d" % attempt["number"]))
     # Nothing is taken from the report. Only times, the server's own words and the number of open requests have no other source than run.json.
-    rebuilt = json.loads(json.dumps(build_report(request, identity, plan, record["attempts"], private)))
-    wrong = sorted(key for key in {*report, *rebuilt} if key not in report or key not in rebuilt or report[key] != rebuilt[key])
+    rebuilt = build_report(request, identity, plan, record["attempts"], private)
+    # By their JSON, because Python takes 0 for False and 1 for True.
+    wrong = sorted(key for key in {*report, *rebuilt} if key not in report or key not in rebuilt or lane._digest(report[key]) != lane._digest(rebuilt[key]))
     if {"state": record["state"], "plan": record["plan_sha256"], "identity": record["identity_sha256"]} != \
             {"state": "complete", "plan": lane._digest(plan), "identity": lane._digest(identity)}:
         wrong.append("run.json")

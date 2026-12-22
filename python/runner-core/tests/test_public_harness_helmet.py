@@ -45,7 +45,7 @@ class ModelServer:
     """Answers with the word after "find" in the question. A mark such as [null] picks a fault."""
 
     def __init__(self, delay=0.0):
-        self.bodies, self.delay, self.build, self.lock = [], delay, "b1", threading.Lock()
+        self.bodies, self.delay, self.build, self.name, self.lock = [], delay, "b1", None, threading.Lock()
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -86,6 +86,22 @@ class ModelServer:
                     content = "Answer: other"
                 answer = {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
                           "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "length" if fault == "long" else "stop"}]}
+                if fault in ("abort", "tool_calls"):
+                    answer["choices"][0]["finish_reason"] = fault
+                if fault == "noending":
+                    del answer["choices"][0]["finish_reason"]
+                if fault == "two":
+                    answer["choices"].append(dict(answer["choices"][0], index=1))
+                if fault in ("none", "most", "toomany"):
+                    answer["usage"]["completion_tokens"] = {"none": 0, "most": 20, "toomany": 21}[fault]
+                if fault == "noprompt":
+                    answer["usage"]["prompt_tokens"] = 0
+                if fault == "othermodel":
+                    answer["model"] = "/home/someone/other"
+                if fault == "nomodel":
+                    del answer["model"]
+                if owner.name:
+                    answer["model"] = owner.name
                 if fault == "badcount":
                     answer["usage"]["completion_tokens"] = -1000
                 if fault == "nousage":
@@ -235,6 +251,30 @@ class Cases:
         self.assertEqual((report["outcome"], report["summary"]["scores"]), ("graded_replies_do_not_match_the_saved_ones", None))
         self.assertEqual((report["summary"]["statuses"], report["items"][4]["reply"]), ({"graded": 5}, None))
 
+    def test_replies_that_are_no_proper_answers_mean_no_score(self):
+        for fault, outcome in (("abort", "server_did_not_end_a_reply_properly"), ("noending", "server_did_not_end_a_reply_properly"),
+                               ("tool_calls", "server_did_not_end_a_reply_properly"), ("two", "server_sent_more_than_one_choice"),
+                               ("none", "server_token_counts_do_not_fit_the_request"), ("toomany", "server_token_counts_do_not_fit_the_request"), ("noprompt", "server_token_counts_do_not_fit_the_request"),
+                               ("othermodel", "server_named_more_than_one_model"), ("nomodel", "server_did_not_name_its_model"),
+                               ("most", "finished"), ("long", "finished")):
+            with self.subTest(fault):
+                report = self.run_it(self.request(self.server(), GOOD[:1] + [row("find g8 [%s]" % fault, ["g8"])]), fault)
+                self.assertEqual((report["outcome"], report["summary"]["scores"] is None, report["summary"]["statuses"]), (outcome, outcome != "finished", {"graded": 2}))
+                # HELMET's own grades stay, and what the server wrote as its name does not get out.
+                self.assertEqual([item["scores"]["substring_exact_match"] for item in report["items"]], [1.0, 1.0])
+                self.assertNotIn("someone", json.dumps(report))
+
+    def test_run_does_not_continue_on_another_model(self):
+        rows = [row("find g%d" % n, ["g%d" % n]) for n in range(40)]
+        server = self.server(delay=1.0)
+        request = self.request(server, rows)
+        journal = self.work / "out/private/requests.jsonl"
+        self.interrupt_when(lambda: journal.exists() and journal.read_bytes().count(b"\n") >= 20)
+        self.assertEqual(self.run_it(request)["outcome"], "interrupted")
+        server.name, server.delay = "another", 0.0  # and /models and /props still say the same
+        report = self.run_it(request, resume=True)
+        self.assertEqual((report["outcome"], report["summary"]["scores"]), ("server_named_more_than_one_model", None))
+
     def test_endless_retry_is_stopped(self):
         self.patch(helmet, "REQUESTS_PER_ITEM", 6)  # what an ordinary refusal takes, so only the endless kind goes over it
         ordinary = self.run_it(self.request(self.server(), GOOD + [row("find g8 [refused]", ["g8"])]), "ordinary")
@@ -351,7 +391,7 @@ class StandInTests(Cases, Setup):
         report = self.run_it(request)
         path, record_path = out / "report.json", out / "run.json"
         record = lane._load(record_path)
-        other = {"evidence_class": "community_observation", "publishable": True, "identity_sha256": "0" * 64, "plan_sha256": "1" * 64, "configuration": {}, "private_files": {}}
+        other = {"evidence_class": "community_observation", "publishable": True, "identity_sha256": "0" * 64, "plan_sha256": "1" * 64, "configuration": {}, "private_files": {}, "experimental": 1}
         for field in [*report, "added"]:
             if field in ("report_version", "state"):
                 continue  # any other value is refused before this
@@ -363,6 +403,12 @@ class StandInTests(Cases, Setup):
                     path.write_text(json.dumps({key: value for key, value in report.items() if key != field}))
                     with self.assertRaisesRegex(lane.HarnessError, "saved files say: %s$" % field):
                         helmet.rescore(out, self.cache, request)
+        for field, value in (("publishable", 0), ("private_files", {**report["private_files"], "../../elsewhere": "0" * 64}),
+                             ("summary", {**report["summary"], "items_that_any_reply_passes": False})):  # Python takes these for equal
+            with self.subTest(field, value=value):
+                path.write_text(json.dumps({**report, field: value}))
+                with self.assertRaisesRegex(lane.HarnessError, "saved files say: %s$" % field):
+                    helmet.rescore(out, self.cache, request)
         path.write_text(json.dumps(report))
         for field, value in (("state", "incomplete"), ("plan_sha256", "0" * 64), ("identity_sha256", "0" * 64)):
             with self.subTest("run.json " + field):
