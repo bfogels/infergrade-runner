@@ -142,6 +142,36 @@
         3,
         13
       ]
+    },
+    "helmet": {
+      "packages": [
+        {
+          "name": "transformers",
+          "version": "5.27.1",
+          "files_sha256": "8ab8291a6bc562b70e0a27161fd91152a4a9331fbe58d7516c584044b4c9ee23"
+        },
+        {
+          "name": "openai",
+          "version": "3.74.1",
+          "files_sha256": "58a9f2c065c7becfd626969d3a366232413c0a6bc23d0fc028cf00a8bd9d2ae4"
+        },
+        {
+          "name": "rouge_score",
+          "version": "0.1.2",
+          "files_sha256": "ca3bf32b02ef819e027a76ddab5a87a22242ce15deb48eb332673336ffb4af4f"
+        }
+      ],
+      "lock_file": "helmet-aeadacc.lock.txt",
+      "lock_sha256": "cd5c61c395a71e83aa0577d71e044e0d9b777de3a4e65aa71250dd439c57709d",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "builds_from_source": true
     }
   },
   "scorers": {
@@ -388,6 +418,43 @@
         "eval_checker/multi_turn_eval/func_source_code/web_search.py": {
           "sha256": "d39007b676640c560a65bcc0c4a9cff677a6a8da200a951d6d30bf7cac00037d",
           "size_bytes": 12578
+        }
+      }
+    },
+    "helmet": {
+      "harness": "helmet",
+      "repository": "https://github.com/princeton-nlp/HELMET",
+      "commit": "aeadacc6593e9a222a84b0660b186a4e23d2efda",
+      "license": "MIT",
+      "base_url": "https://raw.githubusercontent.com/princeton-nlp/HELMET/aeadacc6593e9a222a84b0660b186a4e23d2efda/",
+      "files": {
+        "eval.py": {
+          "sha256": "99eaaebe11efaa4c2d7932e6120cdbc2ad5104e273e352c299f2455285125909",
+          "size_bytes": 10188
+        },
+        "arguments.py": {
+          "sha256": "15534e71bfd4d0053f8d836021883450621f8914ced7f101c9f24f10c1f5fd4e",
+          "size_bytes": 5186
+        },
+        "model_utils.py": {
+          "sha256": "9fd15826773fb7f213ac0629eb0db681419241c6d1773e16f1f51f01483eb848",
+          "size_bytes": 54770
+        },
+        "data.py": {
+          "sha256": "f39e93be56316499793ad186c99790275deddafd87bdd9738ed093c4ec613452",
+          "size_bytes": 36046
+        },
+        "utils.py": {
+          "sha256": "86ceef1f3acbd9865eec8d95a5464a6e2d315e1d82ea6b9ae690582bf0ad1a50",
+          "size_bytes": 9048
+        },
+        "configs/rag_short.yaml": {
+          "sha256": "6a5d7304934b213254126b64587ce780cd4b51bcc02ca5849cb7ae86be5a72a5",
+          "size_bytes": 2112
+        },
+        "LICENSE": {
+          "sha256": "f460854d0318a2e3bdaece7970c6417e2a84e3b2e7c653f0046128af01315f77",
+          "size_bytes": 1094
         }
       }
     }
