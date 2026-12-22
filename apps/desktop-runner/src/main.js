@@ -22,7 +22,7 @@ import {
   assignmentEventRecovery,
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
-  assignmentProgressStage,
+  assignmentStageStates,
 
   assignmentStopped,
   assignmentTitleFromRunId,
@@ -449,23 +449,11 @@ function formatBytes(value = 0) {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
-const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
-
 function renderAssignmentStages({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
   if (!assignmentStages.length) return;
-  const currentId = assignmentProgressStage({ phase, checkName, waitingForListener, preflightStage });
-  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(currentId);
-  const isComplete = String(phase || "").toLowerCase() === "complete";
-  const isBlocked = assignmentStopped(phase);
+  const states = assignmentStageStates({ phase, checkName, waitingForListener, preflightStage });
   assignmentStages.forEach((item) => {
-    const itemIndex = ASSIGNMENT_STAGE_ORDER.indexOf(item.dataset.assignmentStage || "");
-    const stateName = !currentId
-      ? "pending"
-      : isComplete || itemIndex < currentIndex
-        ? "complete"
-        : itemIndex === currentIndex
-          ? isBlocked ? "blocked" : "current"
-          : "pending";
+    const stateName = states[item.dataset.assignmentStage || ""] || "pending";
     item.dataset.state = stateName;
     item.setAttribute("aria-current", stateName === "current" || stateName === "blocked" ? "step" : "false");
   });

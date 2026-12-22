@@ -758,8 +758,9 @@ export function assignmentStopped(phase = "") {
 
 // The worker names its own pre-execution stage. Its word outranks any guess
 // from the wording of a check.
+// "non_executing" is the readiness check before any bytes are fetched. It is
+// not a stage of the strip, so it names none.
 const PREFLIGHT_STAGES = {
-  non_executing: "download",
   artifact: "download",
   runtime_lock: "verify",
   model_load: "load",
@@ -794,6 +795,8 @@ export function assignmentProgressStage({ phase = "", checkName = "", waitingFor
     || normalizedCheck.includes("verify")
     || normalizedCheck.includes("artifact identity")
   ) return "verify";
+  // "Downloading" contains "loading": ask about the download first.
+  if (normalizedCheck.includes("download") || normalizedPhase.includes("download")) return "download";
   if (normalizedCheck.includes("model load") || normalizedCheck.includes("loading") || normalizedPhase.includes("load")) return "load";
   if (
     normalizedPhase.includes("running")
@@ -801,7 +804,27 @@ export function assignmentProgressStage({ phase = "", checkName = "", waitingFor
     || normalizedCheck.includes("benchmark")
     || normalizedCheck.includes("suite")
   ) return "benchmark";
-  if (normalizedCheck.includes("download") || normalizedPhase.includes("download")) return "download";
-  // A run that has only begun is at the first stage. Any other state names no stage.
-  return !normalizedPhase || normalizedPhase.includes("prepar") ? "download" : "";
+  // Preparing is not downloading: readiness checks come first. Nothing names a stage yet.
+  return "";
+}
+
+export const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
+
+// The state of every stage in the strip: complete, current, blocked or pending.
+// Stages before the current one are complete when the run's order proves it.
+// It does not for a run blocked at Check: a runtime check can fail in the
+// readiness pass, before anything is downloaded, so Download stays unconfirmed.
+export function assignmentStageStates({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
+  const current = assignmentProgressStage({ phase, checkName, waitingForListener, preflightStage });
+  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(current);
+  const complete = String(phase || "").toLowerCase() === "complete";
+  const blocked = assignmentStopped(phase);
+  const earlier = blocked && current === "verify" ? "pending" : "complete";
+  return Object.fromEntries(ASSIGNMENT_STAGE_ORDER.map((stage, index) => [stage,
+    !current ? "pending"
+      : complete ? "complete"
+        : index < currentIndex ? earlier
+          : index === currentIndex ? (blocked ? "blocked" : "current")
+            : "pending",
+  ]));
 }

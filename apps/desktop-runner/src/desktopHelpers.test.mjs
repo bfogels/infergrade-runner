@@ -8,6 +8,7 @@ import {
   assignmentPreflightPresentation,
   assignmentProgressStage,
   assignmentStopped,
+  assignmentStageStates,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -47,7 +48,9 @@ test("maps assignment progress to stable user-facing stages", () => {
 test("the worker's own stage outranks the wording of a check, and progress is never a stage", () => {
   // Events as the worker sends them.
   const event = (phase, checkName, stage, progress) => assignmentProgressStage({ phase, checkName, preflightStage: stage, progress });
-  assert.equal(event("Preparing", "Claim-bound checks pending", "non_executing", 16), "download");
+  // The readiness pass comes before any bytes are fetched: no stage yet.
+  assert.equal(event("Preparing", "Claim-bound checks pending", "non_executing", 16), "");
+  assert.equal(event("Preparing", "Local preflight", "", 12), "");
   assert.equal(event("Preparing", "Resolve exact artifact", "artifact", 24), "download");
   assert.equal(event("Preparing", "Bind immutable runtime", "runtime_lock", 30), "verify");
   // "runtime" in the check's name does not make loading the model a runtime check.
@@ -59,8 +62,9 @@ test("the worker's own stage outranks the wording of a check, and progress is ne
   // Without a structured stage the phase still places a run.
   assert.equal(event("Running", "deployment", "", 93), "benchmark");
   assert.equal(event("Finalizing", "finalization", "", 96), "benchmark");
-  assert.equal(event("Preparing", "Resolve configured backend", "", 30), "download");
-  assert.equal(event("", "", "", 0), "download");
+  assert.equal(event("Preparing", "Resolve configured backend", "", 30), "");
+  assert.equal(event("", "", "", 0), "");
+  assert.equal(event("Preparing", "Downloading model", "", 20), "download");
   // A state that is not a stage of the run names none, whatever its progress.
   for (const phase of ["New run needed", "Hub action needed", "Check in Hub"]) assert.equal(event(phase, "Terminal Hub handoff cleared", "", 100), "", phase);
   // An unknown structured stage is ignored, not trusted.
@@ -783,4 +787,27 @@ test("runtime installs run one at a time and stay busy until the last one ends",
   assert.deepEqual(log, ["busy", "start a", "end a", "start b", "end b", "idle"]);
   assert.equal(await run(slow("c")), "c");
   assert.deepEqual(log.slice(-4), ["busy", "start c", "end c", "idle"]);
+});
+
+test("stages before the current one are marked done only when the run's order proves it", () => {
+  const states = (phase, checkName, preflightStage = "") => Object.values(assignmentStageStates({ phase, checkName, preflightStage })).join(" ");
+  // A runtime check can fail in the readiness pass, before anything is downloaded.
+  assert.equal(states("Needs attention", "Runtime installation required"), "pending blocked pending pending pending pending");
+  assert.equal(states("Needs attention", "Saved runtime needs repair"), "pending blocked pending pending pending pending");
+  assert.equal(states("Needs attention", "Specialized runtime required"), "pending blocked pending pending pending pending");
+  // A failed download finished nothing.
+  assert.equal(states("Needs attention", "Model download failed"), "blocked pending pending pending pending pending");
+  // An unconfirmed upload did finish everything before it.
+  assert.equal(states("Needs attention", "Upload unconfirmed"), "complete complete complete complete blocked pending");
+  // A stopped run that names no stage claims none.
+  assert.equal(states("Interrupted", "runner_interrupted"), "pending pending pending pending pending pending");
+  assert.equal(states("Needs attention", "See logs for recovery detail"), "pending pending pending pending pending pending");
+  // A running job has passed the stages before its own.
+  assert.equal(states("Preparing", "Bind immutable runtime", "runtime_lock"), "complete current pending pending pending pending");
+  assert.equal(states("Running", "deployment", "complete"), "complete complete complete current pending pending");
+  assert.equal(states("Uploading", ""), "complete complete complete complete current pending");
+  assert.equal(states("Complete", ""), "complete complete complete complete complete complete");
+  // Before the worker names a stage, and while waiting for the listener, nothing is marked.
+  assert.equal(states("Preparing", "Local preflight"), "pending pending pending pending pending pending");
+  assert.equal(Object.values(assignmentStageStates({ phase: "Running", waitingForListener: true })).join(" "), "pending pending pending pending pending pending");
 });

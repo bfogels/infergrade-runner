@@ -39,9 +39,9 @@ Checked the same way as the first pass, on the same nine Home states and four pa
 
 Behaviour, not style, found while reviewing the screens above. The worker sends progress 100 with every failure and interruption, and the app read any progress of 90 or more as the Upload stage. A failed download showed Download to Benchmark as done and Upload blocked; an interrupted run showed Upload under a "Running" heading; a benchmark at 93% showed Upload before any upload began.
 
-A run is now placed by, in order, what its phase states, the worker's own structured stage (`preflight.stage`), then the wording of the phase and check. Progress is never read as a stage. A stopped run ("Needs attention" or "Interrupted") is placed only by what its failure names, with an empty bar, and no stage is claimed when nothing names one. The two "needs attention" screens in this folder are from this pass: the fixture's failure carries only the text "The model could not load", so no stage is marked.
+A run is now placed by, in order, what its phase states, the worker's own structured stage (`preflight.stage`), then the wording of the phase and check. Progress is never read as a stage. A stopped run ("Needs attention" or "Interrupted") is placed only by what its failure names, with an empty bar, and no stage is claimed when nothing names one. Stages before the current one are marked done only when the run's order proves it: a runtime check can fail in the readiness pass before anything is downloaded, so a run blocked at Check leaves Download unconfirmed, and the readiness pass itself names no stage. The two "needs attention" screens in this folder are from this pass: the fixture's failure carries only the text "The model could not load", so no stage is marked.
 
-Checked with the fixture's event bridge in Chromium at 1000×700, replaying five events as the worker serializes them plus two failures; 133 tests, the build, the capability test and the acceptance script pass; axe reports no violations on the nine Home states and four pages in both themes.
+Checked with the fixture's event bridge in Chromium at 1000×700, replaying fourteen events as the worker serializes them plus two more failures; 134 tests, the build, the capability test and the acceptance script pass; axe reports no violations on the nine Home states and four pages in both themes.
 
 ## What it keeps
 
