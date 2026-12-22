@@ -26,6 +26,19 @@ The setup file stays here. When the worker asks for work, the Hub learns only th
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
 
+## Which GPUs the worker uses
+
+For a managed llama.cpp server, the worker uses the cards saved on this machine
+in their saved order. An explicit `CUDA_VISIBLE_DEVICES` takes precedence,
+including an empty value. Without either, CUDA keeps its usual visibility.
+A missing or replaced selected card blocks new work. If the selection changes
+during a claim or between attempts, queue a new job. Finished results can still
+be sent. The worker cannot change the placement of an already attached server.
+
+The worker keeps a digest of the requested visibility with local job state.
+It does not send the card UUIDs to Hub. Visibility alone cannot establish
+whether a server actually ran on each selected card.
+
 ## What the Hub can ask for
 
 A job is a type, a setup name, and names and numbers from a closed list. A path, an
