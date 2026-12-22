@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Fixes the desktop app acting without asking. Delete, Clear unkept downloads, Stop
+  listening and Disconnect while listening took effect on one click, because the question
+  before them never appeared. The download cap could not be set below what is in use for the
+  same reason. The app now asks, waits for the answer, and changes nothing without a yes.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
