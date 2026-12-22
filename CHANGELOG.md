@@ -7,6 +7,10 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Fixes the desktop app acting without asking. Delete, Clear unkept downloads, Stop
+  listening and Disconnect while listening took effect on one click, because the question
+  before them never appeared. The download cap could not be set below what is in use for the
+  same reason. The app now asks, waits for the answer, and changes nothing without a yes.
 - Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
   small program in front of the benchmark, so the benchmark and its model server went on
   in the background while the app said that it had ended.
