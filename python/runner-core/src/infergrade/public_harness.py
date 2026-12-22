@@ -961,9 +961,20 @@ def _reply(prediction: Mapping[str, Any]) -> Tuple[str, str]:
     return _split(prediction["model_output"]["choices"][0]["message"]["content"])
 
 
-def _answer_key(row: Mapping[str, Any]) -> Tuple[Any, List[Dict[str, Any]]]:
-    """Which instructions IFBench checks, and with which values. EvalScope may add every other instruction's names, without a value."""
-    return row.get("instruction_id_list"), [{name: value for name, value in one.items() if value is not None} for one in row.get("kwargs") or []]
+def _answer_key(row: Mapping[str, Any]) -> Optional[str]:
+    """Which instructions IFBench checks, and with which values. EvalScope may add every other instruction's names, without a value.
+
+    Null if it is not shaped like one. As text, or true would pass as 1. A whole number may come back as 3.0.
+    """
+    names, values = row.get("instruction_id_list"), row.get("kwargs")
+    if not isinstance(names, list) or not isinstance(values, list) or len(names) != len(values) or not all(isinstance(one, dict) for one in values):
+        return None
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, list):
+            return [plain(part) for part in value]
+        return int(value) if isinstance(value, float) and value.is_integer() else value
+    return _digest([names, [{name: plain(value) for name, value in one.items() if value is not None} for one in values]])
 
 
 def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorded: Any) -> bool:
@@ -980,7 +991,7 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
         return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
     if benchmark == documents.BENCHMARK:
         return not documents.asked_whole(row, _split(question)[0])
-    if _answer_key(recorded) != _answer_key(row):
+    if _answer_key(recorded) is None or _answer_key(recorded) != _answer_key(row):
         return True
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 

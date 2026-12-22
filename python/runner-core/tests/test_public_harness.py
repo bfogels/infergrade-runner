@@ -1239,9 +1239,17 @@ class InspectLogTests(unittest.TestCase):
         self.assertFalse(refused())
         self.assertFalse(refused(kwargs=[{"N": 3.0, "keyword": None}, {"N": None, "keyword": None}]))  # as a table with one column for each name gives it
         for changes in ({"instruction_id_list": ["count:words"]}, {"instruction_id_list": ["format:x", "count:words"]}, {"instruction_id_list": None}, {"kwargs": [{"N": 2}, {}]},
-                        {"kwargs": [{}, {}]}, {"kwargs": [{"N": 3}]}, {"kwargs": None}, {"kwargs": [{"N": 3}, {"keyword": "a"}]}):
+                        {"kwargs": [{}, {}]}, {"kwargs": [{"N": 3}]}, {"kwargs": None}, {"kwargs": [{"N": 3}, {"keyword": "a"}]},
+                        {"kwargs": [None, {}]}, {"kwargs": [3, {}]}, {"kwargs": {"N": 3}}, {"kwargs": "[]"}, {"instruction_id_list": "count:words"}, {"kwargs": [{"N": float("nan")}, {}]}):
             with self.subTest(changes):
                 self.assertTrue(refused(**changes))
+        row["kwargs"] = [{"N": 1, "words": ["a", 1]}, {}]
+        self.assertFalse(refused(kwargs=[{"N": 1.0, "words": ["a", 1.0]}, {}]))
+        for value in (True, "1", 1.5):  # in Python, True equals 1
+            self.assertTrue(refused(kwargs=[{"N": value, "words": ["a", 1]}, {}]), value)
+            self.assertTrue(refused(kwargs=[{"N": 1, "words": ["a", value]}, {}]), value)
+        row["kwargs"] = [None, {}]  # a pinned row of another shape is no key either
+        self.assertTrue(refused())
 
     def test_settings_inspect_picked_up_elsewhere_are_noticed(self):
         generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
