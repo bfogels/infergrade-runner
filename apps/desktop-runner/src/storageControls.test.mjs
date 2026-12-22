@@ -38,3 +38,12 @@ test('late deletion confirmation cannot write after controller generation clears
  const c=storageController({read:async()=>state(),write:async()=>{writes++;return state(25);},confirmTrim:()=>new Promise(r=>approve=r),render:s=>seen.push(s)});
  await c.refresh();const pending=c.setLimit(25);c.clear();approve(true);await pending;assert.equal(writes,0);assert.equal(seen.at(-1).saved,null);
 });
+test('a question that cannot be shown changes nothing and gives its own reason',async()=>{
+ const seen=[];let writes=0;
+ const unasked=Object.assign(Error('Runner could not ask you to confirm, so nothing was changed. Try again.'),{unasked:true});
+ const c=storageController({read:async()=>state(),write:async()=>{writes++;},confirmTrim:async()=>{throw unasked;},render:s=>seen.push(s)});
+ await c.refresh();await c.setLimit(25);
+ assert.equal(writes,0);assert.equal(seen.at(-1).saved.limit_gb,50);assert.equal(seen.at(-1).pending,false);assert.equal(seen.at(-1).error,unasked.message);
+ // Retry reads again, and then the choice is open again.
+ await c.refresh();assert.equal(seen.at(-1).error,'');
+});

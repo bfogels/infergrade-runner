@@ -33,7 +33,7 @@ def option(name, default=None):
 LABEL, CONTEXT = option("--served-model-name"), int(option("--max-model-len"))
 CARDS, CACHING = int(option("--tensor-parallel-size", "1")), "--enable-prefix-caching" in sys.argv
 CONFIG = {"max_seq_len": str(CONTEXT), "tensor_parallel_size": str(CARDS), "enable_prefix_caching": str(CACHING), "served_model_name": LABEL,
-          **({"dtype": "torch." + option("--dtype")} if option("--dtype") != "auto" else {}), **BEHAVIOR.get("config", {})}
+          **({"dtype": "torch." + option("--dtype")} if option("--dtype") != "auto" else {}), **BEHAVIOR.get("config", {}), **json.loads(os.environ.get("FAKE_LOGGED", "{}"))}
 ARGUMENTS = {"max_model_len": CONTEXT, "served_model_name": [LABEL], "max_num_seqs": int(option("--max-num-seqs")), "gpu_memory_utilization": float(option("--gpu-memory-utilization")),
              "generation_config": option("--generation-config"), "model_impl": option("--model-impl"), "enable_prefix_caching": CACHING,
              "enable_prompt_tokens_details": "--enable-prompt-tokens-details" in sys.argv, "enable_log_requests": "--enable-log-requests" in sys.argv,

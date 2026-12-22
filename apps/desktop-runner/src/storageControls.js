@@ -1,5 +1,6 @@
 import {renderPageComponent} from './desktopNavigation.js';
 import {renderStorage} from './settingViews.js';
+import {askFirst} from './askFirst.js';
 const schema='infergrade.cache_budget.v1';
 const gib=1024**3;
 const limits=[25,50,100,200];
@@ -27,7 +28,7 @@ export function storageController({read,write,confirmTrim,render,confirmed=()=>{
    if(change&&value.limit_gb!==limit)throw Error();
    saved=value;
    if(change)confirmed();
-  }catch{if(own===generation)error='Could not confirm storage; finish active work and retry before trimming downloads.';}
+  }catch(reason){if(own===generation)error=reason?.unasked?reason.message:'Could not confirm storage; finish active work and retry before trimming downloads.';}
   finally{if(own===generation){busy=false;emit();}}
  };
  return {refresh:()=>run(),setLimit:limit=>run(limit,true),clear:()=>{generation++;busy=false;saved=null;error='';emit();}};
@@ -36,7 +37,7 @@ export function initStorageControls({invoke,confirmed}){
  const panel=document.querySelector('[data-slot="storage"]');if(!panel)return null;
  panel.className='desktop-storage';
  const call=async(command,args)=>{const native=await invoke();if(!native)throw Error();return native(command,args);};
- const controller=storageController({read:()=>call('desktop_storage_status'),write:(limit,trim)=>call('set_desktop_download_limit',{limitGb:limit,trimOldest:trim}),confirmTrim:limit=>window.confirm(`Lower the download limit to ${limit} GiB? Remove the oldest unkept InferGrade downloads as needed. External files are preserved. Finish current work first.`),render:state=>{renderPageComponent('models','storage',state,renderStorage);const select=panel.querySelector('select');select.value=state.saved?state.saved.limit_gb===null?'none':String(state.saved.limit_gb):'unknown';},confirmed});
+ const controller=storageController({read:()=>call('desktop_storage_status'),write:(limit,trim)=>call('set_desktop_download_limit',{limitGb:limit,trimOldest:trim}),confirmTrim:limit=>askFirst({title:`Lower the download limit to ${limit} GiB?`,message:'Runner deletes its oldest downloads that are not marked Keep until the rest fits. Your other files stay. Finish current work first.',yes:'Lower limit'}),render:state=>{renderPageComponent('models','storage',state,renderStorage);const select=panel.querySelector('select');select.value=state.saved?state.saved.limit_gb===null?'none':String(state.saved.limit_gb):'unknown';},confirmed});
  panel.onchange=event=>{if(event.target.matches('select'))controller.setLimit(event.target.value==='none'?null:Number(event.target.value));};
  panel.onclick=event=>{if(event.target.matches('[data-retry]'))controller.refresh();};
  document.querySelector('[data-desktop-page="models"]')?.addEventListener('click',()=>controller.refresh());window.addEventListener('focus',()=>controller.refresh());controller.refresh();return controller;
