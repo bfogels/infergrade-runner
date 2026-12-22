@@ -327,6 +327,21 @@ class DesktopPythonRuntimeTests(unittest.TestCase):
             self.assertEqual(refreshed["executable_sha256"], MODULE._sha256(executable))
             self.assertEqual(refreshed["packaging_transforms"], [FINALIZER.TRANSFORM])
 
+    def test_desktop_short_chat_resources_follow_harness_pins(self):
+        tauri = ROOT / "apps/desktop-runner/src-tauri"
+        resources = json.loads((tauri / "tauri.conf.json").read_text())["bundle"]["resources"]
+        root = "runtime/public_harness/"
+        pins = json.loads((ROOT / root / "harnesses.json").read_text())["harnesses"]
+        panel = "panels/ifbench-30-v1.json"
+        source = json.loads((ROOT / root / panel).read_text())["harness"]
+        files = ["harnesses.json", panel, "workloads/request_tokens.json"]
+        files.extend(pins[name]["lock_file"] for name in ("aiperf", source))
+        for name in files:
+            with self.subTest(name=name):
+                path = root + name
+                self.assertTrue((ROOT / path).is_file())
+                self.assertEqual(resources.get("../../../" + path), path)
+
     def test_desktop_packages_prepare_and_require_the_bundled_runtime(self):
         tauri = json.loads((ROOT / "apps/desktop-runner/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
         self.assertEqual(tauri["bundle"]["resources"]["desktop-python"], "python-runtime")

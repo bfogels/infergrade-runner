@@ -355,7 +355,13 @@ def command(args: argparse.Namespace, api_url: str) -> int:
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731
     state = Path(args.state).expanduser() if args.state else Path.home() / ".infergrade" / "experimental-jobs"
     try:
-        setups, queue = load_setups(Path(args.setups)), Queue(api_url)
+        # This CLI runs in its own process. Keep transport precedence, but
+        # consume all three variables before any helper inherits the environment.
+        run_token = os.environ.pop("INFERGRADE_RUN_TOKEN", "").strip()
+        hub_token = os.environ.pop("INFERGRADE_HUB_TOKEN", "")
+        api_token = os.environ.pop("INFERGRADE_API_TOKEN", "")
+        queue = Queue(api_url, run_token or hub_token or api_token)
+        setups = load_setups(Path(args.setups))
         while True:
             try:
                 outcome = work_once(queue, setups, state, lane.default_cache(), say)
