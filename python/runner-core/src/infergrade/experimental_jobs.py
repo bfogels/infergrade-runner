@@ -34,6 +34,8 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _WHOLE = {"output_tokens_per_item": 65536, "total_output_tokens": 50_000_000, "wall_seconds": 604800, "request_timeout_seconds": 7200,
           "requests_per_level": 1000, "max_tokens": 65536, "first_answer_target_ms": 600_000}
 HEARTBEAT_SECONDS = 15.0
+MOST_SETUPS = 64  # the Hub refuses an offer with more names
+TOO_MANY = "more than 64 setups could be offered, and the Hub takes no more at once, so none is offered; remove some from the setup file"
 
 
 class Unreachable(RuntimeError):
@@ -202,6 +204,12 @@ def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[s
     return report
 
 
+def offer_now(setups: Mapping[str, Mapping[str, Any]], usable: Any = None) -> Tuple[List[str], Mapping[str, Mapping[str, Any]], Optional[str]]:
+    """The job types and setups to name to the Hub, and why something is missing. Runner never chooses which setups to leave out."""
+    types, offered, missing = usable.now() if usable else (list(TYPES), setups, None)
+    return (types, {}, TOO_MANY) if len(offered) > MOST_SETUPS else (types, offered, missing)
+
+
 def ready_now(setups: Mapping[str, Mapping[str, Any]]) -> Tuple[List[str], Optional[str]]:
     """The setups that could run at this moment, and why the others cannot.
 
@@ -349,8 +357,8 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
             record = lane._load(pending)
             claim_id = record["claim_id"]
             offered_devices = record.get("devices")
-        types, offered, missing = usable.now() if usable else (list(TYPES), setups, None)
-        ready, problem = sorted(setups), None  # an earlier claim has to be finished first
+        types, offered, missing = offer_now(setups, usable)
+        ready, problem = sorted(offered), None  # an earlier claim has to be finished first
         if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
             if any(setup["server"].get("mode") == "managed" for setup in offered.values()):
                 offered_devices = _device_key(_saved_cuda_mask())
@@ -458,9 +466,9 @@ def command(args: argparse.Namespace, api_url: str) -> int:
             from .experimental_setup import Usable  # it imports this module
 
             usable = Usable(setups, lane.default_cache())
-            problem = usable.now()[2]
-            if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
-                raise JobError(problem)
+        problem = offer_now(setups, usable)[2]
+        if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
+            raise JobError(problem)
         while True:
             try:
                 outcome = work_once(queue, setups, state, lane.default_cache(), say, usable)

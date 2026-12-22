@@ -51,6 +51,14 @@ const SENTENCES: &[(&str, &str)] = &[
         "This name is in use. Choose another name, or replace the setup.",
     ),
     (
+        "this file already has %s setups, and the Hub takes no more",
+        "There are already as many setups as can be offered. Replace one of them.",
+    ),
+    (
+        "more than 64 setups could be offered",
+        "There are more than 64 setups, so none can be offered. Remove some from the setup file.",
+    ),
+    (
         "another command is changing this setup file",
         "Another step is changing the setups. Try again.",
     ),
@@ -720,6 +728,14 @@ mod tests {
             (
                 "error: could not download https://example.invalid/x: secret",
                 Some("A download failed. Check the connection and try again."),
+            ),
+            (
+                "error: this file already has 64 setups, and the Hub takes no more than 64 at once",
+                Some("There are already as many setups as can be offered. Replace one of them."),
+            ),
+            (
+                "waiting: more than 64 setups could be offered, and the Hub takes no more at once",
+                Some("There are more than 64 setups, so none can be offered. Remove some from the setup file."),
             ),
             // Harmless characters are not enough.
             ("My name is Ada and my key is 12345", None),

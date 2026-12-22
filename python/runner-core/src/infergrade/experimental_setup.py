@@ -86,6 +86,8 @@ def write(file: Path, name: str, *, model: Path, server: Path, context_tokens: i
         setups = _saved(file)
         if name in setups and not replace:
             raise jobs.JobError("this file already has a setup named %s; use --replace to change it" % name)
+        if name not in setups and len(setups) >= jobs.MOST_SETUPS:
+            raise jobs.JobError("this file already has %s setups, and the Hub takes no more than %s at once; use --replace to change one" % (len(setups), jobs.MOST_SETUPS))
         say("Reading the model file to record its SHA-256. This can take a minute.")
         setup["model"]["sha256"] = _digest_of(model, "model file")
         setup["server"]["binary_sha256"] = _digest_of(server, "llama-server program")
@@ -120,8 +122,10 @@ def check(file: Path, cache: Path) -> Dict[str, Dict[str, Optional[str]]]:
     It uses no network and names no path. It does not compare the digests of the model and the server. Each job does that.
     """
     found = {name: _benchmark_problem(name, cache) for name in ("aiperf", "evalscope", "inspect")}
-    pins = lane.load_pins()
-    return {"setups": {name: _setup_problem(setup) for name, setup in sorted(_saved(file).items())},
+    pins, setups = lane.load_pins(), {name: _setup_problem(setup) for name, setup in sorted(_saved(file).items())}
+    if sum(problem is None for problem in setups.values()) > jobs.MOST_SETUPS:  # then a worker offers none of them
+        setups = {name: problem or jobs.TOO_MANY for name, problem in setups.items()}
+    return {"setups": setups,
             "benchmarks": {name: problem for name, problem in found.items() if (lane._resources() / lane.harness_pins(pins, name)["lock_file"]).is_file()},
             "jobs": {job: _first(found[name] for name in names) for job, names in NEEDS.items()}}
 

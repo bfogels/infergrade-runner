@@ -41,6 +41,13 @@ class Files(unittest.TestCase):
         self.file.write_text(json.dumps({"setups": {**setups, name: {"model": {"label": "m"}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}}}))
 
 
+    def fill(self, count):
+        """A file with this many more setups that can be used, as an older Runner or a person could have left it."""
+        setups = jobs.load_setups(self.file) if self.file.exists() else {}
+        one = setup.write(self.work / "one.json", "one", model=self.model, server=self.server, context_tokens=8192, gpu_layers=99, label=None, replace=True)
+        self.file.write_text(json.dumps({"setups": {**setups, **{"filled-%02d" % number: one for number in range(count)}}}))
+
+
 class ExperimentalSetupTests(Files):
     def test_the_worker_reads_what_was_written(self):
         self.write()
@@ -152,6 +159,18 @@ class ExperimentalSetupTests(Files):
         self.write(context_tokens=4096, replace=True)
         self.assertEqual(jobs.load_setups(self.file)["small-q4"]["server"]["context_tokens"], 4096)
 
+    def test_a_file_takes_no_more_setups_than_the_hub_does(self):
+        self.fill(63)
+        self.write("last")
+        with mock.patch.object(setup.lane, "_sha256_file", side_effect=AssertionError("read too early")):
+            self.refused("already has 64 setups", name="too-many")
+        self.write("last", context_tokens=4096, replace=True)
+        self.assertEqual((len(jobs.load_setups(self.file)), jobs.load_setups(self.file)["last"]["server"]["context_tokens"]), (64, 4096))
+        self.fill(66)  # written before there was a limit: it can be changed, but not grow
+        self.refused("already has 67 setups", name="too-many")
+        self.write("filled-00", context_tokens=4096, replace=True)
+        self.assertEqual(len(jobs.load_setups(self.file)), 67)
+
     def test_nothing_is_written_for_files_or_values_that_the_worker_would_refuse(self):
         self.write("other")
         pretend, part = self.work / "pretend.gguf", self.work / "big-00001-of-00002.gguf"
@@ -232,6 +251,17 @@ class ExperimentalSetupTests(Files):
         code, found, err = self.look()
         self.assertEqual((code, found), (2, None))
         self.assertIn("setup file", err)
+
+    def test_the_check_calls_no_setup_ready_if_there_are_too_many_to_offer(self):
+        self.fill(64)
+        self.attach()  # never offered, so it does not count
+        self.assertEqual({why for name, why in self.look()[1]["setups"].items() if name != "somebody-elses"}, {None})
+        setups = jobs.load_setups(self.file)
+        self.file.write_text(json.dumps({"setups": {**setups, "one-more": setups["filled-00"]}}))
+        code, found, _ = self.look()
+        self.assertEqual((code, len(found["setups"])), (3, 66))
+        self.assertEqual({why for name, why in found["setups"].items() if name != "somebody-elses"}, {jobs.TOO_MANY})
+        self.assertIn("does not start this server", found["setups"]["somebody-elses"])
 
     def test_the_check_leaves_out_a_benchmark_that_this_copy_does_not_carry(self):
         self.write()
@@ -426,6 +456,36 @@ class OnlyReadyTests(Files):
             self.assertEqual(self.once()["status"], "completed")
         self.assertEqual(sent, [{"state": "complete"}])
 
+    def test_with_too_many_setups_none_is_offered_and_none_is_left_out_in_silence(self):
+        both = ["endpoint-performance", "public-benchmark"]
+        self.fill(64)
+        names = sorted(jobs.load_setups(self.file))
+        self.attach()  # with --only-ready it is not offered, so 64 are left
+        self.assertEqual(self.once(), {"claimed": False})
+        self.assertEqual(self.offers.pop(), {"types": both, "setups": names, "ready": names})
+        for only_ready in (True, False):
+            with self.subTest(only_ready=only_ready):
+                if only_ready:
+                    setups = jobs.load_setups(self.file)
+                    self.file.write_text(json.dumps({"setups": {**setups, "one-more": setups["filled-00"]}}))
+                setups = jobs.load_setups(self.file)
+                usable = setup.Usable(setups, self.cache) if only_ready else None
+                again = lambda: jobs.work_once(self, setups, self.state, self.cache, lambda line: None, usable)  # noqa: E731
+                self.answer = None
+                with mock.patch.object(jobs, "_saved_cuda_mask", side_effect=AssertionError("no setup is offered, so no card matters")):
+                    self.assertEqual(again(), {"claimed": False, "status": "busy", "reason": jobs.TOO_MANY})
+                self.assertEqual(self.offers.pop(), {"types": both, "setups": [], "ready": []})
+                self.assertFalse((self.state / "claim.json").exists())
+                # An earlier claim is finished as before, with a setup from the long file.
+                examples = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text(encoding="utf-8"))["valid"]
+                self.answer, sent, started = {"job_id": "xjob-%07d" % only_ready, "job": {**examples[0], "setup": "filled-63"}}, [], []
+                self.complete = lambda _job_id, _claim_id, report: sent.append(report) or True  # noqa: B023
+                (self.state / "claim.json").write_text(json.dumps({"claim_id": "c" * 32}))
+                with mock.patch.object(jobs, "_kept_alive", lambda *_unused: contextlib.nullcontext()), \
+                        mock.patch.object(jobs, "run_job", lambda job, *_unused: started.append(job["setup"]) or {"state": "complete"}):  # noqa: B023
+                    self.assertEqual(again()["status"], "completed")
+                self.assertEqual((started, sent, self.offers.pop()), (["filled-63"], [{"state": "complete"}], {"types": both, "setups": [], "ready": []}))
+
     def test_an_idle_worker_does_not_read_every_file_again(self):
         self.write()
         self.prepare("aiperf", "evalscope")
@@ -445,11 +505,11 @@ class OnlyReadyTests(Files):
     def test_the_command_starts_only_if_something_can_run(self):
         self.write()
 
-        def start():
+        def start(*more):
             err = io.StringIO()
             with mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.cache)}), mock.patch.object(jobs, "Queue", return_value=self), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                code = cli.main(["experimental-worker", "--only-ready", "--once", "--setups", str(self.file), "--state", str(self.state), "--api-url", "https://hub.invalid"])
+                code = cli.main(["experimental-worker", *(more or ("--only-ready",)), "--once", "--setups", str(self.file), "--state", str(self.state), "--api-url", "https://hub.invalid"])
             return code, err.getvalue()
         self.prepare()
         code, err = start()
@@ -461,6 +521,13 @@ class OnlyReadyTests(Files):
         self.assertEqual(self.offers.pop()["types"], [])
         self.prepare("aiperf", "evalscope")
         self.assertEqual((start()[0], self.offers.pop()["ready"]), (0, ["small-q4"]))
+        self.fill(65)
+        for mode in ("--only-ready", "--poll-seconds=1"):  # the second is the worker without --only-ready
+            code, err = start(mode)
+            self.assertEqual((code, self.offers), (2, []))
+            self.assertIn(jobs.TOO_MANY, err)
+            (self.state / "claim.json").write_text(json.dumps({"claim_id": "b" * 32}))
+            self.assertEqual((start(mode)[0], self.offers.pop()["setups"]), (3, []))
 
 
 if __name__ == "__main__":

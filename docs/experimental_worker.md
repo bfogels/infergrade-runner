@@ -37,6 +37,11 @@ when it starts, so start the worker again after a change.
 for each setup and each benchmark why it cannot be used now, or `null` if it can, and ends with 0 only if
 everything can. It does not compare the SHA-256 of the model and the server. Each job does that.
 
+The Hub takes at most 64 setups from one machine. The command adds no more than that to a file, and
+`--replace` still changes one. If a file has more, for example because it was written by hand, the worker
+offers none of them and says so, because it does not choose which ones to leave out. It still finishes a
+job that it claimed before and sends the result. Remove some setups from the file and start the worker again.
+
 The setup file stays here. When the worker asks for work, the Hub learns only the setup
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
