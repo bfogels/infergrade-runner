@@ -105,3 +105,14 @@ class WorkerGpuTests(unittest.TestCase):
                 self.assertNotIn(MASK, os.environ)
             self.assertEqual(run.call_count, 1)
         self.assertNotIn(A, (self.root / "job-00000001/devices.json").read_text())
+
+    def test_legacy_partial_panel_has_no_trusted_selection(self):
+        folder = self.root / "job-00000001/run-1"
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text(json.dumps({"state": "incomplete"}))
+        queue = jobs.Queue("http://127.0.0.1:1")
+        queue.call = FakeHub(PANEL_JOB).call
+        with patch.object(jobs.lane, "run", side_effect=InterruptedError) as run:
+            result = jobs.work_once(queue, self.setups, self.root, self.root, lambda _: None)
+        self.assertEqual(result["status"], "failed")
+        run.assert_not_called()

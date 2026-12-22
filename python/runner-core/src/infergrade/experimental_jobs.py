@@ -388,6 +388,8 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
             if offered_devices not in (None, key) or (saved.exists() and lane._load(saved) != key):
                 raise JobError("GPU selection changed during this job. Queue it again.")
             if not saved.exists():
+                if job["type"] == "public-benchmark" and any(folder.glob("run-*/run.json")):
+                    raise JobError("The earlier panel has no saved GPU selection. Queue it again.")
                 write_json_atomic(str(saved), key, durable=True)
         with _worker_devices(mask), _kept_alive(queue, job_id, claim_id, stop):
             report = run_job(job, folder, setups, cache, say)
