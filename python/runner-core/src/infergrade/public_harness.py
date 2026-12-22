@@ -387,7 +387,9 @@ def _download(url: str, sha256: str, limit: int) -> bytes:
 
 def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
     low, high = tuple(spec["python_min"]), tuple(spec["python_max"])
-    names = [requested] if requested else [sys.executable] + ["python%d.%d" % (3, m) for m in range(high[1], low[1] - 1, -1)]
+    # An AppImage has its own Python at another path after every start. An environment built from it would not last.
+    own = [] if os.environ.get("APPIMAGE") else [sys.executable]
+    names = [requested] if requested else own + ["python%d.%d" % (3, m) for m in range(high[1], low[1] - 1, -1)]
     for name in names:
         path = shutil.which(name)
         if not path:

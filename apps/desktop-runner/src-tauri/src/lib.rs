@@ -8,6 +8,7 @@ mod hf_credentials;
 mod listener;
 mod storage_controls;
 use gpu_settings::{desktop_gpu_status, set_desktop_gpu_choice};
+mod experiments;
 mod machine_settings;
 mod private_benchmark;
 mod run_results;
@@ -2296,6 +2297,7 @@ pub fn run() {
         }))
         .manage(listener::ListenerProcess::default())
         .manage(private_benchmark::PrivateProcess::default())
+        .manage(experiments::Experiments::default())
         .setup(|app| {
             background::initialize(app.handle());
             Ok(())
@@ -2312,6 +2314,10 @@ pub fn run() {
             private_benchmark::stop_desktop_private_benchmark,
             private_benchmark::desktop_private_benchmark_history,
             private_benchmark::open_desktop_private_report,
+            experiments::desktop_experiment_status,
+            experiments::check_desktop_experiments,
+            experiments::start_desktop_experiment,
+            experiments::stop_desktop_experiment,
             finish_notifications::desktop_notification_status,
             finish_notifications::set_desktop_notifications,
             finish_notifications::notify_desktop_run_completed,
