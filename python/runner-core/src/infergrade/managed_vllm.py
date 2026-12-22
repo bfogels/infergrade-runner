@@ -510,6 +510,17 @@ def placement(server: Any) -> List[Dict[str, Any]]:
             for card in cards_here() if card["uuid"] in held]
 
 
+def _capacity(text: str, context: int) -> Tuple[Optional[int], Optional[float]]:
+    """Tokens the KV cache holds, and how many requests of `context` tokens that is. Null if the log says it for another length, or says two things."""
+    lines = set(re.findall(r"GPU KV cache size: ([\d,]+) tokens(?:, Maximum concurrency for ([\d,]+) tokens per request: (\d+(?:\.\d+)?)x)?", text))
+    if len(lines) != 1:
+        return None, None
+    tokens, length, times = (float(value.replace(",", "")) if value else None for value in lines.pop())
+    if not tokens or length is not None and (length != context or not times):
+        return None, None
+    return int(tokens), times
+
+
 def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Dict[str, Any]:
     """Requested and effective settings side by side, each with its source. Anything the server does not report is null."""
     root, label, asked, pin, text = base[:-3], request["model"]["label"], request["server"], load_pin(), _text(log)
@@ -552,7 +563,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
     running = _docker("inspect", "--format", "{{.Image}}", server.name).stdout.strip()
     settings["image"] = (pin["digest"], pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")
     batch = set(re.findall(r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)", text))
-    capacity = re.findall(r"GPU KV cache size: ([\d,]+) tokens(?:, Maximum concurrency for [\d,]+ tokens per request: ([\d.]+)x)?", text)
+    cache_tokens, full_contexts = _capacity(text, asked["context_tokens"])
     return {"engine": "vllm", "build": version, "served_model_sha256": lane._digest([listed.get("id"), listed.get("root")]) if listed else None,
             "context_tokens_per_slot": listed.get("max_model_len"), "slots": given.get("max_num_seqs"), "chat_template_sha256": template,
             "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": switch,
@@ -561,8 +572,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
             "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
             "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None, "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.
-            "kv_cache_tokens": int(capacity[-1][0].replace(",", "")) if capacity else None,
-            "full_contexts_that_fit": float(capacity[-1][1]) if capacity and capacity[-1][1] else None,
+            "kv_cache_tokens": cache_tokens, "full_contexts_that_fit": full_contexts,
             # A property of the cards. Without it two cards exchange data through main memory.
             "cards_reach_each_other": None if len(asked["cards"]) == 1 else False if "Custom allreduce is disabled" in text else None}
 

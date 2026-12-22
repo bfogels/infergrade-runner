@@ -208,7 +208,9 @@ Once per second vLLM also logs how many requests are running and waiting; its ow
 
 **Memory.** `full_contexts_that_fit` says how many sessions could fill their context at the same time.
 If it is below the load, vLLM may throw out a running request and start it over. `preemptions` counts
-that per level.
+that per level. The number comes from vLLM's start-up log, which rounds it to two decimals, so 2.00 can be slightly
+less than two. It is null, like `kv_cache_tokens`, if the log states it for another context length than the requested
+one, or states two different values. It holds for full contexts only. Shorter requests can fit more often, but do not work that out from this number.
 
 **When it fails.** The message names one cause, such as `out_of_memory_at_load`, `context_does_not_fit`,
 `unsupported_architecture`, `unsupported_option`, `image_missing` or `driver_too_old`. If it ends during

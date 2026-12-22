@@ -281,6 +281,23 @@ class ServerTests(Host):
         self.assertNotIn("GPU-aaaa", json.dumps(seen), "card serial numbers stay here")
         self.assertEqual((seen["weight_format"], seen["settings"]["image"]["effective"]), (None, vllm.load_pin()["digest"]))
 
+    def test_the_capacity_counts_only_for_the_requested_context(self):
+        """The log says how often a request of some length fits. For another length it answers another question."""
+        line = "GPU KV cache size: 89,632 tokens, Maximum concurrency for %s tokens per request: %sx\n"
+        for text, expected in ((line % ("16,384", "5.47"), (89632, 5.47)), (line % ("16384", "5"), (89632, 5.0)), (2 * (line % ("16,384", "5.47")), (89632, 5.47)),
+                               ("GPU KV cache size: 89,632 tokens\n", (89632, None)), ("", (None, None)),
+                               (line % ("8,192", "10.94"), (None, None)), (line % ("32,768", "2.74"), (None, None)), (line % ("0", "5.47"), (None, None)),
+                               (line % ("16,384", "0.00"), (None, None)), ((line % ("16,384", "5.47")).replace("89,632", "0"), (None, None)),
+                               (line % ("16,384", "5.47") + line % ("16,384", "2.74"), (None, None)), (line % ("8,192", "10.94") + line % ("16,384", "5.47"), (None, None))):
+            with self.subTest(text):
+                self.assertEqual(vllm._capacity(text, 16384), expected)
+
+    def test_a_server_that_states_its_capacity_for_another_context(self):
+        real = vllm._text
+        with mock.patch.object(vllm, "_text", lambda path: real(path).replace("for 16,384 tokens per request: 5.47x", "for 8,192 tokens per request: 10.94x")):
+            with self.server(vllm_request(self.work / "model")) as (_server, seen):
+                self.assertEqual((seen["settings"]["context_tokens"]["effective"], seen["kv_cache_tokens"], seen["full_contexts_that_fit"]), (16384, None, None))
+
     def test_the_running_image_must_be_the_pinned_one(self):
         self.world(running_image="sha256:" + "0" * 64)
         self.assertEqual(self.code(vllm_request(self.work / "model")), "setting_not_as_requested")
