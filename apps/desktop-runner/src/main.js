@@ -25,6 +25,9 @@ import {
   assignmentStageStates,
 
   assignmentStopped,
+
+
+  assignmentWaiting,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -388,7 +391,7 @@ function renderPrimaryReadiness() {
   updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
-    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry'].includes(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
+    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&currentAssignmentPhase!=='Complete'&&!assignmentWaiting(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }
 
@@ -609,8 +612,8 @@ function renderAssignmentActive({
     startAssignmentClock();
   }
   if (assignmentProgressBar) {
-    // A stopped run reports 100 wherever it stopped. An empty bar claims nothing.
-    const boundedProgress = assignmentStopped(phase) ? 0 : Math.max(0, Math.min(100, Number(progress) || 0));
+    // A stopped run reports 100 wherever it stopped, and a waiting one has done nothing yet. An empty bar claims nothing.
+    const boundedProgress = assignmentStopped(phase) || assignmentWaiting(phase) ? 0 : Math.max(0, Math.min(100, Number(progress) || 0));
     assignmentProgressBar.style.width = `${boundedProgress}%`;
   }
   renderAssignmentStages({ phase, checkName, waitingForListener, preflightStage });
@@ -632,7 +635,7 @@ function renderAssignmentActive({
   }
   if (assignmentCheck) {
     assignmentCheck.hidden = !checkName;
-    assignmentCheck.textContent = checkName ? `${assignmentStopped(phase) ? "Stopped" : "Current check"}: ${checkName}` : "";
+    assignmentCheck.textContent = checkName ? `${assignmentStopped(phase) ? "Stopped: " : assignmentWaiting(phase) ? "" : "Current check: "}${checkName}` : "";
   }
 }
 

@@ -8,6 +8,7 @@ import {
   assignmentPreflightPresentation,
   assignmentProgressStage,
   assignmentStopped,
+  assignmentWaiting,
   assignmentStageStates,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
@@ -810,4 +811,31 @@ test("stages before the current one are marked done only when the run's order pr
   // Before the worker names a stage, and while waiting for the listener, nothing is marked.
   assert.equal(states("Preparing", "Local preflight"), "pending pending pending pending pending pending");
   assert.equal(Object.values(assignmentStageStates({ phase: "Running", waitingForListener: true })).join(" "), "pending pending pending pending pending pending");
+});
+
+test("a run waiting to be claimed, retried or queued again shows no stage and runs no clock", () => {
+  const waiting = ["Ready to retry", "Ready to claim", "Ready to start", "Handoff received", "Runtime needed", "New run needed", "Hub action needed", "Hub run needed", "Check in Hub", "No assignment", "Listening paused"];
+  for (const phase of waiting) {
+    assert.equal(assignmentWaiting(phase), true, phase);
+    // After "Repair runtime" the app reports progress 100 and a check named for the runtime. Neither places the run.
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: "Runtime repaired", progress: 100 })).join(" "), "pending pending pending pending pending pending", phase);
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: "Runtime repaired", preflightStage: "model_load" })).join(" "), "pending pending pending pending pending pending", phase);
+    const clock = assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase });
+    assert.equal(clock.startedAt, null, phase);
+    assert.equal(clock.shouldRun, false, phase);
+  }
+  for (const phase of ["Preparing", "Downloading", "Running", "Finalizing", "Uploading", "Complete", "Needs attention", "Interrupted", "", "Something new"]) {
+    assert.equal(assignmentWaiting(phase), false, String(phase));
+  }
+  // A run doing work keeps its clock, and a stopped one keeps its start without running on.
+  assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase: "Running" }).shouldRun, true);
+  assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase: "Interrupted" }).shouldRun, false);
+});
+
+test("a running task's name never outranks the worker's stage", () => {
+  // A benchmark task may be called anything. Only the phase, or a stopped run's failure, places a run at Upload.
+  assert.equal(assignmentProgressStage({ phase: "Running", checkName: "file upload task", preflightStage: "complete" }), "benchmark");
+  assert.equal(assignmentProgressStage({ phase: "Running", checkName: "file upload task" }), "benchmark");
+  assert.equal(assignmentProgressStage({ phase: "Uploading", checkName: "file upload task", preflightStage: "complete" }), "publish");
+  assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Upload unconfirmed" }), "publish");
 });
