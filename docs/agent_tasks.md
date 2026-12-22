@@ -4,7 +4,8 @@ Runs pinned [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-be
 tasks against one local model server. Harbor 0.30.0 starts each task in its own
 container, its Terminus 2 agent writes every prompt and reads every reply, and the
 task's own tests decide whether it passed. Runner picks the pinned tasks, the limits
-and the server settings, and counts outcomes.
+and the server settings, and counts outcomes. [Pi](#pi-as-the-agent) is prepared as a
+second agent and switched off.
 
 Results stay on this machine. They feed no score and appear in no ranking.
 
@@ -227,3 +228,46 @@ closed terminal they can stay behind until you run `--resume`.
   them can move a score.
 - A longer `time_multiplier` makes results incomparable with published ones.
 - 12 tasks measure cost. They say almost nothing about quality, and 30 say little.
+
+## Pi as the agent
+
+**Switched off.** Nobody has run Pi in this lane yet. The steps below are written and tested with stand-ins only: no
+container, no Pi and no model ran. A request for Pi is refused unless you add `--rehearsal`, and a rehearsal never gets a
+score. Terminus 2 stays the default and runs exactly as before if a request names no agent.
+
+```json
+"agent": {"name": "pi", "version": "1.10.0", "shown_model_name": "Example-9B"}
+```
+
+The agent changes results a lot, so it is part of a setup like the model file. Never compare a Pi run with a
+Terminus 2 run as if only the model differed.
+
+- **Harbor's own Pi class runs it.** It writes every prompt, installs Pi from npm in the task's container for every task
+  and starts it. Runner fills in options that Harbor has and changes no prompt, task file or test. Only version 1.10.0 is
+  accepted. Its dependencies are not pinned, so two runs a week apart can differ.
+- **What Pi cannot take is refused:** a turn limit (Harbor would add a sentence to Pi's prompt), an attached server (Pi
+  sends no sampler settings, so the server has to be started with them) and a context under 56,384 tokens (Pi summarizes
+  when fewer than 16,384 are free and keeps the last 20,000).
+- **Pi writes the model's name into its prompt.** So `shown_model_name` is the plain name, the same for every file of a
+  model. Names with a quantization or a file type are refused.
+- **The sampler, seed, reply limit and thinking switch are the server's defaults.** The run is refused if the server's
+  own rendering of a prompt shows another thinking switch than asked for, and a grade needs the sampler in the server's log.
+- **Pi runs inside the task's container and gets one way out to the model.** A relay in its own container passes one
+  address to one socket on this machine. The Runner's gate behind it takes only chat requests for this model with this
+  try's key. It has no other target, and the guard still refuses every private address. No container gets a home folder,
+  a Docker socket, a host port or more rights. This needs Docker on Linux.
+- **A grade needs proof that Pi got no reply during its tests.** Harbor does not stop a late Pi, which could otherwise
+  work on while it is tested. The gate closes at the deadline and when Harbor goes on. Because that signal can come late,
+  the time of the last reply is compared with the time at which Harbor started the tests. If it is not earlier, or one of
+  them is unknown, the grade stays unproven and the run ends.
+- **The gate writes down numbers, known words and digests,** never a prompt, a reply or another text. Tokens of a reply
+  that was cut are never counted as zero.
+- **Pi reports success even if its last call to the model failed.** Then its session file says so, and the try gets no
+  grade (`agent_stopped_on_an_error`).
+
+## The conditions of a run in one place
+
+The report's `protocol` names the benchmark and its digests, harness, agent, engine, model, sampler, thinking, context,
+turns, retries, network and load, each as asked for or as seen. Null means unknown or not observed. It never means zero,
+off or as asked. For example, nobody can see whether a model obeyed the thinking switch, and Harbor only repeats which
+version of Pi it was asked for.

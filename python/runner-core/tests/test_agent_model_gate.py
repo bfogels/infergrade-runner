@@ -1,0 +1,300 @@
+"""The way from a task's container to the model server. A stand-in server answers, and no container is started."""
+import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import tempfile
+import threading
+import time
+import unittest
+
+from infergrade import agent_model_gate as gates
+from infergrade import public_harness as lane
+
+KEY = "infergrade-0123456789abcdef0123456789abcdef"
+ASKED = {"model": "Example-9B", "stream": True, "stream_options": {"include_usage": True}, "store": False, "max_completion_tokens": 512,
+         "messages": [{"role": "system", "content": "SECRET system"}, {"role": "user", "content": "SECRET task"}],
+         "tools": [{"type": "function", "function": {"name": "bash", "description": "SECRET tool"}}]}
+USAGE = {"prompt_tokens": 40, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 30}}
+
+
+def line(part):
+    return b"data: " + json.dumps(part).encode() + b"\n\n"
+
+
+STREAM = [line({"choices": [{"delta": {"content": "SECRET reply"}, "finish_reason": None}]}), line({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+          line({"choices": [], "usage": USAGE}), b"data: [DONE]\n\n"]
+
+
+class StandIn(ThreadingHTTPServer):
+    """A model server that keeps what reached it. `plan` says how it answers."""
+    daemon_threads = True
+
+    def __init__(self, plan):
+        self.plan, self.got, self.writing, self.cut = plan, [], threading.Event(), threading.Event()
+        super().__init__(("127.0.0.1", 0), Answer)
+
+
+class Answer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.got.append((self.path, dict(self.headers), body))
+        plan = self.server.plan
+        if plan == "dies":
+            self.close_connection = True
+            return self.connection.shutdown(socket.SHUT_RDWR)
+        parts = [json.dumps({"choices": [{"finish_reason": "stop"}], "usage": USAGE}).encode()] if plan == "whole" else [b'{"error": "SECRET"}'] if plan == "error" else STREAM
+        self.send_response(500 if plan == "error" else 200)
+        self.send_header("Content-Type", "text/event-stream" if parts is STREAM else "application/json")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        with contextlib.suppress(OSError):
+            for part in parts[:1] if plan in ("breaks", "endless") else parts:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            if plan == "breaks":
+                self.close_connection = True
+                return self.connection.shutdown(socket.SHUT_RDWR)
+            while plan == "endless":
+                self.server.writing.set()
+                self.wfile.write(b"3\r\n: \n\r\n")
+                time.sleep(0.02)
+            if plan == "lingers":
+                self.server.writing.wait(10)
+            self.wfile.write(b"0\r\n\r\n")
+        if plan == "endless":
+            self.server.cut.set()
+
+
+class GateTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def way(self, plan="stream", **options):
+        with StandIn(plan) as server, tempfile.TemporaryDirectory() as folder:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            thread.start()
+            log = Path(folder) / "gate.jsonl"
+            try:
+                with gates.ModelGate("http://127.0.0.1:%d/v1" % server.server_port, "Example-9B", KEY, log=log, **options) as gate:
+                    yield gate, server
+                    for text in (json.dumps(gate.summary()), log.read_text() if log.exists() else ""):
+                        self.assertNotIn("SECRET", text)
+                        self.assertNotIn(KEY, text)
+            finally:
+                server.shutdown()
+
+    def connect(self, gate):
+        client = socket.socket(socket.AF_UNIX)
+        self.addCleanup(client.close)
+        client.settimeout(10)
+        client.connect(str(gate.folder / "model.sock"))
+        return client
+
+    def request(self, body=None, method="POST", path=gates.PATH, key=KEY, **headers):
+        body = json.dumps(ASKED).encode() if body is None else body
+        found = {"Host": "x", "Content-Length": str(len(body)), "Authorization": "Bearer " + key, "User-Agent": "OpenAI/JS 6.10.0", "X-Stainless-Runtime-Version": "v22.21.1", **headers}
+        return ("%s %s HTTP/1.1\r\n" % (method, path)).encode() + b"".join(b"%s: %s\r\n" % (name.encode(), value.encode()) for name, value in found.items() if value is not None) + b"\r\n" + body
+
+    def ask(self, gate, *args, **options):
+        """The status and the raw rest of the answer, read to its end."""
+        client, raw = self.connect(gate), b""
+        client.sendall(self.request(*args, **options))
+        with contextlib.suppress(ConnectionResetError):
+            while True:
+                part = client.recv(65536)
+                if not part:
+                    break
+                raw += part
+        head, _, rest = raw.partition(b"\r\n\r\n")
+        return (int(head.split()[1]) if head else None), rest
+
+    def settled(self, gate, count=1):
+        """The gate notes a request just after its last byte."""
+        deadline = time.monotonic() + 10
+        while len(gate.entries) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return gate.summary()
+
+    def test_a_chat_completion_passes_unchanged_and_is_counted(self):
+        with self.way() as (gate, server):
+            body = json.dumps(ASKED, indent=3).encode()  # not the gate's own way to write it
+            status, rest = self.ask(gate, body)
+            self.assertEqual((status, server.got[0][0], server.got[0][2]), (200, gates.PATH, body))
+            self.assertEqual(rest, b"".join(b"%x\r\n%s\r\n" % (len(part), part) for part in STREAM) + b"0\r\n\r\n")
+            self.assertNotIn("Authorization", server.got[0][1], "the try's key ends here")
+            found = self.settled(gate)
+            self.assertEqual((found["requests"], found["answered"], found["input_tokens"], found["output_tokens"], found["cached_tokens"]), (1, 1, 40, 7, 30))
+            self.assertEqual((found["sampler_sent"], found["reply_limit_sent"], found["reasoning_effort_sent"], found["other_fields_sent"]), ([{}], [512], [None], []))
+            self.assertEqual(found["client"], [{"node": "v22.21.1", "program": "OpenAI/JS 6.10.0"}])
+            self.assertEqual((len(found["system_sha256"]), len(found["tools_sha256"]), found["gate_fault"]), (1, 1, False))
+
+    def test_only_one_kind_of_request_reaches_the_server(self):
+        other = {**ASKED, "model": "Another"}
+        cases = (({"path": "/v1/models", "method": "GET"}, 404), ({"path": "/props"}, 404), ({"path": "/slots", "method": "GET"}, 404), ({"path": "/lora-adapters"}, 404),
+                 ({"path": gates.PATH + "?x=1"}, 404), ({"path": "/v1/../props"}, 404), ({"path": "http://169.254.169.254/latest"}, 404), ({"path": "/v1/chat/completions/control"}, 404),
+                 ({"method": "PUT"}, 404), ({"method": "DELETE"}, 404), ({"key": KEY[:-1]}, 401), ({"key": ""}, 401), ({"Authorization": None}, 401), ({"Authorization": KEY}, 401),
+                 ({"body": json.dumps(other).encode()}, 404), ({"body": b"{"}, 400), ({"body": b"[]"}, 400), ({"body": b'{"model": "Example-9B"}'}, 400),
+                 ({"Transfer-Encoding": "chunked"}, 411), ({"Content-Encoding": "gzip"}, 411), ({"Content-Length": None}, 411), ({"Content-Length": "-1"}, 411), ({"Content-Length": str(gates.MAX_REQUEST + 1)}, 413))
+        with self.way() as (gate, server):
+            for number, (change, status) in enumerate(cases, 1):
+                with self.subTest(change=change):
+                    self.assertEqual(self.ask(gate, **change)[0], status)
+                    self.assertEqual(self.settled(gate, number)["refused"], number)
+            self.assertEqual(server.got, [])
+            self.assertEqual(gate.summary()["requests"], 0)
+            self.assertIsNone(gate.started, "a refused request doesn't start the task's time")
+
+    def test_the_gate_only_leads_to_this_machine(self):
+        for base in ("http://10.0.0.1:80/v1", "https://127.0.0.1:80/v1", "http://127.0.0.1/v1", "http://127.0.0.1:80/", "http://a@127.0.0.1:80/v1", "http://127.0.0.1:80/v1?x", "http://example.com:80/v1"):
+            with self.subTest(base=base), self.assertRaises(lane.HarnessError):
+                gates.ModelGate(base, "m", KEY)
+        with self.assertRaisesRegex(lane.HarnessError, "blank a common word"):
+            gates.ModelGate("http://127.0.0.1:80/v1", "m", "none")
+
+    def test_its_socket_is_for_this_user_only_and_goes_away(self):
+        with self.way() as (gate, _server):
+            folder = gate.folder
+            self.assertEqual((stat.S_IMODE(os.stat(folder).st_mode), stat.S_IMODE(os.stat(folder / "model.sock").st_mode)), (0o700, 0o600))
+            self.assertEqual(self.ask(gate, b"", method="GET", path=gates.READY, key="")[0], 200)
+            self.assertEqual(gate.entries, [], "a health check is no request")
+        self.assertFalse(folder.exists())
+
+    def test_an_answer_that_is_not_whole_never_looks_like_one(self):
+        for plan, end, whole in (("whole", "answered", True), ("error", "server_error", True), ("dies", "server_lost", False), ("breaks", "server_lost", False)):
+            with self.subTest(plan=plan), self.way(plan) as (gate, _server):
+                status, rest = self.ask(gate)
+                found = self.settled(gate)
+                self.assertEqual((found["requests"], found[end], found["answered"]), (1, 1, int(end == "answered")))
+                self.assertEqual(rest.endswith(b"0\r\n\r\n"), whole and plan != "dies")
+                self.assertEqual(status, {"error": 500, "dies": 502}.get(plan, 200))
+                self.assertEqual((found["output_tokens"], found["output_tokens_at_least"], found["requests_without_output_count"]), (7, 7, 0) if plan == "whole" else (None, 0, 1))
+
+    def test_a_server_that_is_gone(self):
+        with self.way() as (gate, server):
+            server.server_close()
+            server.shutdown()
+            self.assertEqual(self.ask(gate)[0], 502)
+            found = self.settled(gate)
+            self.assertEqual((found["server_lost"], found["reached_the_server"], found["output_tokens"]), (1, 0, 0), "nothing was asked, so nothing was spent")
+
+    def test_an_agent_that_leaves_stops_the_servers_reply(self):
+        with self.way("endless") as (gate, server):
+            client = self.connect(gate)
+            client.sendall(self.request())
+            self.assertTrue(server.writing.wait(10))
+            client.close()
+            self.assertTrue(server.cut.wait(10), "the server went on writing")
+            self.assertEqual(self.settled(gate)["left_by_the_agent"], 1)
+
+    def test_nothing_passes_after_the_deadline(self):
+        with self.way("endless", seconds=0.5) as (gate, server):
+            started = time.monotonic()
+            status, rest = self.ask(gate)
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual((status, rest.endswith(b"0\r\n\r\n")), (200, False))
+            self.assertTrue(server.cut.wait(10), "the server went on writing")
+            self.assertEqual(self.ask(gate)[0], 503)
+            self.assertEqual(self.ask(gate, b"", method="GET", path=gates.READY)[0], 503)
+            found = self.settled(gate, 2)
+            self.assertEqual((found["cut_at_the_deadline"], found["refused_after_the_deadline"], found["closed_because"], len(server.got)), (1, 1, "deadline", 1))
+
+    def test_closing_it_by_hand_cuts_what_is_on_its_way(self):
+        with self.way("endless") as (gate, server):
+            client = self.connect(gate)
+            client.sendall(self.request())
+            self.assertTrue(server.writing.wait(10))
+            gate.close_route("the_agent_ended")
+            self.assertTrue(server.cut.wait(10))
+            self.assertEqual((self.settled(gate)["cut_at_the_deadline"], gate.summary()["closed_because"]), (1, "the_agent_ended"))
+
+    def entry(self, **change):
+        return {"end": "answered", "settings": {}, "other_fields": [], "system_sha256": None, "tools_sha256": None, "client": {}, "seconds": 2, "output_tokens": 5, **change}
+
+    def test_what_a_cut_reply_cost_is_never_free(self):
+        for end in ("cut_at_the_deadline", "server_lost", "left_by_the_agent", "server_error"):
+            for count, total, least in ((7, 12, 12), (None, None, 5)):
+                found = gates.summarize([self.entry(), self.entry(end=end, output_tokens=count)])
+                self.assertEqual((found["output_tokens"], found["output_tokens_at_least"], found["answered"], found[end]), (total, least, 1, 1))
+                self.assertEqual((found["seconds"], found["seconds_without_an_answer"]), (4, 2))
+        self.assertEqual(gates.summarize([self.entry(), {"end": "refused", "why": "x"}])["output_tokens"], 5, "a refused request never reached the server")
+
+    def test_a_list_that_was_cut_says_so(self):
+        for number, shown, more in ((20, 20, []), (21, 20, ["sampler_sent"])):
+            found = gates.summarize([self.entry(settings={"temperature": step / 30}) for step in range(number)])
+            self.assertEqual((len(found["sampler_sent"]), found["more_values_than_shown"]), (shown, more))
+        found = gates.summarize([self.entry(settings={"temperature": 0.7}), self.entry(settings={"temperature": 0.7}), self.entry(end="server_lost")])
+        self.assertEqual((found["sampler_sent"], found["requests"], found["answered"]), ([{"temperature": 0.7}, {}], 3, 2))
+
+    def test_no_text_is_kept_of_a_request(self):
+        """Not even a short word in a field that is written down: nobody knows who put it there."""
+        found = gates.facts({**ASKED, "temperature": 0.2, "top_p": "SECRET", "seed": 10**40, "user": "SECRET", "reasoning_effort": "SECRET", "tool_choice": {"x": "SECRET"},
+                             "chat_template_kwargs": {"x": "SECRET"}, "SECRET": 1, "SECRET\nname": 1})
+        self.assertNotIn("SECRET", json.dumps(found))
+        self.assertEqual((found["settings"], found["other_fields"], found["unknown_fields"]), (
+            {"temperature": 0.2, "top_p": gates.OTHER, "seed": gates.OTHER, "max_completion_tokens": 512, "stream": True, "store": False, "reasoning_effort": gates.OTHER, "tool_choice": gates.OTHER},
+            ["chat_template_kwargs", "user"], 2))
+        self.assertEqual(gates.facts({**ASKED, "reasoning_effort": "high", "tool_choice": "auto"})["settings"]["reasoning_effort"], "high")
+        reading = gates.Reading("text/event-stream")
+        reading.see(line({"choices": [{"finish_reason": "SECRET"}]}))
+        self.assertEqual(reading.found()["finish_reason"], gates.OTHER)
+
+    def test_what_a_client_says_of_itself_is_only_kept_as_a_version(self):
+        with self.way() as (gate, _server):
+            self.ask(gate, **{"User-Agent": "SECRET words", "X-Stainless-Runtime-Version": "SECRET"})
+            self.assertEqual(self.settled(gate)["client"], [{"node": gates.OTHER, "program": gates.OTHER}])
+
+    def test_nothing_passes_once_harbor_has_gone_on(self):
+        """It is asked before each request and each part of a reply, so no poll has to come first."""
+        over = []
+        with self.way() as (gate, server):
+            gate.over = lambda: bool(over)
+            self.assertEqual(self.ask(gate)[0], 200)
+            before = gate.last_reply_at
+            over.append(1)
+            self.assertEqual(self.ask(gate)[0], 503)
+            found = self.settled(gate)
+            self.assertEqual((found["answered"], found["refused_after_the_deadline"], found["closed_because"], len(server.got), gate.last_reply_at), (1, 1, "the_agent_ended", 1, before))
+        over = []
+        with self.way("lingers") as (gate, server):
+            calls = []
+            gate.over = lambda: calls.append(1) or len(calls) > 2  # the request and the first part pass, then the tests begin
+            self.ask(gate)
+            found = self.settled(gate)
+            self.assertEqual((found["answered"], found["cut_at_the_deadline"], found["closed_because"]), (0, 1, "the_agent_ended"))
+            server.writing.set()
+
+    def test_earlier_thinking_that_comes_back_is_counted_and_not_kept(self):
+        history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y", "reasoning_content": "SECRET"}, {"role": "assistant", "content": "z", "reasoning_content": ""}]
+        found = gates.facts({**ASKED, "messages": history})
+        self.assertEqual((found["earlier_replies"], found["earlier_replies_with_reasoning"]), (2, 1))
+        self.assertNotIn("SECRET", json.dumps(found))
+
+    def test_an_agent_that_hangs_up_after_the_end_mark_was_answered(self):
+        with self.way("lingers") as (gate, server):
+            client, raw = self.connect(gate), b""
+            client.sendall(self.request())
+            while b"[DONE]" not in raw:
+                raw += client.recv(65536)
+            client.close()
+            found = self.settled(gate)
+            self.assertEqual((found["answered"], found["output_tokens"], found["gate_fault"]), (1, 7, False))
+            server.writing.set()
+
+    def test_an_agent_that_is_killed_is_no_fault_of_the_gate(self):
+        with self.way() as (gate, _server):
+            client = self.connect(gate)
+            client.sendall(b"POST /v1/chat")
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
+            client.close()
+            time.sleep(0.2)
+            self.assertFalse(gate.summary()["gate_fault"])
+
+
+if __name__ == "__main__":
+    unittest.main()
