@@ -29,6 +29,8 @@ import {
   userSafeStartFailure,
   userSafeUpdateFailure,
   userSafeTokenFailure,
+  runtimeUpdateNotice,
+  serialTasks,
 } from "./desktopHelpers.js";
 
 test("maps assignment progress to stable user-facing stages", () => {
@@ -698,4 +700,33 @@ test("Hub upload and completion failures keep their phase even on HTTP 403 or 40
   }
   assert.equal(assignmentFailureRecovery("HTTP GET failed 404").kind, "retry_artifact_download");
   assert.equal(assignmentFailureRecovery("Completion could not be confirmed by a grader.").kind, "unknown");
+});
+
+test("runtime update notice speaks only when the engine reports one", () => {
+  assert.equal(runtimeUpdateNotice({ runtime_update: { status: "available", message: "Newer build." } }), "Newer build.");
+  for (const status of ["current", "unknown", "not_applicable"]) {
+    assert.equal(runtimeUpdateNotice({ runtime_update: { status, message: "ignored" } }), "");
+  }
+  assert.equal(runtimeUpdateNotice({}), "");
+  assert.equal(runtimeUpdateNotice(null), "");
+  assert.equal(runtimeUpdateNotice({ runtime_update: { status: "available" } }), "");
+});
+
+test("runtime installs run one at a time and stay busy until the last one ends", async () => {
+  const log = [];
+  const run = serialTasks((busy) => log.push(busy ? "busy" : "idle"));
+  const slow = (name, fail) => async () => {
+    log.push(`start ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    log.push(`end ${name}`);
+    if (fail) throw new Error(name);
+    return name;
+  };
+  const first = run(slow("a", true));
+  const second = run(slow("b"));
+  await assert.rejects(first, /a/);
+  assert.equal(await second, "b");
+  assert.deepEqual(log, ["busy", "start a", "end a", "start b", "end b", "idle"]);
+  assert.equal(await run(slow("c")), "c");
+  assert.deepEqual(log.slice(-4), ["busy", "start c", "end c", "idle"]);
 });

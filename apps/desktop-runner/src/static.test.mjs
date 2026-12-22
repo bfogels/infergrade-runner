@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+test("a llama.cpp update installs the offered build and rechecks the notice after every change", () => {
+  const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  assert.match(js, /installManagedRuntime\(\{ runtimeId: llamaRuntimeUpdateId \}\)/);
+  const installs = js.match(/llamaRuntimeReadiness = managedRuntimeInstallSummary\(result\);\n/g);
+  const rechecked = js.match(/managedRuntimeInstallSummary\(result\);\n {2}await refreshRuntimeUpdate\(\);/g);
+  assert.equal(rechecked.length, installs.length);
+  assert.match(js, /runtimeRemovalSummary\(result\);\n {2}llamaRuntimeAvailable = false;\n {2}await refreshRuntimeUpdate\(\);/);
+});
+
 const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
 
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {
@@ -506,4 +515,20 @@ test("desktop legacy support actions stay token-free and out of the visible draw
   assert.ok(rust.includes("load_retry_first_run_payload"));
   assert.ok(rust.includes("load_retry_bundle_payload"));
   assert.ok(rust.includes("upload_desktop_native_first_run"));
+});
+
+test("every runtime install goes through the one-at-a-time queue", () => {
+  const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  const required = main.match(/invoke\("install_required_runtime_catalog_target"/g) || [];
+  const queued = main.match(/queueRuntimeInstall\(\(\) => invoke\("install_required_runtime_catalog_target"/g) || [];
+  assert.ok(required.length > 0);
+  assert.equal(queued.length, required.length);
+  // The managed installer has one caller, and that caller is the queue.
+  assert.equal((main.match(/runManagedRuntimeInstall\(/g) || []).length, 2);
+  assert.match(main, /queueRuntimeInstall\(\(\) => runManagedRuntimeInstall\(options\)\)/);
+  assert.equal((main.match(/invoke\("install_managed_llama_cpp_runtime"/g) || []).length, 1);
+  assert.match(main, /disabled = disabled \|\| llamaRuntimeInstalling;/);
+  // Checking readiness, repairing and starting all wait before deciding what to install.
+  assert.equal((main.match(/await runtimeInstallsSettled\(\);/g) || []).length, 3);
+  assert.match(main, /setRuntimeActionDisabled\(busy\);\n  renderLocalReadinessChecklist\(\);/);
 });

@@ -44,10 +44,9 @@ The safe flow is:
 5. promote the runtime manifest only after review, preserving the previous
    runtime for rollback.
 
-The managed-runtime manifest is currently compiled into Runner, so delivering a
-new managed pin requires a Runner release. A future remotely delivered,
-signed/checksummed manifest could decouple safe runtime promotion from Runner
-product semver, but the intake report must not claim that separation today.
+The managed-runtime manifest is compiled into Runner, so delivering a new managed
+pin requires a Runner release. `docs/llama_cpp_update_procedure.md` says when an
+update is due and how to make it.
 
 The Windows CUDA preview candidate is b10217, selected after the 24-hour intake
 coalescing window and checked against GitHub's published archive digests. Static
@@ -55,11 +54,11 @@ archive inspection passed, but license review, Windows/NVIDIA execution, a
 known-good GGUF run, Hub publication, Result review, and support export remain
 blocked; managed download and technical-beta support therefore remain disabled.
 
-The current stable macOS managed runtime remains b9050, and the release-default
-Linux container remains pinned to stable commit
-`9f102a1407ed5d73b8c954f32edab50f8dfa3f58`. The reviewed b9994 macOS candidate
-and the separate, non-release-default candidate Dockerfile are pinned to full
-commit `14d3ba45f3369e75a308212399cfada5d349883b`. An exact Google Gemma 4 E4B QAT
+Managed native installs use llama.cpp v1.2.0 (b13368) on every platform except
+Intel Macs, which stay on v1.1.1 (b12977), the last release upstream built for them.
+The release-default Linux container remains pinned to commit
+`9f102a1407ed5d73b8c954f32edab50f8dfa3f58`, and the separate candidate Dockerfile to
+`14d3ba45f3369e75a308212399cfada5d349883b`. In July 2026, on b9994, an exact Google Gemma 4 E4B QAT
 Q4_0 artifact passed native Metal direct-answer and Linux container load/server
 protocol canaries; the full native Runner bundle
 `qb_20260714_055652_9eb6de27` also validated. That proves this artifact and

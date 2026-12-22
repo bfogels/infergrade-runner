@@ -627,6 +627,32 @@ export function shouldAppendAssignmentEventLog(previousType = "", nextType = "")
   return nextType !== "assignment_idle" || previousType !== "assignment_idle";
 }
 
+/**
+ * Runs tasks one at a time, in order. Two runtime installs at once can share a
+ * staging folder, and the later one would also decide which build is selected.
+ * onBusyChange(true) fires when work starts, and (false) only after the last task.
+ */
+export function serialTasks(onBusyChange = () => {}) {
+  let last = Promise.resolve();
+  let pending = 0;
+  return (task) => {
+    pending += 1;
+    if (pending === 1) onBusyChange(true);
+    const run = last.then(task).finally(() => {
+      pending -= 1;
+      if (pending === 0) onBusyChange(false);
+    });
+    last = run.catch(() => {});
+    return run;
+  };
+}
+
+/** Text for "a newer pinned llama.cpp is waiting", or "" when there is nothing to say. */
+export function runtimeUpdateNotice(plan) {
+  const update = plan?.runtime_update;
+  return update?.status === "available" && typeof update.message === "string" ? update.message : "";
+}
+
 export function desktopReadinessPresentation({
   paired = false,
   listening = false,

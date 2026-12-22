@@ -1,0 +1,173 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { readFileSync } from "node:fs";
+import { createLatestRead } from "./latestRead.js";
+import { clearIsOff, renderLibrary } from "./desktopViews.js";
+
+const canClearDownloads = (state) => !clearIsOff(state) && state.library.downloads.some((file) => file.managed && !file.keep);
+
+// main.js runs in the app window, so its cache functions are taken from the file and run here
+// with answers that arrive when the test says so.
+const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+const section = (from, to) => {
+  const start = main.indexOf(from), end = main.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return main.slice(start, end);
+};
+function app() {
+  const pages = { models: {}, home: {} }, asked = [];
+  const invoke = (command) => new Promise((resolve, reject) => asked.push({ command, resolve, reject }));
+  const page = vm.createContext({
+    pages, createLatestRead,
+    pageState: (id) => pages[id], setPageState: (id, next) => Object.assign(pages[id], next),
+    loadTauriInvoke: async () => invoke, formatBytes: String, displayCacheArtifactName: (name) => name, appendLog() {}, keepFocus() {},
+    modelCachePayload: null, modelCacheStatus: null, refreshModelCacheButton: null,
+  });
+  vm.runInContext(`const modelCacheReads = createLatestRead();
+    ${section("function renderModelCache(", "// A control loses focus while it is off")}`, page);
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    pages, settle,
+    // Starts a call, and returns it with the request it made.
+    async ask(name) {
+      const done = page[name]().then(() => "done", () => "failed");
+      await settle();
+      return { done, ...asked.at(-1) };
+    },
+    // Starts a change to Keep, as the switch in the library does.
+    async keep(id, wanted) {
+      const before = asked.length;
+      const done = page.changeModelCache({}, (invoke) => invoke("keep"), {
+        failed: () => "Could not save Keep. Try again.",
+        applied: (downloads) => downloads.some((row) => row.artifact_id === id && row.keep === wanted),
+      });
+      await settle();
+      return { done, asked: asked.length - before, ...asked.at(-1) };
+    },
+    last: () => asked.at(-1),
+  };
+}
+const file = (name) => ({ name, managed: true, keep: false, artifact_id: name });
+
+test("Clear stays away from a failed read until one succeeds", async () => {
+  const { pages, ask } = app();
+  const clear = () => canClearDownloads(pages.models);
+  let read = await ask("refreshModelCache");
+  assert.equal(clear(), false);
+  read.resolve({ artifacts: [file("a")] });
+  await read.done;
+  assert.equal(clear(), true);
+  read = await ask("refreshModelCache");
+  read.reject(new Error("unreadable"));
+  assert.equal(await read.done, "failed");
+  assert.equal(clear(), false);
+  read = await ask("refreshModelCache");
+  assert.equal(clear(), false);
+  assert.equal(pages.models.cacheError, true);
+  read.resolve({ artifacts: [file("a")] });
+  await read.done;
+  assert.equal(clear(), true);
+});
+for (const late of ["resolve", "reject"]) test(`A read asked before a confirmed change cannot undo it: ${late}`, async () => {
+  const { pages, ask, keep, last, settle } = app();
+  const old = await ask("refreshModelCache");
+  const change = await keep("a", true);
+  change.resolve({ artifacts: [] });
+  await settle();
+  const fresh = last();
+  old[late](late === "resolve" ? { artifacts: [file("removed")] } : new Error("unreadable"));
+  await settle();
+  assert.equal(pages.models.library.downloads.length, 0);
+  fresh.resolve({ artifacts: [] });
+  assert.equal(await old.done, "done");
+  await change.done;
+  assert.equal(pages.models.library.downloads.length, 0);
+  assert.equal(pages.models.cacheError, false);
+  assert.equal(canClearDownloads(pages.models), false);
+});
+test("The last list asked for wins, whichever answers first", async () => {
+  const { pages, ask } = app();
+  const old = await ask("refreshModelCache"), fresh = await ask("refreshModelCache");
+  fresh.resolve({ artifacts: [file("new")] });
+  await fresh.done;
+  old.resolve({ artifacts: [file("old")] });
+  await old.done;
+  assert.deepEqual(pages.models.library.downloads.map(({ name }) => name), ["new"]);
+});
+test("Downloads change one at a time, and nothing else can be changed meanwhile", async () => {
+  const { pages, ask, keep, last, settle } = app(), kept = (name) => ({ ...file(name), keep: true });
+  const read = await ask("refreshModelCache");
+  read.resolve({ artifacts: [kept("a"), kept("b")] });
+  await read.done;
+  const first = await keep("a", false);
+  assert.equal(first.asked, 1);
+  const off = renderLibrary(pages.models.library);
+  assert.equal(off.match(/data-library-keep="[ab]"[^>]*disabled/g).length, 2);
+  assert.equal(off.match(/data-library-delete="[ab]" disabled/g).length, 2);
+  // A second change that slips in is not sent, so its answer cannot arrive first.
+  const second = await keep("b", false);
+  assert.equal(second.asked, 0);
+  assert.equal(await second.done, null);
+  first.resolve({ artifacts: [file("a"), kept("b")] });
+  await settle();
+  assert.deepEqual(pages.models.library.downloads.map(({ keep }) => keep), [false, true]);
+  const on = renderLibrary(pages.models.library);
+  assert.doesNotMatch(on, /data-library-keep="[ab]"[^>]*disabled/);
+  assert.match(on, /data-library-delete="a" >/);
+  // The next change need not wait for the fresh list, and the last list is one read after both.
+  const between = last(), third = await keep("b", false);
+  third.resolve({ artifacts: [file("a"), file("b")] });
+  await settle();
+  between.resolve({ artifacts: [file("a"), kept("b")] });
+  await settle();
+  assert.deepEqual(pages.models.library.downloads.map(({ keep }) => keep), [false, false]);
+  last().resolve({ artifacts: [file("a"), file("b")] });
+  await Promise.all([first.done, third.done]);
+  assert.deepEqual(pages.models.library.downloads.map(({ keep }) => keep), [false, false]);
+});
+test("The list is read again after every change", async () => {
+  const { pages, ask, keep, last, settle } = app();
+  const change = await keep("a", false), during = await ask("refreshModelCache");
+  during.resolve({ artifacts: [file("a"), file("b")] });
+  await during.done;
+  change.resolve({ artifacts: [file("a"), file("b"), file("trimmed")] });
+  await settle();
+  const again = last();
+  assert.equal(again.command, "desktop_model_cache_status");
+  assert.equal(pages.models.library.changing, false);
+  again.resolve({ artifacts: [file("a"), file("b")] });
+  await change.done;
+  assert.equal(pages.models.library.downloads.length, 2);
+});
+for (const [outcome, list, status] of [
+  ["did not happen", [{ ...file("a"), keep: true }], "Could not save Keep. Try again."],
+  ["happened before it failed", [file("a")], "1 downloaded model using 0."],
+]) test(`A failed change is checked against a fresh list: it ${outcome}`, async () => {
+  const { pages, keep, last, settle } = app();
+  const change = await keep("a", false);
+  change.reject(new Error("timed out"));
+  await settle();
+  assert.equal(last().command, "desktop_model_cache_status");
+  assert.equal(canClearDownloads(pages.models), false);
+  last().resolve({ artifacts: list });
+  await change.done;
+  assert.equal(pages.models.cacheStatus, status);
+  assert.equal(pages.models.cacheError, false);
+  assert.equal(pages.models.library.downloads[0].keep, list[0].keep);
+});
+test("A failed change whose fresh list also fails offers no Clear", async () => {
+  const { pages, ask, keep, last, settle } = app();
+  const read = await ask("refreshModelCache");
+  read.resolve({ artifacts: [file("a")] });
+  await read.done;
+  const change = await keep("a", true);
+  change.reject(new Error("timed out"));
+  await settle();
+  last().reject(new Error("unreadable"));
+  await change.done;
+  assert.equal(canClearDownloads(pages.models), false);
+  assert.equal(pages.models.cacheError, true);
+  assert.equal(pages.models.cacheStatus, "Could not save Keep. Try again.");
+  assert.equal(pages.models.library.changing, false);
+});

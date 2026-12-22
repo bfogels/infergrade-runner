@@ -1,8 +1,12 @@
 import contextlib
 import io
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
+import textwrap
 import unittest
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -567,8 +571,132 @@ class ReleaseCiTests(unittest.TestCase):
         self.assertIn("matrix.platform != 'windows-cpu-x64'", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("pull-requests: write", workflow)
-        self.assertNotIn("issues: write", workflow)
         self.assertNotIn("model_compatibility_verified: true", workflow)
+        self.assertNotIn("issues: write", workflow)
+        self.assertIn("--stable-releases-json runtime-intake/stable-releases.json", workflow)
+        self.assertIn("--issue-markdown runtime-intake/update-due.md", workflow)
+        self.assertIn("--canary-id lfm3_recent", workflow)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_runtime_tracking_issue_opens_once_refreshes_and_closes(self):
+        workflow = (ROOT / ".github/workflows/llama-cpp-update-tracking.yml").read_text(encoding="utf-8")
+        # Writes issues and nothing else, runs no repository code, and follows
+        # only the scheduled intake on main, never a hand-picked release.
+        self.assertIn("permissions: {}", workflow)
+        self.assertEqual([line.strip() for line in workflow.splitlines() if line.strip().endswith(": write")],
+                         ["issues: write"])
+        self.assertNotIn("actions/checkout", workflow)
+        self.assertIn('workflows: ["llama.cpp Runtime Intake"]', workflow)
+        for guard in ("event == 'schedule'", "head_branch == 'main'"):
+            self.assertIn("github.event.workflow_run." + guard, workflow)
+        # A failed intake has no report, so only the failing-intake issue may act on it.
+        self.assertIn("""contains(fromJSON('["success","failure","timed_out"]'), github.event.workflow_run.conclusion)""", workflow)
+        for name in ("Download intake report", "Open, refresh or close the tracking issue"):
+            after = workflow.split(f"- name: {name}\n", 1)[1].split("\n", 1)[0]
+            self.assertEqual(after.strip(), "if: ${{ !cancelled() && github.event.workflow_run.conclusion == 'success' }}")
+        step = workflow.split("- name: Open, refresh or close the tracking issue", 1)[1]
+        title = step.split("TITLE: ", 1)[1].split("\n", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
+        # Stands in for GitHub: only the bot's real login matches, as it does there.
+        fake = """#!/usr/bin/env bash
+if [[ "$1 $2" == "issue list" ]]; then
+  author= ; filter=
+  while [[ $# -gt 0 ]]; do case "$1" in --author) author="$2" ;; --jq) filter="$2" ;; esac; shift; done
+  [[ "$author" == "github-actions[bot]" ]] || { echo '[]' | jq -r "$filter"; exit; }
+  jq -r "$filter" issues.json
+else echo "$1 $2 $3" >> calls.txt; fi
+"""
+        ours, other = {"number": 7, "title": title}, {"number": 3, "title": "something else"}
+        for due, issues, expected in (
+            (True, [other], ["issue create --title"]),
+            (True, [other, ours], ["issue edit 7"]),
+            (False, [other, ours], ["issue close 7"]),
+            (False, [other], []),
+        ):
+            with self.subTest(due=due, issues=issues), TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "gh").write_text(fake, encoding="utf-8")
+                (folder / "gh").chmod(0o755)
+                (folder / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+                (folder / "runtime-intake").mkdir()
+                (folder / "runtime-intake" / "report.json").write_text("{}", encoding="utf-8")
+                if due:
+                    (folder / "runtime-intake" / "update-due.md").write_text("due", encoding="utf-8")
+                environment = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "TITLE": title}
+                subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=environment, check=True)
+                calls = folder / "calls.txt"
+                self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
+
+    def test_intake_steps_that_can_hang_fail_before_the_job_limit(self):
+        # GitHub reports a job over its limit as "cancelled", which tracking ignores.
+        workflow = (ROOT / ".github/workflows/llama-cpp-runtime-intake.yml").read_text(encoding="utf-8")
+        job = workflow.split("\n  inspect:\n", 1)[1].split("\n  verify-candidate-assets:\n", 1)[0]
+        job_limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.M).group(1))
+        limited = 0
+        for step in job.split("\n      - name: ")[1:]:
+            if re.search(r"^        uses: |\bcurl |\bgh api |python3 scripts/verify_llama_cpp_", step, re.M):
+                limit = re.search(r"^        timeout-minutes: (\d+)$", step, re.M)
+                self.assertIsNotNone(limit, step.split("\n", 1)[0])
+                limited += int(limit.group(1))
+        self.assertGreater(limited, 0)
+        self.assertLess(limited, job_limit)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_failing_intake_opens_one_issue_and_closes_it_after_a_good_run(self):
+        workflow = (ROOT / ".github/workflows/llama-cpp-update-tracking.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Open or close the failing-intake issue", 1)[1]
+        title = step.split("TITLE: ", 1)[1].split("\n", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
+        fake = """#!/usr/bin/env bash
+if [[ "$1 $2" == "issue list" ]]; then
+  while [[ $# -gt 0 ]]; do [[ "$1" == --jq ]] && filter="$2"; shift; done
+  jq -r "$filter" issues.json
+else echo "$1 $2 $3" >> calls.txt; fi
+"""
+        ours, other = {"number": 8, "title": title}, {"number": 3, "title": "llama.cpp runtime update due"}
+        for conclusion, issues, expected in (
+            ("failure", [other], ["issue create --title"]),
+            ("timed_out", [other, ours], ["issue edit 8"]),
+            ("success", [other, ours], ["issue close 8"]),
+            ("success", [other], []),
+        ):
+            with self.subTest(conclusion=conclusion, issues=issues), TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "gh").write_text(fake, encoding="utf-8")
+                (folder / "gh").chmod(0o755)
+                (folder / "issues.json").write_text(json.dumps(issues), encoding="utf-8")
+                environment = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "TITLE": title,
+                               "CONCLUSION": conclusion, "RUN_URL": "https://example.test/run"}
+                subprocess.run(["bash", "-e", "-c", script], cwd=folder, env=environment, check=True)
+                calls = folder / "calls.txt"
+                self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_stable_release_lookup_skips_only_missing_releases(self):
+        workflow = (ROOT / ".github/workflows/llama-cpp-runtime-intake.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: Fetch stable release dates", 1)[1]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1].split("\n\n", 1)[0])
+        fake = """#!/usr/bin/env bash
+case "$2" in
+  *matching-refs*) printf 'refs/tags/v1.0.0\\nrefs/tags/v1.0.0-rc1\\nrefs/tags/v0.1.0\\nrefs/tags/v1.1.0\\n' ;;
+  */v0.1.0) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  */v1.1.0) [[ -z "$BROKEN" ]] || { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }; echo '{"tag_name":"v1.1.0"}' ;;
+  *) echo "{\\"tag_name\\":\\"${2##*/}\\"}" ;;
+esac
+"""
+        for broken in ("", "yes"):
+            with self.subTest(broken=broken), TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "gh").write_text(fake, encoding="utf-8")
+                (folder / "gh").chmod(0o755)
+                (folder / "runtime-intake").mkdir()
+                environment = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "BROKEN": broken}
+                done = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=folder, env=environment,
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode != 0, bool(broken), done.stderr)
+                if not broken:
+                    found = json.loads((folder / "runtime-intake/stable-releases.json").read_text(encoding="utf-8"))
+                    self.assertEqual([row["tag_name"] for row in found], ["v1.0.0", "v1.1.0"])
 
     def test_runtime_catalog_preflight_precedes_both_signing_environments(self):
         release = (ROOT / ".github/workflows/runtime-catalog-release.yml").read_text(encoding="utf-8")

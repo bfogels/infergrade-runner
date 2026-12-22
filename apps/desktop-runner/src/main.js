@@ -1,4 +1,5 @@
 import {initPrivateBenchmark} from './privateBenchmark.js';
+import { createLatestRead } from './latestRead.js';
 import {initFinishNotifications} from './finishNotifications.js';
 import {initStartupSettings} from './startupSettings.js';
 import {initAdmissionSettings} from './admissionSettings.js';
@@ -44,6 +45,8 @@ import {
   userSafeStartFailure,
   userSafeTokenFailure,
   userSafeUpdateFailure,
+  runtimeUpdateNotice,
+  serialTasks,
 } from "./desktopHelpers.js";
 
 const SIDECAR_NAME = "binaries/infergrade-sidecar";
@@ -185,6 +188,17 @@ let lastAssignmentEventType = "";
 let pendingUpdate = null;
 let lastNormalizedApiUrl = "https://api.infergrade.com/";
 let llamaRuntimeReadiness = "Inspect the plan before running local llama.cpp jobs.";
+let llamaRuntimeUpdate = "";
+let llamaRuntimeUpdateId = null;
+let llamaRuntimeInstalling = false;
+// Every runtime install goes through this queue, whichever button started it.
+const queueRuntimeInstall = serialTasks((busy) => {
+  llamaRuntimeInstalling = busy;
+  setRuntimeActionDisabled(busy);
+  renderLocalReadinessChecklist();
+});
+// Decisions about what to install must see the result of installs already under way.
+const runtimeInstallsSettled = () => queueRuntimeInstall(() => null);
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
@@ -192,6 +206,7 @@ let modelPreflightReadiness = "Waiting for a Hub assignment. Exact artifact and 
 let llamaRuntimeAvailable = false;
 let runtimeCatalogPayload = null;
 let modelCachePayload = null;
+const modelCacheReads = createLatestRead();
 let modelCachePage = 0;
 let savedTokenAvailable = false;
 let runnerProfileAvailable = false;
@@ -370,7 +385,7 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,verified:hubConnectionVerified,
+  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
@@ -1067,12 +1082,51 @@ function renderModelCache(payload = null) {
 
 }
 
-async function refreshModelCache() {
-  setPageState('models',{cacheError:false,cacheStatus:"Checking downloads…"});
+// One change to the downloads at a time. Two answers in the wrong order would describe files
+// that have since been kept, released or removed, beside a button that deletes them.
+async function changeModelCache(control, change, { failed, applied }) {
+  const library = () => pageState('models').library || {};
+  if (library().changing) return null;
+  setPageState('models',{library:{...library(),changing:true}});
+  let result;
+  try {
+    const invoke = await loadTauriInvoke();
+    if (!invoke) {
+      setPageState('models',{cacheStatus:"Open the desktop app to change downloads."});
+      return null;
+    }
+    result = await change(invoke);
+    modelCacheReads.changed();
+    renderModelCache(result.status || result);
+  } catch (error) {
+    appendLog(`Could not change downloads: ${error.message || error}`);
+    // It may have happened before it failed. Only a fresh list can say, and until then nothing is offered for clearing.
+    setPageState('models',{cacheError:true});
+    const known = await refreshModelCache().then(() => true, () => false);
+    if (!known || !applied(library().downloads || [])) setPageState('models',{cacheStatus:failed(error)});
+    return null;
+  } finally {
+    // Draws the list again, so a switch that was not saved goes back to what is true.
+    setPageState('models',{library:{...library(),changing:false}});
+    keepFocus(control);
+  }
+  // A trim or a finished download can also have changed the list, so a fresh one has the last word.
+  await refreshModelCache().catch(() => {});
+  return result;
+}
+
+function refreshModelCache() {
+  return modelCacheReads.start(readModelCache);
+}
+
+async function readModelCache(current) {
+  // A failed read stays failed until one succeeds, so Clear never comes back on an old list.
+  setPageState('models',{cacheStatus:"Checking downloads…"});
   if (modelCacheStatus) {
     modelCacheStatus.textContent = "Checking local model cache...";
   }
   const invoke = await loadTauriInvoke();
+  if (!current()) return modelCacheReads.latest();
   if (!invoke) {
     renderModelCache({ artifact_count: 0, artifact_bytes: 0, artifacts: [] });
     if (modelCacheStatus) {
@@ -1082,35 +1136,30 @@ async function refreshModelCache() {
   }
   let payload;
   try {payload = await invoke("desktop_model_cache_status");}
-  catch(error){setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});throw error;}
+  catch(error){if(!current())return modelCacheReads.latest();setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});throw error;}
+  if (!current()) return modelCacheReads.latest();
   renderModelCache(payload);
   return payload;
+}
+
+// A control loses focus while it is off, and may be gone when its work is done.
+function keepFocus(control) {
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== control) return;
+  if (control.isConnected && !control.hidden && !control.disabled) control.focus({ preventScroll: true });
+  else document.querySelector('[data-desktop-view="models"] h1')?.focus({ preventScroll: true });
 }
 
 async function clearModelCache() {
   if (!window.confirm("Clear managed Runner downloads without Keep? Legacy and external files are preserved. Finish active work and stop listening first.")) {
     return null;
   }
-  if (clearModelCacheButton) {
-    clearModelCacheButton.disabled = true;
-  }
-  try {
-    const invoke = await loadTauriInvoke();
-    if (!invoke) {
-      if (modelCacheStatus) {
-        modelCacheStatus.textContent = "Open the desktop app to clear cached models.";
-      }
-      return null;
-    }
-    const payload = await invoke("clear_desktop_model_cache");
-    renderModelCache(payload.status);
-    appendLog(`Cleared ${payload.removed_count || 0} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
-    return payload;
-  } finally {
-    if (clearModelCacheButton) {
-      clearModelCacheButton.disabled = false;
-    }
-  }
+  const payload = await changeModelCache(clearModelCacheButton, (invoke) => invoke("clear_desktop_model_cache"), {
+    failed: (error) => `Could not clear downloads: ${error.message || error}`,
+    applied: (downloads) => !downloads.some((file) => file.managed && !file.keep),
+  });
+  if (payload) appendLog(`Cleared ${payload.removed_count || 0} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
+  return payload;
 }
 
 function setFirstRunStep(name, state, message) {
@@ -1371,6 +1420,7 @@ async function runReadinessCheck() {
     }
     await checkRunnerStartupSelfTest({ required: true });
     await checkDesktopReadiness({ required: true });
+    await runtimeInstallsSettled();
     let runtimePlan = await inspectRuntimePlan({ reconcileStale: true });
     if (runtimePlan?.native_runtime_status !== "available") {
       appendLog("Make ready is installing the Runner-pinned managed runtime after the readiness check found no usable selection.");
@@ -2105,6 +2155,7 @@ function runtimeCommandArgs(extraArgs = []) {
 }
 
 function runtimePlanSummary(plan = {}) {
+  const updateNotice = runtimeUpdateNotice(plan);
   const recommended = plan.recommended_runtime || {};
   const selected = plan.selected_runtime || {};
   const selectedChannel = plan.selected_channel || {};
@@ -2124,7 +2175,7 @@ function runtimePlanSummary(plan = {}) {
   const update = updatePolicy.automatic_updates === false
     ? "Updates are manual."
     : "";
-  return [runtimeText, `Recommended lane: ${lane}.`, selectedText, channel, update]
+  return [updateNotice, runtimeText, `Recommended lane: ${lane}.`, selectedText, channel, update]
     .filter(Boolean)
     .join(" ");
 }
@@ -2136,7 +2187,7 @@ function populateManagedRuntimeOptions(plan = {}) {
   runtimeIdInput.replaceChildren(new Option("Runner-pinned default", ""));
   const host = plan.recommended_runtime?.platform;
   runtimes.filter((runtime) => !host?.system || (runtime.platform?.system === host.system && runtime.platform?.arch === host.arch)).forEach((runtime) => {
-    const channel = runtime.channel === "infergrade_stable" ? "Stable fallback" : runtime.channel === "upstream_release" ? "Pinned upstream" : "Reviewed candidate";
+    const channel = runtime.channel === "infergrade_stable" ? "Stable fallback" : runtime.channel === "upstream_release" ? "Pinned upstream" : runtime.channel === "previous_release" ? "Previous version" : "Reviewed candidate";
     runtimeIdInput.add(new Option(`${channel} · ${runtime.version_label || runtime.runtime_id}`, runtime.runtime_id));
   });
   if ([...runtimeIdInput.options].some((option) => option.value === current)) runtimeIdInput.value = current;
@@ -2196,11 +2247,12 @@ async function installSelectedCatalogRuntime() {
   renderLocalReadinessChecklist();
   const invoke = await loadTauriInvoke();
   if (!invoke) throw new Error("Open the desktop app to install a reviewed runtime.");
-  const result = await invoke("install_required_runtime_catalog_target", {
+  const result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
     targetName,
     consentRuntimeBuildId: runtimeBuildId,
-  });
+  }));
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog(`Installed signed-catalog runtime: ${JSON.stringify(result)}`);
@@ -2237,6 +2289,8 @@ function runtimeRemovalSummary(result = {}) {
 }
 
 function setRuntimeActionDisabled(disabled) {
+  // One caller finishing must not re-enable the buttons while another install runs.
+  disabled = disabled || llamaRuntimeInstalling;
   if (setupRuntimeButton) setupRuntimeButton.disabled = disabled;
   if (runtimeInstallManagedButton) {
     runtimeInstallManagedButton.disabled = disabled;
@@ -2280,14 +2334,55 @@ async function inspectRuntimePlan({ reconcileStale = false } = {}) {
     ? `Stale selected executable cleared; immutable runtime files were retained. ${runtimePlanSummary(plan)}`
     : runtimePlanSummary(plan);
   llamaRuntimeAvailable = plan?.native_runtime_status === "available";
+  recordRuntimeUpdate(plan);
   populateManagedRuntimeOptions(plan);
   renderLocalReadinessChecklist();
   appendLog(`llama.cpp runtime plan: ${JSON.stringify(plan)}`);
   return plan;
 }
 
-async function installManagedRuntime({ reinstall = false } = {}) {
-  const runtimeId = runtimeIdInput?.value.trim() || null;
+function recordRuntimeUpdate(plan) {
+  llamaRuntimeUpdate = runtimeUpdateNotice(plan);
+  llamaRuntimeUpdateId = llamaRuntimeUpdate ? plan.runtime_update.recommended_runtime_id : null;
+}
+
+// After any install, selection or removal the old notice no longer applies.
+async function refreshRuntimeUpdate() {
+  try {
+    const invoke = await loadTauriInvoke();
+    recordRuntimeUpdate(invoke ? await invoke("llama_cpp_runtime_plan") : null);
+  } catch (error) {
+    recordRuntimeUpdate(null);
+    appendLog(`Could not check for a llama.cpp update: ${error.message || error}`);
+  }
+  renderLocalReadinessChecklist();
+}
+
+async function installRuntimeUpdate() {
+  if (!llamaRuntimeUpdateId || llamaRuntimeInstalling) return;
+  llamaRuntimeUpdate = "Installing the new llama.cpp. This can take several minutes.";
+  renderLocalReadinessChecklist();
+  try {
+    await installManagedRuntime({ runtimeId: llamaRuntimeUpdateId });
+    if (currentStatusTone === "error") {
+      setStatus(childProcess ? "Listening" : "Idle", childProcess ? "good" : "idle");
+    }
+  } catch (error) {
+    llamaRuntimeUpdate = "The update did not finish, so your current llama.cpp is still selected. Try again.";
+    llamaRuntimeReadiness = llamaRuntimeUpdate;
+    setStatus("Runtime install failed", "error");
+    appendLog(`Could not install the llama.cpp update: ${error.message || error}`);
+  } finally {
+    setRuntimeActionDisabled(false);
+    renderLocalReadinessChecklist();
+  }
+}
+
+async function installManagedRuntime(options = {}) {
+  return queueRuntimeInstall(() => runManagedRuntimeInstall(options));
+}
+
+async function runManagedRuntimeInstall({ reinstall = false, runtimeId = runtimeIdInput?.value.trim() || null } = {}) {
   llamaRuntimeReadiness = reinstall
     ? "Replacing the selected llama.cpp runtime with the managed runtime. Local binaries are not deleted."
     : "Installing the recommended llama.cpp runtime. This can take a minute...";
@@ -2310,6 +2405,7 @@ async function installManagedRuntime({ reinstall = false } = {}) {
     runtimeId,
   });
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog(`Installed managed llama.cpp runtime: ${JSON.stringify(result)}`);
@@ -2328,12 +2424,13 @@ async function installRequiredCatalogRuntime() {
   if (!invoke) {
     throw new Error("Open the desktop app to install the required runtime.");
   }
-  const result = await invoke("install_required_runtime_catalog_target", {
+  const result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
     targetName: required.targetName,
     consentRuntimeBuildId: required.runtimeBuildId,
-  });
+  }));
   pendingRequiredRuntime = null;
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   const runId = currentAssignmentRunId || currentFirstRunUploadRunId();
@@ -2437,21 +2534,23 @@ async function repairManagedRuntimeAndRetry() {
   if (!pendingManagedRuntimeRepair) return null;
   const invoke = await loadTauriInvoke();
   if (!invoke) throw new Error("Open the desktop app to repair the runtime.");
+  await runtimeInstallsSettled();
   const plan = await invoke("llama_cpp_runtime_plan");
   const required = catalogRuntimeRepairRequirement(plan);
   let result;
   if (required) {
     llamaRuntimeReadiness = `Repairing reviewed runtime ${required.runtimeBuildId.slice(0, 12)}…`;
     renderLocalReadinessChecklist();
-    result = await invoke("install_required_runtime_catalog_target", {
+    result = await queueRuntimeInstall(() => invoke("install_required_runtime_catalog_target", {
       targetName: required.targetName,
       consentRuntimeBuildId: required.runtimeBuildId,
-    });
+    }));
   } else {
     result = await installManagedRuntime({ reinstall: plan?.selected_runtime?.status !== "not_selected" });
   }
   pendingManagedRuntimeRepair = false;
   llamaRuntimeReadiness = managedRuntimeInstallSummary(result);
+  await refreshRuntimeUpdate();
   llamaRuntimeAvailable = true;
   renderLocalReadinessChecklist();
   appendLog("Runtime repair completed; the failed run will be requeued for all claim-bound checks.");
@@ -2474,6 +2573,7 @@ async function removeSelectedRuntime() {
   });
   llamaRuntimeReadiness = runtimeRemovalSummary(result);
   llamaRuntimeAvailable = false;
+  await refreshRuntimeUpdate();
   renderLocalReadinessChecklist();
   appendLog(`Removed selected llama.cpp runtime: ${JSON.stringify(result)}`);
   return result;
@@ -3034,6 +3134,7 @@ async function startRunner({ confirmStarted = false } = {}) {
     return { started: false, disposition: startDisposition };
   }
 
+  await runtimeInstallsSettled();
   const runtimePlan = await inspectRuntimePlan();
   if (runtimePlan?.native_runtime_status !== "available") {
     if (runtimePlan?.selected_runtime?.status !== "not_selected") {
@@ -3539,6 +3640,7 @@ runtimeSelectExistingButton?.addEventListener("click", () => {
       llamaRuntimeReadiness = "Installed llama.cpp runtime selected. No install command was run.";
       llamaRuntimeAvailable = true;
       renderLocalReadinessChecklist();
+      refreshRuntimeUpdate();
       appendLog(`Selected llama.cpp runtime: ${JSON.stringify(selection)}`);
     })
     .catch((error) => {
@@ -3733,6 +3835,10 @@ window.setTimeout(applyPreviewStateFromUrl, 50);
 // First-run setup shares the managed installer with Runtime options.
 setupRuntimeButton?.addEventListener("click", () => runtimeInstallManagedButton?.click());
 
+document.querySelector("[data-install-runtime-update]")?.addEventListener("click", () => {
+  installRuntimeUpdate();
+});
+
 document.querySelector('[data-home-primary]').onclick=()=>{
  const action=document.querySelector('[data-home-primary]').dataset.action;
  if(action==='connect'){showDesktopPage('settings');document.querySelector('[data-browser-pair-runner]').click();}
@@ -3797,9 +3903,9 @@ window.addEventListener('focus',()=>{
 const library=document.querySelector('[data-library]');
 library.addEventListener('change',async event=>{
  const id=event.target.dataset.libraryKeep;if(!id)return;
- const toggle=event.target,wanted=toggle.checked;toggle.disabled=true;
- try{const invoke=await loadTauriInvoke();renderModelCache(await invoke('set_desktop_model_keep',{artifactId:id,keep:wanted}));}
- catch(error){toggle.checked=!wanted;toggle.disabled=false;modelCacheStatus.textContent='Could not save Keep. Try again.';appendLog(error.message||error);}
+ const wanted=event.target.checked;
+ await changeModelCache(event.target,invoke=>invoke('set_desktop_model_keep',{artifactId:id,keep:wanted}),{
+  failed:()=>'Could not save Keep. Try again.',applied:downloads=>downloads.some(file=>file.artifact_id===id&&file.keep===wanted)});
 });
 library.addEventListener('click',async event=>{
  const target=event.target.closest('button');if(!target||target.disabled)return;
@@ -3807,7 +3913,7 @@ library.addEventListener('click',async event=>{
  if(target.dataset.libraryCheck){openModelCheck();privateBenchmark.chooseFile(target.dataset.libraryCheck);return;}
  const id=target.dataset.libraryDelete;if(!id)return;
  if(!window.confirm('Delete this InferGrade download? It can be downloaded again.'))return;
- target.disabled=true;
- try{const invoke=await loadTauriInvoke();const updated=await invoke('clear_desktop_model_cache',{artifactId:id});renderModelCache(updated.status);setPageState('home',{lowDisk:false});}
- catch(error){target.disabled=false;modelCacheStatus.textContent='Could not delete the download. Try again.';appendLog(error.message||error);}
+ const updated=await changeModelCache(target,invoke=>invoke('clear_desktop_model_cache',{artifactId:id}),{
+  failed:()=>'Could not delete the download. Try again.',applied:downloads=>!downloads.some(file=>file.artifact_id===id)});
+ if(updated)setPageState('home',{lowDisk:false});
 });
