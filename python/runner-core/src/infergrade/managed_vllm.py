@@ -510,15 +510,20 @@ def placement(server: Any) -> List[Dict[str, Any]]:
             for card in cards_here() if card["uuid"] in held]
 
 
+_COUNT = r"(\d{1,3}(?:,\d{3}){1,4}|\d{1,15})"  # as vLLM prints it, with or without commas
+
+
 def _capacity(text: str, context: int) -> Tuple[Optional[int], Optional[float]]:
     """Tokens the KV cache holds, and how many requests of `context` tokens that is. Null if the log says it for another length, or says two things."""
-    lines = set(re.findall(r"GPU KV cache size: ([\d,]+) tokens(?:, Maximum concurrency for ([\d,]+) tokens per request: (\d+(?:\.\d+)?)x)?", text))
-    if len(lines) != 1:
+    lines = set(re.findall(r"GPU KV cache size:[^\r\n]*", text))
+    # The whole rest of the line has to be understood. A torn or garbled one makes the capacity unknown, also beside a good one.
+    found = re.fullmatch(r"GPU KV cache size: %s tokens(?:, Maximum concurrency for %s tokens per request: (\d{1,9}(?:\.\d{1,9})?)x)?\s*" % (_COUNT, _COUNT), lines.pop(), re.ASCII) if len(lines) == 1 else None
+    if not found:
         return None, None
-    tokens, length, times = (float(value.replace(",", "")) if value else None for value in lines.pop())
-    if not tokens or length is not None and (length != context or not times):
+    tokens, length, times = int(found.group(1).replace(",", "")), found.group(2), float(found.group(3) or 0)
+    if not tokens or length and (int(length.replace(",", "")) != context or not times):
         return None, None
-    return int(tokens), times
+    return tokens, times or None
 
 
 def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Dict[str, Any]:

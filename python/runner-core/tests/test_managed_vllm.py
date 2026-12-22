@@ -293,6 +293,18 @@ class ServerTests(Host):
             with self.subTest(text):
                 self.assertEqual(vllm._capacity(text, 16384), expected)
 
+    def test_a_garbled_capacity_line_counts_as_unknown(self):
+        good = "INFO 12-09 [x.py:1] GPU KV cache size: 89,632 tokens, Maximum concurrency for 16,384 tokens per request: 5.47x"
+        self.assertEqual(vllm._capacity(good + "\r\nnext line\n", 16384), (89632, 5.47))
+        for old, new in (("5.47", "9" * 320), ("5.47", "5.4.7"), ("5.47", "-5.47"), ("5.47", "nan"), ("5.47", "inf"), ("5.47", "\u0665.47"), ("5.47", "."), ("5.47x", "5.47"), ("5.47x", "5.47x and more"),
+                         ("89,632", "9" * 320), ("89,632", ","), ("89,632", "89,63"), ("89,632", "89632,"), ("89,632", "-89,632"), ("89,632", "\u0668\u0669"),
+                         ("16,384", "1,,638,4"), ("16,384", ",16384"), ("16,384", "163,84"), ("16,384", ""), ("tokens, Maximum", "tokens, GPU KV cache size: 89,632 tokens, Maximum"), (", Maximum", ", Max")):
+            with self.subTest(old=old, new=new[:20]):
+                bad = good.replace(old, new)
+                self.assertNotEqual(bad, good)
+                self.assertEqual(vllm._capacity(bad, 16384), (None, None))
+                self.assertEqual(vllm._capacity(good + "\n" + bad, 16384), (None, None), "a good line beside it does not settle it")
+
     def test_a_server_that_states_its_capacity_for_another_context(self):
         real = vllm._text
         with mock.patch.object(vllm, "_text", lambda path: real(path).replace("for 16,384 tokens per request: 5.47x", "for 8,192 tokens per request: 10.94x")):
