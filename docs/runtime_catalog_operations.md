@@ -204,7 +204,7 @@ lifetime, is an open decision for the repository owner.
 | Watch the tracking issue, stage and review the renewal | Any maintainer |
 | Merge the staged source to `main` | Repository owner |
 | Approve `runtime-catalog-release` (targets and snapshot keys) | Repository owner |
-| Approve `runtime-catalog-timestamp` (timestamp key) | Repository owner |
+| Authorize timestamp signing before dispatch (automatic after release approval unless a reviewer is configured) | Repository owner |
 | Import into Runner and Hub, deploy Hub | Repository owner |
 | Root keys | Repository owner, offline. Not used in a renewal. |
 
@@ -234,7 +234,7 @@ lifetime, is an open decision for the repository owner.
 6. Compare all four served file hashes with the verified generation.
    Check live Cache-Control headers before declaring convergence. For example,
    snapshot freshness of 3,600 seconds plus 14,400 seconds of stale-while-revalidate
-   allows five hours of stale responses after cutover. Timestamp freshness alone
+   allows up to five hours of pre-cutover responses. Timestamp freshness alone
    cannot establish convergence. Recheck after the longest window or an authorized
    coordinated cache purge. Dispatch `runtime-catalog-served-check.yml` and
    confirm clean installation, rollback and tracking issue closure. If responses
