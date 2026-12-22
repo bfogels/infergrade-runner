@@ -13,7 +13,7 @@ from infergrade.public_harness import default_cache
 
 BUSY = "Another benchmark is running on this machine."
 _LOOK_AGAIN_SECONDS = 15.0
-_MOST_UNCONFIRMED = 20  # looks at a free machine without an answer from Hub, five minutes
+_MOST_UNCONFIRMED = 20  # looks at a free machine without an answer from Hub, 5 to 15 minutes
 
 
 class Unconfirmed(Exception):

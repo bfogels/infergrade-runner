@@ -182,8 +182,9 @@ class OneBenchmark(unittest.TestCase):
             return 200, {"run": {"run_id": "run_test", "status": "running", "worker": {"worker_id": "w"}, **fields}}
 
         refused = {"error": {"code": "heartbeat_rejected", "message": "run cannot be heartbeated from status cancelled"}}
-        for answer, held in (run(), True), (run(worker=None), True), (run(worker={"worker_id": "other"}), False), \
-                (run(status="cancelled"), False), (run(run_id="another"), None), ((409, refused), False), ((404, refused), False), ((401, {}), False), \
+        for answer, held in (run(), True), (run(worker={"worker_id": "other"}), False), \
+                (run(worker=None), None), (run(worker={}), None), (run(worker="w"), None), (run(worker={"worker_id": 1}), None), \
+                (run(worker={"worker_id": ""}), None), (run(status="cancelled"), False), (run(status=None), None), (run(run_id="another"), None), ((409, refused), False), ((404, refused), False), ((401, {}), False), \
                 ((403, {}), False), ((429, {}), None), ((502, {"error": "bad gateway"}), None), ((200, {}), None), \
                 (OSError("no route"), None):
             with self.subTest(answer=answer), mock.patch("infergrade.transport._json_request", side_effect=[answer]):

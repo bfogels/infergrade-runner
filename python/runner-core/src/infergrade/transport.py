@@ -754,10 +754,13 @@ def run_claim_held(
     run = payload.get("run") if isinstance(payload, dict) else None
     if not 200 <= status < 300 or not isinstance(run, dict) or run.get("run_id") != run_id:
         return None
-    owner = (run.get("worker") or {}).get("worker_id")
-    if run.get("status") != "running" or owner not in (None, worker_id):
-        return False
-    return True
+    if run.get("status") != "running":
+        return False if isinstance(run.get("status"), str) else None
+    worker = run.get("worker")
+    owner = worker.get("worker_id") if isinstance(worker, dict) else None
+    if not isinstance(owner, str) or not owner:  # Hub always names the owner of a running job
+        return None
+    return owner == worker_id
 
 
 def _completed_run(status: int, payload: Any, run_id: str, bundle_id: str) -> bool:
