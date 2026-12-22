@@ -83,6 +83,16 @@ export function homePresentation(state = {}) {
           ? "run"
           : "settings",
     };
+  // Not being able to look is not the same as not being connected.
+  if (!state.paired && state.pairingRead === "failed")
+    return {
+      title: "Needs attention",
+      sentence: state.pairingRetrying
+        ? "Checking the saved connection…"
+        : "Could not read this machine's saved connection. Try again, or reconnect in Settings.",
+      action: "Try again",
+      target: "pairing-retry",
+    };
   if (!state.paired)
     return {
       title: "Connect this machine",
@@ -151,10 +161,10 @@ export function homeModels({ downloadedModels, localModels, downloadsUnread, loc
     unread ? '<p class="meta">Some model files could not be read. Open the library to try again.</p>'
       : models.length ? "" : `<p class="meta">${downloadedModels && localModels ? "No model files found." : "Checking for model files…"}</p>`}`;
 }
-// Known not to be connected, as opposed to not having looked yet.
-export const isUnpaired = (state = {}) => state.paired === false && state.pairingRead !== false;
+// Known not to be connected, as opposed to not having looked yet or not being able to.
+export const isUnpaired = (state = {}) => state.paired === false && state.pairingRead === "known";
 // A machine that was connected before needs to reconnect, not an introduction.
-export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailure;
+export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailure && !state.connectedBefore;
 export function renderHome(state = {}) {
   const hero = homePresentation(state);
   return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"')}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>

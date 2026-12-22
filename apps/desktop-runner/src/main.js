@@ -17,6 +17,7 @@ import {pageState,setPageState} from "./desktopState.js";
 import {devicePairingController} from "./devicePairing.js";
 import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck} from "./desktopNavigation.js";
 import { modelSource } from './desktopViews.js';
+import { createLatestRead } from './latestRead.js';
 initDesktopNavigation();
 import packageInfo from "../package.json";
 import {
@@ -221,8 +222,12 @@ let modelCachePayload = null;
 let modelCachePage = 0;
 let savedTokenAvailable = false;
 let runnerProfileAvailable = false;
-// Until the saved connection has been read once, "not connected" is only a default.
-let pairingRead = false;
+// "pending" until the saved connection has been read, then "known" or "failed". Only a
+// known answer can say that this machine is not connected.
+let pairingRead = "pending";
+let pairingRetrying = false;
+const pairingReads = createLatestRead();
+const modelCacheReads = createLatestRead();
 let desktopActivity = null;
 let homeResults = null;
 let finishNotifications = null;
@@ -415,7 +420,7 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,pairingRead,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
+  updateHome({paired,pairingRead,pairingRetrying,connectedBefore:savedTokenAvailable||runnerProfileAvailable,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,
     savedRun:savedRunStanding({visible:Boolean(assignmentPanel&&!assignmentPanel.hidden),runId:currentAssignmentRunId,phase:currentAssignmentPhase,hubState:hubRun.state(currentAssignmentRunId)}),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
@@ -1101,12 +1106,24 @@ function renderModelCache(payload = null) {
 
 }
 
-async function refreshModelCache() {
-  setPageState('models',{cacheError:false,cacheStatus:"Checking downloads…"});
+// A list that answers a confirmed change is newer than any read still on its way.
+function confirmModelCache(payload) {
+  modelCacheReads.changed();
+  renderModelCache(payload);
+}
+
+function refreshModelCache() {
+  return modelCacheReads.start(readModelCache);
+}
+
+async function readModelCache(current) {
+  // A failed read stays failed until one succeeds, so Clear never comes back on an old list.
+  setPageState('models',{cacheStatus:"Checking downloads…"});
   if (modelCacheStatus) {
     modelCacheStatus.textContent = "Checking local model cache...";
   }
   const invoke = await loadTauriInvoke();
+  if (!current()) return modelCachePayload;
   if (!invoke) {
     renderModelCache({ artifact_count: 0, artifact_bytes: 0, artifacts: [] });
     if (modelCacheStatus) {
@@ -1116,9 +1133,15 @@ async function refreshModelCache() {
   }
   let payload;
   try {payload = await invoke("desktop_model_cache_status");}
-  catch(error){setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});setPageState('home',{downloadsUnread:true});throw error;}
+  catch(error){if(!current())return modelCachePayload;setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});setPageState('home',{downloadsUnread:true});throw error;}
+  if (!current()) return modelCachePayload;
   renderModelCache(payload);
   return payload;
+}
+
+// A button that has done its job may be gone. Focus stays on the page it was on.
+function keepFocusOnPage(button) {
+  if (button.hidden) button.closest("[data-desktop-view]")?.querySelector("h1")?.focus({ preventScroll: true });
 }
 
 async function clearModelCache() {
@@ -1137,7 +1160,7 @@ async function clearModelCache() {
       return null;
     }
     const payload = await invoke("clear_desktop_model_cache");
-    renderModelCache(payload.status);
+    confirmModelCache(payload.status);
     const removed = payload.removed_count || 0;
     setPageState('models',{cacheStatus:removed ? `Cleared ${removed} download${removed === 1 ? "" : "s"}, ${formatBytes(payload.removed_bytes)}.` : "Nothing was cleared."});
     appendLog(`Cleared ${payload.removed_count || 0} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
@@ -1145,8 +1168,7 @@ async function clearModelCache() {
   } finally {
     if (clearModelCacheButton) {
       clearModelCacheButton.disabled = false;
-      // With nothing left to clear the button is gone. Focus stays on the page it was on.
-      if (clearModelCacheButton.hidden) clearModelCacheButton.closest("[data-desktop-view]")?.querySelector("h1")?.focus({ preventScroll: true });
+      keepFocusOnPage(clearModelCacheButton);
     }
   }
 }
@@ -1676,13 +1698,23 @@ async function clearStoredToken() {
   }
 }
 
-async function updateTokenState() {
+function updateTokenState() {
+  return pairingReads.start(readTokenState);
+}
+
+async function readTokenState(current) {
   let hasToken = false;
+  if (pairingRead === "failed") {
+    pairingRetrying = true;
+    renderPrimaryReadiness();
+  }
   try {
     const invoke = await loadTauriInvoke();
     if (invoke) {
       const status = await invoke("runner_pairing_status");
-      pairingRead = true;
+      if (!current()) return pairingReads.latest();
+      pairingRead = "known";
+      pairingRetrying = false;
       hasToken = status?.token?.status === "present";
       savedTokenAvailable = hasToken;
       runnerProfileAvailable = status?.profile?.status === "present";
@@ -1708,7 +1740,9 @@ async function updateTokenState() {
     }
     hasToken = false;
   } catch (error) {
-    pairingRead = true;
+    if (!current()) return pairingReads.latest();
+    pairingRead = "failed";
+    pairingRetrying = false;
     savedTokenAvailable = false;
     runnerProfileAvailable = false;
     setDesktopConnectionKey('');
@@ -1717,9 +1751,12 @@ async function updateTokenState() {
       tokenState.textContent = userSafeTokenFailure(error.message || error);
     }
     appendLog(`Could not read saved token: ${error.message || error}`);
+    renderLocalReadinessChecklist();
     return;
   }
-  pairingRead = true;
+  if (!current()) return pairingReads.latest();
+  pairingRead = "known";
+  pairingRetrying = false;
   savedTokenAvailable = hasToken;
   runnerProfileAvailable = false;
   setDesktopConnectionKey('');
@@ -3642,7 +3679,7 @@ runtimeSelectExistingButton?.addEventListener("click", () => {
 
 refreshModelCacheButton?.addEventListener("click", () => {
   modelCachePage = 0;
-  refreshModelCache().catch((error) => {
+  refreshModelCache().then(() => keepFocusOnPage(refreshModelCacheButton)).catch((error) => {
     if (modelCacheStatus) {
       modelCacheStatus.textContent = "Could not inspect cached models.";
     }
@@ -3831,6 +3868,7 @@ document.querySelector("[data-install-runtime-update]")?.addEventListener("click
 document.querySelector('[data-home-primary]').onclick=()=>{
  const action=document.querySelector('[data-home-primary]').dataset.action;
  if(action==='connect'){showDesktopPage('settings');document.querySelector('[data-browser-pair-runner]').click();}
+ else if(action==='pairing-retry')updateTokenState().catch(error=>appendLog(error.message));
  else if(action==='pause-retry')document.querySelector('[data-slot="admission"] [data-retry]')?.click();
  else if(action==='resume')document.querySelector('[data-slot="admission"] input')?.click();
  else if(action==='hub')openHub('build').catch(error=>appendLog(error.message));
@@ -3893,7 +3931,7 @@ const library=document.querySelector('[data-library]');
 library.addEventListener('change',async event=>{
  const id=event.target.dataset.libraryKeep;if(!id)return;
  const toggle=event.target,wanted=toggle.checked;toggle.disabled=true;
- try{const invoke=await loadTauriInvoke();renderModelCache(await invoke('set_desktop_model_keep',{artifactId:id,keep:wanted}));}
+ try{const invoke=await loadTauriInvoke();confirmModelCache(await invoke('set_desktop_model_keep',{artifactId:id,keep:wanted}));}
  catch(error){toggle.checked=!wanted;toggle.disabled=false;modelCacheStatus.textContent='Could not save Keep. Try again.';appendLog(error.message||error);}
 });
 library.addEventListener('click',async event=>{
@@ -3903,6 +3941,6 @@ library.addEventListener('click',async event=>{
  const id=target.dataset.libraryDelete;if(!id)return;
  if(!window.confirm('Delete this InferGrade download? It can be downloaded again.'))return;
  target.disabled=true;
- try{const invoke=await loadTauriInvoke();const updated=await invoke('clear_desktop_model_cache',{artifactId:id});renderModelCache(updated.status);setPageState('home',{lowDisk:false});}
+ try{const invoke=await loadTauriInvoke();const updated=await invoke('clear_desktop_model_cache',{artifactId:id});confirmModelCache(updated.status);setPageState('home',{lowDisk:false});}
  catch(error){target.disabled=false;modelCacheStatus.textContent='Could not delete the download. Try again.';appendLog(error.message||error);}
 });

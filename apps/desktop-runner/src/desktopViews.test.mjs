@@ -339,13 +339,24 @@ test("The live log can be reached and scrolled from the keyboard", () => {
 
 test("Unconnected Home explains benchmarks, and connected Home shows results", () => {
   const shown = (html, part) => !new RegExp(`<div data-home-${part} hidden>`).test(html);
-  const before = renderHome({ paired: false });
+  const before = renderHome({ paired: false, pairingRead: "known" });
   assert.ok(shown(before, "steps") && !shown(before, "results"));
   assert.match(before, /How benchmarks work<\/h2><ol class="steps"><li>Approve this machine in your browser\.<\/li><li>Choose a model and a task in Hub\.<\/li><li>Runner downloads the model if needed, runs it here and sends the result to Hub\./);
   assert.match(before, /Check a model offline/);
-  // Before the saved connection is read, or once connected, the steps stay out of the way.
-  for (const state of [{}, { paired: false, pairingRead: false }, ready, { ...ready, authFailure: true }, { paired: false, authFailure: true }])
+  // Before the saved connection is read, if it cannot be read, once connected, and on a machine
+  // that only has to reconnect, the steps stay out of the way.
+  const unpaired = { paired: false, pairingRead: "known" };
+  for (const state of [{}, { paired: false }, { paired: false, pairingRead: "pending" }, { paired: false, pairingRead: "failed" }, ready, { ...ready, authFailure: true }, { ...unpaired, authFailure: true }, { ...unpaired, connectedBefore: true }])
     assert.ok(!shown(renderHome(state), "steps") && shown(renderHome(state), "results"));
+});
+test("A saved connection that cannot be read is not called unconnected", () => {
+  const failed = { paired: false, pairingRead: "failed" };
+  assert.deepEqual([homePresentation(failed).title, homePresentation(failed).action, homePresentation(failed).target], ["Needs attention", "Try again", "pairing-retry"]);
+  assert.match(homePresentation(failed).sentence, /Could not read this machine's saved connection/);
+  assert.match(homePresentation({ ...failed, pairingRetrying: true }).sentence, /^Checking/);
+  assert.equal(homePresentation({ ...failed, paused: true }).target, "pairing-retry");
+  assert.equal(homePresentation({ ...failed, privateRunning: true }).target, "run");
+  assert.equal(homePresentation({ ...ready, pairingRead: "known" }).title, "Ready");
 });
 test("Pausing before connecting keeps Connect as the next step", () => {
   const early = homePresentation({ paired: false, paused: true });
