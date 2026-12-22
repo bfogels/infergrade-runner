@@ -54,6 +54,21 @@ Every state and page was measured at 1000×700, 1280×800 and 1600×1000 in both
 | Activity's buttons started 6px to the right of the text above them | They start on the same edge |
 | Switches were 22px high to click | 24px, drawn the same |
 
+## First launch
+
+| Before | Now |
+| --- | --- |
+| Home had an empty Recent results card before connecting | "How benchmarks work", three steps. Recent results returns once connected, and a machine that needs to reconnect never sees the steps |
+| Pausing before connecting replaced Connect with "Resume new benchmarks" | Connect stays the main button, and the sentence says new jobs stay paused |
+| Nothing said why Pause matters before connecting | One line under the switch. Runner can take a job as soon as it is connected |
+| Downloads and other local files were in two Home cards | One "Models on this machine" list, with where each file is from |
+| An empty library said so three times and offered Clear | It says so once. Clear shows only when a successful read lists a managed download that is not kept |
+| A failed read looked like an empty library on Home | Home says some files could not be read |
+| A saved connection that could not be read looked like a machine that was never connected | Home says it could not be read and offers Try again |
+| A late answer about the connection or the downloads could replace a newer one | Only the last read counts, and none can undo a confirmed Keep, Delete or Clear |
+| Two changes to the downloads at once could leave the page showing a file as kept when it was not | One change at a time, with Keep, Delete and Clear off meanwhile, and a fresh list after each |
+| Files from other apps said "Last used unavailable" | Only downloads show when they were last used |
+
 ## What it keeps
 
 Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).

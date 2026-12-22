@@ -8,11 +8,14 @@ import {
   homePresentation,
   escapeHtml,
   renderLibrary,
+  homeModels,
+  canClearDownloads,
   modelDisplayName,
 } from "./desktopViews.js";
 import { renderStartup, renderGpu, renderAdmission, renderMachine, renderStorage } from "./settingViews.js";
 import { renderActivityList } from "./activityView.js";
 import { renderHomeResults } from "./homeResults.js";
+import { renderDiscovery } from "./modelDiscovery.js";
 const ready = {
   paired: true,
   runtimeAvailable: true,
@@ -332,4 +335,74 @@ test("The library and Storage give one file the same size in the same unit", () 
 
 test("The live log can be reached and scrolled from the keyboard", () => {
   assert.match(renderActivity({}), /<pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">/);
+});
+
+test("Unconnected Home explains benchmarks, and connected Home shows results", () => {
+  const shown = (html, part) => !new RegExp(`<div data-home-${part} hidden>`).test(html);
+  const before = renderHome({ paired: false, pairingRead: "known" });
+  assert.ok(shown(before, "steps") && !shown(before, "results"));
+  assert.match(before, /How benchmarks work<\/h2><ol class="steps"><li>Approve this machine in your browser\.<\/li><li>Choose a model and a task in Hub\.<\/li><li>Runner downloads the model if needed, runs it here and sends the result to Hub\./);
+  assert.match(before, /Check a model offline/);
+  // Before the saved connection is read, if it cannot be read, once connected, and on a machine
+  // that only has to reconnect, the steps stay out of the way.
+  const unpaired = { paired: false, pairingRead: "known" };
+  for (const state of [{}, { paired: false }, { paired: false, pairingRead: "pending" }, { paired: false, pairingRead: "failed" }, ready, { ...ready, authFailure: true }, { ...unpaired, authFailure: true }, { ...unpaired, connectedBefore: true }])
+    assert.ok(!shown(renderHome(state), "steps") && shown(renderHome(state), "results"));
+});
+test("A saved connection that cannot be read is not called unconnected", () => {
+  const failed = { paired: false, pairingRead: "failed" };
+  assert.deepEqual([homePresentation(failed).title, homePresentation(failed).action, homePresentation(failed).target], ["Needs attention", "Try again", "pairing-retry"]);
+  assert.match(homePresentation(failed).sentence, /Could not read this machine's saved connection/);
+  assert.match(homePresentation({ ...failed, pairingRetrying: true }).sentence, /^Checking/);
+  assert.equal(homePresentation({ ...failed, paused: true }).target, "pairing-retry");
+  assert.equal(homePresentation({ ...failed, privateRunning: true }).target, "run");
+  assert.equal(homePresentation({ ...ready, pairingRead: "known" }).title, "Ready");
+});
+test("Pausing before connecting keeps Connect as the next step", () => {
+  const early = homePresentation({ paired: false, paused: true });
+  assert.equal(early.target, "connect");
+  assert.match(early.sentence, /New jobs stay paused until you resume them\./);
+  assert.equal(homePresentation({ ...ready, paused: true }).target, "resume");
+  assert.doesNotMatch(homePresentation({ paired: false }).sentence, /paused/);
+  assert.match(renderAdmission({ paused: false }), /<input aria-describedby="pause-help"[^>]*aria-label="Pause new benchmarks"/);
+});
+test("Home lists models once, says where each is from, and never calls an unread folder empty", () => {
+  const model = (name, source) => ({ name, source });
+  const both = homeModels({ downloadedModels: [model("a.gguf", "InferGrade")], localModels: [model("<b>.gguf", "LM Studio"), model("c.gguf", "Local folder"), model("d.gguf", "Local folder")] });
+  assert.match(both, /a\.gguf<\/span> <span class="meta">InferGrade/);
+  assert.match(both, /&lt;b&gt;\.gguf<\/span> <span class="meta">LM Studio/);
+  assert.doesNotMatch(both, /d\.gguf/);
+  assert.match(both, /and 1 more/);
+  assert.match(homeModels({ downloadedModels: [], localModels: [] }), /No model files found\./);
+  assert.match(homeModels({ downloadedModels: [] }), /Checking for model files/);
+  assert.match(homeModels({ downloadedModels: [], localUnread: true }), /could not be read/);
+  assert.doesNotMatch(homeModels({ downloadedModels: [], localModels: [], downloadsUnread: true }), /No model files/);
+  assert.doesNotMatch(renderHome({ downloadedModels: [model("a.gguf", "InferGrade")] }), /Already on this machine/);
+});
+test("Clear is offered only for a known download that is not kept", () => {
+  const file = { managed: true, keep: false, artifact_id: "a" };
+  const clear = (downloads, more) => canClearDownloads({ library: { downloads }, ...more });
+  assert.equal(clear([file]), true);
+  assert.equal(clear([{ ...file, keep: true }, file]), true);
+  for (const other of [{ ...file, keep: true }, { ...file, managed: false }, { ...file, artifact_id: "" }, { managed: true, artifact_id: "a" }])
+    assert.equal(clear([other]), false);
+  assert.equal(clear([]), false);
+  assert.equal(canClearDownloads({}), false);
+  // After a failed read the list may be old.
+  assert.equal(clear([file], { cacheError: true }), false);
+  assert.match(renderModels({ library: { downloads: [] } }), /data-clear-model-cache[^>]*hidden/);
+  assert.doesNotMatch(renderModels({ library: { downloads: [file] } }), /data-clear-model-cache[^>]*hidden/);
+});
+test("An empty library is said once, after both lists have been read", () => {
+  const empty = /No models found\. A benchmark downloads the model it needs\. You can also add a folder you already use\./;
+  assert.match(renderLibrary({ found: [], downloads: [] }), empty);
+  for (const unread of [{}, { found: [] }, { downloads: [] }]) assert.doesNotMatch(renderLibrary(unread), /No models/);
+  const status = payload => renderDiscovery({ payload }).match(/data-discovery-status role="status">([^<]*)</)[1];
+  assert.equal(status({ files: [], folders: [], scan_complete: true }), "");
+  // A folder the reader added, or one that could not be read, still gets an answer.
+  assert.equal(status({ files: [], folders: ["/models"], scan_complete: true }), "No local models found.");
+  assert.equal(status({ files: [], folders: [], scan_complete: false }), "No local models found; some folders could not be fully scanned.");
+  assert.match(renderModels({ cacheStatus: "" }), /data-model-cache-status role="status"><\/p>/);
+  // Nothing tracks when another app last used its own file.
+  assert.doesNotMatch(renderLibrary({ found: [{ name: "a.gguf" }] }), /Last used/);
 });
