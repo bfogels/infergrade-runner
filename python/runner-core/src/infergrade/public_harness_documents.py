@@ -56,7 +56,7 @@ def with_load(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Tuple[Dic
         return dict(request), "only document panels take " + " and ".join(_LOAD) if set(_LOAD) & set(request) else None
     server, room = request["server"], max(panel["prompt_tokens"]) + request["limits"]["output_tokens_per_item"]
     problem = None
-    if server["mode"] == "managed" and server["context_tokens"] < room:
+    if server["mode"] != "attach" and server["context_tokens"] < room:
         problem = "%s needs server.context_tokens of at least %d: its longest question and limits.output_tokens_per_item" % (panel["panel_id"], room)
     return {"concurrency": 1, "prompt_cache": False, **request}, problem
 
@@ -75,7 +75,7 @@ def attached_context(seen: Mapping[str, Any], models: Any, name: str) -> Optiona
 
 def attached_problem(request: Mapping[str, Any], seen: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
     """Why a server started by someone else cannot be used for documents."""
-    if "concurrency" not in request or request["server"]["mode"] == "managed":
+    if "concurrency" not in request or request["server"]["mode"] != "attach":
         return None
     if seen["slots"] is not None and seen["slots"] < request["concurrency"]:
         return "the server works on %d at a time, so %d questions would queue" % (seen["slots"], request["concurrency"])
@@ -112,6 +112,16 @@ def work_at_once(log: bytes, starts: Sequence[int], full: int) -> Dict[str, Any]
     return {"most_at_once": most, "share_of_time_at_full_load": round(loaded / working, 3) if working > 0 else None}
 
 
+def running_at_once(log: bytes, full: int) -> Dict[str, Any]:
+    """The same from vLLM's log, where it is a sample: about once a second the server writes how many requests are running.
+
+    A load that lasted less than that can be missed, so this can be too low and never too high.
+    """
+    counts = [int(count) for count in re.findall(rb"Avg generation throughput: [\d.]+ tokens/s, Running: (\d+) reqs", log)]
+    working = [count for count in counts if count]
+    return {"most_at_once": max(working, default=0), "share_of_time_at_full_load": round(sum(count >= full for count in working) / len(working), 3) if working else None}
+
+
 def unread(items: Sequence[Mapping[str, Any]]) -> List[str]:
     """Why a run with many unreadable replies cannot carry a verdict."""
     count = sum(not item["answer_read"] for item in items)
@@ -139,9 +149,9 @@ def guessing(score: Mapping[str, Any], size: int, same_letter: int, margin: floa
 
 
 def load_seen(request: Mapping[str, Any], panel: Mapping[str, Any], items: Sequence[Mapping[str, Any]], log: Optional[Path], attempts: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
-    """The report's account of the load, from the items and a managed server's log. Null means nothing showed it."""
+    """The report's account of the load, from the items and the log of a server that Runner started. Null means nothing showed it."""
     text = log.read_bytes() if log and log.is_file() else b""
-    at_once = work_at_once(text, [one["server_log_start"] for one in attempts if one.get("asked")], request["concurrency"]) if log else {
+    at_once = running_at_once(text, request["concurrency"]) if log and request["server"]["mode"] == "managed_vllm" else work_at_once(text, [one["server_log_start"] for one in attempts if one.get("asked")], request["concurrency"]) if log else {
         "most_at_once": None, "share_of_time_at_full_load": None}
     weights = dict(re.findall(r"(\S+?)(?:_Mapped)? model buffer size = +([\d.]+) MiB", text.decode("utf-8", errors="replace")))
     answered = [item for item in items if item.get("model_reply")]

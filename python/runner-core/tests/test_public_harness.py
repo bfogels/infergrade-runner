@@ -246,7 +246,13 @@ class PinTests(unittest.TestCase):
         used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
         self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
                           for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
-                                                "public_harness_kv_cache"})
+                                                "public_harness_kv_cache", "managed_vllm", "public_harness_vllm"})
+        # These two start and read a server. Their imports are relative, so those are counted here too.
+        for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
+                              ("public_harness_vllm", {"managed_vllm", "public_harness"})):
+            code = ast.parse(Path(lane.__file__).with_name(name + ".py").read_text(encoding="utf-8"))
+            self.assertEqual({a.name for node in ast.walk(code) if isinstance(node, (ast.Import, ast.ImportFrom)) and (getattr(node, "level", 0) or "infergrade" in (getattr(node, "module", None) or ""))
+                              for a in node.names} | {a.name for node in ast.walk(code) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}, allowed)
         for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
                                 (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
                                 (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
