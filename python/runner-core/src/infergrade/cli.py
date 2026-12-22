@@ -1438,6 +1438,8 @@ def main(argv: Optional[list] = None) -> int:
         elif args.once:
             if result.get("admission_paused"):
                 print("New benchmarks are paused; queued jobs keep their place.")
+            elif result.get("held_back_by"):
+                print("%s Queued jobs keep their place." % result["held_back_by"])
             elif result.get("completed"):
                 print("Benchmark completed.")
             elif result.get("claimed"):

@@ -1,8 +1,11 @@
 """Typed Hub jobs: what is accepted, and that no job runs twice. No network, model or real Hub."""
+import argparse
 import json
 import os
 from pathlib import Path
 import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -350,6 +353,28 @@ class ExperimentalJobTests(unittest.TestCase):
         self.once(hub)
         hub.job = dict(PANEL_JOB, limits=dict(PANEL_JOB["limits"], wall_seconds=99))
         self.assertIn("changed a job", self.once(hub)["reason"])
+
+    def test_worker_keeps_queue_credentials_out_of_children(self):
+        path = self.work / "setups.json"
+        path.write_text(json.dumps({"setups": self.setups}))
+        args = argparse.Namespace(state=str(self.work), setups=str(path), once=True)
+        keys = ("INFERGRADE_RUN_TOKEN", "INFERGRADE_HUB_TOKEN", "INFERGRADE_API_TOKEN")
+
+        def check(queue, *_):
+            headers = jobs.transport._request_headers(api_token=queue.api_token)
+            self.assertEqual(headers["Authorization"], "Bearer " + expected)
+            probe = "import os,sys; sys.exit(int(any(k in os.environ for k in sys.argv[1:])))"
+            self.assertEqual(subprocess.run([sys.executable, "-I", "-c", probe, *keys]).returncode, 0)
+            return {"claimed": False}
+
+        for index, expected in enumerate((*keys, "profile")):
+            with self.subTest(source=expected), mock.patch.dict(os.environ), \
+                    mock.patch.object(jobs.transport, "load_runner_profile", return_value={"access_token": "profile"}), \
+                    mock.patch.object(jobs, "work_once", side_effect=check), mock.patch("builtins.print"):
+                for key in keys:
+                    os.environ.pop(key, None)
+                os.environ.update({key: key for key in keys[index:]})
+                self.assertEqual(jobs.command(args, "http://127.0.0.1:1"), 0)
 
     def test_setup_files_are_checked_before_anything_is_claimed(self):
         path = self.work / "setups.json"
