@@ -188,7 +188,10 @@ Unknown fields are refused. There is no simulated mode.
 
 `rescore` grades the saved replies again without a model server. First it reads every reply's
 length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
-anything else.
+anything else. It also refuses a report whose settings do not have the recorded digest, are not those in
+`run.json`, or contradict themselves about who started the server, which engine ran or how many sessions it
+allowed. This finds a report that does not fit its own folder. It is no proof of where the folder came from:
+someone who changes every file to fit is not found out.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is

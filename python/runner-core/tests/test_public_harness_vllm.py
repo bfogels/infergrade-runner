@@ -302,6 +302,96 @@ class RunTests(Lane):
         self.assertEqual(on_vllm.evidence_problem(request, line, state % 10, "", items, saved), "server_log_does_not_account_for_every_reply")
 
 
+class RegradeTests(Lane):
+    """`rescore` before anything is graded. Only the harness's second pass and the authors' scorer are replaced."""
+
+    def regrade(self, name="out"):
+        items = lane._load(self.work / name / "report.json")["items"]
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in items]) as graded, \
+                mock.patch.object(lane, "_authors_grades", return_value={metric: [item["scores"][metric] for item in items] for metric in lane.METRICS["ifbench"]}):
+            try:
+                return lane.rescore(self.work / name, self.cache)["harness_regrade_identical"]
+            except lane.HarnessError:
+                self.assertFalse(graded.called, "graded before it was refused")
+                raise
+
+    def saved_as(self, report, record):
+        lane.write_json_atomic(str(self.out / "report.json"), report)
+        lane.write_json_atomic(str(self.out / "run.json"), record)
+
+    def test_a_report_must_hold_the_settings_of_its_own_run(self):
+        self.run_lane(make_request(self.work / "model"))
+        self.assertTrue(self.regrade())
+        (self.out / "rescore.json").unlink()
+        honest, record = (lane._load(self.out / name) for name in ("report.json", "run.json"))
+
+        def case(change, digest=True, together=True):
+            """The changed report. The digest is made to fit, and run.json too, unless said otherwise."""
+            report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+            change(report)
+            if digest:
+                report["identity_sha256"] = lane._digest(report["identity"])
+            if together:
+                saved.update(identity=report["identity"], identity_sha256=report["identity_sha256"])
+            return report, saved
+
+        def server(**values):
+            return lambda report: report["identity"]["server"].update(values)
+
+        def attached(report):
+            report["identity"].update(port=None)
+            report["identity"]["server"].update(mode="attach")
+            report.update(evidence_tier="community_observation", requested_server=None)
+
+        for name, (report, saved), message in (
+                ("digest", case(lambda report: report.update(identity_sha256="0" * 64), digest=False), "digest of the settings"),
+                ("settings without their digest", case(server(max_sessions=8), digest=False), "digest of the settings"),
+                ("run.json was left as it was", case(server(max_sessions=8), together=False), "run.json holds other settings"),
+                ("run.json has another digest", (honest, {**record, "identity_sha256": "0" * 64}), "run.json holds other settings"),
+                ("run.json has other settings", (honest, {**record, "identity": {**record["identity"], "port": 1}}), "run.json holds other settings"),
+                ("another start time", case(lambda report: report["attempts"][0].update(started_unix=1)), "run.json holds other attempts"),
+                ("one attempt less", case(lambda report: report.update(attempts=[])), "run.json holds other attempts"),
+                ("said to be attached", case(server(mode="attach")), "whether Runner started the server"),
+                ("said to be attached everywhere", case(attached), "whether Runner started the server"),  # but it left a server log
+                ("no server that is known", case(server(mode="other")), "whether Runner started the server"),
+                ("said to be llama.cpp", case(server(mode="managed")), "which engine ran"),
+                ("no engine", case(lambda report: report.pop("engine")), "which engine ran"),
+                ("another session limit", case(server(max_sessions=8)), "another session limit"),
+                ("reuse that was not asked for", case(server(prefix_caching=True)), "must be the same as prompt_cache"),
+                ("no room", case(server(context_tokens=512)), "server.context_tokens must be at least")):
+            with self.subTest(name):
+                self.saved_as(report, saved)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.regrade()
+                self.assertFalse((self.out / "rescore.json").exists())
+        self.saved_as(honest, record)
+        (self.out / "run.json").unlink()
+        with self.assertRaisesRegex(lane.HarnessError, "run.json holds other settings"):
+            self.regrade()
+        self.saved_as(honest, record)
+        self.assertTrue(self.regrade())
+
+    def test_the_check_reaches_the_other_servers_and_still_takes_their_honest_runs(self):
+        own = plain.make_request(self.work)
+        port = lane._free_port()
+        with lane.leashed(lane.server_command(own, port), lane._base_env({}), self.work / "own.log", self.work):
+            lane.run({**own, "model": {"label": "stand-in"}, "server": {"mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "fake"}},
+                     self.work / "attached", self.cache, poll_seconds=0.05)
+        lane.run(own, self.work / "managed", self.cache, poll_seconds=0.05)
+        for name, other in (("attached", "managed"), ("managed", "attach")):
+            with self.subTest(name):
+                self.assertTrue(self.regrade(name))
+                report, record = (lane._load(self.work / name / file) for file in ("report.json", "run.json"))
+                report["identity"]["server"]["mode"] = other
+                report["identity_sha256"] = lane._digest(report["identity"])
+                lane.write_json_atomic(str(self.work / name / "report.json"), report)
+                with self.assertRaisesRegex(lane.HarnessError, "run.json holds other settings"):
+                    self.regrade(name)
+                lane.write_json_atomic(str(self.work / name / "run.json"), {**record, "identity": report["identity"], "identity_sha256": report["identity_sha256"]})
+                with self.assertRaisesRegex(lane.HarnessError, "whether Runner started the server"):
+                    self.regrade(name)
+
+
 class StopTests(Lane):
     def press_when(self, ready):
         """Send this process one Ctrl-C as soon as `ready` holds."""
@@ -528,6 +618,28 @@ class RealHarnessTests(machine.Host):
                     lane.write_json_atomic(str(self.work / "out-model/report.json"), kept)
                     with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
                         lane.rescore(self.work / "out-model", self.cache)
+
+    def test_a_higher_load_is_not_hidden_by_changing_what_was_asked_for(self):
+        """With the real scorer: these were once graded without a word."""
+        self.documents("model", places=8)
+        out = self.work / "out-model"
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+        log = out / "private/server.log"
+        log.write_bytes(log.read_bytes().replace(b"Running: 4 reqs", b"Running: 6 reqs"))
+        honest, record = (lane._load(out / name) for name in ("report.json", "run.json"))
+        for name, asked, limit, together, message in (("report only", 6, 8, False, "run.json holds other settings"), ("more than fit", 6, 4, True, "another session limit|max_sessions must be at least concurrency"),
+                                                      ("as it was", 4, 8, True, "no score: server_did_more_at_once_than_asked")):
+            with self.subTest(name):
+                report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+                report["identity"]["concurrency"], report["identity"]["server"]["max_sessions"] = asked, limit
+                report["identity_sha256"] = lane._digest(report["identity"])
+                report["load"].update(documents.running_at_once(log.read_bytes(), asked), concurrency=asked)
+                if together:
+                    saved.update(identity=report["identity"], identity_sha256=report["identity_sha256"])
+                lane.write_json_atomic(str(out / "report.json"), report)
+                lane.write_json_atomic(str(out / "run.json"), saved)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    lane.rescore(out, self.cache)
 
     def test_a_load_that_was_never_reached_gets_no_score(self):
         for name, behavior in (("queues", {"contexts_that_fit": 2}), ("mute", {"no_statistics": True})):

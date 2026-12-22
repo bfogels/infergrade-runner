@@ -1526,6 +1526,36 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
 
 # Offline regrading -------------------------------------------------------------------------
 
+def _settings_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Whether the settings in the report are one run's settings, and those that the run saved before its first question.
+
+    Every version of this lane wrote all of these fields. This finds a report that contradicts itself or its own folder. It cannot
+    find a folder in which every file was changed to fit.
+    """
+    identity, server, record = report["identity"], report["identity"]["server"], output / "run.json"
+    if report["identity_sha256"] != _digest(identity):
+        return "the digest of the settings is not theirs"
+    saved = _load(record) if record.is_file() else {}
+    if saved.get("identity") != identity or saved.get("identity_sha256") != report["identity_sha256"]:
+        return "run.json holds other settings"
+    kept = [{name: entry[name] for name in ("number", "started_unix", "server_log_start") if name in entry} for entry in report["attempts"]]
+    if len(saved["attempts"]) != len(kept) or any(earlier.get(name) != value for entry, earlier in zip(kept, saved["attempts"]) for name, value in entry.items()):
+        return "run.json holds other attempts"
+    attached = server["mode"] == "attach"
+    if server["mode"] not in ("managed", _VLLM, "attach") or any(attached != sign for sign in (
+            report["evidence_tier"] == "community_observation", identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
+        return "it is not clear whether Runner started the server"
+    if (server["mode"] == _VLLM) != (report.get("engine") == "vllm"):
+        return "it is not clear which engine ran"
+    if server["mode"] == _VLLM:
+        from infergrade import public_harness_vllm as on_vllm
+        options = report["requested_server"]["arguments"]
+        if ("--max-num-seqs", str(server["max_sessions"])) not in zip(options, options[1:]):
+            return "vLLM was started with another session limit"
+        return on_vllm.request_problem(identity, panel) or documents.with_load(identity, panel)[1]
+    return None
+
+
 def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
@@ -1564,6 +1594,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
             raise HarnessError(problem)
+    problem = _settings_problem(output, report, panel)
+    if problem:
+        raise HarnessError("the report's settings are not those of this run: %s" % problem)
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)
