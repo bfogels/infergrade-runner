@@ -1,11 +1,18 @@
 """An exact p-value for "beyond the margin", with a proven upper bound. Experimental, and nothing uses it yet.
 
 The interval of paired_difference rests on an approximation. With few questions its answers can be wrong more often than
-stated. This p-value does not rest on it: for independent questions, a true difference of `at` or less gives a p-value of
-x or below at most x of the time, for every number of questions and every share of answers that change.
+stated. This p-value does not rest on it: for questions drawn at random and independently from one population, a true
+difference of `at` or less gives a p-value of x or below at most x of the time, for every number of questions and every share
+of answers that change. The arithmetic is ordinary floating point.
 
-That share is not known, so the p-value is the worst case over it. A search over a grid could miss the worst share. Here
-every stretch between two shares is bounded as a whole, and split until the bound is close. See `_bound`.
+**Independence alone is not enough.** In a fixed set, some questions may change often and others never. Then the errors can be
+larger, with this check too: 10 of 134 questions that always change, each a gain with chance 0.701, have an expected
+difference of 3 points and are called more than that in 2.87% of cases. Questions that share text are not covered either.
+See "A fixed set of questions" in docs/paired_difference.md.
+
+The share of answers that change is not known, so the p-value is the worst case over its 99.99% interval, plus the 0.01% that
+this leaves out (`PADDING`). A search over a grid could miss the worst share. Here every stretch between two shares is
+bounded as a whole, and split until the bound is close. See `_bound`.
 """
 
 from __future__ import annotations
@@ -20,7 +27,8 @@ from .paired_difference import _check, _score, score_interval, verdict
 # Berger and Boos (1994): look only at shares inside a 99.99% interval for the share itself, and add the 0.01% that it misses.
 # Frozen: another value gives another test, and with it other numbers of questions for the same chance.
 PADDING = 1e-4
-_LEFT_OUT = 1e-9  # more than _terms leaves out
+# More than _terms leaves out: at most 2 exp(-30), by Bernstein's inequality. `_bound` alone does not contain it.
+_LEFT_OUT = 1e-9
 _Tail = Tuple[int, ...]
 
 
@@ -112,13 +120,18 @@ def _share_interval(changed: int, items: int) -> Tuple[float, float]:
 
 
 def p_above(gains: int, losses: int, items: int, at: float) -> float:
-    """p-value for "the true difference, gains minus losses, is above `at`". Never below the exact one. Above it by at most 0.2%, or 5% from 0.1 on."""
+    """p-value for "the true difference, gains minus losses, is above `at`".
+
+    Never below the worst case over the interval for the share of changed answers plus PADDING. Above it by at most 0.2%, or 5%
+    from 0.1 on. A share outside that interval can give a larger chance. That is what PADDING pays for.
+    """
     _check(gains, losses, items, 0.5)
     if not -1 < at < 1:
         raise ValueError("at must be a fraction")
     least = _least_gains(gains, losses, items, at)
-    # Fewer changed answers than |at| cannot give a difference of `at`. For at > 0 they can only give a smaller one, and
-    # then the chance rises with their share, so the worst case is still |at| itself.
+    # Fewer changed answers than |at| cannot give a difference of `at`. For at > 0 they can only give a smaller one. The
+    # most favourable case is then that all of them are gains. More gains without losses never lower the score, so the
+    # chance rises with their share, and the worst case is still |at| itself.
     low, high = (max(abs(at), end) for end in _share_interval(gains + losses, items))
     worst, open_stretches = max(_bound(least, at, end, end) for end in (low, high)), [(-1.0, low, high)]
     while open_stretches:
@@ -139,6 +152,8 @@ def p_below(gains: int, losses: int, items: int, at: float) -> float:
 
 def checked_verdict(gains: int, losses: int, items: int, margin: float, alpha: float = 0.05) -> Dict[str, Any]:
     """The verdict of paired_difference, given only if the p-value for it is also at most alpha / 2. This can only withhold.
+
+    At most alpha / 2 of wrong answers holds for questions drawn at random from one population, not for a fixed set.
 
     `without_check` is today's verdict. If the two differ, the result is close to the margin. It is no sign of equivalence.
     """

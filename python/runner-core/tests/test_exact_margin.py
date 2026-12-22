@@ -66,6 +66,15 @@ class ExactMarginTests(unittest.TestCase):
                 self.assertGreater(worst[0], .025)
                 self.assertLess(worst[1], .025)
 
+    def test_it_promises_nothing_for_a_fixed_set_of_unequal_questions(self):
+        """Independent questions, 124 that never change and 10 that always do. The expected difference is exactly the margin."""
+        gain = Fraction(701, 1000)
+        self.assertEqual(10 * (2 * gain - 1) / 134, Fraction(3, 100))
+        for gains, losses, said in ((10, 0, "gain_beyond_margin"), (0, 10, "damage_beyond_margin")):
+            self.assertLess(exact.checked_verdict(gains, losses, 134, .03)["p_values"][said], .025)
+        self.assertGreater(gain ** 10, Fraction(1, 40))
+        self.assertIn("Independence alone is not enough", exact.__doc__)
+
     def test_gains_and_losses_are_treated_alike(self):
         for gains, losses, items, at in ((3, 9, 60, .05), (0, 7, 40, .03), (12, 12, 200, .04)):
             self.assertEqual(exact.p_above(gains, losses, items, -at), exact.p_below(losses, gains, items, at))
