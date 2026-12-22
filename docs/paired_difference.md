@@ -56,7 +56,7 @@ exact chance of its own plans in `method_check`.
 | The same difference on two machines | `transfer_interval` | Two score intervals added, half the error budget each |
 
 Split the error budget with `family_alpha` when one claim covers several
-capabilities or files.
+capabilities or files. For several setups on one panel, planned before the runs, see [planned comparison](planned_comparison.md).
 
 ## How often is an answer wrong?
 

@@ -15,7 +15,7 @@ Because the units are independent, the expected product is the product of the ex
 (arithmetic and geometric mean), so at most 1. By Markov's inequality the product reaches 1 / p in at most a share p of all cases.
 So 1 / product is a p-value, whatever the chances of the single questions are.
 
-**What it costs.** About 1.65 to 1.9 times the questions that a random draw needs, see docs/planned_comparison.md.
+**What it costs.** About 1.7 to 2 times the questions that a random draw needs, see docs/planned_comparison.md.
 """
 
 from __future__ import annotations
