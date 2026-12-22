@@ -40,6 +40,11 @@
     "resources": {
       "../../../python/runner-core/src": "runner-core/src",
       "../../../schemas": "schemas",
+      "../../../runtime/public_harness/harnesses.json": "runtime/public_harness/harnesses.json",
+      "../../../runtime/public_harness/panels/ifbench-30-v1.json": "runtime/public_harness/panels/ifbench-30-v1.json",
+      "../../../runtime/public_harness/workloads/request_tokens.json": "runtime/public_harness/workloads/request_tokens.json",
+      "../../../runtime/public_harness/aiperf-0.15.0.lock.txt": "runtime/public_harness/aiperf-0.15.0.lock.txt",
+      "../../../runtime/public_harness/evalscope-1.16.0.lock.txt": "runtime/public_harness/evalscope-1.16.0.lock.txt",
       "desktop-python": "python-runtime",
       "native-ifeval": "native-ifeval",
       "public-evaluators": "public-evaluators"
