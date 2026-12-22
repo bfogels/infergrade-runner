@@ -164,3 +164,6 @@ scores still return the original bootstrap interval.
 - A higher-precision file is a comparator, not the truth. These answers are about the difference in
   graded results. They do not say that either file is good, that the two give the same replies, or
   that a user will notice.
+- `check-curve` compares the same questions at two limits. Its `holds` covers those questions only.
+  `share_that_could_still_differ` is the upper end of a 95% interval for others like them: 3.7% after 100 questions
+  without a difference, more than a 3-point margin.

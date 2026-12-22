@@ -509,6 +509,24 @@ class CompareTests(unittest.TestCase):
             self.assertAlmostEqual(left, -right)
         self.assertIn("not a claim", " ".join(self.found(one, two)["notes"]))
 
+    def test_questions_are_never_paired_by_position_alone(self):
+        """Files are checked when they are read. Reports held in memory reach the statistics directly."""
+        one, two = (pair.load(self.made(name, range(20), model=name)) for name in ("a", "b"))
+        items = two["items"]
+        for label, wrong in (("another order", items[::-1]), ("a question missing", items[:-1]), ("a question twice", [*items[:-1], items[0]]), ("another question", [*items[:-1], {**items[-1], "item_id": "x"}])):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, "same questions in the same order"):
+                pair._judge(one["items"], wrong, "correct", 0.03, 0.05, False)
+
+    def test_the_plan_for_equivalence_stands_beside_the_one_for_no_damage(self):
+        """`outcome` can be open while damage is ruled out. Then only the plan for equivalence says what is missing."""
+        answer = self.found(self.made("q8", range(100)), self.made("q4", range(4, 101), model="b"))["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["outcome"]), ("no_damage_beyond_margin", "equivalent_within_margin"))
+        self.assertEqual(set(answer["items_for_equivalence"].values()), {None})
+        answer = self.found(self.made("q8", range(100)), self.made("q4", range(10, 104), model="b"))["metrics"]["correct"]
+        self.assertEqual((answer["verdict"], answer["outcome"]), ("no_damage_beyond_margin", "unresolved"))
+        self.assertEqual(set(answer["items_to_clear"].values()), {None})
+        self.assertEqual(answer["items_for_equivalence"]["if_nothing_really_changed"], paired.items_for_equivalence(14 / 350, 0.03))
+
     def test_cut_off_replies_that_could_decide_it_make_a_result_budget_specific(self):
         """WD-026: two equal runs, each with the same 14 wrong answers cut off. No changed answer, and still not settled."""
         capped = [{"finish_reason": "max_tokens", "hit_token_cap": True}] * 14
@@ -699,12 +717,15 @@ class CompareTests(unittest.TestCase):
         found = pair.check_curve(long, real)
         self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
         self.assertEqual(found["weak_spots"], {"longer": [], "shorter": []})
+        # 350 questions without a difference still leave about 1% open. A 3-point claim needs to know that.
+        self.assertAlmostEqual(found["metrics"]["correct"]["share_that_could_still_differ"], 0.01086, places=5)
         weak = pair.check_curve(long, self.made("4k-weak", items=[{"inline_think_tag": True}] * 10))["weak_spots"]
         self.assertEqual((weak["longer"], len(weak["shorter"])), ([], 1))
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "derived": 337, "real": 337})
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "derived": 338, "real": 338})
         moved = pair.check_curve(long, self.made("4k-b", range(1, 11), items=[{}] * 20 + [{"finish_reason": "max_tokens", "hit_token_cap": True}] * 2))["metrics"]["correct"]
         self.assertEqual((moved["holds"], len(moved["items_that_differ"])), (False, 2), "equal totals, other questions")
+        self.assertGreater(moved["share_that_could_still_differ"], 0.02)
         self.assertEqual(len({step["tokens"]: step for step in moved["correct_and_finished_within_tokens"] if step["derived"] == step["real"]}), 5 - 1)
         for label, pair_of, message in (("the wrong way round", (real, long), "larger"), ("another file", (long, self.made("x", model="b")), "differ in: model"),
                                         ("another engine", (long, self.made("y", server={"build": "b2"})), "build")):

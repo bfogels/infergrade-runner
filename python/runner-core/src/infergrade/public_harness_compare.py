@@ -19,11 +19,14 @@ from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_evidence as evidence
 from . import public_harness_kv_cache as kv_cache
+from . import statistical_bounds as bounds
 
 # docs/public_harness_lane.md lists what changed. Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
 # where both sides name their types, which no earlier comparison could, and every other field keeps its name and meaning.
 # The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
 # what it ran, and nothing it runs has changed.
+# `items_for_equivalence`, which paired_difference adds to pass/fail metrics, and `share_that_could_still_differ` in the
+# curve check are likewise additions. No earlier field changed its value.
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v1"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
@@ -431,6 +434,8 @@ def outcome(answer: Mapping[str, Any]) -> Tuple[str, Optional[bool]]:
 
 def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: float, alpha: float, withheld: bool, cut_off_counts: Optional[int] = None) -> Dict[str, Any]:
     """Candidate minus comparator. `cut_off_counts` replaces the change wherever either reply was cut off: -1 lost, 1 won."""
+    if [item["item_id"] for item in before] != [item["item_id"] for item in after]:  # a pair of two questions would count as a change
+        raise lane.HarnessError("the two sides do not hold the same questions in the same order")
     changes: Dict[str, List[float]] = {}
     for a, b in zip(before, after):
         cut = a["hit_token_cap"] or b["hit_token_cap"]
@@ -629,7 +634,10 @@ def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, re
 
 
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:
-    """Does the curve observed in one run hold in a real run of the same setup at a smaller limit? Question by question."""
+    """Does the curve observed in one run hold in a real run of the same setup at a smaller limit? Question by question.
+
+    `holds` speaks of these questions only. `share_that_could_still_differ` is what they leave open for others like them.
+    """
     (long,), (short,) = _reports(longer, shorter)
     limits = [report["identity"]["limits"]["output_tokens_per_item"] for report in (long, short)]
     if limits[0] <= limits[1]:
@@ -650,8 +658,9 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
         differ = [str(a["item_id"]) for a, b in zip(long["items"], short["items"])
                   if evidence.within(a, metric, limits[1]) != evidence.within(b, metric, limits[1])]
         results[metric] = {"holds": not differ, "items_that_differ": differ,
+                           "share_that_could_still_differ": bounds.wilson_score_upper_bound(len(differ), len(long["items"]), 0.95),
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
-    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
+    return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(bounds.__file__), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
             **cache_records({"longer": long, "shorter": short}),
             "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
