@@ -28,7 +28,7 @@ from . import statistical_bounds as bounds
 # `items_for_equivalence`, which paired_difference adds to pass/fail metrics, `method_check`, and `beyond_these_questions`
 # in the curve check are likewise additions. No earlier field changed its value.
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
-CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v1"
+CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v2"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
 MAX_STRAY_THINKING = 0.02  # share of replies that hold thinking although it was switched off
 NOTES = ["The comparator is not the truth: it says nothing about how the full-precision model would answer.",
@@ -659,9 +659,10 @@ def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, re
 
 
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:
-    """Does the curve observed in one run hold in a real run of the same setup at a smaller limit? Question by question.
+    """Does one point of a run's curve hold in a real run of the same setup with that point as its limit? Question by question.
 
-    `holds` speaks of these questions only. `beyond_these_questions` is what they leave open for others like them.
+    Only the shorter run's own limit was tried. Every lower point is worked out from both runs, so a difference there is one between two runs, and
+    agreement there says nothing about a run with that limit. `beyond_these_questions` is what the tried point leaves open for other questions like these.
     """
     (long,), (short,) = _reports(longer, shorter)
     limits = [report["identity"]["limits"]["output_tokens_per_item"] for report in (long, short)]
@@ -682,12 +683,16 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
         derived, real = (evidence.curve(report["items"], metric, limits[1]) for report in (long, short))
         differ = [str(a["item_id"]) for a, b in zip(long["items"], short["items"])
                   if evidence.within(a, metric, limits[1]) != evidence.within(b, metric, limits[1])]
-        results[metric] = {"holds": not differ, "items_that_differ": differ,
-                           "beyond_these_questions": {"share_that_could_differ": bounds.wilson_score_upper_bound(len(differ), len(long["items"]), 0.95),
+        points = [{"tokens": a["tokens"], "longer_run": a["items"], "shorter_run": b["items"],
+                   "items_that_differ": sum(evidence.within(one, metric, a["tokens"]) != evidence.within(two, metric, a["tokens"]) for one, two in zip(long["items"], short["items"]))}
+                  for a, b in zip(derived, real)]
+        results[metric] = {"holds_at_the_shorter_limit": not differ, "items_that_differ": differ,
+                           "beyond_these_questions": {"tokens": limits[1], "share_that_could_differ": bounds.wilson_score_upper_bound(len(differ), len(long["items"]), 0.95),
                                                       "questions": len(long["items"]), "method": "upper end of a 95% Wilson interval", "assumes": _CURVE_ASSUMES},
-                           "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
+                           "correct_and_finished_within_tokens": points}
     return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(bounds.__file__), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),
+            "scope": "Only the point at %d tokens was tried as a real limit. The lower points are worked out from both runs. They show how the two runs differ, not what a run with such a limit would do." % limits[1],
             **cache_records({"longer": long, "shorter": short}),
             "weak_spots": {"longer": weak_spots(long), "shorter": weak_spots(short)},
             "replies_that_differ": sum(a != b for a, b in zip(_replies(long), _replies(short))), "metrics": results}
