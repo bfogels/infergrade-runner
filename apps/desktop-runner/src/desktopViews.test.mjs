@@ -293,22 +293,27 @@ test("Home offers a llama.cpp update beside the main action, not instead of it",
     assert.match(renderHome({ ...ready, ...busy, runtimeUpdate: "x" }), /data-install-runtime-update[^>]*disabled/);
 });
 
-test("a queued run changes what the ready machine says and offers", () => {
+test("the ready hero speaks of a run on screen only as far as Hub has confirmed it", () => {
   const ready = { paired: true, verified: true, runtimeAvailable: true, listening: true };
-  // Nothing queued: the next step is in Hub.
+  // Nothing on screen: the next step is in Hub.
   assert.equal(homePresentation(ready).action, "Choose a benchmark in Hub");
-  // A run is queued and the machine is listening: point at that run, not at Hub.
-  const queued = homePresentation({ ...ready, queued: true });
-  assert.equal(queued.title, "Ready");
-  assert.equal(queued.action, "View queued run");
-  assert.equal(queued.target, "run");
+  assert.equal(homePresentation({ ...ready, savedRun: "" }).action, "Choose a benchmark in Hub");
+  // Hub confirmed the run as queued: point at that run, not at Hub.
+  const queued = homePresentation({ ...ready, savedRun: "queued" });
+  assert.deepEqual([queued.title, queued.action, queued.target], ["Ready", "View queued run", "run"]);
   assert.match(queued.sentence, /is queued for this machine/);
-  assert.doesNotMatch(queued.sentence, /Choose a benchmark/);
-  // Queued but not listening: the run cannot start until it is.
-  const idle = homePresentation({ ...ready, listening: false, queued: true });
-  assert.equal(idle.action, "Start listening");
-  assert.equal(idle.target, "listen");
+  // Not confirmed, or held in Hub: still point at the run, and never call it queued.
+  for (const savedRun of ["unconfirmed", "hub"]) {
+    const other = homePresentation({ ...ready, savedRun });
+    assert.deepEqual([other.title, other.action, other.target], ["Ready", "View current run", "run"], savedRun);
+    assert.doesNotMatch(other.sentence, /is queued for this machine|Choose a benchmark/, savedRun);
+  }
+  // Not listening: a run cannot start until it is. A run Hub holds needs Hub first.
+  const idle = { ...ready, listening: false };
+  assert.equal(homePresentation({ ...idle, savedRun: "queued" }).action, "Start listening");
+  assert.equal(homePresentation({ ...idle, savedRun: "unconfirmed" }).action, "Start listening");
+  assert.equal(homePresentation({ ...idle, savedRun: "hub" }).action, "View current run");
   // States that need attention first still come first.
-  assert.equal(homePresentation({ ...ready, queued: true, running: true }).title, "Running");
-  assert.equal(homePresentation({ ...ready, queued: true, authFailure: true }).title === "Ready", false);
+  assert.equal(homePresentation({ ...ready, savedRun: "queued", running: true }).title, "Running");
+  assert.notEqual(homePresentation({ ...ready, savedRun: "queued", authFailure: true }).title, "Ready");
 });

@@ -505,6 +505,24 @@ export function isTerminalHandoffStatus(status = "") {
   return ["completed", "failed", "cancelled"].includes(String(status || "").trim().toLowerCase());
 }
 
+// Whether Hub's own answer says this run is waiting for a machine to claim it.
+// Receiving a link for a run is not that answer.
+export function hubConfirmsQueued(runId = "", result = null) {
+  return Boolean(runId) && result?.run_id === runId && result.terminal !== true
+    && String(result.status || "").trim().toLowerCase() === "awaiting_execution";
+}
+
+// What the ready hero may say about the run on screen: "queued" only when Hub
+// confirmed that very run, "hub" when Hub holds it for a decision there, and
+// "unconfirmed" when a run is saved here and nothing says what state it is in.
+export function savedRunStanding({ visible = false, runId = "", phase = "", confirmedRunId = "" } = {}) {
+  if (!visible || !runId) return "";
+  const normalized = String(phase || "").trim().toLowerCase();
+  if (["hub action needed", "check in hub"].includes(normalized)) return "hub";
+  if (!["ready to claim", "ready to start", "handoff received", "listening paused"].includes(normalized)) return "";
+  return runId === confirmedRunId ? "queued" : "unconfirmed";
+}
+
 export function assignmentPreflightPresentation({
   runId = "",
   status = "",

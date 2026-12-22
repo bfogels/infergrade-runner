@@ -104,8 +104,23 @@ export function homePresentation(state = {}) {
       action: "Check connection",
       target: "ready",
     };
-  // A run is already queued for this machine. Sending the reader to Hub to choose one would be wrong.
-  if (state.queued)
+  // A run is already on screen. Sending the reader to Hub to choose one would be wrong, and so would
+  // calling it queued before Hub has said so.
+  if (state.savedRun === "hub")
+    return {
+      title: "Ready",
+      sentence: "The run shown here needs a decision in Hub before this machine can start it.",
+      action: "View current run",
+      target: "run",
+    };
+  if (state.savedRun === "unconfirmed" && state.listening)
+    return {
+      title: "Ready",
+      sentence: "A run from Hub is saved here. It is not confirmed as queued for this machine.",
+      action: "View current run",
+      target: "run",
+    };
+  if (state.savedRun === "queued")
     return {
       title: "Ready",
       sentence: state.listening

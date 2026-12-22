@@ -9,6 +9,8 @@ import {
   assignmentProgressStage,
   assignmentStopped,
   assignmentWaiting,
+  hubConfirmsQueued,
+  savedRunStanding,
   assignmentStageStates,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
@@ -838,4 +840,32 @@ test("a running task's name never outranks the worker's stage", () => {
   assert.equal(assignmentProgressStage({ phase: "Running", checkName: "file upload task" }), "benchmark");
   assert.equal(assignmentProgressStage({ phase: "Uploading", checkName: "file upload task", preflightStage: "complete" }), "publish");
   assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Upload unconfirmed" }), "publish");
+});
+
+test("a run is confirmed as queued only by Hub's answer about that run", () => {
+  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status: "awaiting_execution" }), true);
+  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_2", status: "awaiting_execution" }), false);
+  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status: "awaiting_execution", terminal: true }), false);
+  for (const status of ["paused", "running", "completed", "failed", "cancelled", "", undefined]) {
+    assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status }), false, String(status));
+  }
+  assert.equal(hubConfirmsQueued("run_1", null), false);
+  assert.equal(hubConfirmsQueued("", { run_id: "", status: "awaiting_execution" }), false);
+});
+
+test("what may be said of a saved run follows the run, its phase and Hub's confirmation", () => {
+  const run = { visible: true, runId: "run_1", phase: "Ready to claim" };
+  assert.equal(savedRunStanding({ ...run, confirmedRunId: "run_1" }), "queued");
+  // A link alone, a confirmation of another run, and a failed check are all unconfirmed.
+  assert.equal(savedRunStanding(run), "unconfirmed");
+  assert.equal(savedRunStanding({ ...run, confirmedRunId: "run_0" }), "unconfirmed");
+  for (const phase of ["Ready to start", "Handoff received", "Listening paused"]) assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "queued", phase);
+  for (const phase of ["Hub action needed", "Check in Hub"]) assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "hub", phase);
+  // A run that is working, stopped, or only asks to be retried in Hub is not a waiting one.
+  for (const phase of ["Running", "Preparing", "Complete", "Needs attention", "Interrupted", "Ready to retry", "Runtime needed", ""]) {
+    assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "", phase);
+  }
+  // Nothing on screen, nothing to point at.
+  assert.equal(savedRunStanding({ ...run, visible: false, confirmedRunId: "run_1" }), "");
+  assert.equal(savedRunStanding({ ...run, runId: "" }), "");
 });

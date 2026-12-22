@@ -28,6 +28,8 @@ import {
 
 
   assignmentWaiting,
+  hubConfirmsQueued,
+  savedRunStanding,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -237,6 +239,8 @@ let assignmentStartedAt = null;
 let assignmentClockTimer = null;
 let currentAssignmentRemaining = "";
 let currentAssignmentRunId = "";
+// The run Hub itself last confirmed as waiting to be claimed. Empty when nothing is confirmed.
+let confirmedQueuedRunId = "";
 let currentAssignmentResultId = "";
 let currentAssignmentPhase = "idle";
 let recentCompletion = null;
@@ -391,7 +395,7 @@ function renderPrimaryReadiness() {
   updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,
-    queued:Boolean(assignmentPanel&&!assignmentPanel.hidden&&currentAssignmentRunId&&["Ready to claim","Ready to start","Handoff received"].includes(currentAssignmentPhase)),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
+    savedRun:savedRunStanding({visible:Boolean(assignmentPanel&&!assignmentPanel.hidden),runId:currentAssignmentRunId,phase:currentAssignmentPhase,confirmedRunId:confirmedQueuedRunId}),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&currentAssignmentPhase!=='Complete'&&!assignmentWaiting(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }
@@ -479,6 +483,7 @@ function renderAssignmentIdle() {
   assignmentStartedAt = null;
   currentAssignmentRemaining = "";
   currentAssignmentRunId = "";
+  confirmedQueuedRunId = "";
   currentAssignmentResultId = "";
   currentAssignmentPhase = "idle";
   stopAssignmentClock();
@@ -504,6 +509,8 @@ function renderAssignmentIdle() {
   if (assignmentOpenHubButton) {
     assignmentOpenHubButton.textContent = "Open in Hub";
   }
+  // The panel is gone, so the hero must not go on pointing at it.
+  renderPrimaryReadiness();
 }
 
 function completionDurationLabel(completion = {}) {
@@ -1852,6 +1859,8 @@ function assignmentTimingSummary(timing = {}) {
 function renderAssignmentFromListenerEvent(payload = {}) {
   if (payload.type === "assignment_idle") {
     setPageState('home',{lowDisk:false,needsHf:false});
+    // Hub has just told this machine there is nothing for it to claim.
+    confirmedQueuedRunId = "";
     currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
     return;
   }
@@ -2022,6 +2031,7 @@ function renderAssignmentFromListenerLine(line = "") {
     return true;
   }
   if (trimmed === "No matching run jobs are awaiting execution.") {
+    confirmedQueuedRunId = "";
     currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
     return true;
   }
@@ -2411,6 +2421,8 @@ async function installRequiredCatalogRuntime() {
     }
   }
   if (resumed?.resume_requested) {
+    // Hub accepted the request to queue this run again.
+    confirmedQueuedRunId = runId;
     renderAssignmentActive({
       title: assignmentTitleFromRunId(runId),
       phase: childProcess ? "Ready to claim" : "Ready to start",
@@ -2479,6 +2491,8 @@ async function resumeRunAfterRuntimeRepair(runtimeResult, checkName) {
     if (resumeError) appendLog(`Runtime repaired, but Hub retry failed: ${resumeError}`);
     return { runtime: runtimeResult, resume: null, resumeError };
   }
+  // Hub accepted the request to queue this run again.
+  confirmedQueuedRunId = runId;
   renderAssignmentActive({
     title: assignmentTitleFromRunId(runId),
     phase: childProcess ? "Ready to claim" : "Ready to start",
@@ -2840,7 +2854,7 @@ async function initFirstRunDeepLinkHandoff() {
   if (!isTauriRuntime()) {
     return;
   }
-  await reconcileCurrentHandoff().catch((error) => {
+  await confirmHandoff().catch((error) => {
     appendLog(`Could not confirm saved Hub handoff status: ${error.message || error}`);
   });
   try {
@@ -2854,7 +2868,7 @@ async function initFirstRunDeepLinkHandoff() {
     const startHandoff = firstRunHandoffFromDeepLinks(currentUrls);
     if (startHandoff.runId) {
       applyFirstRunHandoff(startHandoff);
-      await reconcileCurrentHandoff().catch((error) => {
+      await confirmHandoff().catch((error) => {
         appendLog(`Could not confirm Hub handoff status: ${error.message || error}`);
       });
       appendLog(`Received Hub first-run handoff for run ${startHandoff.runId}.`);
@@ -2872,7 +2886,7 @@ async function initFirstRunDeepLinkHandoff() {
       applyFirstRunHandoff(handoff);
       setStatus("Hub run handoff received", "good");
       appendLog(`Received Hub first-run handoff for run ${handoff.runId}.`);
-      reconcileCurrentHandoff().catch((error) => {
+      confirmHandoff().catch((error) => {
         appendLog(`Could not confirm Hub handoff status: ${error.message || error}`);
       });
     });
@@ -2890,10 +2904,22 @@ async function reconcileCurrentHandoff({ preserveTerminalNotice = false } = {}) 
   if (!invoke) {
     return null;
   }
-  const result = await invoke("reconcile_hub_run_handoff", {
-    apiUrl: normalizeDesktopApiUrl(form.elements.apiUrl.value),
-    runId,
-  });
+  let result;
+  try {
+    result = await invoke("reconcile_hub_run_handoff", {
+      apiUrl: normalizeDesktopApiUrl(form.elements.apiUrl.value),
+      runId,
+    });
+  } catch (error) {
+    // An earlier confirmation may no longer hold, and nothing here can say.
+    if (confirmedQueuedRunId === runId) confirmedQueuedRunId = "";
+    renderPrimaryReadiness();
+    throw error;
+  }
+  // Another run was handed over while Hub was answering. That answer is about the old one.
+  if (currentFirstRunUploadRunId() !== runId) return reconcileCurrentHandoff({ preserveTerminalNotice });
+  if (hubConfirmsQueued(runId, result)) confirmedQueuedRunId = runId;
+  else if (confirmedQueuedRunId === runId) confirmedQueuedRunId = "";
   if (result?.run_id === runId && (result.terminal === true || isTerminalHandoffStatus(result.status))) {
     const terminalStatus = String(result.status || "finished").toLowerCase();
     clearFirstRunHandoff({ renderAssignment: !preserveTerminalNotice });
@@ -2903,7 +2929,19 @@ async function reconcileCurrentHandoff({ preserveTerminalNotice = false } = {}) 
     appendLog(`Cleared terminal Hub handoff ${runId} (${terminalStatus}).`);
     return { ...result, stale_handoff_cleared: true };
   }
+  renderPrimaryReadiness();
   return result;
+}
+
+// A run arrived by link. Ask Hub about it, and show what Hub says where that
+// stops this machine from starting it: paused, or already running elsewhere.
+async function confirmHandoff() {
+  const result = await reconcileCurrentHandoff();
+  if (!result || result.stale_handoff_cleared) return;
+  const presentation = assignmentPreflightPresentation({
+    runId: result.run_id, status: result.status, terminal: result.terminal === true, listening: Boolean(childProcess),
+  });
+  if (presentation?.blocking) renderAssignmentPreflightOutcome(result);
 }
 
 function readFirstRunUploadRunId() {
