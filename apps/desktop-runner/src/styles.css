@@ -628,6 +628,9 @@ button.ghost:hover:not(:disabled) {
 .assignment-stages li[data-state="blocked"] > span {
   background: var(--amber);
 }
+.progress-bar > span[data-stopped="true"] {
+  background: var(--amber);
+}
 .assignment-panel[data-state="waiting-for-listener"] .progress-bar > span {
   background: var(--faint);
 }

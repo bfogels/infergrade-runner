@@ -749,10 +749,22 @@ export function userSafeStartFailure(message = "") {
   return "Pairing is saved. Runner could not start automatically; inspect Logs, then start listening again.";
 }
 
+// A run that stopped without completing: the worker reports "Needs attention"
+// for a failure and "Interrupted" when it was cut off. Either way it is no
+// longer running, and it reports progress 100 whatever stage it stopped at.
+export function assignmentStopped(phase = "") {
+  return ["needs attention", "interrupted"].includes(String(phase || "").toLowerCase());
+}
+
+// The stage a run is at, or "" when nothing says. A stopped run is placed only
+// by what its failure names. Its progress figure says it ended, not how far it
+// got: read as a stage, a failed download would show every stage before Upload
+// as done.
 export function assignmentProgressStage({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
   if (waitingForListener) return "";
   const normalizedPhase = String(phase || "").toLowerCase();
   const normalizedCheck = String(checkName || "").toLowerCase();
+  const stopped = assignmentStopped(phase);
   if (normalizedPhase === "complete") return "complete";
   if (
     normalizedPhase.includes("retry")
@@ -762,8 +774,15 @@ export function assignmentProgressStage({ phase = "", checkName = "", progress =
     || normalizedCheck.includes("verify")
     || normalizedCheck.includes("artifact identity")
   ) return "verify";
-  if (normalizedPhase.includes("upload") || normalizedPhase.includes("publish") || Number(progress) >= 90) return "publish";
+  if (
+    normalizedPhase.includes("upload")
+    || normalizedPhase.includes("publish")
+    || normalizedCheck.includes("upload")
+    || normalizedCheck.includes("completion unconfirmed")
+    || (!stopped && Number(progress) >= 90)
+  ) return "publish";
   if (normalizedCheck.includes("model load") || normalizedCheck.includes("loading") || normalizedPhase.includes("load")) return "load";
   if (normalizedPhase.includes("running") || normalizedCheck.includes("benchmark") || normalizedCheck.includes("suite")) return "benchmark";
+  if (stopped) return normalizedCheck.includes("download") ? "download" : "";
   return "download";
 }

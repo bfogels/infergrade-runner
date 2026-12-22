@@ -23,6 +23,8 @@ import {
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
   assignmentProgressStage,
+
+  assignmentStopped,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -385,8 +387,8 @@ function renderPrimaryReadiness() {
   renderHubDisplay();
   updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
-    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
-    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
+    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
+    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry'].includes(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }
 
@@ -454,7 +456,7 @@ function renderAssignmentStages({ phase = "", checkName = "", progress = 0, wait
   const currentId = assignmentProgressStage({ phase, checkName, progress, waitingForListener });
   const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(currentId);
   const isComplete = String(phase || "").toLowerCase() === "complete";
-  const isBlocked = String(phase || "").toLowerCase() === "needs attention";
+  const isBlocked = assignmentStopped(phase);
   assignmentStages.forEach((item) => {
     const itemIndex = ASSIGNMENT_STAGE_ORDER.indexOf(item.dataset.assignmentStage || "");
     const stateName = !currentId
@@ -620,6 +622,8 @@ function renderAssignmentActive({
   if (assignmentProgressBar) {
     const boundedProgress = Math.max(0, Math.min(100, Number(progress) || 0));
     assignmentProgressBar.style.width = `${boundedProgress}%`;
+    // A stopped run reports 100. Its bar says "stopped", not "nearly done".
+    assignmentProgressBar.dataset.stopped = String(assignmentStopped(phase));
   }
   renderAssignmentStages({ phase, checkName, progress, waitingForListener });
   setPageState('home',{assignment:{state:waitingForListener?'waiting-for-listener':'active',title,phase,description,progress,checkName,waitingForListener,time:assignmentTime?.textContent||''}});
@@ -640,7 +644,7 @@ function renderAssignmentActive({
   }
   if (assignmentCheck) {
     assignmentCheck.hidden = !checkName;
-    assignmentCheck.textContent = checkName ? `Current check: ${checkName}` : "";
+    assignmentCheck.textContent = checkName ? `${assignmentStopped(phase) ? "Stopped" : "Current check"}: ${checkName}` : "";
   }
 }
 
@@ -1877,11 +1881,11 @@ function renderAssignmentFromListenerEvent(payload = {}) {
     phase,
     description: redactSecrets(recovery?.description || payload.description || "Runner is processing Hub-assigned work."),
     progress: Number.isFinite(payload.progress) ? payload.progress : phase === "Complete" ? 100 : 32,
-    checkName: redactSecrets(recovery?.checkName || payload.check_name || payload.checkName || payload.stage || ""),
+    checkName: redactSecrets(recovery?.checkName || (phase === "Interrupted" ? "Interrupted · check this run in Hub before retrying" : "") || payload.check_name || payload.checkName || payload.stage || ""),
     remaining: redactSecrets(payload.remaining || assignmentTimingSummary(payload.lifecycle_timing)),
     runId,
   });
-  if (phase === "Needs attention") {
+  if (assignmentStopped(phase)) {
     setStatus("Needs attention", "error");
   } else if (phase === "Complete") {
     const publishedResultIds = Array.isArray(payload.published_result_ids) ? payload.published_result_ids : [];

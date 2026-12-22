@@ -7,6 +7,7 @@ import {
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
   assignmentProgressStage,
+  assignmentStopped,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -41,6 +42,35 @@ test("maps assignment progress to stable user-facing stages", () => {
   assert.equal(assignmentProgressStage({ phase: "Running", checkName: "assistant suite" }), "benchmark");
   assert.equal(assignmentProgressStage({ phase: "Uploading", progress: 94 }), "publish");
   assert.equal(assignmentProgressStage({ phase: "Complete", progress: 100 }), "complete");
+  // A running job near its end is uploading.
+  assert.equal(assignmentProgressStage({ phase: "Running", progress: 95 }), "publish");
+});
+
+test("a stopped run is placed by what its failure names, never by its progress", () => {
+  // The worker reports progress 100 with every failure and interruption.
+  const stopped = (phase, checkName) => assignmentProgressStage({ phase, checkName, progress: 100 });
+  // A failed download did not finish Download, let alone the stages after it.
+  assert.equal(stopped("Needs attention", "Model download failed"), "download");
+  assert.equal(stopped("Needs attention", "artifact_download_failed"), "download");
+  // Failures the stage list can place keep their place.
+  assert.equal(stopped("Needs attention", "Model load"), "load");
+  assert.equal(stopped("Needs attention", "Runtime installation required"), "verify");
+  assert.equal(stopped("Needs attention", "Saved runtime needs repair"), "verify");
+  assert.equal(stopped("Needs attention", "assistant suite"), "benchmark");
+  assert.equal(stopped("Needs attention", "Upload unconfirmed"), "publish");
+  assert.equal(stopped("Needs attention", "Completion unconfirmed"), "publish");
+  assert.equal(stopped("Needs attention", "bundle_upload_failed"), "publish");
+  // Where nothing names a stage, none is claimed.
+  for (const unknown of ["See logs for recovery detail", "worker_execution_failed", "Choose reviewed artifact in Hub", "insufficient_disk", ""]) {
+    assert.equal(stopped("Needs attention", unknown), "", unknown);
+  }
+  // An interrupted run is stopped too, and nothing says where.
+  assert.equal(stopped("Interrupted", "runner_interrupted"), "");
+  assert.equal(assignmentStopped("Interrupted"), true);
+  assert.equal(assignmentStopped("needs attention"), true);
+  for (const live of ["Running", "Preparing", "Uploading", "Finalizing", "Complete", "Ready to retry", "", undefined]) {
+    assert.equal(assignmentStopped(live), false, String(live));
+  }
 });
 
 test("accepts only the non-secret pairing intent deep link", () => {
