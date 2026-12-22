@@ -263,6 +263,11 @@ def _canonical_row(row: Any) -> str:
     return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
+def _write_rows(folder: Path, rows: List[Any]) -> None:
+    """The pinned rows, where EvalScope reads them."""
+    (folder / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+
+
 def load_pins() -> Dict[str, Any]:
     return _load(_resources() / "harnesses.json")
 
@@ -1201,9 +1206,9 @@ def _libraries_digest(binary: Path) -> str:
     return _digest([[name, _sha256_file(folder / name)] for name in names])
 
 
-def _server_evidence(log: Path, start: int = 0) -> Dict[str, Any]:
+def _server_evidence(log: Path, start: int = 0, end: Optional[int] = None) -> Dict[str, Any]:
     """What llama-server itself logged: the length of every generation and each sampler it used."""
-    data = log.read_bytes()[start:] if log.is_file() else b""
+    data = log.read_bytes()[start:end] if log.is_file() else b""
     lengths = [int(n) for n in re.findall(rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens", data)]
     samplers = set()
     for block in re.findall(rb"sampler params:([^|]*)", data):
@@ -1347,7 +1352,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     if panel["harness"] == "evalscope":
-        (private / "dataset" / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+        _write_rows(private / "dataset", rows)
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):
         for path in _native_files(work, kind, label, panel["benchmark"]):
@@ -1562,6 +1567,28 @@ def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str,
     return None
 
 
+def _saved_log_problem(output: Path, identity: Mapping[str, Any], items: List[Mapping[str, Any]]) -> Optional[str]:
+    """The run checked llama-server's log before it gave a score. Check it again, because everyone after this trusts the report's copy.
+
+    run.json says where each attempt begins in the one log, so each must say what its own part says. Earlier versions did not
+    always keep that place. An attempt without one belongs to the part before it, and only their sum can be checked.
+    """
+    log, parts = output / "private/server.log", [(0, [])]
+    for attempt in _load(output / "run.json")["attempts"]:
+        if "server_log_start" in attempt:
+            parts.append((attempt["server_log_start"], []))
+        parts[-1][1].append(attempt.get("server_logged") or {})
+    places = [start for start, _said in parts] + [log.stat().st_size]
+    if any(type(place) is not int for place in places) or places != sorted(places):
+        return "run.json does not say where each attempt begins in server.log"
+    for (start, said), end in zip(parts, places[1:]):
+        seen = _server_evidence(log, start, end)
+        if any(sum(one.get(count, 0) for one in said) != seen[count] for count in ("generations", "output_tokens")) or any(
+                {_digest(value) for one in said for value in one.get(name, [])} != set(map(_digest, seen[name])) for name in ("samplers", "sampler_chains")):
+            return "its attempts do not say what server.log says"
+    return evidence_problem(_asked(identity), _server_evidence(log), items)
+
+
 def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
@@ -1601,6 +1628,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         if problem:
             raise HarnessError(problem)
     problem = _record_problem(output, report, panel)
+    if not problem and identity["server"]["mode"] == "managed":
+        problem = _saved_log_problem(output, identity, logged)
     if problem:
         raise HarnessError("the report is not what this run left behind: %s" % problem)
     original = [item["scores"] for item in report["items"]]
@@ -1711,16 +1740,18 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
                        identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    work = scratch / "harness"
+    work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
     shutil.copytree(private / "harness", work)
+    # The answers to grade against come from the pinned dataset, never from the copy in the run's own folder.
+    dataset.mkdir(mode=0o700)
+    _write_rows(dataset, rows)
     request = _asked(identity)
-    _offline(harness_command(home, request, panel, _closed_base(), private / "dataset", work, reuse=True, rescore=True),
+    _offline(harness_command(home, request, panel, _closed_base(), dataset, work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
         raise HarnessError("regrading changed the saved replies")
-    rows = read_rows(home, panel)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 
