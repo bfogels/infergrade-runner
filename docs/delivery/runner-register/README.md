@@ -66,6 +66,7 @@ Every state and page was measured at 1000×700, 1280×800 and 1600×1000 in both
 | A failed read looked like an empty library on Home | Home says some files could not be read |
 | A saved connection that could not be read looked like a machine that was never connected | Home says it could not be read and offers Try again |
 | A late answer about the connection or the downloads could replace a newer one | Only the last read counts, and none can undo a confirmed Keep, Delete or Clear |
+| Two changes to the downloads at once could leave the page showing a file as kept when it was not | One change at a time, with Keep, Delete and Clear off meanwhile, and a fresh list after each |
 | Files from other apps said "Last used unavailable" | Only downloads show when they were last used |
 
 ## What it keeps

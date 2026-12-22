@@ -132,6 +132,7 @@ export function initDesktopNavigation() {
       page.querySelector('[data-model-cache-status]').textContent = template.content.querySelector('[data-model-cache-status]').textContent;
       page.querySelector('[data-refresh-model-cache]').hidden = !state.cacheError;
       page.querySelector('[data-clear-model-cache]').hidden = !canClearDownloads(state);
+      page.querySelector('[data-clear-model-cache]').disabled = Boolean(state.library?.changing);
     }
     if (id === "home") {
       patchView(

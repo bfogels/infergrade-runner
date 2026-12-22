@@ -8,7 +8,7 @@ export function createLatestRead() {
       const own = ++asked;
       return last = read(() => own === asked);
     },
-    changed() { asked += 1; },
+    changed() { asked += 1; last = Promise.resolve(); },
     // What an overtaken read waits for, so its caller continues with the newer answer.
     latest: () => last,
   };
