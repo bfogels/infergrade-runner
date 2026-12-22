@@ -487,7 +487,8 @@ export function assignmentClockTransition({
   now = new Date(),
 } = {}) {
   const normalizedPhase = String(phase || "").trim().toLowerCase();
-  const hasStarted = !waitingForListener && !["handoff received", "ready to claim"].includes(normalizedPhase);
+  // A run that is waiting to be claimed, retried or queued again has not started: no clock runs for it.
+  const hasStarted = !waitingForListener && !assignmentWaiting(phase);
   const runChanged = Boolean(runId && previousRunId && runId !== previousRunId);
   const nextStartedAt = hasStarted ? startedAt || (runChanged ? now : previousStartedAt) || now : null;
   return {
@@ -756,6 +757,15 @@ export function assignmentStopped(phase = "") {
   return ["needs attention", "interrupted"].includes(String(phase || "").toLowerCase());
 }
 
+// A run that is waiting for something outside it before any work can happen:
+// to be claimed or started, retried from Hub, given a runtime, or queued again.
+// It is not running and it has not stopped part-way, so it has no stage, no
+// progress and no elapsed time to show.
+export function assignmentWaiting(phase = "") {
+  const normalized = String(phase || "").trim().toLowerCase();
+  return /^ready to |^handoff received$| needed$|^check in hub$|^no assignment$|^listening paused$/.test(normalized);
+}
+
 // The worker names its own pre-execution stage. Its word outranks any guess
 // from the wording of a check.
 // "non_executing" is the readiness check before any bytes are fetched. It is
@@ -773,23 +783,23 @@ const PREFLIGHT_STAGES = {
 // reports 100 wherever it stopped, and a benchmark at 93% of its iterations has
 // not started to upload.
 export function assignmentProgressStage({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
-  if (waitingForListener) return "";
+  if (waitingForListener || assignmentWaiting(phase)) return "";
   const normalizedPhase = String(phase || "").toLowerCase();
   const normalizedCheck = String(checkName || "").toLowerCase();
   const stopped = assignmentStopped(phase);
   if (normalizedPhase === "complete") return "complete";
+  // The phase says a run is uploading. Only a stopped run is placed there by its
+  // check, which then names the failure: a running task may be called anything.
   if (
     normalizedPhase.includes("upload")
     || normalizedPhase.includes("publish")
-    || normalizedCheck.includes("upload")
-    || normalizedCheck.includes("completion unconfirmed")
+    || (stopped && (normalizedCheck.includes("upload") || normalizedCheck.includes("completion unconfirmed")))
   ) return "publish";
   // A stopped run is placed by what its failure names, not by the last stage it reported.
   const structured = stopped ? "" : PREFLIGHT_STAGES[String(preflightStage || "")] || "";
   if (structured) return structured;
   if (
-    normalizedPhase.includes("retry")
-    || normalizedCheck.includes("runtime")
+    normalizedCheck.includes("runtime")
     || normalizedCheck.includes("llama.cpp")
     || normalizedCheck.includes("sha")
     || normalizedCheck.includes("verify")
