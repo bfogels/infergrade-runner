@@ -2,20 +2,20 @@
   "signatures": [
     {
       "keyid": "timestamp",
-      "sig_hex": "62f11ef4f03aba0614dc895424a2fa0e25ef455f82268965387ef4af28a490a5878ad6151ebd55dc42b9c2ac5a627d82892e83a8350f6c8869a2dcb1965d2709"
+      "sig_hex": "8df669e97c23a7bc7a7af68c9e40ef4ccc2099fb49c4bc643bd48f466d90f1359f446e0aa1f3e16064f61584da760d9234b55c614591e65f4659edf56f2a8309"
     }
   ],
   "signed": {
     "_type": "timestamp",
-    "expires_unix": 1787184000,
+    "expires_unix": 1800230400,
     "meta": {
       "snapshot.json": {
         "length": 543,
-        "sha256": "3f2c7190c2cad283ee2db865283a75e3af8f4242d683986b8e8dbe49d53dbfa9",
-        "version": 8
+        "sha256": "4fea4116320f3cab1bc156833bf7e7120967ee4d7add9c34bcc46431e18d7141",
+        "version": 9
       }
     },
     "spec_version": "infergrade_runtime_catalog_v1",
-    "version": 8
+    "version": 10
   }
 }
