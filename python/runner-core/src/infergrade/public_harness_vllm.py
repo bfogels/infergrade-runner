@@ -155,11 +155,9 @@ def report_problem(report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optio
             return problem
         if others or lane._digest([attempt.get("number"), attempt.get("items_already_answered"), attempt.get("asked"), attempt.get("server_removed")]) != lane._digest([1, 0, True, True]):
             return "a run on managed vLLM has one attempt, carries nothing over and removes its container"
-        asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
-        for state in (attempt["server"], attempt["server_after"]):
-            wanted = {name: state["settings"][name]["requested"] for name in (*asked, "cards")}
-            if lane._digest(wanted) != lane._digest({**asked, "cards": len(server["cards"])}) or not vllm.still_as_requested(identity, state):
-                return "the server did not confirm the settings"
+        problem = vllm.record_problem(identity, attempt["server"], attempt["server_after"])
+        if problem:
+            return problem
         if attempt["outcome"] != "finished" or lane._digest(report["reported_server"]) != lane._digest(attempt["server"]):
             return "its attempt did not finish, or on another server"
         recorded, cards = attempt["server_logged"], _cards(report)
@@ -228,7 +226,7 @@ def compared(first: Mapping[str, Any], second: Mapping[str, Any]) -> Tuple[Dict[
 
     def weights(report: Mapping[str, Any]) -> Dict[str, Any]:
         seen = report["reported_server"]
-        return {"format": report["identity"]["server"]["format"], "described_by_the_model": seen["weight_format"], "computes_in": seen.get("compute_dtype"), "kv_cache": seen["kv_cache_dtype"]}
+        return {"format": report["identity"]["server"]["format"], "described_by_the_model": seen["weight_format"], "computes_in": seen["compute_dtype"], "kv_cache": seen["kv_cache_dtype"]}
     sides = {name: weights(report) for name, report in (("comparator", first), ("candidate", second))}
     beside = [name for name in other if not name.endswith(_WEIGHTS)]
     notes = ["Two model folders were compared as vLLM loads them. The number type that it computes in and keeps its cache in is part of that."] if other or sides["comparator"] != sides["candidate"] else []
@@ -236,6 +234,6 @@ def compared(first: Mapping[str, Any], second: Mapping[str, Any]) -> Tuple[Dict[
         notes.append("Besides the weights these files differ: %s. They can change how a prompt is split into tokens or where a reply ends, so a difference need not come from the weights." % ", ".join(beside))
     if prompts:
         notes.append("%d of %d prompts had another number of tokens on the two servers, so the models did not read the same input." % (prompts, len(lengths[0])))
-    return {"engine_image": first["engine_image"], "cards": first["cards"], "weights": sides,
+    return {"engine_image": first["engine_image"], "cards": first["cards"], "same_on_both": {name: first["reported_server"][name] for name in _SAME}, "weights": sides,
             "model_files_that_differ": other, "prompts_with_another_token_count": prompts,
             "preemptions": {name: report["attempts"][0]["server_logged"]["preemptions"] for name, report in (("comparator", first), ("candidate", second))}}, notes

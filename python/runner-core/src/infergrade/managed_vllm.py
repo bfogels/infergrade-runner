@@ -526,6 +526,16 @@ def _capacity(text: str, context: int) -> Tuple[Optional[int], Optional[float]]:
     return tokens, times or None
 
 
+def asked_for(server: Mapping[str, Any]) -> Dict[str, Any]:
+    """Every setting that a server has to confirm, with its value. The request chooses some of them, the others are the same for all."""
+    pin = load_pin()
+    return {"engine_version": pin["engine_version"], "model": "/model", "format": server["format"], "context_tokens": server["context_tokens"], "device": "cuda",
+            "cards": len(server["cards"]), "copies_and_stages": 1, "max_sessions": server["max_sessions"], "memory_share": server["memory_share"],
+            "prefix_caching": server["prefix_caching"], "reports_reuse": True, "sampler_defaults": "vllm", "implementation": "vllm", "remote_code": False,
+            "speculative_decoding": "None", "online_quantization": "None",
+            **({"reasoning_parser": server["reasoning_parser"]} if "reasoning_parser" in server else {}), "image": pin["digest"]}
+
+
 def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Dict[str, Any]:
     """Requested and effective settings side by side, each with its source. Anything the server does not report is null."""
     root, label, asked, pin, text = base[:-3], request["model"]["label"], request["server"], load_pin(), _text(log)
@@ -546,33 +556,32 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
     worlds = set(re.findall(r"rank \d+ in world size (\d+) is assigned as", text))  # only the first worker writes this line
     architecture = re.findall(r"Resolved architecture: (\w+)", text)
     start, options, point = "start-up configuration", "options as the server read them", "/v1/models"
-    settings = {
-        "engine_version": (pin["engine_version"], _agreed(version, used.get("version")), start + " and /version"),
-        "model": ("/model", _agreed(used.get("model"), listed.get("root")), start + " and " + point),
-        "format": (asked["format"], _used_format(used, pin["formats"]), start),
-        "context_tokens": (asked["context_tokens"], _agreed(_number(used.get("max_seq_len")), listed.get("max_model_len")), start + " and " + point),
-        "device": ("cuda", used.get("device_config"), start),
-        "cards": (len(asked["cards"]), _agreed(_number(used.get("tensor_parallel_size")), _number(worlds.pop()) if len(worlds) == 1 else None), start + " and worker group"),
-        "copies_and_stages": (1, _agreed(_number(used.get("pipeline_parallel_size")), _number(used.get("data_parallel_size"))), start),
-        "max_sessions": (asked["max_sessions"], given.get("max_num_seqs"), options),
-        "memory_share": (asked["memory_share"], _number(info.get("gpu_memory_utilization"), float), "/metrics"),
-        "prefix_caching": (asked["prefix_caching"], _agreed(_BOOLEAN.get(used.get("enable_prefix_caching", "")), _BOOLEAN.get(info.get("enable_prefix_caching", ""))), start + " and /metrics"),
-        "reports_reuse": (True, given.get("enable_prompt_tokens_details"), options),
-        "sampler_defaults": ("vllm", given.get("generation_config"), options),
-        "implementation": ("vllm", given.get("model_impl") if architecture and not architecture[-1].startswith("Transformers") else None, options + " and the resolved architecture"),
-        "remote_code": (False, _BOOLEAN.get(used.get("trust_remote_code", "")), start),
-        "speculative_decoding": ("None", used.get("speculative_config"), start),
-        "online_quantization": ("None", used.get("quantization_config"), start)}
-    if "reasoning_parser" in asked:
-        settings["reasoning_parser"] = (asked["reasoning_parser"], given.get("reasoning_parser"), options)
     running = _docker("inspect", "--format", "{{.Image}}", server.name).stdout.strip()
-    settings["image"] = (pin["digest"], pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")
+    found = {
+        "engine_version": (_agreed(version, used.get("version")), start + " and /version"),
+        "model": (_agreed(used.get("model"), listed.get("root")), start + " and " + point),
+        "format": (_used_format(used, pin["formats"]), start),
+        "context_tokens": (_agreed(_number(used.get("max_seq_len")), listed.get("max_model_len")), start + " and " + point),
+        "device": (used.get("device_config"), start),
+        "cards": (_agreed(_number(used.get("tensor_parallel_size")), _number(worlds.pop()) if len(worlds) == 1 else None), start + " and worker group"),
+        "copies_and_stages": (_agreed(_number(used.get("pipeline_parallel_size")), _number(used.get("data_parallel_size"))), start),
+        "max_sessions": (given.get("max_num_seqs"), options),
+        "memory_share": (_number(info.get("gpu_memory_utilization"), float), "/metrics"),
+        "prefix_caching": (_agreed(_BOOLEAN.get(used.get("enable_prefix_caching", "")), _BOOLEAN.get(info.get("enable_prefix_caching", ""))), start + " and /metrics"),
+        "reports_reuse": (given.get("enable_prompt_tokens_details"), options),
+        "sampler_defaults": (given.get("generation_config"), options),
+        "implementation": (given.get("model_impl") if architecture and not architecture[-1].startswith("Transformers") else None, options + " and the resolved architecture"),
+        "remote_code": (_BOOLEAN.get(used.get("trust_remote_code", "")), start),
+        "speculative_decoding": (used.get("speculative_config"), start),
+        "online_quantization": (used.get("quantization_config"), start),
+        "reasoning_parser": (given.get("reasoning_parser"), options),
+        "image": (pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")}
     batch = set(re.findall(r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)", text))
     cache_tokens, full_contexts = _capacity(text, asked["context_tokens"])
     return {"engine": "vllm", "build": version, "served_model_sha256": lane._digest([listed.get("id"), listed.get("root")]) if listed else None,
             "context_tokens_per_slot": listed.get("max_model_len"), "slots": given.get("max_num_seqs"), "chat_template_sha256": template,
             "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": switch,
-            "settings": {name: {"requested": wanted, "effective": found, "source": source} for name, (wanted, found, source) in settings.items()},
+            "settings": {name: {"requested": wanted, "effective": found[name][0], "source": found[name][1]} for name, wanted in asked_for(asked).items()},
             "placement": placement(server), "architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
             "compute_dtype": (re.findall(r"^(?:torch\.)?(\w{1,20})$", used.get("dtype", "")) or [None])[0],  # for a quantized model the model's own files choose it
             "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
@@ -602,6 +611,26 @@ def check_settings(request: Mapping[str, Any], seen: Mapping[str, Any]) -> None:
             or len(weights) != len(memory)
             or any(not 0 < weight * 1024 <= available for weight, available in zip(weights, memory))):
         raise ServerFailure("cards_not_shown")
+
+
+def record_problem(request: Mapping[str, Any], first: Mapping[str, Any], last: Mapping[str, Any]) -> Optional[str]:
+    """Why two saved observations do not show the one server that was asked for. For reports, which can have been changed since: a setting that is missing,
+    one with another requested value, and two places that say different things about one property all count."""
+    wanted, made = asked_for(request["server"]), load_pin()["formats"][request["server"]["format"]]
+    for seen in (first, last):
+        if lane._digest({name: setting["requested"] for name, setting in seen["settings"].items()}) != lane._digest(wanted) or not still_as_requested(request, seen):
+            return "the server did not confirm the settings"
+        told = [seen["engine"], seen["build"], seen["context_tokens_per_slot"], seen["slots"]]
+        if lane._digest(told) != lane._digest(["vllm", wanted["engine_version"], wanted["context_tokens"], wanted["max_sessions"]]):
+            return "its engine, build, context or sessions are not the confirmed ones"
+        if (None if seen["quantization_method"] == "None" else seen["quantization_method"]) not in made["quantization"] or made["dtype"] not in ("auto", seen["compute_dtype"]):
+            return "what it says about the weights does not fit the confirmed format"
+    # All of it comes from the start-up log or cannot change while the server runs, except the memory in use. Only the probe for the thinking switch may fail at the end.
+    states = [{**seen, "placement": [[card["card"], card["name"]] for card in seen["placement"]]} for seen in (first, last)]
+    if last.get("thinking_switch", 0) is None:
+        states[1]["thinking_switch"] = first["thinking_switch"]
+    changed = sorted(name for name in {*first, *last} if name not in first or name not in last or lane._digest(states[0][name]) != lane._digest(states[1][name]))
+    return "the server was another one at the end: " + ", ".join(changed) if changed else None
 
 
 # During the run -----------------------------------------------------------------------------------

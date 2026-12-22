@@ -433,11 +433,21 @@ class RegradeTests(Lane):
         with self.assertRaisesRegex(lane.HarnessError, "was completed"):
             self.regrade()
 
+        for name, change in NOT_THAT_SERVER.items():
+            with self.subTest(name):
+                report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+                change(report)
+                change(saved)
+                self.saved_as(report, saved)
+                with self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                    self.regrade()
+
         # Here everything that was asked for, and everything that the server was said to answer, is raised together. Only its log is left.
         report, saved = case(server(max_sessions=8))
         for document in (report, saved):
             for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"]):
                 state["settings"]["max_sessions"].update(requested=8, effective=8)
+                state["slots"] = 8
         report["reported_server"] = report["attempts"][0]["server"]
         report["requested_server"]["arguments"] = option("--max-num-seqs", "8")(report["requested_server"]["arguments"])
         report["operating_point"] = on_vllm.operating_point(report["identity"], report["reported_server"])
@@ -486,6 +496,39 @@ class RegradeTests(Lane):
                     self.regrade(name)
 
 
+def both(*path, value=None, drop=False):
+    """A change in the server's state before the questions, after them and in the report, so that the three still agree."""
+    def change(document):
+        for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"], document.get("reported_server")):
+            node = state
+            for key in path[:-1] if state else ():
+                node = node[key]
+            if state and drop:
+                del node[path[-1]]
+            elif state:
+                assert node[path[-1]] != value
+                node[path[-1]] = value
+    return change
+
+
+def at_the_end(name, value):
+    return lambda document: document["attempts"][0]["server_after"].update({name: value})
+
+
+# WD-250. Each of these contradicts the request, the pinned container or the start, in a report whose digests all fit.
+NOT_THAT_SERVER = {
+    **{"%s other at the end" % name: at_the_end(name, value) for name, value in (
+        ("chat_template_sha256", "9" * 64), ("build", "0.36.0"), ("context_tokens_per_slot", 8192), ("slots", 300), ("tokens_per_batch", 512), ("architecture", "Other"), ("engine", "llama.cpp"), ("compute_dtype", "float16"),
+        ("kv_cache_dtype", "fp8"), ("weight_format", {"methods": ["awq"]}), ("served_model_sha256", "9" * 64), ("cards_reach_each_other", False), ("thinking_switch", False), ("kv_cache_tokens", 1), ("quantization_method", "fp8"),
+        ("tokens_per_batch", None), ("chat_template_sha256", None), ("something", 1), ("placement", [{"card": 0, "name": "another card", "memory_mib": 21800}]))},
+    **{"no %s" % name: both("settings", name, drop=True) for name in vllm.asked_for(SERVER)},
+    "a setting more": lambda document: [state["settings"].update(other={"requested": 1, "effective": 1, "source": "x"}) for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"], document.get("reported_server")) if state],
+    **{"%s changed everywhere" % name: (lambda document, name=name, value=value: [both("settings", name, side, value=value)(document) for side in ("requested", "effective")]) for name, value in (
+        ("device", "cpu"), ("implementation", "transformers"), ("remote_code", True), ("reports_reuse", False), ("engine_version", "0.36.0"), ("image", "sha256:" + "a" * 64), ("model", "/other"), ("copies_and_stages", 2),
+        ("sampler_defaults", "auto"), ("speculative_decoding", "x"), ("online_quantization", "x"), ("cards", 2), ("format", "float16"), ("context_tokens", 8192), ("max_sessions", 3), ("memory_share", 0.8), ("prefix_caching", True))},
+    "engine changed everywhere": both("engine", value="llama.cpp"), "build unknown": both("build", value=None), "other build": both("build", value="0.36.0"), "other slots": both("slots", value=300),
+    "other context": both("context_tokens_per_slot", value=8192), "weights in another method": both("quantization_method", value="awq"), "another number type": both("compute_dtype", value="float16")}
+
 AWQ = {"format": "awq"}
 AWQ_CONFIG = {"config": {"quantization": "auto_awq", "dtype": "torch.float16"}}
 
@@ -528,6 +571,7 @@ class CompareTests(Lane):
         self.assertEqual((shown["model_files_that_differ"], shown["prompts_with_another_token_count"], shown["preemptions"]),
                          (["config.json", "model.safetensors", "tokenizer.json"], 0, {"comparator": 0, "candidate": 0}))
         self.assertEqual((shown["engine_image"]["digest"], shown["cards"][0]["driver_version"]), (vllm.load_pin()["digest"], "595.71.05"))
+        self.assertEqual(shown["same_on_both"], {"build": "0.35.0", "chat_template_sha256": hashlib.sha256(b"{{ messages }}").hexdigest(), "context_tokens_per_slot": 4096, "slots": 2, "tokens_per_batch": 2048, "cards_reach_each_other": None})
         self.assertTrue(any("these files differ: config.json, tokenizer.json." in note for note in found["notes"]), found["notes"])
         self.assertNotIn(str(self.work), json.dumps(found))
         with self.assertRaisesRegex(lane.HarnessError, "not the same setup as either side"):  # other weights are no repeat
@@ -606,6 +650,16 @@ class CompareTests(Lane):
             with self.assertRaisesRegex(lane.HarnessError, "does not take runs on Runner's vLLM container yet"):
                 call()
 
+    def test_what_may_change_while_a_server_runs(self):
+        """More memory in use, and a probe that failed at the end, are no other server."""
+        self.finished("full")
+        report = self.finished("other", weights=b"other")
+        report["attempts"][0]["server_after"]["placement"][0]["memory_mib"] += 100
+        report["attempts"][0]["server_after"]["thinking_switch"] = None
+        self.assertIsNone(on_vllm.report_problem(report, lane.load_panel("ifbench-30-v1")))
+        report["attempts"][0]["server_after"]["placement"][0]["memory_mib"] = 1
+        self.assertIn("did not confirm", on_vllm.report_problem(report, lane.load_panel("ifbench-30-v1")))  # less than its weights
+
     def test_a_report_that_contradicts_itself_is_refused_although_its_regrade_fits(self):
         """Someone edits the report, and makes every digest fit. What the report itself holds still has to agree."""
         self.finished("full")
@@ -635,6 +689,14 @@ class CompareTests(Lane):
                 report["identity_sha256"] = lane._digest(report["identity"])
                 lane.write_json_atomic(str(folder / "report.json"), report)
                 lane.write_json_atomic(str(folder / "rescore.json"), {**regrade, "report_sha256": lane._digest(report), "identity_sha256": report["identity_sha256"]})
+                with self.assertRaisesRegex(lane.HarnessError, "contradicts itself"):
+                    self.compare("full", "other")
+        for name, change in NOT_THAT_SERVER.items():
+            with self.subTest(name):
+                report = copy.deepcopy(honest)
+                change(report)
+                lane.write_json_atomic(str(folder / "report.json"), report)
+                lane.write_json_atomic(str(folder / "rescore.json"), {**regrade, "report_sha256": lane._digest(report)})
                 with self.assertRaisesRegex(lane.HarnessError, "contradicts itself"):
                     self.compare("full", "other")
         # Two places are changed together, so that they still agree with each other.

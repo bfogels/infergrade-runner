@@ -326,12 +326,14 @@ One other pair is taken: two runs of **one** model file that name different
 Two runs on [Runner's vLLM container](#vllm) answer the question whether, for example, an AWQ folder does as well as the bfloat16
 one it was made from. `compare` takes them if **only the model folder and `server.format` differ**. Everything else has to be the same: image, card numbers,
 names and driver, context, sessions, memory share, prefix caching, limits, harness and Runner's code, and what the servers reported about their build, chat
-template, context, sessions and tokens per batch. The report must also agree with itself on everything it says about vLLM.
+template, context, sessions and tokens per batch. Each report must also agree with its request, with the pinned container and with itself: every setting that Runner
+asks for has to be there with its value, and the server after the last question has to be the one from before the first.
 
 A model folder is more than its weights. So the output has a `vllm` section:
 
 | Field | Meaning |
 |---|---|
+| `same_on_both` | What both servers reported and what had to be equal. Null means that neither showed it |
 | `weights` | For each side: the format, how the model's own `config.json` describes it, the number type vLLM computes in, and the one it says for the KV cache. With `auto` it does not say which. For a quantized model the folder chooses the type, so this is part of what is compared |
 | `model_files_that_differ` | Also files besides the weights, such as another tokenizer or other end tokens. A note names them, because a difference in answers can then come from them |
 | `prompts_with_another_token_count` | If it is not 0, the two models did not read the same input. Null if a count is missing |
