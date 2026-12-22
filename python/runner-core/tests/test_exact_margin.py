@@ -89,6 +89,12 @@ class ExactMarginTests(unittest.TestCase):
         self.assertTrue(exact.checked_verdict(20, 20, 1000, .03)["equivalent_within_margin"])
         self.assertFalse(exact.checked_verdict(60, 20, 1000, .03)["equivalent_within_margin"])
 
+    def test_a_gain_beyond_the_margin_needs_the_check_as_well(self):
+        for gains, losses, today, checked in ((14, 2, True, False), (20, 0, True, True), (5, 5, False, False)):
+            with self.subTest(gains=gains):
+                self.assertEqual(paired.score_interval(gains, losses, 134)[0] > .03, today)
+                self.assertIs(exact.checked_verdict(gains, losses, 134, .03)["gain_beyond_margin"], checked)
+
     def test_nothing_changed_and_everything_changed(self):
         self.assertLess(exact.p_above(0, 0, 200, -.03), .025)
         self.assertGreater(exact.p_above(0, 0, 30, -.03), .025)

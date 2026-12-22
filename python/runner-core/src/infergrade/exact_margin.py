@@ -15,7 +15,7 @@ import heapq
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from .paired_difference import _check, _score, score_interval, transfers, verdict
+from .paired_difference import _check, _score, score_interval, verdict
 
 # Berger and Boos (1994): look only at shares inside a 99.99% interval for the share itself, and add the 0.01% that it misses.
 # Frozen: another value gives another test, and with it other numbers of questions for the same chance.
@@ -143,14 +143,12 @@ def checked_verdict(gains: int, losses: int, items: int, margin: float, alpha: f
     `without_check` is today's verdict. If the two differ, the result is close to the margin. It is no sign of equivalence.
     """
     interval = score_interval(gains, losses, items, alpha)
+    low, high = interval
     today = verdict(interval, margin)
-    p_values: Dict[str, Optional[float]] = {"no_damage_beyond_margin": None, "damage_beyond_margin": None, "no_gain_beyond_margin": None}
-    if today == "no_damage_beyond_margin":
-        p_values[today] = p_above(gains, losses, items, -margin)
-    elif today == "damage_beyond_margin":
-        p_values[today] = p_below(gains, losses, items, -margin)
-    if transfers(interval, margin):
-        p_values["no_gain_beyond_margin"] = p_below(gains, losses, items, margin)
+    asked = {"no_damage_beyond_margin": low > -margin and (p_above, -margin), "damage_beyond_margin": high < -margin and (p_below, -margin),
+             "no_gain_beyond_margin": high < margin and (p_below, margin), "gain_beyond_margin": low > margin and (p_above, margin)}
+    p_values: Dict[str, Optional[float]] = {name: test[0](gains, losses, items, test[1]) if test else None for name, test in asked.items()}
     holds = {name: p is not None and p <= alpha / 2 for name, p in p_values.items()}
     return {"verdict": today if holds.get(today) else "unresolved", "without_check": today, "p_values": p_values,
+            "gain_beyond_margin": holds["gain_beyond_margin"],
             "equivalent_within_margin": holds["no_damage_beyond_margin"] and holds["no_gain_beyond_margin"]}
