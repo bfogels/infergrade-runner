@@ -148,6 +148,8 @@ driver 580 or newer. Runner asks for the driver that belongs to the image's CUDA
 image itself asks for it and names no exception for GeForce cards, and because a speed result should
 not depend on a compatibility mode. Nobody here has tried an older driver.
 
+The [public benchmark lane](public_harness_lane.md#vllm) starts the same container with the same command to grade answers.
+
 Get the image (10 GB) and one model first. This is the only step that uses the network. It prints
 the `model` part of the request, with a SHA-256 for every file.
 
@@ -196,6 +198,13 @@ chat template reacts to the switch, not that the model obeys.
 **Sampler.** vLLM logs the sampler of every request, and all of them must be plain greedy. Requests are
 the same bytes as for llama.cpp, so they hold names vLLM does not know. It ignores those, and the report
 lists them under `settings_not_used_by_the_engine`. None changes a greedy answer.
+
+**Accounting.** The container's log and token counter must fit the replies: every logged sampler setting as expected, one
+request per reply and exactly their tokens. A request that failed or whose timing disagrees may explain one more request and
+one more reply of tokens. Anything beyond that stops the run with `server_logged_more_than_this_run`.
+
+**Batches.** `tokens_per_batch` is the most tokens vLLM works on in one step, from its start-up log. Runner does not set it.
+Once per second vLLM also logs how many requests are running and waiting; its own default is every 10 seconds.
 
 **Memory.** `full_contexts_that_fit` says how many sessions could fill their context at the same time.
 If it is below the load, vLLM may throw out a running request and start it over. `preemptions` counts

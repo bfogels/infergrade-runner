@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import signal
 import subprocess
@@ -65,7 +66,8 @@ class Host(unittest.TestCase):
             (self.work / "bin" / name).chmod(0o755)
         self.world()
         for patch in (mock.patch.dict(os.environ, PATH="%s:%s" % (self.work / "bin", os.environ["PATH"])),
-                      mock.patch.object(vllm.platform, "system", return_value="Linux"), mock.patch.object(vllm.platform, "machine", return_value="x86_64")):
+                      # For this module only: the check of a prepared harness must still see the real machine.
+                      mock.patch.object(vllm, "platform", SimpleNamespace(system=lambda: "Linux", machine=lambda: "x86_64", node=platform.node))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -142,7 +144,7 @@ class RequestTests(unittest.TestCase):
         text = " ".join(command)
         pin = vllm.load_pin()
         for wanted in ("--publish 127.0.0.1:5000:8000", "--network name", "--pull never", "--cap-drop ALL", "--security-opt no-new-privileges", "--user 2000:0", "--pids-limit 8192", "--memory %s --memory-swap %s" % ((command[command.index("--memory") + 1],) * 2), '--gpus "device=GPU-a,GPU-b"',
-                       "source=%s,target=/model,readonly" % request["model"]["folder"], "--env HF_HUB_OFFLINE=1", "--env HTTPS_PROXY= ", "--tensor-parallel-size 2", "--dtype auto",
+                       "source=%s,target=/model,readonly" % request["model"]["folder"], "--env HF_HUB_OFFLINE=1", "--env VLLM_LOG_STATS_INTERVAL=1 ", "--env HTTPS_PROXY= ", "--tensor-parallel-size 2", "--dtype auto",
                        "--model-impl vllm", "--generation-config vllm", "--enable-prompt-tokens-details", "%s@%s /model" % (pin["image"], pin["digest"])):
             self.assertIn(wanted, text)
         for unwanted in ("secret", "docker.sock", "--privileged", "--network host", "--ipc", "--volume", "-v ", "trust-remote-code", "--quantization"):
@@ -271,6 +273,9 @@ class ServerTests(Host):
         self.assertEqual((seen["build"], seen["context_tokens_per_slot"], seen["slots"], seen["thinking_switch"], seen["architecture"]), ("0.35.0", 16384, 4, True, "Qwen3ForCausalLM"))
         self.assertEqual((seen["kv_cache_tokens"], seen["full_contexts_that_fit"], seen["weights_gib_per_worker"], seen["cards_reach_each_other"]), (89632, 5.47, [7.64], None))
         self.assertEqual(seen["placement"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "memory_mib": 21800}])
+        self.assertEqual(seen["tokens_per_batch"], 2048)
+        with mock.patch.object(vllm, "_text", return_value="Chunked prefill is enabled with max_num_batched_tokens=2048.\nChunked prefill is enabled with max_num_batched_tokens=512.\n"):
+            self.assertIsNone(vllm.observe("http://127.0.0.1:1/v1", request, server, self.work / "none")["tokens_per_batch"], "two answers are no answer")
         self.assertEqual(seen["settings"]["memory_share"], {"requested": 0.9, "effective": 0.9, "source": "/metrics"})
         self.assertEqual(seen["chat_template_sha256"], hashlib.sha256(b"{{ messages }}").hexdigest())
         self.assertNotIn("GPU-aaaa", json.dumps(seen), "card serial numbers stay here")
@@ -437,7 +442,9 @@ class StopTests(Host):
 class EvidenceTests(unittest.TestCase):
     REQUEST = {"reply": {"max_tokens": 64}}
     GOOD = ("n=1, presence_penalty=0.0, frequency_penalty=0.0, repetition_penalty=1.0, temperature=0.0, watermarking=None, top_p=1.0, top_k=0, min_p=0.0, seed=1, stop=[], stop_token_ids=[], "
-            "bad_words=[], thinking_token_budget=None, include_stop_str_in_output=False, ignore_eos=False, max_tokens=64, min_tokens=0, logprobs=None")
+            "bad_words=[], thinking_token_budget=None, include_stop_str_in_output=False, ignore_eos=False, max_tokens=64, min_tokens=0, logprobs=None, "
+            "prompt_logprobs=None, skip_special_tokens=True, spaces_between_special_tokens=True, structured_outputs=None, extra_args=None")
+    TOKENIZE = "INFO [request_logger.py:66] Received request tokenize-ab12: params: None, lora_request: None.\n"  # Runner's own look at the chat template
 
     def problem(self, *lines, tokens=(5, 5), counted=(100, 110), state='vllm:generation_tokens_total{engine="0"} %s\n'):
         text = "".join("INFO [request_logger.py:66] Received request chatcmpl-1: params: SamplingParams(%s), lora_request: None.\n" % line for line in lines)
@@ -453,6 +460,58 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertEqual(self.problem(self.GOOD, self.GOOD.replace(old, new)), "server_used_another_sampler")
         self.assertEqual(self.problem(self.GOOD, self.GOOD.replace("max_tokens=64", "max_tokens=12")), "context_too_small")
+
+    def test_every_printed_field_must_be_the_expected_one(self):
+        """Against the whole expected line, so that nobody has to think of the bad fields in advance."""
+        fields = [(name, 64 if name == "max_tokens" else value) for name, value in vllm._GREEDY.items()]
+
+        def line_of(pairs):
+            return ", ".join("%s=%s" % pair for pair in pairs)
+        self.assertEqual(line_of(fields), self.GOOD, "the fixture shows every field, in vLLM's order")
+        for place, (name, value) in enumerate(fields):
+            for other in ("7", "'x'", "[7]", "Thing(a=1)", str(value is not True)):
+                with self.subTest(field=name, value=other):
+                    self.assertEqual(self.problem(self.GOOD, line_of([*fields[:place], (name, other), *fields[place + 1:]])), "context_too_small" if (name, other) == ("max_tokens", "7") else "server_used_another_sampler")
+            for changed in (fields[:place] + fields[place + 1:], fields[:place + 1] + fields[place:]):
+                with self.subTest(field=name, fields=len(changed)):
+                    self.assertEqual(self.problem(self.GOOD, line_of(changed)), "server_used_another_sampler")
+        for line in (self.GOOD + ", new_field=None", self.GOOD + ", new_field=5", "new_field=0, " + self.GOOD, "", "n=1", self.GOOD + ")(n=1", "**{}"):
+            with self.subTest(line=line):
+                self.assertEqual(self.problem(self.GOOD, line), "server_used_another_sampler")
+        words = self.GOOD.replace("bad_words=[]", "bad_words=['A', 'x), lora_request: None.', ', n=1']")
+        self.assertEqual(self.problem(self.GOOD, words), "server_used_another_sampler")
+        self.assertIsNone(self.problem(self.GOOD, self.GOOD.replace("top_k=0", "top_k=0.0").replace("temperature=0.0", "temperature=0")), "the same number written otherwise")
+
+    def test_requests_and_tokens_are_those_of_the_replies(self):
+        more, fewer = "server_logged_more_than_this_run", "server_log_does_not_account_for_every_reply"
+        for lines, counted, wanted in ((2, 110, None), (2, 111, more), (2, 109, fewer), (3, 110, more), (3, 115, more), (1, 110, fewer), (4, 130, more), (2, 90, fewer)):
+            with self.subTest(lines=lines, counted=counted):
+                self.assertEqual(self.problem(*[self.GOOD] * lines, counted=(100, counted)), wanted)
+
+    def test_a_question_without_a_usable_reply_explains_one_request_and_one_reply_of_tokens(self):
+        def problem(lines, made, unanswered):
+            text = "".join("Received request chatcmpl-1: params: SamplingParams(%s), lora_request: None.\n" % self.GOOD for _ in range(lines))
+            state = 'vllm:generation_tokens_total{engine="0"} %d\n'
+            return vllm.evidence_problem(self.REQUEST, text, state % 0, state % made, [{"tokens": 5}, {"tokens": 5}], unanswered)
+        self.assertEqual([problem(2, 10, 1), problem(3, 10, 1), problem(3, 74, 1), problem(4, 138, 2)], [None] * 4)
+        self.assertEqual([problem(4, 10, 1), problem(3, 75, 1), problem(3, 11, 0)], ["server_logged_more_than_this_run"] * 3)
+
+    def test_only_chats_and_runners_own_probe_may_be_in_the_log(self):
+        state, good = 'vllm:generation_tokens_total{engine="0"} %d\n', "Received request chatcmpl-1: params: SamplingParams(%s), lora_request: None.\n" % self.GOOD
+
+        def problem(extra):
+            return vllm.evidence_problem(self.REQUEST, self.TOKENIZE + good + extra + self.TOKENIZE, state % 0, state % 5, [{"tokens": 5}])
+        self.assertIsNone(problem(""))
+        for extra in (good.replace("chatcmpl-1", "cmpl-1"), good.replace("chatcmpl-1", "chatcmpl-1 x"), good.replace("lora_request: None", "lora_request: LoRARequest(1)"), "Received request chatcmpl-1: params: BeamSearchParams(beam_width=2), lora_request: None.\n",
+                      "Received request embd-1: params: PoolingParams(task='embed'), lora_request: None.\n", "Received request chatcmpl-1: params: None, lora_request: None.\n", "Received request chatcmpl-1: par"):
+            with self.subTest(extra=extra):
+                self.assertEqual(problem(extra), "server_logged_more_than_this_run")
+
+    def test_the_early_look_judges_the_sampler_and_does_not_count(self):
+        good = "Received request chatcmpl-1: params: SamplingParams(%s), lora_request: None.\n"
+        self.assertIsNone(vllm.sampler_problem(self.REQUEST, good % self.GOOD * 9))
+        self.assertEqual(vllm.sampler_problem(self.REQUEST, self.TOKENIZE), "server_log_does_not_account_for_every_reply")
+        self.assertEqual(vllm.sampler_problem(self.REQUEST, good % self.GOOD + good % self.GOOD.replace("n=1", "n=2")), "server_used_another_sampler")
 
     def test_what_runner_sends_means_the_same_to_vllm(self):
         """Names vLLM knows carry the neutral value. Every other name is listed as unused, so none is lost in silence."""

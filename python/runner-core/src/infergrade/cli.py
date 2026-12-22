@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, public_harness
+from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, public_harness, public_harness_helmet
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
@@ -73,6 +73,7 @@ ADVANCED_COMMANDS = {
     "index-components",
     "endpoint-tune",
     "public-benchmark",
+    "helmet-rag",
     "run",
     "private-history",
     "run-job",
@@ -485,6 +486,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     public_harness.add_arguments(harness_parser)
 
+    helmet_parser = subparsers.add_parser(
+        "helmet-rag",
+        help=_command_help("helmet-rag", "Experimental: run HELMET's fixed-passage questions against a local model server.", show_advanced),
+    )
+    public_harness_helmet.add_arguments(helmet_parser)
+
     performance_parser = subparsers.add_parser(
         "endpoint-performance",
         help=_command_help("endpoint-performance", "Experimental: time a local model server under a fixed load.", show_advanced),
@@ -795,6 +802,9 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "public-benchmark":
         return public_harness.command(args)
+
+    if args.command == "helmet-rag":
+        return public_harness_helmet.command(args)
 
     if args.command == "agent-tasks":
         return agent_tasks.command(args)

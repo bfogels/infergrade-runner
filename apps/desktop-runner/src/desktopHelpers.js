@@ -902,3 +902,18 @@ export function assignmentStageStates({ phase = "", checkName = "", waitingForLi
             : "pending",
   ]));
 }
+
+// Sizes are counted in 1024s, as the download cap is, and the units say so.
+export function formatBytes(value = 0) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 ** 2) {
+    return `${Math.round(bytes / 1024)} KiB`;
+  }
+  if (bytes < 1024 ** 3) {
+    return `${Math.round(bytes / 1024 ** 2)} MiB`;
+  }
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}

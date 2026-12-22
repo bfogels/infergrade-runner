@@ -15,8 +15,9 @@
         "title": "InferGrade Runner",
         "width": 1080,
         "height": 760,
-        "minWidth": 1000,
-        "minHeight": 700,
+        "minWidth": 720,
+        "minHeight": 480,
+        "preventOverflow": { "width": 0, "height": 112 },
         "resizable": true
       }
     ],
