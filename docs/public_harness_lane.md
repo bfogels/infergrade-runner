@@ -279,7 +279,8 @@ neither, because the container is started exactly as for a speed run. So tokens 
 **The load** of a document run is read from vLLM's log, where Runner has it write once per second how many requests are
 running. `most_at_once` is therefore a sample: it can miss a very short peak. Requests that wait for memory do not count. The log has to
 show exactly the requested load, also if `max_sessions` allows more. Less gives no score (`load_was_not_reached`), and
-neither does more (`server_did_more_at_once_than_asked`), because then the server did other work too. `rescore` checks this again.
+neither does more (`server_did_more_at_once_than_asked`), because then the server did other work too. `rescore` checks this again
+and refuses a document report that does not state its load.
 
 **Stopping.** The container is removed after the run, after Ctrl-C at any point, when Runner is killed, and after a refusal.
 `server_removed` is Docker's confirmation. A stopped run keeps its replies but **cannot be resumed**: vLLM's counters

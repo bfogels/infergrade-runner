@@ -518,6 +518,16 @@ class RealHarnessTests(machine.Host):
                     lane.write_json_atomic(str(self.work / "out-model/report.json"), {**report, "load": {**load, **seen}})
                 with self.assertRaisesRegex(lane.HarnessError, message):
                     lane.rescore(self.work / "out-model", self.cache)
+        # With the load left out or emptied there is nothing to check, so that must not pass either.
+        unseen = {**load, "most_at_once": None, "share_of_time_at_full_load": None}
+        for shown in (4, 9):
+            log.write_bytes(saved.replace(b"Running: 4 reqs", b"Running: %d reqs" % shown))
+            for name, kept in (("left out", {key: value for key, value in report.items() if key != "load"}), ("null", {**report, "load": None}),
+                               ("not seen", {**report, "load": unseen}), ("said to be attached", {**report, "load": unseen, "evidence_tier": "community_observation"})):
+                with self.subTest(shown=shown, load=name):
+                    lane.write_json_atomic(str(self.work / "out-model/report.json"), kept)
+                    with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                        lane.rescore(self.work / "out-model", self.cache)
 
     def test_a_load_that_was_never_reached_gets_no_score(self):
         for name, behavior in (("queues", {"contexts_that_fit": 2}), ("mute", {"no_statistics": True})):

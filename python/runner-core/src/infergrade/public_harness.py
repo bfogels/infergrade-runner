@@ -1553,9 +1553,10 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
     if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
-            or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
+            or report.get("load") != (documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
+                                      if benchmark == documents.BENCHMARK else None):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
-    if "load" in report:
+    if benchmark == documents.BENCHMARK:
         problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
         if problem:
             raise HarnessError("this run should have had no score: %s" % problem)
