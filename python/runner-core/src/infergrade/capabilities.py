@@ -4238,7 +4238,15 @@ def _load_case_checkpoint(path: str, fingerprint: str, spec: CapabilityBenchmark
             if prediction.get("benchmark_id") != spec.benchmark_id:
                 raise ValueError("Capability checkpoint record benchmark mismatch for %s." % spec.benchmark_id)
             case_id = str(prediction.get("case_id") or "")
-            if case_id and prediction.get("generation_status") == "completed":
+            # A malformed model answer is already scored as wrong. Older
+            # runners could append a second answer after a resume. Keep the
+            # first scored failure even when reading one of those checkpoints.
+            if not case_id or completed.get(case_id, {}).get("generation_failure_kind") == "model_output":
+                continue
+            status = prediction.get("generation_status")
+            if status == "completed" or (
+                status == "failed" and prediction.get("generation_failure_kind") == "model_output"
+            ):
                 completed[case_id] = prediction
         return completed
 
