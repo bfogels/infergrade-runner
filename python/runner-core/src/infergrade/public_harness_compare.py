@@ -19,6 +19,7 @@ from . import paired_difference as paired
 from . import public_harness as lane
 from . import public_harness_evidence as evidence
 from . import public_harness_kv_cache as kv_cache
+from . import public_harness_vllm as on_vllm
 from . import statistical_bounds as bounds
 
 # docs/public_harness_lane.md lists what changed. Still version 2 with KV cache types: `differs_in` and `kv_cache` are added only
@@ -26,7 +27,7 @@ from . import statistical_bounds as bounds
 # The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
 # what it ran, and nothing it runs has changed.
 # `items_for_equivalence`, which paired_difference adds to pass/fail metrics, `method_check`, and `beyond_these_questions`
-# in the curve check are likewise additions. No earlier field changed its value.
+# in the curve check are likewise additions. No earlier field changed its value. `vllm` is there only for two runs on Runner's vLLM container.
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v2"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
@@ -40,6 +41,7 @@ _OTHER_CACHE = ("model.label", "server." + kv_cache.FIELD)  # one model file, st
 CACHE_NOTE = "Only the KV cache types differ. Both runs used the same model file, so its weights are not what is compared."
 _OTHER_DRAW = ("model.label", "generation.seed")
 _OTHER_LIMIT = ("model.label", "generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds")
+_NOT_ON_VLLM = "this check does not take runs on Runner's vLLM container yet"
 _IDLE_SEED = "two seeds gave exactly the same replies, so the seed had no effect"
 # A panel holds each question once and a curve check takes one run at each limit, so no question counts twice.
 _CURVE_ASSUMES = ("each question is an independent draw from those it is applied to. Questions that share a source or a subject are not quite, "
@@ -49,21 +51,21 @@ Report = Mapping[str, Any]
 Folders = Union[str, Path, Sequence[Union[str, Path]]]
 
 
-def load(folder: Path) -> Dict[str, Any]:
+def load(folder: Path, vllm: bool = False) -> Dict[str, Any]:
     """A complete run, exactly as it was regraded. Everything that can be recomputed from its items is."""
-    return load_with_parity(folder)[0]
+    return load_with_parity(folder, vllm)[0]
 
 
-def load_with_parity(folder: Path) -> Tuple[Dict[str, Any], Optional[bool]]:
-    """Return the report and authors' parity from the same verified regrade."""
+def load_with_parity(folder: Path, vllm: bool = False) -> Tuple[Dict[str, Any], Optional[bool]]:
+    """Return the report and authors' parity from the same verified regrade. A caller whose rules know llama.cpp only gets no other run."""
     try:
         report, again = lane._load(folder / "report.json"), lane._load(folder / "rescore.json")
     except (OSError, ValueError):
         raise lane.HarnessError("each folder needs a finished run and its regrade; run `rescore` first") from None
-    return report, check_parity(report, again)
+    return report, check_parity(report, again, vllm)
 
 
-def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
+def check_parity(report: Report, again: Mapping[str, Any], vllm: bool = False) -> Optional[bool]:
     """Validate a report and its offline regrade, also when read from a server packet."""
     if report.get("report_version") != lane.REPORT_VERSION or report["state"] != "complete":
         raise lane.HarnessError("only complete runs can be compared")
@@ -77,11 +79,19 @@ def check_parity(report: Report, again: Mapping[str, Any]) -> Optional[bool]:
             raise lane.HarnessError("the run or regrade contains conflicting document or completion labels")
     if provenance.nonmeasurement(report) or provenance.nonmeasurement(again):
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
+    if _on_vllm(report) and not vllm:
+        raise lane.HarnessError(_NOT_ON_VLLM)
     server = report["identity"].get("server")
     problem = kv_cache.recorded_problem(report) if isinstance(server, dict) else None
     if problem:
         raise lane.HarnessError(problem)
-    if report["evidence_tier"] == "managed_local_run":
+    if _on_vllm(report):
+        problem = on_vllm.report_problem(report, lane.load_panel(report["identity"]["panel_id"]))
+        if problem:
+            raise lane.HarnessError("the report of a run on Runner's vLLM container contradicts itself: " + problem)
+        if "compute_dtype" not in report["reported_server"]:
+            raise lane.HarnessError("an older Runner made this run and did not record which number type vLLM computed in. `rescore` still takes it, a comparison needs a new run")
+    elif report["evidence_tier"] == "managed_local_run":
         if not isinstance(server, dict) or server.get("mode") != "managed":
             raise lane.HarnessError("a managed run requires a managed server in the recorded settings")
         # Matching malformed values cannot establish a shared runtime.
@@ -284,18 +294,30 @@ def _settings(report: Report, free: Collection[str]) -> Dict[str, Any]:
     return identity
 
 
+def _on_vllm(report: Report) -> bool:
+    """Either sign is enough. Whether both are there is checked with the report."""
+    server = report["identity"].get("server")
+    return report.get("engine") == "vllm" or isinstance(server, dict) and server.get("mode") == lane._VLLM
+
+
 def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -> Optional[str]:
     """What else differs, so that a difference in answers would not be about what is free to differ."""
-    if any(report.get("engine") == "vllm" or (report["identity"].get("server") or {}).get("mode") == "managed_vllm" for report in (first, second)):
-        return "Runner cannot compare runs on its vLLM container yet"
+    vllm = _on_vllm(first)
+    if vllm != _on_vllm(second):
+        return "only one of them ran on Runner's vLLM container, so the engine differs too"
+    if vllm and "model" in free:
+        free = (*free, "server.format")  # it says how the model's own files store the weights
     one, two = _settings(first, free), _settings(second, free)
     other = sorted(key for key in set(one) | set(two) if one.get(key) != two.get(key))
     if other:
         return "the runs also differ in: " + ", ".join(other)
-    if "model" not in free and not one["model"].get("sha256"):
+    if "model" not in free and not one["model"].get("files" if vllm else "sha256"):
         return "nothing proves that they used the same model file"
     if first["evidence_tier"] != second["evidence_tier"]:
         return "one server was managed and the other was not"
+    if vllm:
+        told = on_vllm.unlike(first, second)
+        return "the servers reported different values for: " + ", ".join(told) if told else None
     seen = [report.get("reported_server") or {} for report in (first, second)]
     told = [key for key in ("build", "chat_template_sha256", "context_tokens_per_slot", "slots", "gpu_layers_offloaded", "gpu_layers_total") if seen[0].get(key) != seen[1].get(key)]
     # Without a switch the server decides what the prompt looks like, so that is part of the setup too.
@@ -594,11 +616,14 @@ def cache_records(sides: Mapping[str, Report]) -> Dict[str, Any]:
 
 
 def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None,
-            cache_types: bool = False) -> Dict[str, Any]:
+            cache_types: bool = False, vllm: bool = False) -> Dict[str, Any]:
     """Candidate minus comparator for every metric of the panel. Each side has one run per seed.
 
     Unless `cache_types` is set, anything but another model file is refused, as before: callers that judge model files or builds rely on that.
+    Without `vllm`, so are runs on Runner's vLLM container.
     """
+    if not vllm and any(map(_on_vllm, [*comparator, *candidate, *([repeat] if repeat else [])])):
+        raise lane.HarnessError(_NOT_ON_VLLM)
     sides = {"comparator": comparator, "candidate": candidate}
     pairs = _by_seed(sides, cache_types)
     _no_shared_attempt([*comparator, *candidate, *([repeat] if repeat else [])])
@@ -618,6 +643,10 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     judged, notes, own = (before, after), NOTES, ()
     if benchmark == lane.documents.BENCHMARK:  # the rules are in its own module
         judged, notes, own = _document_rules(sides, before, after, limit, margin, alpha, weak)
+    engine: Dict[str, Any] = {}
+    if _on_vllm(pairs[0][0]):  # its one protocol is greedy, so each side is one run
+        engine["vllm"], more = on_vllm.compared(*pairs[0])
+        notes, own = [*notes, *more], (*own, on_vllm.__file__, on_vllm.vllm.__file__)
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
@@ -628,10 +657,10 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
-    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), **_cache(sides, notes),
+    return {"compare_version": COMPARE_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(*own), **_cache(sides, notes), **engine,
             **lane.diagnostic_mark(benchmark),
             "panel_id": identity["panel_id"], "protocol": identity["protocol"], **evidence.token_limit(limit, many_replies), "comparator": models[0], "candidate": models[1],
-            "same_model_file": models[0].get("sha256") is not None and models[0].get("sha256") == models[1].get("sha256"),
+            "same_model_file": any(models[0].get(proof) and models[0][proof] == models[1].get(proof) for proof in ("sha256", "files")),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},
             **({"scicode": lane.scicode.comparison({"comparator": before, "candidate": after})} if lane.scicode.STEPS in results else {}),
             "margin": margin, "alpha": alpha, "weak_spots": weak, "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
@@ -642,20 +671,20 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             "side_by_side": evidence.side_by_side(before, after, multi_timing=multi_timing), "repeat": noise}
 
 
-def _reports(*sides: Folders) -> List[List[Report]]:
+def _reports(*sides: Folders, vllm: bool = False) -> List[List[Report]]:
     folders = [[Path(side)] if isinstance(side, (str, Path)) else list(map(Path, side)) for side in sides]
     every = [folder.resolve() for side in folders for folder in side]
     if len(set(every)) < len(every):
         raise lane.HarnessError("a run cannot be compared with itself; use a repeat")
-    return [list(map(load, side)) for side in folders]
+    return [[load(folder, vllm) for folder in side] for side in folders]
 
 
 def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, repeat: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
     """Each side is one finished folder, or one per seed."""
     if not 0 < margin < 1 or not 0 < alpha < 1:
         raise lane.HarnessError("--margin and --alpha are fractions between 0 and 1")
-    one, two, again = _reports(comparator, candidate, [repeat] if repeat else [])
-    return compare(one, two, margin, alpha, again[0] if again else None, cache_types=True)
+    one, two, again = _reports(comparator, candidate, [repeat] if repeat else [], vllm=True)
+    return compare(one, two, margin, alpha, again[0] if again else None, cache_types=True, vllm=True)
 
 
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:

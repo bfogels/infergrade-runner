@@ -21,7 +21,7 @@ import unittest
 from unittest import mock
 
 from infergrade import agent_tasks, experimental_jobs, managed_vllm as vllm
-from infergrade import public_harness as lane, public_harness_compare, public_harness_documents as documents, public_harness_vllm as on_vllm
+from infergrade import public_harness as lane, public_harness_compare, public_harness_documents as documents, public_harness_load, public_harness_vllm as on_vllm
 import test_managed_vllm as machine
 import test_public_harness as plain
 
@@ -80,6 +80,17 @@ class Lane(machine.Host):
 
     def attempt(self):
         return json.loads((self.out / "run.json").read_text())["attempts"][0]
+
+    def regrade(self, name="out"):
+        """`rescore`. Only the harness's second pass and the authors' scorer are replaced."""
+        items = lane._load(self.work / name / "report.json")["items"]
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in items]) as graded, \
+                mock.patch.object(lane, "_authors_grades", return_value={metric: [item["scores"][metric] for item in items] for metric in lane.METRICS["ifbench"]}):
+            try:
+                return lane.rescore(self.work / name, self.cache)["harness_regrade_identical"]
+            except lane.HarnessError:
+                self.assertFalse(graded.called, "graded before it was refused")
+                raise
 
 
 class RequestTests(Lane):
@@ -222,11 +233,19 @@ class RunTests(Lane):
         chat = "Received request chatcmpl-foreign: params: SamplingParams(%s), lora_request: None."
         for name, behavior, requests, tokens in (("tokens", {"also_generates": 12}, 4, 20), ("one token", {"also_generates": 1}, 4, 9), ("requests", {"also_logs": [chat] * 4}, 8, 8), ("both", {"also_logs": [chat] * 4, "also_generates": 12}, 8, 20),
                                                  ("one request", {"also_logs": [chat]}, 5, 8), ("another kind", {"also_logs": [chat.replace("chatcmpl", "cmpl")]}, 5, 8)):
-            with self.subTest(name):
+            # The early check already sees a request of another kind, and may stop the run before the last reply. Here the final check has to find it by itself.
+            with self.subTest(name), mock.patch.object(on_vllm, "early_problem", return_value=None):
                 report = self.run_lane(make_request(self.work / ("model-" + name), **behavior), "out-" + name)
                 self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "server_logged_more_than_this_run"))
                 found = report["accounting"]
                 self.assertEqual((found["replies"], found["requests_logged"], found["reply_tokens"], found["tokens_counted"], report["summary"]["graded"]), (4, requests, 8, tokens, 4), "the diagnosis is kept")
+
+    def test_a_request_of_another_kind_stops_the_run_after_the_first_replies(self):
+        foreign = "Received request cmpl-foreign: params: SamplingParams(%s), lora_request: None."
+        report = self.run_lane(make_request(self.work / "model", also_logs=[foreign], delay=0.3))
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "server_logged_more_than_this_run"))
+        self.assertGreater(report["summary"]["missing"], 0)
+        self.assertGreater(report["accounting"]["requests_logged"], report["accounting"]["replies"], "the diagnosis is kept")
 
     def test_replies_that_are_not_shown_to_be_from_this_server_get_no_score(self):
         for name, behavior, outcome, known, models in (
@@ -304,16 +323,6 @@ class RunTests(Lane):
 
 class RegradeTests(Lane):
     """`rescore` before anything is graded. Only the harness's second pass and the authors' scorer are replaced."""
-
-    def regrade(self, name="out"):
-        items = lane._load(self.work / name / "report.json")["items"]
-        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in items]) as graded, \
-                mock.patch.object(lane, "_authors_grades", return_value={metric: [item["scores"][metric] for item in items] for metric in lane.METRICS["ifbench"]}):
-            try:
-                return lane.rescore(self.work / name, self.cache)["harness_regrade_identical"]
-            except lane.HarnessError:
-                self.assertFalse(graded.called, "graded before it was refused")
-                raise
 
     def saved_as(self, report, record):
         lane.write_json_atomic(str(self.out / "report.json"), report)
@@ -432,11 +441,21 @@ class RegradeTests(Lane):
         with self.assertRaisesRegex(lane.HarnessError, "was completed"):
             self.regrade()
 
+        for name, change in NOT_THAT_SERVER.items():
+            with self.subTest(name):
+                report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+                change(report)
+                change(saved)
+                self.saved_as(report, saved)
+                with self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                    self.regrade()
+
         # Here everything that was asked for, and everything that the server was said to answer, is raised together. Only its log is left.
         report, saved = case(server(max_sessions=8))
         for document in (report, saved):
             for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"]):
                 state["settings"]["max_sessions"].update(requested=8, effective=8)
+                state["slots"] = 8
         report["reported_server"] = report["attempts"][0]["server"]
         report["requested_server"]["arguments"] = option("--max-num-seqs", "8")(report["requested_server"]["arguments"])
         report["operating_point"] = on_vllm.operating_point(report["identity"], report["reported_server"])
@@ -483,6 +502,306 @@ class RegradeTests(Lane):
                 lane.write_json_atomic(str(self.work / name / "run.json"), {**record, "identity": report["identity"], "identity_sha256": report["identity_sha256"]})
                 with self.assertRaisesRegex(lane.HarnessError, "whether Runner started the server"):
                     self.regrade(name)
+
+
+def both(*path, value=None, drop=False):
+    """A change in the server's state before the questions, after them and in the report, so that the three still agree."""
+    def change(document):
+        for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"], document.get("reported_server")):
+            node = state
+            for key in path[:-1] if state else ():
+                node = node[key]
+            if state and drop:
+                del node[path[-1]]
+            elif state:
+                assert node[path[-1]] != value
+                node[path[-1]] = value
+    return change
+
+
+def at_the_end(name, value):
+    return lambda document: document["attempts"][0]["server_after"].update({name: value})
+
+
+# WD-250. Each of these contradicts the request, the pinned container or the start, in a report whose digests all fit.
+NOT_THAT_SERVER = {
+    **{"%s other at the end" % name: at_the_end(name, value) for name, value in (
+        ("chat_template_sha256", "9" * 64), ("build", "0.36.0"), ("context_tokens_per_slot", 8192), ("slots", 300), ("tokens_per_batch", 512), ("architecture", "Other"), ("engine", "llama.cpp"), ("compute_dtype", "float16"),
+        ("kv_cache_dtype", "fp8"), ("weight_format", {"methods": ["awq"]}), ("served_model_sha256", "9" * 64), ("cards_reach_each_other", False), ("thinking_switch", False), ("kv_cache_tokens", 1), ("quantization_method", "fp8"),
+        ("tokens_per_batch", None), ("chat_template_sha256", None), ("something", 1), ("placement", [{"card": 0, "name": "another card", "memory_mib": 21800}]))},
+    **{"no %s" % name: both("settings", name, drop=True) for name in vllm.asked_for(SERVER)},
+    "a setting more": lambda document: [state["settings"].update(other={"requested": 1, "effective": 1, "source": "x"}) for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"], document.get("reported_server")) if state],
+    **{"%s changed everywhere" % name: (lambda document, name=name, value=value: [both("settings", name, side, value=value)(document) for side in ("requested", "effective")]) for name, value in (
+        ("device", "cpu"), ("implementation", "transformers"), ("remote_code", True), ("reports_reuse", False), ("engine_version", "0.36.0"), ("image", "sha256:" + "a" * 64), ("model", "/other"), ("copies_and_stages", 2),
+        ("sampler_defaults", "auto"), ("speculative_decoding", "x"), ("online_quantization", "x"), ("cards", 2), ("format", "float16"), ("context_tokens", 8192), ("max_sessions", 3), ("memory_share", 0.8), ("prefix_caching", True))},
+    "engine changed everywhere": both("engine", value="llama.cpp"), "build unknown": both("build", value=None), "other build": both("build", value="0.36.0"), "other slots": both("slots", value=300),
+    "other context": both("context_tokens_per_slot", value=8192), "weights in another method": both("quantization_method", value="awq"), "another number type": both("compute_dtype", value="float16")}
+
+AWQ = {"format": "awq"}
+AWQ_CONFIG = {"config": {"quantization": "auto_awq", "dtype": "torch.float16"}}
+
+
+class CompareTests(Lane):
+    """Two finished and regraded runs. The stand-in harness passes questions 0 and 3 of the four, whatever the server says."""
+
+    def finished(self, name, server=None, tokenizer="{}", weights=b"weights", passes="i % 3 == 0", quantized=False, regraded=True, **behavior):
+        request = make_request(self.work / ("model-" + name), server, **behavior)
+        folder = Path(request["model"]["folder"])
+        for file, content in (("tokenizer.json", tokenizer.encode()), ("model.safetensors", weights)):
+            (folder / file).write_bytes(content)
+            request["model"]["files"][file] = hashlib.sha256(content).hexdigest()
+        if quantized:
+            machine.with_config(request, quantization_config={"quant_method": "awq", "bits": 4})
+        self.python.write_text((plain.FAKE_HARNESS % sys.executable).replace("i % 3 == 0", passes))
+        report = self.run_lane(request, name)
+        self.assertEqual(report["state"], "complete", report["attempts"])
+        if regraded:
+            self.assertTrue(self.regrade(name))
+        return report
+
+    def compare(self, *names, **options):
+        return public_harness_compare.run(*(self.work / name for name in names), 0.05, 0.05, **options)
+
+    def test_two_weight_formats_of_one_model(self):
+        self.finished("full")
+        self.finished("again")
+        self.finished("awq", AWQ, tokenizer='{"a": 1}', weights=b"small", passes="i == 0", quantized=True, **AWQ_CONFIG)
+        found = self.compare("full", "awq", repeat=self.work / "again")
+        loose = found["metrics"]["prompt_level_loose"]
+        self.assertEqual((loose["answers"], loose["difference"], loose["passed"], loose["verdict"]),
+                         ({"both_right": 1, "both_wrong": 2, "gained": 0, "lost": 1}, -0.25, {"comparator": 2.0, "candidate": 1.0}, "unresolved"))
+        self.assertEqual((found["same_model_file"], found["publishable"], found["weak_spots"]), (False, False, {"comparator": [], "candidate": []}))
+        self.assertEqual((found["repeat"]["repeats"], found["repeat"]["metrics"]["prompt_level_loose"]["changed_share"]), ("comparator", 0.0))
+        shown = found["vllm"]
+        self.assertEqual(shown["weights"], {
+            "comparator": {"format": "bfloat16", "described_by_the_model": None, "computes_in": "bfloat16", "kv_cache": "auto"},
+            "candidate": {"format": "awq", "described_by_the_model": {"methods": ["awq"], "formats": [], "weight_types": ["int4"], "four_bit_floats": False}, "computes_in": "float16", "kv_cache": "auto"}})
+        self.assertEqual((shown["model_files_that_differ"], shown["prompts_with_another_token_count"], shown["preemptions"]),
+                         (["config.json", "model.safetensors", "tokenizer.json"], 0, {"comparator": 0, "candidate": 0}))
+        self.assertEqual((shown["engine_image"]["digest"], shown["cards"][0]["driver_version"]), (vllm.load_pin()["digest"], "595.71.05"))
+        self.assertEqual(shown["same_on_both"], {"build": "0.35.0", "chat_template_sha256": hashlib.sha256(b"{{ messages }}").hexdigest(), "context_tokens_per_slot": 4096, "slots": 2, "tokens_per_batch": 2048, "cards_reach_each_other": None})
+        self.assertTrue(any("these files differ: config.json, tokenizer.json." in note for note in found["notes"]), found["notes"])
+        self.assertNotIn(str(self.work), json.dumps(found))
+        with self.assertRaisesRegex(lane.HarnessError, "not the same setup as either side"):  # other weights are no repeat
+            self.finished("other", weights=b"other")
+            self.compare("full", "awq", repeat=self.work / "other")
+
+    def test_the_same_folder_twice_changes_nothing(self):
+        for name in ("one", "two"):
+            self.finished(name)
+        found = self.compare("one", "two")
+        self.assertEqual((found["same_model_file"], found["vllm"]["model_files_that_differ"], found["vllm"]["weights"]["comparator"]), (True, [], found["vllm"]["weights"]["candidate"]))
+        self.assertFalse([note for note in found["notes"] if "model folders" in note or "these files" in note])
+        self.finished("half", {"format": "float16"})  # one folder, computed in another number type
+        found = self.compare("one", "half")
+        self.assertEqual((found["same_model_file"], [side["computes_in"] for side in found["vllm"]["weights"].values()]), (True, ["bfloat16", "float16"]))
+        self.assertTrue([note for note in found["notes"] if "model folders" in note])
+        with self.assertRaisesRegex(lane.HarnessError, "cannot be compared with itself"):
+            self.compare("one", "one")
+        (self.work / "two/rescore.json").unlink()
+        with self.assertRaisesRegex(lane.HarnessError, "run `rescore` first"):
+            self.compare("one", "two")
+
+    def test_one_folder_that_vllm_loaded_in_another_way_is_no_repeat(self):
+        """WD-258. The files and every setting are the same, so a difference here would pass as the noise of a repeat."""
+        self.finished("full")
+        for name in ("awq", "again"):
+            self.finished(name, AWQ, weights=b"small", quantized=True, **AWQ_CONFIG)
+        found = self.compare("full", "awq", repeat=self.work / "again")
+        self.assertEqual((found["repeat"]["repeats"], found["repeat"]["weak_spots"]), ("candidate", []))
+        self.assertEqual(self.compare("awq", "again")["same_model_file"], True)
+        for name, change, field in (("other-type", {"dtype": "torch.bfloat16"}, "compute_dtype"), ("other-method", {"quantization": "awq_marlin"}, "quantization_method"), ("other-cache", {"kv_cache_dtype": "fp8"}, "kv_cache_dtype")):
+            self.world(logged=change)
+            report = self.finished(name, AWQ, weights=b"small", quantized=True, **AWQ_CONFIG)
+            self.assertEqual(report["identity"]["model"]["files"], lane._load(self.work / "awq/report.json")["identity"]["model"]["files"])
+            with self.subTest(name):
+                with self.assertRaisesRegex(lane.HarnessError, "not the same setup as either side.*candidate: .*different values for: " + field):
+                    self.compare("full", "awq", repeat=self.work / name)
+                for pair in (("awq", name), (name, "awq")):
+                    with self.assertRaisesRegex(lane.HarnessError, "different values for: " + field):
+                        self.compare(*pair)
+                self.assertEqual(self.compare("full", name)["same_model_file"], False)  # another folder may be loaded in its own way
+        self.world()
+        report = lane._load(self.work / "awq/report.json")
+        for field in ("architecture", "weight_format"):
+            other = copy.deepcopy(report)
+            other["reported_server"][field] = "other"
+            self.assertEqual(on_vllm.unlike(report, other), [field])
+
+    def test_servers_that_really_differed_are_refused(self):
+        self.finished("full")
+        for name, options, message in (("template", {"template": "{{ other }}"}, "chat_template_sha256"), ("sessions", {"server": {"max_sessions": 3}}, "differ in: server"),
+                                       ("card", {"server": {"cards": [1]}}, "differ in: server"), ("memory", {"server": {"memory_share": 0.8}}, "differ in: server")):
+            with self.subTest(name):
+                self.finished(name, **options)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.compare("full", name)
+
+    def test_nothing_but_the_folder_and_its_format_may_differ(self):
+        one, two = self.finished("full", regraded=False), self.finished("awq", AWQ, weights=b"small", quantized=True, regraded=False, **AWQ_CONFIG)
+        unfair = public_harness_compare.unfair
+        self.assertIsNone(unfair(one, two))
+        self.assertIsNone(unfair(one, copy.deepcopy(one), public_harness_compare._OTHER_DRAW))
+        self.assertIn("model, server", unfair(one, two, public_harness_compare._OTHER_DRAW))
+
+        def changed(*path, value):
+            report = copy.deepcopy(two)
+            node = report
+            for key in path[:-1]:
+                node = node[key]
+            self.assertNotEqual(node[path[-1]], value)
+            node[path[-1]] = value
+            return report
+        for path, value in ((("reported_server", "build"), "0.36.0"), (("reported_server", "chat_template_sha256"), "0" * 64), (("reported_server", "context_tokens_per_slot"), 8192), (("reported_server", "slots"), 4),
+                            (("reported_server", "tokens_per_batch"), 512), (("reported_server", "cards_reach_each_other"), False), (("reported_server",), None), (("cards", 0, "driver_version"), "600.00"),
+                            (("cards", 0, "name"), "NVIDIA GeForce RTX 3090"), (("identity", "server", "image_digest"), "sha256:" + "0" * 64), (("identity", "server", "context_tokens"), 8192),
+                            (("identity", "server", "max_sessions"), 4), (("identity", "server", "memory_share"), 0.8), (("identity", "server", "cards"), [0, 1]), (("identity", "server", "prefix_caching"), True),
+                            (("identity", "limits", "output_tokens_per_item"), 65), (("identity", "runner", "lane_sha256"), "0" * 64), (("identity", "harness"), {}), (("identity", "panel_id"), "other"),
+                            (("evidence_tier",), "community_observation")):
+            with self.subTest(path=path):
+                self.assertIsNotNone(unfair(one, changed(*path, value=value)))
+                self.assertIsNotNone(unfair(changed(*path, value=value), one))
+        for bare in ({}, None):  # nothing proves that it was the same folder
+            report = copy.deepcopy(one)
+            report["identity"]["model"]["files"] = bare
+            self.assertIn("same model file", unfair(report, copy.deepcopy(report), public_harness_compare._OTHER_DRAW))
+
+    def test_another_engine_is_never_only_another_model(self):
+        self.finished("full")
+        own = self.work / "own"
+        own.mkdir()
+        lane.run(plain.make_request(own), self.work / "llama", self.cache, poll_seconds=0.05)
+        self.assertTrue(self.regrade("llama"))
+        for pair in (("full", "llama"), ("llama", "full")):
+            with self.assertRaisesRegex(lane.HarnessError, "the engine differs too"):
+                self.compare(*pair)
+
+    def test_checks_that_do_not_know_vllm_keep_refusing_it(self):
+        report = self.finished("full")
+        for call in (lambda: public_harness_compare.load(self.work / "full"), lambda: public_harness_compare.load_with_parity(self.work / "full"),
+                     lambda: public_harness_compare.check_curve(self.work / "full", self.work / "full2"), lambda: public_harness_compare.compare([report], [report], 0.05),
+                     lambda: public_harness_load.run(self.work / "full", self.work / "full2", 0.05, 0.05)):
+            with self.assertRaisesRegex(lane.HarnessError, "does not take runs on Runner's vLLM container yet"):
+                call()
+
+    def rewritten(self, name, *changes):
+        """The same change in the report and in the record that `rescore` holds it against, as if a run had left both."""
+        folder, documents = self.work / name, []
+        for file in ("report.json", "run.json"):
+            document = lane._load(folder / file)
+            for change in changes:
+                change(document)
+            if document.get("operating_point"):
+                document["operating_point"] = on_vllm.operating_point(document["identity"], document["reported_server"])
+            documents.append(document)
+        for file, document in zip(("report.json", "run.json"), documents):
+            lane.write_json_atomic(str(folder / file), document)
+
+    def test_a_run_from_before_the_number_type_was_recorded_is_regraded_and_not_compared(self):
+        """WD-251. Such reports were complete when they were written. What nobody recorded is unknown, not wrong."""
+        gone = both("compute_dtype", drop=True)
+        self.finished("other", weights=b"other")
+        self.finished("old")
+        self.rewritten("old", gone)
+        self.assertTrue(self.regrade("old"))
+        for pair in (("old", "other"), ("other", "old")):
+            with self.assertRaisesRegex(lane.HarnessError, "older Runner made this run and did not record which number type"):
+                self.compare(*pair)
+        kept = [(self.work / "old" / file).read_bytes() for file in ("report.json", "run.json")]
+        half = {"only before": lambda document: document["attempts"][0]["server"].pop("compute_dtype"), "only after": lambda document: document["attempts"][0]["server_after"].pop("compute_dtype"),
+                "not in the report": lambda document: document.get("reported_server", {}).pop("compute_dtype", None)}
+        self.finished("half")
+        whole = [(self.work / "half" / file).read_bytes() for file in ("report.json", "run.json")]
+        for name, change in half.items():
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                for file, content in zip(("report.json", "run.json"), whole):
+                    (self.work / "half" / file).write_bytes(content)
+                self.rewritten("half", change)
+                self.regrade("half")
+        for name in ("device changed everywhere", "engine changed everywhere", "no remote_code", "build other at the end"):  # being old excuses nothing else
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                for file, content in zip(("report.json", "run.json"), kept):
+                    (self.work / "old" / file).write_bytes(content)
+                self.rewritten("old", NOT_THAT_SERVER[name])
+                self.regrade("old")
+
+    def test_what_came_from_the_log_is_held_against_the_log(self):
+        """The same wrong value in every state, for a format whose number type the model chooses. Only the log can tell."""
+        self.finished("awq", AWQ, quantized=True, **AWQ_CONFIG)
+        whole = [(self.work / "awq" / file).read_bytes() for file in ("report.json", "run.json")]
+        for name, value in (("compute_dtype", "bfloat16"), ("compute_dtype", None), ("kv_cache_dtype", "fp8"), ("tokens_per_batch", 512), ("architecture", "Other")):
+            with self.subTest(name, value=value), self.assertRaisesRegex(lane.HarnessError, "log says something else about: " + name):
+                for file, content in zip(("report.json", "run.json"), whole):
+                    (self.work / "awq" / file).write_bytes(content)
+                self.rewritten("awq", both(name, value=value))
+                self.regrade("awq")
+
+    def test_what_may_change_while_a_server_runs(self):
+        """More memory in use, and a probe that failed at the end, are no other server."""
+        self.finished("full")
+        report = self.finished("other", weights=b"other")
+        report["attempts"][0]["server_after"]["placement"][0]["memory_mib"] += 100
+        report["attempts"][0]["server_after"]["thinking_switch"] = None
+        self.assertIsNone(on_vllm.report_problem(report, lane.load_panel("ifbench-30-v1")))
+        report["attempts"][0]["server_after"]["placement"][0]["memory_mib"] = 1
+        self.assertIn("did not confirm", on_vllm.report_problem(report, lane.load_panel("ifbench-30-v1")))  # less than its weights
+
+    def test_a_report_that_contradicts_itself_is_refused_although_its_regrade_fits(self):
+        """Someone edits the report, and makes every digest fit. What the report itself holds still has to agree."""
+        self.finished("full")
+        self.finished("other", weights=b"other")
+        folder = self.work / "other"
+        honest, regrade = lane._load(folder / "report.json"), lane._load(folder / "rescore.json")
+        DROP = object()
+        attempt = ("attempts", 0)
+        for path, value in (((*attempt, "server", "settings", "max_sessions", "effective"), 1), ((*attempt, "server_after", "settings", "format", "effective"), "float16"), ((*attempt, "server_after"), DROP),
+                            ((*attempt, "server_removed"), False), ((*attempt, "outcome"), "cancelled"), ((*attempt, "server_logged", "requests"), 5), ((*attempt, "server_logged", "output_tokens"), 9), (("attempts",), []),
+                            (("reported_server", "chat_template_sha256"), None), (("reported_server",), None), (("operating_point", "weight_format", "observed"), "awq"), (("engine_image", "digest"), "sha256:" + "0" * 64),
+                            (("identity", "server", "image_digest"), "sha256:" + "0" * 64), (("identity", "server", "image_digest"), DROP), (("identity", "server", "format"), "float16"), (("identity", "server", "mode"), "managed"),
+                            (("engine",), DROP), (("evidence_tier",), "community_observation"), (("identity", "model", "files"), {}), (("identity", "model", "label"), "another"), (("model_label",), "another"), (("cards",), []), (("cards", 0, "name"), "other"),
+                            (("accounting",), None), (("accounting", "requests_logged"), 5), (("accounting", "reply_ids_in_the_log"), 3), (("accounting", "models_named"), 2), (("accounting", "reply_ids_sha256"), None),
+                            (("accounting", "reply_ids_sha256"), "short"), (("server_removed",), None), (("requested_server", "arguments"), []), (("settings_not_used_by_the_engine",), {})):
+            with self.subTest(path=path, value="dropped" if value is DROP else value):
+                report = copy.deepcopy(honest)
+                *way, last = path
+                node = report
+                for key in way:
+                    node = node[key]
+                if value is DROP:
+                    del node[last]
+                else:
+                    self.assertNotEqual(node[last], value)
+                    node[last] = value
+                report["identity_sha256"] = lane._digest(report["identity"])
+                lane.write_json_atomic(str(folder / "report.json"), report)
+                lane.write_json_atomic(str(folder / "rescore.json"), {**regrade, "report_sha256": lane._digest(report), "identity_sha256": report["identity_sha256"]})
+                with self.assertRaisesRegex(lane.HarnessError, "contradicts itself"):
+                    self.compare("full", "other")
+        for name, change in NOT_THAT_SERVER.items():
+            with self.subTest(name):
+                report = copy.deepcopy(honest)
+                change(report)
+                lane.write_json_atomic(str(folder / "report.json"), report)
+                lane.write_json_atomic(str(folder / "rescore.json"), {**regrade, "report_sha256": lane._digest(report)})
+                with self.assertRaisesRegex(lane.HarnessError, "contradicts itself"):
+                    self.compare("full", "other")
+        # Two places are changed together, so that they still agree with each other.
+        for name, change, message in (
+                ("a request more", lambda report: [part.update(**{key: 5}) for part, key in ((report["attempts"][0]["server_logged"], "requests"), (report["accounting"], "requests_logged"))], "not accounted for"),
+                ("a token more", lambda report: [part.update(**{key: 9}) for part, key in ((report["attempts"][0]["server_logged"], "output_tokens"), (report["accounting"], "tokens_counted"))], "not accounted for"),
+                ("no model file", lambda report: [report["identity"]["model"].update(files={}), report["operating_point"]["model"].update(weights_sha256_read_by_runner=vllm.weights_sha256({"files": {}}))], "which model")):
+            with self.subTest(name):
+                report = copy.deepcopy(honest)
+                change(report)
+                self.assertNotEqual(report, honest)
+                report["identity_sha256"] = lane._digest(report["identity"])
+                lane.write_json_atomic(str(folder / "report.json"), report)
+                lane.write_json_atomic(str(folder / "rescore.json"), {**regrade, "report_sha256": lane._digest(report), "identity_sha256": report["identity_sha256"]})
+                with self.assertRaisesRegex(lane.HarnessError, "contradicts itself: .*" + message):
+                    self.compare("full", "other")
+        lane.write_json_atomic(str(folder / "report.json"), honest)
+        lane.write_json_atomic(str(folder / "rescore.json"), regrade)
+        self.assertEqual(self.compare("full", "other")["items"], 4)
 
 
 class StopTests(Lane):
@@ -650,10 +969,12 @@ class RealHarnessTests(machine.Host):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def documents(self, name, load=4, cap=64, places=4, **behavior):
+    def documents(self, name, load=4, cap=64, places=4, server=None, quantization_config=None, **behavior):
         if not (lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache) / "scorers/longbench_v2/data.json").is_file():
             self.skipTest("needs `prepare --data longbench_v2`")
-        request = make_request(self.work / name, {"context_tokens": 49152, "max_sessions": places}, "longbench-v2-docs-24-v1", cap, letters=True, characters_per_token=3, delay=0.3, **behavior)
+        request = make_request(self.work / name, {"context_tokens": 49152, "max_sessions": places, **(server or {})}, "longbench-v2-docs-24-v1", cap, letters=True, characters_per_token=3, delay=0.3, **behavior)
+        if quantization_config:
+            machine.with_config(request, quantization_config=quantization_config)
         report = lane.run({**request, "concurrency": load}, self.work / ("out-" + name), self.cache, poll_seconds=0.1)
         self.assertEqual((self.left(), report["server_removed"]), ([], True))
         return report
@@ -663,14 +984,11 @@ class RealHarnessTests(machine.Host):
         self.assertEqual((report["state"], report["summary"]["graded"], report["attempts"][0]["server_logged"]["requests"]), ("complete", 30, 30), report["attempts"])
         again = lane.rescore(self.work / "out", self.cache)
         self.assertEqual((again["harness_regrade_identical"], again["authors_scorer_identical"]), (True, True))
-        # Comparing such runs is not built yet. It is refused, not guessed.
-        with self.assertRaisesRegex(lane.HarnessError, "requires a managed server"):
-            public_harness_compare.load(self.work / "out")
-        with self.assertRaisesRegex(lane.HarnessError, "cannot compare runs on its vLLM container"):
-            public_harness_compare.compare([report], [report], 0.05)
-        for kept in ({"engine": None}, {"identity": {**report["identity"], "server": None}}):  # either sign is enough
-            self.assertIn("cannot compare runs on its vLLM container", public_harness_compare.unfair({**report, **kept}, report))
-            self.assertIn("cannot compare runs on its vLLM container", public_harness_compare.unfair({"identity": {}}, {**report, **kept}))
+        # The next run is the same model in another weight format. Its grading is real too.
+        lane.run(machine.with_config(make_request(self.work / "awq", AWQ, **AWQ_CONFIG), quantization_config={"quant_method": "awq", "bits": 4}), self.work / "out-awq", self.cache, poll_seconds=0.1)
+        lane.rescore(self.work / "out-awq", self.cache)
+        found = public_harness_compare.run(self.work / "out", self.work / "out-awq", 0.05, 0.05)
+        self.assertEqual((found["items"], found["vllm"]["prompts_with_another_token_count"], found["replies_that_differ"], [answer["difference"] for answer in found["metrics"].values()]), (30, 0, 0, [0.0, 0.0]))
         self.assertEqual(report["cards"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "driver_version": "595.71.05"}])
 
     def test_both_harnesses_keep_the_ids_that_tie_a_reply_to_its_server(self):
@@ -682,6 +1000,16 @@ class RealHarnessTests(machine.Host):
                     self.assertEqual((report["attempts"][0]["outcome"], report["accounting"]["reply_ids_in_the_log"], report["accounting"]["models_named"], report["summary"]["graded"]), (outcome, known, 1, size))
                     self.assertEqual((report["state"], report["summary"]["scores"] is None), ("incomplete" if ids else "complete", bool(ids)))
                     self.assertNotIn("chatcmpl-", (self.work / ("out-" + name) / "report.json").read_text())
+
+    def test_two_weight_formats_on_documents_at_one_load(self):
+        self.documents("full")
+        request = {"server": AWQ, "quantization_config": {"quant_method": "awq", "bits": 4}, **AWQ_CONFIG}
+        self.documents("awq", **request)
+        for name in ("full", "awq"):
+            lane.rescore(self.work / ("out-" + name), self.cache)
+        found = public_harness_compare.run(self.work / "out-full", self.work / "out-awq", 0.05, 0.05)
+        (answer,) = found["metrics"].values()
+        self.assertEqual((found["items"], answer["difference"], answer["verdict"], found["vllm"]["prompts_with_another_token_count"], found["vllm"]["weights"]["candidate"]["format"]), (24, 0, "withheld", 0, "awq"))
 
     def test_documents_at_the_chosen_load(self):
         report = self.documents("model")

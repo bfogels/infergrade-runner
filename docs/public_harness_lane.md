@@ -297,7 +297,8 @@ and refuses a document report that does not state its load.
 `server_removed` is Docker's confirmation. A stopped run keeps its replies but **cannot be resumed**: vLLM's counters
 start again with each container, so they could not account for the earlier replies. Choose a new folder.
 
-**Not yet:** `compare`, `check-load` and the [experimental worker](experimental_worker.md) refuse these runs. `rescore` takes them.
+**Not yet:** `check-load`, `check-curve`, `index-components` and the [experimental worker](experimental_worker.md) refuse these runs. `rescore` takes them, and
+`compare` takes [two of them](#two-weight-formats-on-vllm).
 
 ## Compare two runs
 
@@ -315,7 +316,7 @@ The comparator, such as Q8, is what the candidate is measured against. It is not
 truth: nothing here says how the full-precision model would answer, and a difference can
 be an improvement.
 
-It **refuses** two runs that differ in anything but the model file: panel, protocol,
+For llama.cpp it **refuses** two runs that differ in anything but the model file: panel, protocol,
 limits, seed, server file and settings, harness, Runner's lane code, or what the server
 reported about its build, chat template, context and GPU layers. It does not know whether both ran
 on the same machine, so make sure of that yourself.
@@ -323,6 +324,32 @@ on the same machine, so make sure of that yourself.
 One other pair is taken: two runs of **one** model file that name different
 [KV cache types](kv_cache_precision.md) and differ in nothing else. The output then says
 `"differs_in": "kv_cache"`. A pair that differs in the file and in the types is refused.
+
+### Two weight formats on vLLM
+
+Two runs on [Runner's vLLM container](#vllm) answer the question whether, for example, an AWQ folder does as well as the bfloat16
+one it was made from. `compare` takes them if **only the model folder and `server.format` differ**. Everything else has to be the same: image, card numbers,
+names and driver, context, sessions, memory share, prefix caching, limits, harness and Runner's code, and what the servers reported about their build, chat
+template, context, sessions and tokens per batch. Each report must also agree with its request, with the pinned container and with itself: every setting that Runner
+asks for has to be there with its value, and the server after the last question has to be the one from before the first.
+If both sides have the same files and the same format, vLLM must also have loaded them the same way: architecture, weight method, number type and cache type. So a
+repeat on a server that computed in another type is refused and never passes as noise.
+A run from before Runner recorded the number type (`computes_in`) can still be regraded, but not compared.
+
+A model folder is more than its weights. So the output has a `vllm` section:
+
+| Field | Meaning |
+|---|---|
+| `same_on_both` | What both servers reported and what had to be equal. Null means that neither showed it |
+| `weights` | For each side: the format, how the model's own `config.json` describes it, the number type vLLM computes in, and the one it says for the KV cache. With `auto` it does not say which. For a quantized model the folder chooses the type, so this is part of what is compared |
+| `model_files_that_differ` | Also files besides the weights, such as another tokenizer or other end tokens. A note names them, because a difference in answers can then come from them |
+| `prompts_with_another_token_count` | If it is not 0, the two models did not read the same input. Null if a count is missing |
+| `preemptions` | How often vLLM threw out a running request and started it over |
+
+None of these changes a verdict: the comparison is about the two folders as they are. vLLM does not promise the same reply twice, so use `--repeat`.
+
+**Refused:** a run on llama.cpp against one on vLLM, one card against two, or another image. There the whole setup differs, and this comparison could not say what a
+difference comes from. Nobody has run this on a real container or card yet. The tests use a stand-in for both.
 
 ### What was found
 
@@ -489,7 +516,7 @@ can still be compared: the same numbers are worked out from their items. A repor
 lacks what this needs is refused.
 
 Still version 2: a comparison of runs that name [KV cache types](kv_cache_precision.md)
-adds `differs_in` and `kv_cache`. No other comparison has them. `items_for_equivalence` and
+adds `differs_in` and `kv_cache`. No other comparison has them. Likewise only a comparison of two runs on Runner's vLLM container has `vllm`. `items_for_equivalence` and
 `method_check`, which gives the error rates of the method for this number of questions, are
 additions too. Nothing else changed.
 
