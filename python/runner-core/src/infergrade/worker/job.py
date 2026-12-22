@@ -62,8 +62,13 @@ def execute_run_job(
         except KeyboardInterrupt:
             job.interrupt()
             raise
-        except _ClaimLost:
-            return job.drop()
+        except _ClaimLost as lost:
+            result = job.drop(str(lost))
+            if lost.__cause__:  # the listener has to stop, as when a claim is refused for this reason
+                raise lost.__cause__
+            return result
+        except one_benchmark.Unconfirmed:
+            return job.drop("Hub did not confirm that it is still assigned to this Runner. Check its status in Hub before retrying.")
         except Exception as exc:
             return job.fail(exc)
         else:
@@ -80,7 +85,7 @@ def execute_run_job(
 
 
 class _ClaimLost(Exception):
-    """Hub no longer has this run assigned to this Runner."""
+    """While it waited, this run was taken from this Runner. Says how."""
 
 
 class _ClaimedJob:
@@ -171,21 +176,24 @@ class _ClaimedJob:
     def claim_holds(self, reason: str) -> bool:
         """While another benchmark delays this job, keep its claim and notice when it is cancelled or lost."""
         self._update("Preparing", description=reason, progress=10, check_name="Wait for other benchmark")
-        held = transport.run_claim_held(
-            self.runner.api_url,
-            self.run_id,
-            self.runner.worker_id,
-            message=reason,
-            api_token=self.runner.api_token,
-            run_token=self.run_token,
-        )
+        try:
+            held = transport.run_claim_held(
+                self.runner.api_url,
+                self.run_id,
+                self.runner.worker_id,
+                message=reason,
+                api_token=self.runner.api_token,
+                run_token=self.run_token,
+            )
+        except transport.RunnerTokenInvalidError as error:
+            raise _ClaimLost("This Runner's pairing is no longer valid.") from error
         if held is False:
-            raise _ClaimLost()
+            raise _ClaimLost("It was cancelled or assigned elsewhere.")
         return bool(held)
 
-    def drop(self) -> Dict[str, Any]:
-        """Leave a run that is no longer ours as Hub has it. Reporting a failure could end someone else's attempt."""
-        message = "Run %s was cancelled or reassigned while it waited. Nothing was run." % self.run_id
+    def drop(self, why: str) -> Dict[str, Any]:
+        """Leave a run that may not be ours as Hub has it. Reporting a failure could end someone else's attempt."""
+        message = "Run %s waited for another benchmark and was not started. %s" % (self.run_id, why)
         with suppress(Exception):
             self.runner.report_job("Runner is listening for more work.")
         self._update("Interrupted", description=message, progress=100, check_name="claim_lost")

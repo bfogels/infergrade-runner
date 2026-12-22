@@ -729,7 +729,10 @@ def heartbeat_run_job(
 def run_claim_held(
     api_url: str, run_id: str, worker_id: str, *, message: str, api_token: str = None, run_token: str = None
 ) -> Optional[bool]:
-    """Send a heartbeat for a job that waits. True: Hub confirmed the claim. False: Hub refused it. None: no clear answer."""
+    """Send a heartbeat for a job that waits.
+
+    True: Hub confirmed that this worker holds this run. False: Hub refused, or names another worker. None: no clear answer.
+    """
     try:
         status, payload = _json_request(
             api_url,
@@ -740,14 +743,21 @@ def run_claim_held(
             run_token=run_token,
             timeout=30,
         )
-    except RunnerTokenInvalidError:
+    except InterruptedError:
         raise
-    except (OSError, HTTPException, ValueError, RuntimeError):
+    except (OSError, HTTPException, UnicodeDecodeError) as exc:
+        if isinstance(exc, urllib_error.URLError) and isinstance(exc.reason, InterruptedError):
+            raise exc.reason from None
         return None
+    if 400 <= status < 500 and status not in (408, 425, 429):
+        return False
     run = payload.get("run") if isinstance(payload, dict) else None
-    if 200 <= status < 300 and isinstance(run, dict) and run.get("status") == "running":
-        return True
-    return False if 400 <= status < 500 and status not in (408, 425, 429) else None
+    if not 200 <= status < 300 or not isinstance(run, dict) or run.get("run_id") != run_id:
+        return None
+    owner = (run.get("worker") or {}).get("worker_id")
+    if run.get("status") != "running" or owner not in (None, worker_id):
+        return False
+    return True
 
 
 def _completed_run(status: int, payload: Any, run_id: str, bundle_id: str) -> bool:

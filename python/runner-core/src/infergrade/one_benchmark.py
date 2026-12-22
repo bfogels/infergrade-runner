@@ -13,6 +13,11 @@ from infergrade.public_harness import default_cache
 
 BUSY = "Another benchmark is running on this machine."
 _LOOK_AGAIN_SECONDS = 15.0
+_MOST_UNCONFIRMED = 20  # looks at a free machine without an answer from Hub, five minutes
+
+
+class Unconfirmed(Exception):
+    """The machine is free, but nobody confirms that the job that waited may still run."""
 
 
 @contextlib.contextmanager
@@ -46,15 +51,20 @@ def alone(claim_holds: Callable[[str], bool]) -> Iterator[None]:
     """Hold the lock, after waiting for it if necessary.
 
     `claim_holds` is called with the reason every few seconds, and again before a job that waited may start.
-    It says whether Hub just confirmed the claim, and raises if the claim is lost.
+    It says whether Hub just confirmed the claim, and raises if the claim is lost. The wait for another benchmark
+    has no limit. The wait for a confirmation on a free machine has one.
     """
-    waited = False
+    waited, unconfirmed = False, 0
     while True:
         with _lock() as reason:
-            if reason is None and (not waited or claim_holds("The other benchmark has finished.")):
-                yield
-                return
-        if reason is not None:
-            claim_holds(reason)
+            if reason is None:
+                if not waited or claim_holds("The other benchmark has finished."):
+                    yield
+                    return
+                unconfirmed += 1
+        if reason is not None and claim_holds(reason):
+            unconfirmed = 0
+        if unconfirmed >= _MOST_UNCONFIRMED:
+            raise Unconfirmed()
         waited = True
         time.sleep(_LOOK_AGAIN_SECONDS)

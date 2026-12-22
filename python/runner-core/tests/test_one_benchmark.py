@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 
 from infergrade import endpoint_performance, experimental_jobs, transport
 from infergrade import public_harness as lane
@@ -30,6 +31,7 @@ class OneBenchmark(unittest.TestCase):
                                                 "INFERGRADE_HARNESS_CACHE_DIR": str(self.cache), "INFERGRADE_RUNNER_OUTPUT_ROOT": str(self.home / "runs")}))
         self.claim = self.patch(mock.patch("infergrade.transport.claim_run_job", return_value=JOB))
         self.patch(mock.patch("infergrade.transport.heartbeat_run_job"))
+        self.really_held = transport.run_claim_held
         self.still_ours = self.patch(mock.patch("infergrade.transport.run_claim_held", return_value=True))
         self.failed = self.patch(mock.patch("infergrade.transport.fail_run_job", return_value={}))
         for name in ("policy_heartbeat_metadata", "choice_heartbeat_metadata"):  # they ask nvidia-smi
@@ -130,7 +132,7 @@ class OneBenchmark(unittest.TestCase):
                 measurement = self.late_measurement()
                 result = run_worker_once(HUB, "local_native", worker_id="w")
                 self.assertEqual((result["claimed"], result["completed"]), (True, False))
-                self.assertIn("Nothing was run", result["error"])
+                self.assertIn("was not started. It was cancelled", result["error"])
                 self.run_benchmark.assert_not_called()
                 self.failed.assert_not_called()
                 if not self.looks:
@@ -143,15 +145,49 @@ class OneBenchmark(unittest.TestCase):
         self.assertTrue(run_worker_once(HUB, "local_native", worker_id="w")["completed"])
         self.assertEqual((self.still_ours.call_count, self.looks), (4, 3))
 
+    def test_waiting_for_a_confirmation_has_an_end_and_waiting_for_a_benchmark_has_none(self):
+        self.patch(mock.patch("infergrade.one_benchmark._MOST_UNCONFIRMED", 3))
+        self.still_ours.return_value = None
+        self.late_measurement(looks=10)
+        result = run_worker_once(HUB, "local_native", worker_id="w")
+        self.assertEqual((self.looks, result["completed"]), (12, False))  # ten beside the measurement, then three tries
+        self.assertIn("Hub did not confirm", result["error"])
+        self.run_benchmark.assert_not_called()
+        self.failed.assert_not_called()
+        self.assertFalse(self.held())
+
+    def test_a_pairing_that_ends_while_a_job_waits_stops_the_listener(self):
+        """As when a claim is refused for that reason. The run is not reported as failed."""
+        self.still_ours.side_effect = transport.RunnerTokenInvalidError("revoked")
+        measurement = self.late_measurement()
+        with self.assertRaises(transport.RunnerTokenInvalidError):
+            run_worker_once(HUB, "local_native", worker_id="w")
+        self.run_benchmark.assert_not_called()
+        self.failed.assert_not_called()
+        measurement.__exit__(None, None, None)
+        self.assertFalse(self.held())
+
+    def test_an_interruption_is_not_a_missing_answer(self):
+        self.patch(mock.patch("infergrade.transport.run_claim_held", self.really_held))
+        for error in (InterruptedError("stop"), urllib.error.URLError(InterruptedError("stop"))):
+            measurement = self.late_measurement()
+            with self.subTest(error=error), mock.patch("infergrade.transport._json_request", side_effect=error):
+                self.assertFalse(run_worker_once(HUB, "local_native", worker_id="w")["completed"])
+                self.assertEqual(self.looks, 0)
+            measurement.__exit__(None, None, None)
+        self.run_benchmark.assert_not_called()
+
     def test_what_counts_as_an_answer(self):
-        ours = {"run": {"run_id": "run_test", "status": "running"}}
+        def run(**fields):
+            return 200, {"run": {"run_id": "run_test", "status": "running", "worker": {"worker_id": "w"}, **fields}}
+
         refused = {"error": {"code": "heartbeat_rejected", "message": "run cannot be heartbeated from status cancelled"}}
-        self.stack.close()  # the real function
-        for answer, held in ((200, ours), True), ((409, refused), False), ((404, refused), False), ((401, {}), False), \
+        for answer, held in (run(), True), (run(worker=None), True), (run(worker={"worker_id": "other"}), False), \
+                (run(status="cancelled"), False), (run(run_id="another"), None), ((409, refused), False), ((404, refused), False), ((401, {}), False), \
                 ((403, {}), False), ((429, {}), None), ((502, {"error": "bad gateway"}), None), ((200, {}), None), \
                 (OSError("no route"), None):
             with self.subTest(answer=answer), mock.patch("infergrade.transport._json_request", side_effect=[answer]):
-                self.assertIs(transport.run_claim_held(HUB, "run_test", "w", message="m"), held)
+                self.assertIs(self.really_held(HUB, "run_test", "w", message="m"), held)
 
     def test_the_listener_tells_the_hub_why_it_waits(self):
         class EndLoop(BaseException):
