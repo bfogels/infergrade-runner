@@ -41,6 +41,11 @@ The setup file stays here. When the worker asks for work, the Hub learns only th
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
 
+**In the desktop app** the same three steps exist as commands for its window, which does not show them
+yet: write a setup, prepare a benchmark, run the worker. The setup file is `experimental-setups.json` in
+Runner's settings folder. Only one step runs at a time, and the app stays open until it has ended. Stop ends
+the worker in order on macOS and Linux. On Windows it ends it by force, as in the second row below.
+
 ## What the Hub can ask for
 
 A job is a type, a setup name, and names and numbers from a closed list. A path, an
