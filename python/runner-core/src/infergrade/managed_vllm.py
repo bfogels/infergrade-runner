@@ -558,6 +558,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
             "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": switch,
             "settings": {name: {"requested": wanted, "effective": found, "source": source} for name, (wanted, found, source) in settings.items()},
             "placement": placement(server), "architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
+            "compute_dtype": (re.findall(r"^(?:torch\.)?(\w{1,20})$", used.get("dtype", "")) or [None])[0],  # for a quantized model the model's own files choose it
             "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
             "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None, "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.

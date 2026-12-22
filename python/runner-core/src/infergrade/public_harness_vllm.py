@@ -138,39 +138,104 @@ def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]],
             "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM}
 
 
-def saved_problem(report: Mapping[str, Any], panel: Mapping[str, Any], text: str, saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
-    """Why a finished report does not show the server that its settings ask for.
+def report_problem(report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Why a finished report does not show the server that its settings ask for, as far as the report alone can tell.
 
-    The rules are those of the run, applied to what it saved. What the report says about vLLM is worked out again from the log, the
-    replies and the attempt, by the code that wrote it. The counters before and after the questions are not saved, only their difference.
+    A comparison asks this again about a run that `rescore` has held against its log and its replies. What the report says about vLLM is
+    worked out again by the code that wrote it.
     """
-    identity, (attempt, *others) = report["identity"], report["attempts"]
-    problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
-    if problem:
-        return problem
-    if others or lane._digest([attempt.get("number"), attempt.get("items_already_answered"), attempt.get("asked"), attempt.get("server_removed")]) != lane._digest([1, 0, True, True]):
-        return "a run on managed vLLM has one attempt, carries nothing over and removes its container"
-    server = identity["server"]
-    asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
     try:
+        identity, (attempt, *others), server = report["identity"], report["attempts"], report["identity"]["server"]
+        if report.get("engine") != "vllm" or server.get("mode") != vllm.MODE or report["evidence_tier"] != "managed_local_run":
+            return "it is not clear which engine ran"
+        if report["model_label"] != identity["model"]["label"] or not identity["model"]["files"]:
+            return "it does not say which model it asked"
+        problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
+        if problem:
+            return problem
+        if others or lane._digest([attempt.get("number"), attempt.get("items_already_answered"), attempt.get("asked"), attempt.get("server_removed")]) != lane._digest([1, 0, True, True]):
+            return "a run on managed vLLM has one attempt, carries nothing over and removes its container"
+        asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
         for state in (attempt["server"], attempt["server_after"]):
             wanted = {name: state["settings"][name]["requested"] for name in (*asked, "cards")}
             if lane._digest(wanted) != lane._digest({**asked, "cards": len(server["cards"])}) or not vllm.still_as_requested(identity, state):
                 return "the server did not confirm the settings"
-        if vllm._arguments(text).get("max_num_seqs") != server["max_sessions"]:
-            return "vLLM's log names another session limit"
-        recorded, cards = attempt["server_logged"], [{**card, "index": card["card"]} for card in report["cards"]]
+        if attempt["outcome"] != "finished" or lane._digest(report["reported_server"]) != lane._digest(attempt["server"]):
+            return "its attempt did not finish, or on another server"
+        recorded, cards = attempt["server_logged"], _cards(report)
         if [[card["card"], card["name"]] for card in cards] != [[card["card"], card["name"]] for card in attempt["server"]["placement"]]:
             return "the report names other cards than the server used"
-        written = report_fields(identity, attempt["server"], "finished", True, text, report["items"], recorded, saved, cards)
+        written = report_fields(identity, attempt["server"], "finished", True, "", report["items"], recorded, [], cards)
+        # Only the log and the saved replies hold the IDs. A run with a score had all of them, each once.
+        told, counted = report["accounting"] or {}, written["accounting"]
+        counted.update(reply_ids_in_the_log=counted["replies"], models_named=1, reply_ids_sha256=told.get("reply_ids_sha256"))
         differs = [name for name, value in written.items() if name not in report or lane._digest(report[name]) != lane._digest(value)]
         if differs:
-            return "its log and its attempt do not show this %s" % ", ".join(differs)
-        accounted = written["accounting"]
-        if len(vllm.logged_requests(text)) != recorded["requests"] or recorded["requests"] != accounted["replies"] or recorded["output_tokens"] != accounted["reply_tokens"]:
+            return "its attempt does not show this %s" % ", ".join(differs)
+        if not lane._SHA256.fullmatch(told["reply_ids_sha256"]) or server["image_digest"] != report["engine_image"]["digest"]:
+            return "it does not say which replies or which image it is about"
+        if recorded["requests"] != counted["replies"] or recorded["output_tokens"] != counted["reply_tokens"]:
             return "requests or tokens are not accounted for"
-        return vllm.sampler_problem(_sent(identity), text) or binding_problem(identity, text, saved)
+        return None
     except KeyError as error:
         return "it does not hold %s, which every run on managed vLLM writes" % error
-    except (TypeError, AttributeError):
+    except (TypeError, AttributeError, ValueError):
         return "it does not show the server"
+
+
+def _cards(report: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    return [{**card, "index": card["card"]} for card in report["cards"]]
+
+
+def saved_problem(report: Mapping[str, Any], panel: Mapping[str, Any], text: str, saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
+    """Why a finished report is not what this run left behind: first the report alone, then against the log and the saved replies.
+
+    The counters before and after the questions are not saved, only their difference.
+    """
+    problem = report_problem(report, panel)
+    if problem:
+        return problem
+    identity, attempt = report["identity"], report["attempts"][0]
+    if vllm._arguments(text).get("max_num_seqs") != identity["server"]["max_sessions"]:
+        return "vLLM's log names another session limit"
+    written = report_fields(identity, attempt["server"], "finished", True, text, report["items"], attempt["server_logged"], saved, _cards(report))
+    differs = [name for name, value in written.items() if lane._digest(report[name]) != lane._digest(value)]
+    if differs:
+        return "its log and its attempt do not show this %s" % ", ".join(differs)
+    if len(vllm.logged_requests(text)) != attempt["server_logged"]["requests"]:
+        return "requests or tokens are not accounted for"
+    return vllm.sampler_problem(_sent(identity), text) or binding_problem(identity, text, saved)
+
+
+# Two runs -----------------------------------------------------------------------------------------
+
+_SAME = ("build", "chat_template_sha256", "context_tokens_per_slot", "slots", "tokens_per_batch", "cards_reach_each_other")
+_WEIGHTS = (".safetensors", ".safetensors.index.json")
+
+
+def unlike(first: Mapping[str, Any], second: Mapping[str, Any]) -> List[str]:
+    """What the two servers did not have in common, although nobody asked for a difference."""
+    one, two = first.get("reported_server") or {}, second.get("reported_server") or {}
+    return [name for name in _SAME if one.get(name) != two.get(name)] + (["cards or their driver"] if first.get("cards") != second.get("cards") else [])
+
+
+def compared(first: Mapping[str, Any], second: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """(what the comparison shows about the two model folders, notes). Nothing here changes a verdict."""
+    files = [report["identity"]["model"]["files"] for report in (first, second)]
+    other = sorted(name for name in set(files[0]) | set(files[1]) if files[0].get(name) != files[1].get(name))
+    lengths = [[item.get("input_tokens") for item in report["items"]] for report in (first, second)]
+    prompts = None if None in lengths[0] + lengths[1] else sum(a != b for a, b in zip(*lengths))
+
+    def weights(report: Mapping[str, Any]) -> Dict[str, Any]:
+        seen = report["reported_server"]
+        return {"format": report["identity"]["server"]["format"], "described_by_the_model": seen["weight_format"], "computes_in": seen.get("compute_dtype"), "kv_cache": seen["kv_cache_dtype"]}
+    sides = {name: weights(report) for name, report in (("comparator", first), ("candidate", second))}
+    beside = [name for name in other if not name.endswith(_WEIGHTS)]
+    notes = ["Two model folders were compared as vLLM loads them. The number type that it computes in and keeps its cache in is part of that."] if other or sides["comparator"] != sides["candidate"] else []
+    if beside:
+        notes.append("Besides the weights these files differ: %s. They can change how a prompt is split into tokens or where a reply ends, so a difference need not come from the weights." % ", ".join(beside))
+    if prompts:
+        notes.append("%d of %d prompts had another number of tokens on the two servers, so the models did not read the same input." % (prompts, len(lengths[0])))
+    return {"engine_image": first["engine_image"], "cards": first["cards"], "weights": sides,
+            "model_files_that_differ": other, "prompts_with_another_token_count": prompts,
+            "preemptions": {name: report["attempts"][0]["server_logged"]["preemptions"] for name, report in (("comparator", first), ("candidate", second))}}, notes
