@@ -25,8 +25,8 @@ from . import statistical_bounds as bounds
 # where both sides name their types, which no earlier comparison could, and every other field keeps its name and meaning.
 # The curve check and the load check add `kv_cache` in the same way. Engine qualification records this version as part of
 # what it ran, and nothing it runs has changed.
-# `items_for_equivalence`, which paired_difference adds to pass/fail metrics, and `share_that_could_still_differ` in the
-# curve check are likewise additions. No earlier field changed its value.
+# `items_for_equivalence`, which paired_difference adds to pass/fail metrics, `method_check`, and `beyond_these_questions`
+# in the curve check are likewise additions. No earlier field changed its value.
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v1"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
@@ -41,6 +41,9 @@ CACHE_NOTE = "Only the KV cache types differ. Both runs used the same model file
 _OTHER_DRAW = ("model.label", "generation.seed")
 _OTHER_LIMIT = ("model.label", "generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds")
 _IDLE_SEED = "two seeds gave exactly the same replies, so the seed had no effect"
+# A panel holds each question once and a curve check takes one run at each limit, so no question counts twice.
+_CURVE_ASSUMES = ("each question is an independent draw from those it is applied to. Questions that share a source or a subject are not quite, "
+                  "and neither is anything that affected a whole run, so the real limit can be higher")
 _STATEMENTS = ("outcome", "larger_than_margin", "verdict", "change_detected")
 Report = Mapping[str, Any]
 Folders = Union[str, Path, Sequence[Union[str, Path]]]
@@ -481,6 +484,24 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
             "cut_off_check": {"cut_off_in_either": cut, **{name: {key: way[key] for key in shown} for name, way in ways.items()}}}
 
 
+def method_check(answer: Mapping[str, Any], questions: int, alpha: float) -> Dict[str, Any]:
+    """How far to trust the statements and the plans of one metric, for exactly this many questions. Null means not computed, and says so."""
+    margin, checked = answer["margin"], {"questions": questions, "margin": answer["margin"], "nominal_error_per_statement": alpha / 2}
+    if "gains" not in answer:  # whole questions were resampled
+        return {**checked, "worst_error": None, "worst_error_from": "not computed for these %d questions: their scores were resampled. docs/paired_difference.md has simulated cases, which guarantee nothing for other data" % questions,
+                "plans": None}
+    worst = paired.worst_errors(questions, margin, alpha)
+    rate, real = paired.plausible_flip_rate(answer["gains"] + answer["losses"], questions), {}
+    for place, plan in enumerate(("items_to_clear", "items_for_equivalence")):
+        size = answer[plan]["if_nothing_really_changed"]
+        chances = paired.chance_if_unchanged(size, rate, margin, alpha) if size else None
+        real[plan] = chances[place] if chances else None
+    return {**checked, "worst_error": dict(worst) if worst else None,
+            "worst_error_from": "not computed for %d questions: over 1,000" % questions if not worst else
+            "exact enumeration for %d questions over a grid of shares of changed answers up to 50%%, see docs/paired_difference.md. Not a proven maximum" % questions,
+            "plans": {"method": "normal approximation", "aimed_at": 0.8, "assumed_share_of_changed_answers": rate, "exact_chance_if_nothing_really_changed": real}}
+
+
 def _answers(before: evidence.Items, after: evidence.Items, metric: str) -> Dict[str, Any]:
     """Every answer lands in one of four groups, so a steady total cannot hide changes."""
     if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS:
@@ -598,8 +619,10 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
+        answer = _three_ways(*judged, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies)
         results[metric] = {
-            **_three_ways(*judged, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies), **_answers(before, after, metric),
+            **answer, **_answers(before, after, metric),
+            "method_check": method_check(answer, len(before) // len(pairs), alpha),
             "changed_share_in_repeat": noise["metrics"][metric]["changed_share"] if noise else None,
             **({"mean": {name: total / len(before) for name, total in totals.items()}} if metric in lane._CONTINUOUS else {"passed": totals})}
     models = [reports[0]["identity"]["model"] for reports in sides.values()]
@@ -636,7 +659,7 @@ def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, re
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:
     """Does the curve observed in one run hold in a real run of the same setup at a smaller limit? Question by question.
 
-    `holds` speaks of these questions only. `share_that_could_still_differ` is what they leave open for others like them.
+    `holds` speaks of these questions only. `beyond_these_questions` is what they leave open for others like them.
     """
     (long,), (short,) = _reports(longer, shorter)
     limits = [report["identity"]["limits"]["output_tokens_per_item"] for report in (long, short)]
@@ -658,7 +681,8 @@ def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str
         differ = [str(a["item_id"]) for a, b in zip(long["items"], short["items"])
                   if evidence.within(a, metric, limits[1]) != evidence.within(b, metric, limits[1])]
         results[metric] = {"holds": not differ, "items_that_differ": differ,
-                           "share_that_could_still_differ": bounds.wilson_score_upper_bound(len(differ), len(long["items"]), 0.95),
+                           "beyond_these_questions": {"share_that_could_differ": bounds.wilson_score_upper_bound(len(differ), len(long["items"]), 0.95),
+                                                      "questions": len(long["items"]), "method": "upper end of a 95% Wilson interval", "assumes": _CURVE_ASSUMES},
                            "correct_and_finished_within_tokens": [{"tokens": a["tokens"], "derived": a["items"], "real": b["items"]} for a, b in zip(derived, real)]}
     return {"curve_check_version": CURVE_CHECK_VERSION, "experimental": True, "publishable": False, "analysis": _analysis(bounds.__file__), **lane.diagnostic_mark(benchmark), "panel_id": long["identity"]["panel_id"],
             "model": long["identity"]["model"], "limits": {"derived_from": limits[0], "real": limits[1]}, "items": len(long["items"]),

@@ -74,7 +74,7 @@ def _confirm(alone: pair.Report, loaded: pair.Report, same_letter: int, margin: 
     depends = len({ways[name]["verdict"] for name in _WAYS}) > 1
     result = "holds_only_as_graded" if answer["verdict"] in _RESULTS and depends else _RESULTS.get(answer["verdict"], answer["verdict"])
     lows = [ways[name]["interval"][0] for name in _WAYS]
-    return {"result": result, **_counts(alone, loaded), **answer, "weak_spots": weak,
+    return {"result": result, **_counts(alone, loaded), **answer, "method_check": pair.method_check(answer, size, alpha), "weak_spots": weak,
             "cut_off_or_unread_check": {"in_either_run": ways["cut_off_in_either"], "cut_off": {name: sum(item["hit_token_cap"] for item in report["items"]) for name, report in sides.items()},
                                         "not_read": {name: sum(not item["answer_read"] for item in report["items"]) for name, report in sides.items()}, "as_graded": ways["as_graded"], "all_counted_as_lost": ways["cut_off_counted_as_lost"], "all_counted_as_won": ways["cut_off_counted_as_won"]},
             # The interval's lower end, at its worst over the three ways of counting cut-off and unread replies.

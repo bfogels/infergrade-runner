@@ -527,6 +527,34 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(set(answer["items_to_clear"].values()), {None})
         self.assertEqual(answer["items_for_equivalence"]["if_nothing_really_changed"], paired.items_for_equivalence(14 / 350, 0.03))
 
+    def test_the_output_says_how_far_its_plans_and_rates_can_be_trusted(self):
+        """The plans aim at 80% and often miss it, and one statement misses its nominal error. A reader of the JSON has to see that."""
+        answer = self.found(self.made("q8", range(100)), self.made("q4", range(3, 109), model="b"))["metrics"]["correct"]
+        check, clear, equal = answer["method_check"], answer["items_to_clear"]["if_nothing_really_changed"], answer["items_for_equivalence"]["if_nothing_really_changed"]
+        self.assertEqual((answer["gains"], answer["losses"], answer["verdict"], clear), (3, 9, "unresolved", None), "350 questions are already past that plan")
+        real = check["plans"]["exact_chance_if_nothing_really_changed"]
+        self.assertEqual((check["plans"]["aimed_at"], check["plans"]["assumed_share_of_changed_answers"], real["items_to_clear"]), (0.8, 12 / 350, None))
+        self.assertEqual(real["items_for_equivalence"], paired.chance_if_unchanged(equal, 12 / 350, 0.03)[1])
+        self.assertLess(real["items_for_equivalence"], 0.7)
+        self.assertEqual((check["nominal_error_per_statement"], check["questions"], check["worst_error"]), (0.025, 350, paired.worst_errors(350, 0.03)))
+        self.assertIn("exact enumeration for 350 questions", check["worst_error_from"])
+        seeds = [[self.drawn("%s%d" % (model, seed), range(seed + (model == "d") * 30), seed, model) for seed in (1, 2)] for model in "cd"]
+        check = self.found(*seeds)["metrics"]["correct"]["method_check"]
+        self.assertEqual((check["worst_error"], check["plans"]), (None, None))
+        self.assertIn("not computed for these 350 questions", check["worst_error_from"])
+
+    def test_error_rates_are_those_of_this_many_questions_or_absent(self):
+        """WD-179: a placeholder of zero once stood here, labelled as enumerated."""
+        check = pair.method_check(paired.compare(0, 3, 134, 0.03), 134, 0.05)
+        self.assertGreaterEqual(check["worst_error"]["damage_beyond_margin"], 0.052817)
+        self.assertTrue(all(0.01 < error < 0.06 for error in check["worst_error"].values()), check)
+        other = pair.method_check(paired.compare(0, 3, 135, 0.03), 135, 0.05)
+        self.assertNotEqual(check["worst_error"], other["worst_error"], "never the figure of another count")
+        strict = pair.method_check(paired.compare(0, 3, 134, 0.03, 0.01), 134, 0.01)
+        self.assertLess(strict["worst_error"]["damage_beyond_margin"], 0.02)
+        large = pair.method_check(paired.compare(0, 3, 1001, 0.03), 1001, 0.05)
+        self.assertEqual((large["worst_error"], large["worst_error_from"]), (None, "not computed for 1001 questions: over 1,000"))
+
     def test_cut_off_replies_that_could_decide_it_make_a_result_budget_specific(self):
         """WD-026: two equal runs, each with the same 14 wrong answers cut off. No changed answer, and still not settled."""
         capped = [{"finish_reason": "max_tokens", "hit_token_cap": True}] * 14
@@ -718,14 +746,17 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((found["limits"], found["metrics"]["correct"]["holds"]), ({"derived_from": 8192, "real": 4096}, True))
         self.assertEqual(found["weak_spots"], {"longer": [], "shorter": []})
         # 350 questions without a difference still leave about 1% open. A 3-point claim needs to know that.
-        self.assertAlmostEqual(found["metrics"]["correct"]["share_that_could_still_differ"], 0.01086, places=5)
+        beyond = found["metrics"]["correct"]["beyond_these_questions"]
+        self.assertAlmostEqual(beyond["share_that_could_differ"], 0.01086, places=5)
+        self.assertEqual(beyond["questions"], 350)
+        self.assertIn("independent", beyond["assumes"])
         weak = pair.check_curve(long, self.made("4k-weak", items=[{"inline_think_tag": True}] * 10))["weak_spots"]
         self.assertEqual((weak["longer"], len(weak["shorter"])), ([], 1))
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][0], {"tokens": 256, "derived": 337, "real": 337})
         self.assertEqual(found["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": 4096, "derived": 338, "real": 338})
         moved = pair.check_curve(long, self.made("4k-b", range(1, 11), items=[{}] * 20 + [{"finish_reason": "max_tokens", "hit_token_cap": True}] * 2))["metrics"]["correct"]
         self.assertEqual((moved["holds"], len(moved["items_that_differ"])), (False, 2), "equal totals, other questions")
-        self.assertGreater(moved["share_that_could_still_differ"], 0.02)
+        self.assertGreater(moved["beyond_these_questions"]["share_that_could_differ"], 0.02)
         self.assertEqual(len({step["tokens"]: step for step in moved["correct_and_finished_within_tokens"] if step["derived"] == step["real"]}), 5 - 1)
         for label, pair_of, message in (("the wrong way round", (real, long), "larger"), ("another file", (long, self.made("x", model="b")), "differ in: model"),
                                         ("another engine", (long, self.made("y", server={"build": "b2"})), "build")):

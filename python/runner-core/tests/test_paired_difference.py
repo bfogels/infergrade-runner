@@ -56,18 +56,40 @@ def chances(items, margin, flip_rate, difference):
 
 
 class PairedDifferenceTests(unittest.TestCase):
-    def test_the_documented_error_rates_on_every_side(self):
+    def test_the_error_rates_in_the_output_and_the_doc_are_the_enumerated_ones(self):
         """At a true loss of exactly the margin, "damage beyond it" is as wrong as "no damage"."""
-        text = " ".join((Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8").split())
-        worst = chances(134, 0.03, 0.038, -0.03)["damage"]  # the worst cell of a scan over 10 to 1,000 items
-        self.assertIn("| The loss exceeds the margin | It equals the margin | %.1f%% |" % (100 * worst), text)
-        self.assertLess(worst, 0.0531)
-        self.assertLess(chances(48, 0.03, 0.5, 0.0)["loss"], 0.0269)
+        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| `(\w+)` \| [^|]+ \| ([\d.]+)% \| (\d+) items, (\d) points, ([\d.]+)% changed \|$", text, re.MULTILINE)
+        self.assertEqual({name for name, *_ in rows}, set(paired.worst_errors(28, 0.03)))
+        for name, shown, items, margin, flips in rows:
+            found = chances(int(items), int(margin) / 100, float(flips) / 100, 0.0 if name == "loss_detected" else -int(margin) / 100)
+            exact = found["loss" if name == "loss_detected" else name.replace("_beyond_margin", "").replace("_within_margin", "")]
+            with self.subTest(name):
+                self.assertAlmostEqual(float(shown), 100 * exact, delta=0.0051)
+        worst = paired.worst_errors(134, 0.03)
+        for name, truth in (("no_damage", -0.03), ("damage", -0.03), ("equivalent", -0.03), ("loss", 0.0)):  # the quick way against every table
+            key = next(key for key in worst if key.startswith(name))
+            slow = max(chances(134, 0.03, step / 1000, truth)[name] for step in (*range(30, 60), 100, 180, 300, 500))
+            self.assertGreaterEqual(worst[key] + 1e-9, slow)
+            self.assertLess(worst[key], slow + 0.002)
+        self.assertGreaterEqual(worst["damage_beyond_margin"], 0.052817)
+        self.assertIsNone(paired.worst_errors(1001, 0.03))
+        # Two cells that were also enumerated elsewhere, and the same rates for gains.
+        self.assertAlmostEqual(chances(134, 0.03, 0.038, -0.03)["damage"], 0.0528179, places=6)
+        self.assertAlmostEqual(chances(300, 0.03, 0.03, -0.03)["no_damage"], 0.0198900, places=6)
         for items, flips in ((125, 0.03), (300, 0.03), (300, 0.1)):
             loss, gain = chances(items, 0.03, flips, -0.03), chances(items, 0.03, flips, 0.03)
             self.assertLessEqual(loss["equivalent"], 0.0255)
             self.assertAlmostEqual(loss["equivalent"], gain["equivalent"], places=9)
             self.assertAlmostEqual(loss["loss"], gain["gain"], places=9)
+
+    def test_the_exact_chance_of_a_planned_size(self):
+        for items, margin, flips in ((351, 0.03, 0.03), (314, 0.05, 0.1), (30, 0.03, 0.1), (125, 0.03, 0.0)):
+            full = chances(items, margin, flips, 0.0)
+            for quick, slow in zip(paired.chance_if_unchanged(items, flips, margin), (full["no_damage"], full["equivalent"])):
+                self.assertAlmostEqual(quick, slow, places=9)
+        self.assertAlmostEqual(paired.chance_if_unchanged(351, 0.03, 0.03)[1], 0.6250, places=4)  # planned for 80%
+        self.assertIsNone(paired.chance_if_unchanged(30000, 0.1, 0.03))
 
     def test_equivalence_needs_more_items_than_no_damage(self):
         for flips, margin, clear, equal in ((0.07, 0.03, 611, 818), (0.10, 0.03, 873, 1168), (0.20, 0.03, 1745, 2335), (0.10, 0.05, 314, 421)):
