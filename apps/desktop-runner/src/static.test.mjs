@@ -394,7 +394,7 @@ test("desktop assignment panel renders real listener progress updates", () => {
   assert.ok(js.includes("Runner claimed Hub-assigned work and is preparing local execution."));
   assert.ok(js.includes("Handoff received"));
   // What the panel says of a run from Hub is decided, and tested, in desktopHelpers.js.
-  assert.ok(js.includes("savedRunPanel({ listening: Boolean(childProcess), state: hubRun.runId === runId ? hubRun.state : \"\" })"));
+  assert.ok(js.includes("savedRunPanel({ listening: Boolean(childProcess), state: hubRun.state(runId) })"));
   assert.ok(js.includes("install_required_runtime_catalog_target"));
   assert.ok(js.includes('invoke("resume_hub_run"'));
   assert.ok(js.includes("Runtime installed · Hub run requeued"));

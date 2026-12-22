@@ -879,9 +879,8 @@ test("the run panel promises a claim only when Hub has said the run is waiting",
 });
 
 test("what the hero may say of a saved run follows the run, its phase and Hub's answer", () => {
-  const run = { visible: true, runId: "run_1", phase: "Ready to claim", hubRunId: "run_1", hubState: "queued" };
+  const run = { visible: true, runId: "run_1", phase: "Ready to claim", hubState: "queued" };
   assert.equal(savedRunStanding(run), "queued");
-  assert.equal(savedRunStanding({ ...run, hubRunId: "run_0" }), "unconfirmed");
   for (const hubState of ["", "failed", "none", "running", "unknown"]) assert.equal(savedRunStanding({ ...run, hubState }), "unconfirmed", hubState);
   for (const phase of ["Ready to start", "Handoff received", "Listening paused"]) assert.equal(savedRunStanding({ ...run, phase }), "queued", phase);
   for (const phase of ["Checking with Hub", "Running in Hub", "Not confirmed"]) assert.equal(savedRunStanding({ ...run, phase }), "unconfirmed", phase);
