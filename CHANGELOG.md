@@ -5,6 +5,13 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## 0.3.74 (contract 0.3.43)
+
+- Runner now waits for confirmation before deleting downloads, clearing the
+  cache, stopping an active listener or disconnecting while listening. If a
+  dialog cannot open, Runner leaves the operation cancelled. Lowering the
+  download limit also requires confirmation before removing files.
+
 ## 0.3.73 (contract 0.3.43)
 
 - Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
