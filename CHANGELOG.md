@@ -7,9 +7,6 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
-- Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
-  small program in front of the benchmark, so the benchmark and its model server went on
-  in the background while the app said that it had ended.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
@@ -64,18 +61,6 @@ incremental changes only — see the git history.
   longer on one server start, with figures for every 90 requests. `contract-chat-30-4k-v2` replaces the 4K workload's first version, which held one contract
   twice. Run `public-benchmark prepare --harness aiperf --data cuad`
   to get them.
-- Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
-  and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
-  move to v1.1.1, the last release llama.cpp built for them. The previous build
-  stays available for rollback.
-- Tells people when a newer llama.cpp is ready: "Update llama.cpp" on Desktop
-  Home, and `runtime_update` in `infergrade-runner runtime status`. Nothing is
-  downloaded or switched until they choose it.
-- Opens a tracking issue when the default llama.cpp falls behind upstream.
-- Checks the signed runtime catalog that production serves every day, including a
-  clean install and rollback, and keeps an issue open when it needs renewal. Adds
-  a helper and runbook for staging a renewal. The public catalog itself is still
-  expired until a renewal is signed and deployed.
 - Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
   the chat format stored in its own file, so new model families no longer need to be
   added to a list. It refuses files without a chat template instead of sending raw
@@ -90,6 +75,25 @@ incremental changes only — see the git history.
   it ended by itself at exactly the reply limit. The server's finish reason decides; the
   length decides only when no usable reason was recorded. `rescore` and `compare` refuse a
   stored run whose marks follow the old rule for such a reply.
+
+## 0.3.73 (contract 0.3.43)
+
+- Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
+  small program in front of the benchmark, so the benchmark and its model server went on
+  in the background while the app said that it had ended.
+- Offers managed llama.cpp v1.2.0 (b13368) on Apple silicon, Windows and
+  Linux, and v1.1.1 (b12977) on Intel Macs. Existing users can choose
+  “Update llama.cpp” on Desktop Home. The previous build stays available
+  for rollback. The CLI reports availability in `runtime_update`.
+- Queues runtime installs one at a time and waits for pending installs
+  before checking readiness.
+- Shows verified downloads even when their filenames look temporary.
+  Desktop refreshes the list after each change and disables Clear until
+  it can confirm which downloads you chose to keep.
+- Preserves host access to atomically written result bundles. Warns about
+  expired catalog metadata without blocking verified local speed benchmarks.
+- Adds daily monitoring for the hosted runtime catalog and checks for
+  newer upstream llama.cpp releases.
 
 ## 0.3.72 (contract 0.3.43)
 
