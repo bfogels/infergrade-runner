@@ -272,6 +272,7 @@ class ServerTests(Host):
         self.assertEqual(self.left(), [])
         self.assertEqual((seen["build"], seen["context_tokens_per_slot"], seen["slots"], seen["thinking_switch"], seen["architecture"]), ("0.35.0", 16384, 4, True, "Qwen3ForCausalLM"))
         self.assertEqual((seen["kv_cache_tokens"], seen["full_contexts_that_fit"], seen["weights_gib_per_worker"], seen["cards_reach_each_other"]), (89632, 5.47, [7.64], None))
+        self.assertEqual(seen["full_context_tokens_per_request"], 16384)
         self.assertEqual(seen["placement"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "memory_mib": 21800}])
         self.assertEqual(seen["tokens_per_batch"], 2048)
         with mock.patch.object(vllm, "_text", return_value="Chunked prefill is enabled with max_num_batched_tokens=2048.\nChunked prefill is enabled with max_num_batched_tokens=512.\n"):
@@ -280,6 +281,35 @@ class ServerTests(Host):
         self.assertEqual(seen["chat_template_sha256"], hashlib.sha256(b"{{ messages }}").hexdigest())
         self.assertNotIn("GPU-aaaa", json.dumps(seen), "card serial numbers stay here")
         self.assertEqual((seen["weight_format"], seen["settings"]["image"]["effective"]), (None, vllm.load_pin()["digest"]))
+
+    def test_the_capacity_counts_only_for_the_requested_context(self):
+        """The log says how often a request of some length fits. For another length it answers another question."""
+        line = "GPU KV cache size: 89,632 tokens, Maximum concurrency for %s tokens per request: %sx\n"
+        for text, expected in ((line % ("16,384", "5.47"), (89632, 5.47)), (line % ("16384", "5"), (89632, 5.0)), (2 * (line % ("16,384", "5.47")), (89632, 5.47)),
+                               ("GPU KV cache size: 89,632 tokens\n", (89632, None)), ("", (None, None)),
+                               (line % ("8,192", "10.94"), (None, None)), (line % ("32,768", "2.74"), (None, None)), (line % ("0", "5.47"), (None, None)),
+                               (line % ("16,384", "0.00"), (None, None)), ((line % ("16,384", "5.47")).replace("89,632", "0"), (None, None)),
+                               (line % ("16,384", "5.47") + line % ("16,384", "2.74"), (None, None)), (line % ("8,192", "10.94") + line % ("16,384", "5.47"), (None, None))):
+            with self.subTest(text):
+                self.assertEqual(vllm._capacity(text, 16384), expected)
+
+    def test_a_garbled_capacity_line_counts_as_unknown(self):
+        good = "INFO 12-09 [x.py:1] GPU KV cache size: 89,632 tokens, Maximum concurrency for 16,384 tokens per request: 5.47x"
+        self.assertEqual(vllm._capacity(good + "\r\nnext line\n", 16384), (89632, 5.47))
+        for old, new in (("5.47", "9" * 320), ("5.47", "5.4.7"), ("5.47", "-5.47"), ("5.47", "nan"), ("5.47", "inf"), ("5.47", "\u0665.47"), ("5.47", "."), ("5.47x", "5.47"), ("5.47x", "5.47x and more"),
+                         ("89,632", "9" * 320), ("89,632", ","), ("89,632", "89,63"), ("89,632", "89632,"), ("89,632", "-89,632"), ("89,632", "\u0668\u0669"),
+                         ("16,384", "1,,638,4"), ("16,384", ",16384"), ("16,384", "163,84"), ("16,384", ""), ("tokens, Maximum", "tokens, GPU KV cache size: 89,632 tokens, Maximum"), (", Maximum", ", Max")):
+            with self.subTest(old=old, new=new[:20]):
+                bad = good.replace(old, new)
+                self.assertNotEqual(bad, good)
+                self.assertEqual(vllm._capacity(bad, 16384), (None, None))
+                self.assertEqual(vllm._capacity(good + "\n" + bad, 16384), (None, None), "a good line beside it does not settle it")
+
+    def test_a_server_that_states_its_capacity_for_another_context(self):
+        real = vllm._text
+        with mock.patch.object(vllm, "_text", lambda path: real(path).replace("for 16,384 tokens per request: 5.47x", "for 8,192 tokens per request: 10.94x")):
+            with self.server(vllm_request(self.work / "model")) as (_server, seen):
+                self.assertEqual((seen["settings"]["context_tokens"]["effective"], seen["kv_cache_tokens"], seen["full_contexts_that_fit"], seen["full_context_tokens_per_request"]), (16384, None, None, None))
 
     def test_the_running_image_must_be_the_pinned_one(self):
         self.world(running_image="sha256:" + "0" * 64)
