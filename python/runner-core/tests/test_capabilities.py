@@ -11,6 +11,7 @@ sys.path.insert(0, "python/runner-core/src")
 
 from infergrade import __version__
 from infergrade.answer_constraints import constraint_fields, GPQA, raw_constraint
+from infergrade import capability_calibration
 from infergrade.capability_scoring import score_for_use_case
 from infergrade.capability_contract import (
     validate_capability_run_artifact,
@@ -2953,6 +2954,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": spec.benchmark_id,
                 "display_name": spec.display_name,
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": spec.primary_metric_name, "value": score},
                 "metrics": {spec.primary_metric_name: score},
             }
@@ -3143,6 +3145,25 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(pointer["partial_count"], 1)
         self.assertEqual(pointer["repeatability"]["failure_rate"], 0.25)
 
+    def test_evalplus_case_scoring_policy_separates_protocols_for_the_same_image(self):
+        def identity(benchmark_id, policy):
+            return _case_benchmark_protocol_identity(
+                CAPABILITY_BENCHMARKS[benchmark_id],
+                [{"case_id": "fixture", "task_id": "fixture", "prompt": "Write add.", "entry_point": "add"}],
+                [],
+                {"scoring_policy": policy, "container_runtime": {"container_image_id": "sha256:" + "a" * 64}},
+                {"score_policy_id": "coding_primary_pass_at_1_normalized_v2", "execution_pattern": "case_based"},
+            )
+
+        for benchmark_id in ("evalplus_humaneval", "evalplus_mbpp"):
+            with self.subTest(benchmark_id=benchmark_id):
+                old = identity(benchmark_id, "evalplus_pass_at_1_normalized_v2")
+                new = identity(benchmark_id, "evalplus_pass_at_1_plus_conjunction_v3")
+                for key in ("input_identity_sha256", "generation_identity_sha256"):
+                    self.assertEqual(old[key], new[key])
+                for key in ("scoring_identity_sha256", "fingerprint_sha256"):
+                    self.assertNotEqual(old[key], new[key])
+
     def test_execute_evalplus_humaneval_emits_valid_reference_capability_run_artifact(self):
         def fake_prepare(spec, benchmark_dir, tier):
             cases = [
@@ -3273,6 +3294,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": "evalplus_humaneval",
                 "display_name": "EvalPlus HumanEval+",
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": "pass_at_1_plus", "value": 0.5},
                 "metrics": {"pass_at_1_plus": 0.5, "passed_count": 1, "failed_count": 1},
                 "case_results": [
@@ -3990,6 +4012,13 @@ class CapabilityTests(unittest.TestCase):
         self.assertIsNone(artifact["summary"]["score"])
         self.assertEqual(artifact["summary"]["not_comparable_count"], 4)
         self.assertTrue(all(task["state"] == "not_comparable" for task in artifact["tasks"]))
+        observations = capability_calibration.extract_calibration_observations(
+            capability_calibration.load_json_documents([artifact_path])
+        )
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0]["admission_status"], "withheld")
+        self.assertEqual(observations[0]["withheld_reason"], "bundle_summary_not_comparable")
+        self.assertNotIn("score", observations[0])
         with open(execution.artifacts["_summary"]["capability_summary_path"], "r", encoding="utf-8") as handle:
             capability_summary = json.load(handle)
         reasoning = next(
@@ -4317,6 +4346,7 @@ class CapabilityTests(unittest.TestCase):
                 "benchmark_id": spec.benchmark_id,
                 "display_name": spec.display_name,
                 "status": "completed",
+                "scoring_policy": "evalplus_pass_at_1_normalized_v2",
                 "primary_metric": {"name": spec.primary_metric_name, "value": 0.5},
                 "metrics": {spec.primary_metric_name: 0.5},
             }

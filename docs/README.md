@@ -1,7 +1,9 @@
 # Runner Documentation
 
-Index of the Runner-facing documentation. Start with the repo-level
-[README](../README.md) and [ARCHITECTURE.md](../ARCHITECTURE.md).
+Start with [installation](../README.md) or the [headless quickstart](headless_quickstart.md).
+For a hosted run, [pair Desktop](desktop_browser_pairing.md) and check
+[Activity](desktop_machine_activity.md). For a local run without an account,
+see [private benchmarks](desktop_private_benchmark.md).
 
 ## Getting Started & Usage
 
@@ -13,28 +15,47 @@ Index of the Runner-facing documentation. Start with the repo-level
 - [Agent API](agent_api.md)
 - [Bounded Agent Autopilot](bounded_agent_autopilot.md)
 
-## Architecture & Design
+## Desktop
 
-- [Strategy](strategy.md)
+- [Model discovery](desktop_model_discovery.md) and [Hugging Face credentials](desktop_hugging_face_credentials.md)
+- [Download limits and cache controls](desktop_cache_controls.md)
+- [Pause new benchmarks](desktop_admission.md) and [background operation](desktop_background_running.md)
+- [Open at login](desktop_startup.md) and [finish notifications](desktop_finish_notifications.md)
+- [Results from Home](desktop_home_results.md) and [results from Activity](desktop_result_navigation.md)
+
+## Architecture
+
+- [Follow a queued job](../ARCHITECTURE.md#follow-a-queued-job)
+- [Desktop packaging and worker responsibilities](../ARCHITECTURE.md#rust-workspace)
 - [Runner vs Hub](runner_vs_hub.md)
-- [Runner Architecture Target](runner_architecture_target.md)
-- [Native First-Run Strategy](native_first_run_strategy.md)
-- [Desktop Runner Rust Migration](desktop_runner_rust_migration.md)
-- [Desktop Runner Rust Engine Workplan](desktop_runner_rust_engine_workplan.md)
-- [Runtime Selector Design](runtime_selector_design.md)
 
 ## Benchmarks & Scoring
 
 - [Capability Benchmarks](capability_benchmarks.md)
+- [Reading benchmark coverage](coverage_expansion_v0_3_5.md)
+- [Paired difference (experimental)](paired_difference.md)
+- [Public benchmark lane (experimental)](public_harness_lane.md)
+- [HELMET fixed-passage questions (experimental)](helmet_rag.md)
+- [BFCL multi-turn and the audit of its checker (experimental)](bfcl_multi_turn.md)
+- [Document questions at a chosen load (experimental)](document_questions.md)
+- [KV cache precision (experimental)](kv_cache_precision.md)
+- [Endpoint performance (experimental)](endpoint_performance.md)
+- [Engine qualification (experimental)](engine_qualification.md)
+- [Endpoint tuner (experimental)](endpoint_tuner.md)
+- [Server packet A (experimental)](server_packet_a.md)
+- [Server packet B (experimental)](server_packet_b.md)
+- [Capability index components (draft rules, experimental)](index_components.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)
 - [Local Capability Score](local_capability_score.md)
 - [Benchmark Legitimacy Program](benchmark_legitimacy_program.md)
 - [Stronger Evidence Lane Gates](stronger_evidence_lane_gates.md)
-- [Calibration Budget](calibration_budget_v0_3_1.md)
-- [Coverage Expansion Map](coverage_expansion_v0_3_5.md)
+- [Paired Compare (experimental)](paired_compare.md)
 - [Performance Estimation](performance_estimation.md)
 - [Performance Estimation API](performance_estimation_api.md)
 - [Artifact Memory-Fit Policy](artifact_memory_fit_policy.md)
+- [Quant Divergence (experimental)](quant_divergence.md)
+- [Context Capacity Estimate (experimental)](context_capacity.md)
+- [Document-Chat Timing Session from Two Local Model Files (experimental)](file_choice_live.md)
 - [Local Evidence Dogfood](local_evidence_dogfood.md)
 - [Demo Evidence Fixtures](demo_evidence.md)
 - [End-to-End Proof Path](end_to_end_proof_path.md)
@@ -43,6 +64,8 @@ Index of the Runner-facing documentation. Start with the repo-level
 
 - [llama.cpp Runtime Compatibility](llama_cpp_runtime_compatibility.md)
 - [Managed llama.cpp Runtime](managed_llama_cpp_runtime.md)
+- [Runtime selector schema](../schemas/json/runtime_selector.schema.json) and [example](../schemas/examples/runtime_selector.macos_metal_managed.json)
+- [CUDA device selection](native_cuda_device_selection.md)
 - [Windows NVIDIA CUDA Beta](windows_nvidia_cuda_beta.md)
 - [Apple Silicon Private Beta Runbook](apple_silicon_private_beta_runbook.md)
 
@@ -50,11 +73,13 @@ Index of the Runner-facing documentation. Start with the repo-level
 
 - [Contract Ownership](contract_ownership.md)
 - [Input/Output Spec](input_output_spec.md)
-- [Schema Draft](schema_draft.md)
+- [Execution schema reference](schema_draft.md)
 
 ## Operations & Release
 
 - [Release Process](release_process.md)
+- [Runtime catalog operations](runtime_catalog_operations.md)
+- [Continuous integration](ci_cd.md)
 - [Release Gate](release_gate.md)
 - [Public Release Checklist](public_release_checklist.md)
 - [Desktop Runner Distribution](desktop_runner_distribution.md)

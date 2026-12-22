@@ -1,0 +1,5 @@
+evalscope[ifbench]==1.16.0
+# Ai2 scorer (allenai/IFBench) imports
+absl-py
+langdetect
+immutabledict

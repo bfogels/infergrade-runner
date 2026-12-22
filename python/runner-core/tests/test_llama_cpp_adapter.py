@@ -83,6 +83,7 @@ prompt eval time =    2185.99 ms /     8 tokens (  273.25 ms per token,     3.66
 _FAKE_SERVER_COMPLETION = {
     "elapsed_ms": 3145.85,
     "first_token_ms": 2242.26,
+    "first_content_ms": 2242.26,  # stream parsers report the first answer-content time for deployment TTFT
     "text": "Good day to you.",
     "final_payload": {
         "tokens_predicted": 6,

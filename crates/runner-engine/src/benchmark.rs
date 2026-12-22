@@ -483,11 +483,15 @@ impl NativeFirstRunRuntime for LlamaCppRuntime {
                 peak_memory_bytes: None,
             });
         }
-        let combined_log = format!("{}\n{}", output.stdout, output.stderr);
-        if cuda_required && !cuda_offload_proven(&combined_log) {
+        // Timing and offload evidence come from llama.cpp diagnostics only. On the standard
+        // non-JSON route its information logs (perf timings, device and offload lines) go to
+        // stderr, while stdout carries generated text. Generated text must never supply or change
+        // that evidence, so stdout is not parsed here. Missing stderr evidence still fails closed.
+        let evidence_log = output.stderr.as_str();
+        if cuda_required && !cuda_offload_proven(evidence_log) {
             return Err("Requested CUDA runtime did not prove CUDA device use and nonzero GPU layer offload. CPU fallback is not accepted; check the NVIDIA driver and managed CUDA dependencies.".into());
         }
-        let timings = parse_llama_timings(&combined_log);
+        let timings = parse_llama_timings(evidence_log);
         let generated_tokens = match timings.eval_tokens {
             Some(value) => timing_u32(Some(value), "eval tokens")?,
             None => return Err("llama.cpp output did not include eval tokens".to_string()),

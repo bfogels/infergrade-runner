@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "session_recording.schema.json",
+  "title": "Private session recording v1, for offline tests only",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recording_version", "evidence_class", "publishable", "missing", "events"],
+  "properties": {
+    "recording_version": {"const": "infergrade.session_recording.experimental_v1"},
+    "evidence_class": {"enum": ["replayed", "simulated"]},
+    "publishable": {"const": false},
+    "missing": {
+      "type": "array",
+      "items": {"enum": ["interrupted", "size_limit", "invalid_event", "sensitive_content", "missing_events"]}
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 65536,
+      "items": {
+        "oneOf": [
+          {"$ref": "#/$defs/start"},
+          {"$ref": "#/$defs/ready"},
+          {"$ref": "#/$defs/sample"},
+          {"$ref": "#/$defs/request"},
+          {"$ref": "#/$defs/response"},
+          {"$ref": "#/$defs/chunk"},
+          {"$ref": "#/$defs/end"}
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$", "maxLength": 64},
+    "start": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "engine", "build_sha256"],
+      "properties": {
+        "event": {"const": "start"}, "at_ns": {"const": 0},
+        "engine": {"enum": ["llama.cpp", "vllm"]},
+        "build_sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "ready": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "model_sha256", "slots", "context_tokens_per_slot"],
+      "properties": {
+        "event": {"const": "ready"}, "at_ns": {"$ref": "#/$defs/count"},
+        "model_sha256": {"$ref": "#/$defs/digest"},
+        "slots": {"type": "integer", "minimum": 1},
+        "context_tokens_per_slot": {"type": "integer", "minimum": 1},
+        "gpu_layers": {"$ref": "#/$defs/count"},
+        "prefix_caching": {"type": "boolean"},
+        "settings_sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "sample": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "name", "value"],
+      "properties": {
+        "event": {"const": "sample"}, "at_ns": {"$ref": "#/$defs/count"},
+        "name": {"enum": ["free_memory_mb", "gpu_memory_used_mb", "power_mw", "temperature_millicelsius", "resident_bytes"]},
+        "device": {"$ref": "#/$defs/count"},
+        "value": {"$ref": "#/$defs/count"}
+      }
+    },
+    "request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "id", "method", "path", "body_b64"],
+      "properties": {
+        "event": {"const": "request"}, "at_ns": {"$ref": "#/$defs/count"},
+        "id": {"$ref": "#/$defs/count"},
+        "method": {"enum": ["GET", "POST"]},
+        "path": {"enum": ["/health", "/props", "/slots", "/metrics", "/v1/models", "/v1/chat/completions", "/v1/completions",
+                          "/completion", "/apply-template", "/tokenize", "/version"]},
+        "body_b64": {"type": "string", "contentEncoding": "base64"}
+      }
+    },
+    "response": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "id", "status", "media_type"],
+      "properties": {
+        "event": {"const": "response"}, "at_ns": {"$ref": "#/$defs/count"},
+        "id": {"$ref": "#/$defs/count"},
+        "status": {"type": "integer", "minimum": 100, "maximum": 599},
+        "media_type": {"enum": ["application/json", "text/event-stream", "text/plain"]}
+      }
+    },
+    "chunk": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "id", "body_b64"],
+      "properties": {
+        "event": {"const": "chunk"}, "at_ns": {"$ref": "#/$defs/count"},
+        "id": {"$ref": "#/$defs/count"},
+        "body_b64": {"type": "string", "minLength": 4, "contentEncoding": "base64"}
+      }
+    },
+    "end": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event", "at_ns", "id", "outcome", "response_bytes"],
+      "properties": {
+        "event": {"const": "end"}, "at_ns": {"$ref": "#/$defs/count"},
+        "id": {"$ref": "#/$defs/count"},
+        "outcome": {"enum": ["complete", "cancelled", "dropped", "incomplete"]},
+        "response_bytes": {"$ref": "#/$defs/count"}
+      }
+    }
+  }
+}

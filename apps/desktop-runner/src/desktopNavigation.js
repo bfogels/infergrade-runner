@@ -5,12 +5,14 @@ import {
   patchView,
 } from "./desktopState.js";
 import {
-  clearIsOff,
   renderHome,
   renderModels,
   renderActivity,
   renderSettings,
   homePresentation,
+  canClearDownloads,
+  isUnpaired,
+  showsSteps,
 } from "./desktopViews.js";
 const navIcons = {
   home: '<path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/>',
@@ -62,7 +64,7 @@ export function initDesktopNavigation() {
     )
     .join(
       "",
-    )}</nav><div class="desktop-machine"><strong>This machine</strong><div class="machine-state"><span data-status-dot class="status-dot"></span><span data-runner-status>Checking…</span></div><div data-slot="admission"></div></div></aside><main data-desktop-content>${[
+    )}</nav><div class="desktop-machine"><strong>This machine</strong><div class="machine-state"><span data-status-dot class="status-dot"></span><span data-runner-status>Checking…</span></div><div data-slot="admission"></div><p class="meta pause-help" id="pause-help" hidden></p></div></aside><main data-desktop-content>${[
     ["home", renderHome],
     ["models", renderModels],
     ["activity", renderActivity],
@@ -129,7 +131,8 @@ export function initDesktopNavigation() {
       const page = pages.get(id);
       page.querySelector('[data-model-cache-status]').textContent = template.content.querySelector('[data-model-cache-status]').textContent;
       page.querySelector('[data-refresh-model-cache]').hidden = !state.cacheError;
-      page.querySelector('[data-clear-model-cache]').disabled = clearIsOff(state);
+      page.querySelector('[data-clear-model-cache]').hidden = !canClearDownloads(state);
+      page.querySelector('[data-clear-model-cache]').disabled = Boolean(state.library?.changing);
     }
     if (id === "home") {
       patchView(
@@ -140,6 +143,13 @@ export function initDesktopNavigation() {
         homePresentation(state).title;
       document.querySelector("[data-status-dot]").dataset.state =
         homePresentation(state).title;
+      const unpaired = isUnpaired(state);
+      pages.get(id).querySelector("[data-home-steps]").hidden = !showsSteps(state);
+      pages.get(id).querySelector("[data-home-results]").hidden = showsSteps(state);
+      // Runner can start work as soon as it is connected, so the switch matters before that.
+      const help = document.querySelector("#pause-help");
+      help.hidden = !unpaired || state.paused === true;
+      help.textContent = help.hidden ? "" : "Pause before connecting to prevent new jobs from starting.";
       if (Object.hasOwn(state, "assignment")) {
         const current = pages.get(id).querySelector("[data-assignment-panel]"),
           next = template.content.querySelector("[data-assignment-panel]");
@@ -155,7 +165,6 @@ export function initDesktopNavigation() {
       }
       for (const selector of [
         "[data-machine-hardware]",
-        "[data-home-local-models]",
         "[data-home-models]",
       ])
         patchView(

@@ -18,7 +18,7 @@ struct Process {
     work: Option<crate::background::WorkGuard>,
     snapshot: Value,
 }
-fn child_environment() -> Vec<(String, String)> {
+pub(crate) fn child_environment() -> Vec<(String, String)> {
     let mut names = vec![
         "PATH",
         "HOME",
@@ -41,6 +41,7 @@ fn child_environment() -> Vec<(String, String)> {
             "INFERGRADE_BUNDLED_RUNNER_CORE",
             "INFERGRADE_BUNDLED_PYTHON_ROOT",
             "INFERGRADE_NATIVE_IFEVAL_BUNDLE",
+            "INFERGRADE_PUBLIC_EVALUATORS_BUNDLE",
         ]);
     }
     names
@@ -285,21 +286,23 @@ pub(crate) fn stop_desktop_private_benchmark(
     if child.pid() != expected_pid {
         return Err("The private benchmark changed. No other process was stopped.".into());
     }
-    #[cfg(unix)]
-    if unsafe { libc::kill(expected_pid as libc::pid_t, libc::SIGINT) } != 0 {
-        return Err("Could not request interruption. Keep Runner open.".into());
-    }
-    #[cfg(windows)]
-    {
-        let status = std::process::Command::new("taskkill")
-            .args(["/PID", &expected_pid.to_string(), "/T", "/F"])
-            .status()
-            .map_err(|_| "Could not request interruption. Keep Runner open.")?;
-        if !status.success() {
-            return Err("Could not request interruption. Keep Runner open.".into());
-        }
-    }
+    interrupt(expected_pid)?;
     Ok(json!({"status":"stop_requested","pid":expected_pid}))
+}
+/// Ask one of our own processes to end. On Windows this ends its whole tree by force.
+pub(crate) fn interrupt(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    let sent = unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) } == 0;
+    #[cfg(windows)]
+    let sent = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if sent {
+        Ok(())
+    } else {
+        Err("Could not request interruption. Keep Runner open.".into())
+    }
 }
 async fn history(app: &AppHandle) -> Result<Value, String> {
     let guard = crate::background::WorkGuard::begin()?;

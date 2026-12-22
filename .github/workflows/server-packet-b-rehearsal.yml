@@ -1,0 +1,96 @@
+name: Server Packet B Rehearsal
+
+# Runs server packet B from a clean checkout on a CPU: both harnesses, one agent task in
+# Docker and a tiny real model, with a kill, a continuation and a forced failure. Proves
+# packaging and failure behavior, not GPU use or cost. No secret is involved.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - ".github/workflows/server-packet-b-rehearsal.yml"
+      - "scripts/server_packet_a.py"
+      - "scripts/server_packet_b.py"
+      - "python/runner-core/tests/test_server_packet_b.py"
+      - "python/runner-core/src/infergrade/agent_tasks.py"
+      - "python/runner-core/src/infergrade/public_harness.py"
+      - "python/runner-core/src/infergrade/public_harness_evidence.py"
+      - "python/runner-core/src/infergrade/public_harness_inspect.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Packet B on a CPU
+    runs-on: ubuntu-latest
+    # The rehearsal's agent step may take 2,100 s (rehearsal settings only, see REHEARSAL in the script).
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash  # with pipefail, so that a failure before "| tee" counts
+    env:
+      # Leaves small-ifbench-standard, strong-mmlu-standard and strong-agent-native of the first night.
+      SKIP: bbeh small-mmlu-standard strong-ifbench-standard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Kill the packet in the middle of its second panel
+        run: |
+          python3 scripts/server_packet_b.py run --rehearse-cpu --hours 1 --skip $SKIP --output "$RUNNER_TEMP/packet" &
+          packet=$!
+          for _ in $(seq 1200); do
+            if [ -f "$RUNNER_TEMP/packet/strong-mmlu-standard/run.json" ] || ! kill -0 "$packet"; then break; fi
+            sleep 1
+          done
+          sleep 25
+          kill -KILL "$packet"
+          sleep 10
+          if pgrep llama-server; then echo "a server was left running"; exit 1; fi
+          test "$(jq -r .running.name "$RUNNER_TEMP/packet/packet.json")" = strong-mmlu-standard
+      - name: What was finished before the kill is already in a checkable archive
+        run: |
+          code=0; python3 scripts/server_packet_b.py verify "$RUNNER_TEMP/packet/packet-b.tar.gz" | tee killed.json || code=$?
+          test "$code $(jq -r '.measured[]' killed.json)" = "3 small-ifbench-standard"
+      - name: The same command finishes the packet
+        run: |
+          python3 scripts/server_packet_b.py run --rehearse-cpu --hours 1 --skip $SKIP --output "$RUNNER_TEMP/packet" | tee continued.txt
+          test "$(grep -c 'done earlier' continued.txt)" = 1
+          test "$(jq '.attempts | length' "$RUNNER_TEMP/packet/strong-mmlu-standard/report.json")" = 2
+          grep -q -- '--second-night --hours 11' continued.txt
+          jq -e '.traffic.bytes > 1000000 and .traffic.longest_gap_seconds < 30' "$RUNNER_TEMP/packet/strong-agent-native/report.json"
+          jq -e '.checks.strong.passed and .checks.strong.prompt_tokens > 1000' "$RUNNER_TEMP/packet/packet.json"
+          test -z "$(docker ps -aq --filter label=infergrade.agent-run)"
+      - name: The archive verifies offline, holds no path, and is not GPU evidence
+        run: |
+          python3 scripts/server_packet_b.py verify "$RUNNER_TEMP/packet/packet-b.tar.gz" --commit "$(git rev-parse HEAD)" | tee verdict.json
+          test "$(jq -r '.passed, .consistent_with_two_gpu_cuda, (.measured | length), (.forecast | keys[0])' verdict.json | paste -sd' ')" = "true false 3 withheld"
+          test "$(tar -tzf "$RUNNER_TEMP/packet/packet-b.tar.gz" | grep -cv -E '^packet-b/(packet\.json|SHA256SUMS|[a-z-]+/(report|rescore)\.json)$')" = 0
+          mkdir unpacked && tar -xzf "$RUNNER_TEMP/packet/packet-b.tar.gz" -C unpacked
+          if grep -rlF -e "$HOME" -e "$RUNNER_TEMP" -e "$(hostname)" unpacked; then echo "the archive names this machine"; exit 1; fi
+      - name: Forced failure keeps a checkable archive
+        run: |
+          mkdir "$RUNNER_TEMP/failed" && cp -al "$RUNNER_TEMP/packet/assets" "$RUNNER_TEMP/failed/assets"
+          code=0; python3 scripts/server_packet_b.py run --rehearse-cpu --hours 1 --skip $SKIP strong --force-failure small-ifbench-standard --output "$RUNNER_TEMP/failed" || code=$?
+          test "$code" = 3
+          code=0; python3 scripts/server_packet_b.py verify "$RUNNER_TEMP/failed/packet-b.tar.gz" | tee failed.json || code=$?
+          test "$(jq -r '.passed, .problems["small-ifbench-standard"]' failed.json | paste -sd' ')" = "false failure forced for a test"
+      - name: The real harnesses write what the packet's rules expect
+        run: INFERGRADE_TEST_PUBLIC_HARNESS=1 PYTHONPATH=python/runner-core/src:python/runner-core/tests python3 -B -m unittest -v test_server_packet_b
+      - name: Keep the redacted archives
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-packet-b-rehearsal
+          path: |
+            ${{ runner.temp }}/packet/packet-b.tar.gz
+            ${{ runner.temp }}/failed/packet-b.tar.gz
+          retention-days: 14

@@ -527,8 +527,17 @@ def _repeatability_summary(
     latency_values = _metric_values(tasks, "latency_ms")
     ttft_values = _metric_values(tasks, "time_to_first_token_ms")
     tokens_per_second_values = _metric_values(tasks, "tokens_per_second")
-    task_scores = _metric_values(tasks, "score")
-    pass_values = [1.0 if task.get("state") == "scored" and task.get("score") == 1.0 else 0.0 for task in tasks if task.get("state") in ("scored", "failed")]
+    # Different tasks can have different outcomes even when generation is deterministic.
+    task_scores = []
+    pass_values = []
+    if repetition_count >= 2:
+        task_scores = _metric_values(tasks, "score")
+        pass_values = [
+            1.0 if task.get("state") == "scored" and task.get("score") == 1.0 else 0.0
+            for task in tasks if task.get("state") in ("scored", "failed")
+        ]
+        if not task_scores and isinstance(summary.get("score"), (int, float)):
+            task_scores = [float(summary["score"])]
 
     if not latency_values:
         latency_values = _summary_metric_values(summary, ("latency_median_ms", "latency_p50_ms", "latency_p95_ms", "duration_seconds"))
@@ -536,8 +545,6 @@ def _repeatability_summary(
         ttft_values = _summary_metric_values(summary, ("time_to_first_token_ms", "ttft_median_ms", "ttft_p50_ms", "ttft_p95_ms"))
     if not tokens_per_second_values:
         tokens_per_second_values = _summary_metric_values(summary, ("tokens_per_second", "tokens_per_second_median"))
-    if not task_scores and isinstance(summary.get("score"), (int, float)):
-        task_scores = [float(summary["score"])]
 
     sample_count = max(repetition_count, len(tasks), 1)
     total_attempts = max(len(tasks), sample_count)
@@ -696,6 +703,9 @@ def _instability_reasons(
     reasons = []
     if stats["failure_rate"] >= 0.2:
         reasons.append("failure_rate_high")
+    # Keep timing statistics descriptive when different prompts were each run once.
+    if stats["repetition_count"] < 2:
+        return reasons
     for key, values, threshold in (
         ("latency", latency_values, 0.35),
         ("ttft", ttft_values, 0.50),

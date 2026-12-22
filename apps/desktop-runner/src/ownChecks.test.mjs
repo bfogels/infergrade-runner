@@ -145,6 +145,10 @@ test("every short status command that takes the native guard is in the order", (
   }
   assert.ok(guarded.includes("desktop_storage_status") && guarded.includes("desktop_gpu_status"), String(guarded));
   // These only read what the app already knows, and take no guard.
-  const free = ["desktop_background_status", "desktop_notification_status", "desktop_private_benchmark_status", "desktop_hf_credential_status"];
+  const free = ["desktop_background_status", "desktop_notification_status", "desktop_private_benchmark_status", "desktop_hf_credential_status", "desktop_experiment_status"];
+  const experiments = readFileSync(new URL("experiments.rs", folder), "utf8");
+  const status = experiments.match(/fn desktop_experiment_status\b[\s\S]*?\n}/)?.[0];
+  assert.ok(status, "expected the in-memory experiment status command");
+  assert.doesNotMatch(status, /WorkGuard|MaintenanceGuard/);
   for (const command of guarded.filter((one) => !free.includes(one))) assert.ok(listed.includes(`"${command}"`), command);
 });

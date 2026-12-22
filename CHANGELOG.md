@@ -5,6 +5,79 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## Unreleased
+
+- Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
+  find a setup for a stated document length, number of users and time limit, within a budget
+  of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
+- Adds the experimental `experimental-setup` command. It writes the setup file that
+  `experimental-worker` reads, with the SHA-256 of the model and the server, so nobody
+  has to type it by hand. With `--check` it says what is ready, and `experimental-worker
+  --only-ready` offers the Hub nothing else. A file holds up to 64 setups, as many as
+  the Hub takes from one machine.
+- Adds two public instruction benchmarks, scored by their authors' unmodified code:
+  IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
+  diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have
+  no weight in any score. Replies cut off by the token cap are counted beside the
+  score. Existing scores and default selections are unchanged.
+- Adds the experimental `public-benchmark` command. It runs a pinned, unmodified
+  public harness (EvalScope or Inspect, with small IFBench, MMLU-Pro, BBEH and
+  SciCode panels; SciCode needs Docker) against a local model server,
+  can be interrupted and resumed, and regrades saved replies offline with both the
+  harness and the benchmark authors' scorer. Results stay local and feed no score.
+  Its comparison shows gained and lost answers, time and length per question, whether
+  cut-off replies could change the result, and the noise of a repeat. `reference_v1`
+  requests can name a seed, and runs with several seeds are compared together.
+  `default_v1` uses the makers' sampler and sends no thinking switch, so the engine decides;
+  the report records how the prompt looked without the switch. On the pinned llama-server
+  that is the same prompt as with thinking switched on.
+  Two LongBench v2 panels ask about whole documents, up to eight at once, to check that
+  a setup still answers well at the load it was chosen for. `check-load` judges the change
+  on questions that took no part in choosing the settings.
+- Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
+  tool conversations, graded by the unmodified harness, with a tool for auditing how often its
+  checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.
+  Finish, regrade and compare earlier `public-benchmark` runs with the Runner version that made
+  them: this one refuses to resume any of them, to compare them with new runs, and to
+  regrade earlier Inspect runs.
+- Adds the experimental `endpoint-performance` command. It times a local model
+  server with unmodified NVIDIA AIPerf, separates the first answer from the first
+  token, and counts every request that failed or never answered. Besides short prompts it
+  can send public conversations about documents (`document-chat-30-v1`), with follow-ups
+  that may reuse what the server has read, and reports show how long finished replies took. Run `public-benchmark prepare` again to get them.
+- Lets `endpoint-performance` start and stop a pinned vLLM container on Linux with NVIDIA cards,
+  and adds `--compare` for two finished runs. It has not run on a real card yet.
+- Adds the experimental `engine-qualification` command. It compares a new llama.cpp build
+  with the one in use on pinned current models: loading, device, memory, chat template, tool
+  calls, thinking, answers and speed. The result is qualified, rejected or not proven, for
+  exactly those files. It changes no pin and offers nothing.
+- Adds the experimental `index-components` command and a draft of the rules that decide
+  whether a public benchmark is fit to be shown as a component of a capability index. It
+  finds every benchmark run in a folder, holds each component against three gates and usually
+  answers "insufficient evidence". The rules are not frozen. There is no combined number and
+  no automatic winner, and nothing feeds an existing score.
+- Adds memory, use, power and temperature of each NVIDIA card to `endpoint-performance` reports,
+  read with `nvidia-smi` about once per second, and says whose memory it is.
+- Adds four long document workloads to `endpoint-performance`, one each for 4K, 8K, 16K and 32K
+  context, made of whole public contracts, and lets document workloads run for
+  longer on one server start, with figures for every 90 requests. `contract-chat-30-4k-v2` replaces the 4K workload's first version, which held one contract
+  twice. Run `public-benchmark prepare --harness aiperf --data cuad`
+  to get them.
+- Adds the opt-in generation preset `model_chat_template_v1`. It asks any model in
+  the chat format stored in its own file, so new model families no longer need to be
+  added to a list. It refuses files without a chat template instead of sending raw
+  text, gives free-form instruction tasks up to 2,048 tokens, and records which
+  template was used and any thinking the model showed. It also switches off sampling
+  settings stored in the model file, which `llama-server` otherwise applies even at
+  temperature 0. Existing presets, scores and
+  protocol identities are unchanged.
+- Counts a llama.cpp response toward natural completion time only when the
+  server reports a recognized answer ending. Previously saved timings stay unchanged.
+- Experimental `public-benchmark` reports no longer call a reply cut off when the server says
+  it ended by itself at exactly the reply limit. The server's finish reason decides; the
+  length decides only when no usable reason was recorded. `rescore` and `compare` refuse a
+  stored run whose marks follow the old rule for such a reply.
+
 ## 0.3.74 (contract 0.3.43)
 
 - Runner now waits for confirmation before deleting downloads, clearing the

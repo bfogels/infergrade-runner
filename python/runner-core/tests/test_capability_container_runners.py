@@ -319,83 +319,186 @@ class CapabilityContainerRunnerTests(unittest.TestCase):
             "humaneval_sha256_rank_5_from_evalplus_revision_v1",
         )
 
-    def test_evalplus_runner_extracts_task_failure_classes(self):
-        fake_evalplus_data = types.SimpleNamespace(
-            get_human_eval_plus=lambda: {},
-            get_mbpp_plus=lambda: {},
-            write_jsonl=lambda *args, **kwargs: None,
-        )
-        fake_mbpp = types.SimpleNamespace(mbpp_serialize_inputs=lambda task_id, inputs: inputs)
-        fake_evalplus_evaluate = types.SimpleNamespace(evaluate=lambda *args, **kwargs: None)
+    def _evalplus_module(self, name, results=None):
+        """Load the EvalPlus wrapper against fakes; the fake evaluator only writes `results`."""
+
+        def fake_write_jsonl(path, rows, drop_builtin=False):
+            with open(path, "w", encoding="utf-8") as handle:
+                for row in rows:
+                    handle.write(json.dumps(row) + "\n")
+
+        def fake_evaluate(**kwargs):
+            with open(kwargs["output_file"], "w", encoding="utf-8") as handle:
+                json.dump(results, handle)
+
+        fakes = {
+            "evalplus": types.SimpleNamespace(),
+            "evalplus.data": types.SimpleNamespace(
+                get_human_eval_plus=lambda: {}, get_mbpp_plus=lambda: {}, write_jsonl=fake_write_jsonl
+            ),
+            "evalplus.data.humaneval": types.SimpleNamespace(HUMANEVAL_OVERRIDE_PATH=None),
+            "evalplus.data.mbpp": types.SimpleNamespace(
+                MBPP_OVERRIDE_PATH=None, mbpp_serialize_inputs=lambda _task_id, inputs: inputs
+            ),
+            "evalplus.evaluate": types.SimpleNamespace(evaluate=fake_evaluate),
+        }
         module_path = os.path.join(ROOT_DIR, "containers", "capability-evalplus", "runner.py")
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "evalplus": types.SimpleNamespace(),
-                "evalplus.data": fake_evalplus_data,
-                "evalplus.data.mbpp": fake_mbpp,
-                "evalplus.evaluate": fake_evalplus_evaluate,
+        with mock.patch.dict(sys.modules, fakes):
+            module = _load_module(name, module_path)
+        return module, fakes, fake_write_jsonl
+
+    @staticmethod
+    def _evalplus_results(statuses, base="computed", plus="computed"):
+        """Upstream-shaped results: one row per task carrying task_id and both statuses."""
+        rows = {
+            task_id: [{"task_id": task_id, "solution": "", "base_status": b, "plus_status": p,
+                       "base_fail_tests": [], "plus_fail_tests": []}]
+            for task_id, (b, p) in statuses.items()
+        }
+        count = float(len(statuses) or 1)
+        return {
+            "eval": rows,
+            "pass_at_k": {
+                "base": {"pass@1": sum(b == "pass" for b, _ in statuses.values()) / count if base == "computed" else base},
+                "plus": {
+                    "pass@1": sum(b == "pass" and p == "pass" for b, p in statuses.values()) / count
+                    if plus == "computed"
+                    else plus
+                },
             },
-        ):
-            module = _load_module("evalplus_runner_status_test_module", module_path)
+        }
 
-        self.assertEqual(
-            module._case_result_for_task(
-                "HumanEval/0",
-                [{"base_status": "pass", "plus_status": "pass"}],
-            )["failure_class"],
-            None,
-        )
-        passing = module._case_result_for_task(
-            "HumanEval/0",
-            [{"base_status": "pass", "plus_status": "pass"}],
-        )
-        self.assertTrue(passing["base_passed"])
-        self.assertTrue(passing["plus_passed"])
-        self.assertTrue(passing["passed"])
-        self.assertEqual(
-            module._case_result_for_task(
-                "HumanEval/1",
-                [{"base_status": "pass", "plus_status": "fail"}],
-            )["failure_class"],
-            "test_failed",
-        )
-        self.assertEqual(
-            module._case_result_for_task(
-                "HumanEval/2",
-                [{"base_status": "timeout", "plus_status": "timeout"}],
-            )["failure_class"],
-            "timeout",
-        )
-        self.assertEqual(
-            module._case_result_for_task("HumanEval/3", [{"base_status": "fail"}])["plus_passed"],
-            False,
-        )
+    def _evalplus_summary(self, dataset, task_ids, results):
+        module, fakes, write_jsonl = self._evalplus_module("evalplus_runner_summary_%s" % dataset, results)
+        with tempfile.TemporaryDirectory() as tempdir:
+            write_jsonl(os.path.join(tempdir, "%s_override.jsonl" % dataset), [{"task_id": t} for t in task_ids])
+            write_jsonl(os.path.join(tempdir, "predictions.jsonl"), [{"task_id": t, "completion": "x"} for t in task_ids])
+            summary_path = os.path.join(tempdir, "summary.json")
+            try:
+                with mock.patch.dict(sys.modules, fakes):
+                    module.evaluate(dataset, tempdir)
+            except ValueError:
+                self.assertFalse(os.path.exists(summary_path))
+                raise
+            with open(summary_path, "r", encoding="utf-8") as handle:
+                return json.load(handle)
 
-    def test_evalplus_primary_metric_preserves_zero_plus_score(self):
-        fake_evalplus_data = types.SimpleNamespace(
-            get_human_eval_plus=lambda: {},
-            get_mbpp_plus=lambda: {},
-            write_jsonl=lambda *args, **kwargs: None,
-        )
-        fake_mbpp = types.SimpleNamespace(mbpp_serialize_inputs=lambda task_id, inputs: inputs)
-        fake_evalplus_evaluate = types.SimpleNamespace(evaluate=lambda *args, **kwargs: None)
-        module_path = os.path.join(ROOT_DIR, "containers", "capability-evalplus", "runner.py")
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "evalplus": types.SimpleNamespace(),
-                "evalplus.data": fake_evalplus_data,
-                "evalplus.data.mbpp": fake_mbpp,
-                "evalplus.evaluate": fake_evalplus_evaluate,
-            },
-        ):
-            module = _load_module("evalplus_runner_metric_test_module", module_path)
+    def test_evalplus_retry_never_offers_an_existing_output_to_the_evaluator(self):
+        old = self._evalplus_results({"Mbpp/2": ("pass", "pass")})
+        fresh = self._evalplus_results({"Mbpp/2": ("fail", "pass")})
+        module, fakes, write = self._evalplus_module("evalplus_retry", fresh)
+        with tempfile.TemporaryDirectory() as work, mock.patch.dict(sys.modules, fakes):
+            write(os.path.join(work, "mbpp_override.jsonl"), [{"task_id": "Mbpp/2"}])
+            write(os.path.join(work, "predictions.jsonl"), [{"task_id": "Mbpp/2", "completion": "x"}])
+            path = os.path.join(work, "eval_results.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(old, handle)
+            with mock.patch.object(module, "evalplus_evaluate", return_value=None):
+                with self.assertRaises(FileNotFoundError):
+                    module.evaluate("mbpp", work)
+            self.assertFalse(os.path.exists(os.path.join(work, "summary.json")))
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), old)
+            with mock.patch.object(module, "evalplus_evaluate", wraps=module.evalplus_evaluate) as evaluator:
+                module.evaluate("mbpp", work)
+                self.assertNotEqual(evaluator.call_args.kwargs["output_file"], path)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), fresh)
+            with open(os.path.join(work, "summary.json"), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["primary_metric"]["value"], 0)
 
-        results = {"pass_at_k": {"base": {"pass@1": 1.0}, "plus": {"pass@1": 0.0}}}
-        self.assertEqual(module._primary_plus_metric_value(results), 0.0)
-        self.assertEqual(module._rounded_metric_or_zero(results, "base", "pass@1"), 1.0)
-        self.assertEqual(module._rounded_metric_or_zero(results, "plus", "pass@1"), 0.0)
+    def test_evalplus_case_requires_both_base_and_extra_tests_for_every_status_pair(self):
+        module, _fakes, _write = self._evalplus_module("evalplus_runner_status_pairs_test_module")
+        expected = {
+            ("pass", "pass"): (True, None),
+            ("pass", "fail"): (False, "test_failed"),
+            ("pass", "timeout"): (False, "timeout"),
+            ("fail", "pass"): (False, "test_failed"),
+            ("fail", "fail"): (False, "test_failed"),
+            ("fail", "timeout"): (False, "timeout"),
+            ("timeout", "pass"): (False, "timeout"),
+            ("timeout", "fail"): (False, "timeout"),
+            ("timeout", "timeout"): (False, "timeout"),
+        }
+        for (base, plus), (passed, failure_class) in expected.items():
+            result = module._case_result_for_task(
+                "HumanEval/0", [{"task_id": "HumanEval/0", "base_status": base, "plus_status": plus}]
+            )
+            self.assertEqual(result["passed"], passed, (base, plus))
+            self.assertEqual(result["failure_class"], failure_class, (base, plus))
+            self.assertEqual((result["base_status"], result["plus_status"]), (base, plus))
+            self.assertEqual((result["base_passed"], result["plus_passed"]), (base == "pass", plus == "pass"))
+
+    def test_evalplus_case_rejects_invalid_rows_without_echoing_payload(self):
+        module, _fakes, _write = self._evalplus_module("evalplus_runner_invalid_rows_test_module")
+        good = {"task_id": "Mbpp/2", "base_status": "pass", "plus_status": "pass"}
+        secret = "SECRET-PAYLOAD-TEXT"
+        invalid = [
+            [],
+            [good, dict(good)],
+            [good, "not-a-row"],
+            [dict(good, plus_status="fail"), good],
+            good,
+            ["not-a-row"],
+            [{k: v for k, v in good.items() if k != "task_id"}],
+            [dict(good, task_id=secret)],
+            [{k: v for k, v in good.items() if k != "plus_status"}],
+            [dict(good, plus_status=None)],
+            [dict(good, base_status=None)],
+            [dict(good, plus_status=secret)],
+            [dict(good, base_status="PASS")],
+            [dict(good, plus_status=True)],
+        ]
+        for payload in invalid:
+            with self.assertRaises(ValueError) as caught:
+                module._case_result_for_task("Mbpp/2", payload)
+            self.assertNotIn(secret, str(caught.exception))
+
+    def test_evalplus_summaries_use_conjunction_for_humaneval_and_mbpp(self):
+        for dataset, prefix in (("humaneval", "HumanEval"), ("mbpp", "Mbpp")):
+            ids = ["%s/%d" % (prefix, index) for index in range(4)]
+            statuses = dict(zip(ids, [("pass", "pass"), ("fail", "pass"), ("timeout", "pass"), ("pass", "fail")]))
+            summary = self._evalplus_summary(dataset, ids, self._evalplus_results(statuses))
+            self.assertEqual(summary["status"], "completed", dataset)
+            self.assertEqual(summary["scoring_policy"], "evalplus_pass_at_1_plus_conjunction_v3", dataset)
+            self.assertEqual(summary["primary_metric"], {"name": "pass_at_1_plus", "value": 0.25}, dataset)
+            self.assertEqual(summary["metrics"]["pass_at_1_base"], 0.5, dataset)
+            self.assertEqual(summary["metrics"]["passed_count"], 1, dataset)
+            self.assertEqual(summary["case_count"], 4, dataset)
+            self.assertEqual([c["passed"] for c in summary["case_results"]], [True, False, False, False], dataset)
+            self.assertEqual(summary["case_results"][2]["failure_class"], "timeout", dataset)
+
+    def test_evalplus_summary_preserves_legitimate_zero_and_perfect_scores(self):
+        ids = ["Mbpp/2", "Mbpp/3"]
+        zero = self._evalplus_summary("mbpp", ids, self._evalplus_results({t: ("fail", "fail") for t in ids}))
+        self.assertEqual((zero["status"], zero["primary_metric"]["value"]), ("completed", 0.0))
+        perfect = self._evalplus_summary("mbpp", ids, self._evalplus_results({t: ("pass", "pass") for t in ids}))
+        self.assertEqual((perfect["primary_metric"]["value"], perfect["metrics"]["passed_count"]), (1.0, 2))
+
+    def test_evalplus_summary_refuses_incomplete_or_inconsistent_results(self):
+        ids = ["HumanEval/0", "HumanEval/1"]
+        statuses = {t: ("pass", "pass") for t in ids}
+        good = self._evalplus_results(statuses)
+        base_only = self._evalplus_results(statuses)
+        del base_only["pass_at_k"]["plus"]
+        unexpected = self._evalplus_results(dict(statuses, **{"HumanEval/9": ("pass", "pass")}))
+        mixed = self._evalplus_results({"HumanEval/0": ("pass", "pass"), "HumanEval/1": ("fail", "pass")}, plus=1.0)
+        cases = [
+            ("missing", self._evalplus_results({"HumanEval/0": ("pass", "pass")}), "missing=HumanEval/1"),
+            ("unexpected", unexpected, "unexpected_count=1"),
+            ("no eval", {"pass_at_k": good["pass_at_k"]}, "eval mapping"),
+            ("eval list", dict(good, eval=[]), "eval mapping"),
+            ("base only", base_only, "pass_at_k.plus is missing or malformed"),
+            ("suite list", dict(good, pass_at_k={"base": [1.0], "plus": {"pass@1": 1.0}}), "pass_at_k.base is missing"),
+            ("pass_at_k list", dict(good, pass_at_k=[]), "pass_at_k.base is missing"),
+            ("extra-only aggregate", mixed, "plus.pass@1 disagrees"),
+            ("base disagreement", self._evalplus_results(statuses, base=0.5), "base.pass@1 disagrees"),
+        ]
+        for value in (None, float("nan"), float("inf"), 10 ** 400, 1.5, -0.25, True, "1.0"):
+            cases.append(("plus %r" % (value,), self._evalplus_results(statuses, plus=value), "plus.pass@1 is missing or invalid"))
+        for name, results, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern, msg=name):
+                self._evalplus_summary("humaneval", ids, results)
 
     def test_evalplus_evaluate_applies_subset_override_to_imported_dataset_module(self):
         calls = []
@@ -412,7 +515,7 @@ class CapabilityContainerRunnerTests(unittest.TestCase):
             with open(kwargs["output_file"], "w", encoding="utf-8") as handle:
                 json.dump(
                     {
-                        "eval": {"HumanEval/0": [{"base_status": "pass", "plus_status": "pass"}]},
+                        "eval": {"HumanEval/0": [{"task_id": "HumanEval/0", "base_status": "pass", "plus_status": "pass"}]},
                         "pass_at_k": {"base": {"pass@1": 1.0}, "plus": {"pass@1": 1.0}},
                     },
                     handle,

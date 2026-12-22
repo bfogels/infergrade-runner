@@ -1,9 +1,11 @@
 """Command-line entrypoints for running and inspecting InferGrade bundles."""
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
+import shlex
 import socket
 import sys
 import subprocess
@@ -12,13 +14,14 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__
+from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
 from infergrade.benchmark_catalog import load_capability_catalog
 from infergrade.doctor import run_doctor
 from infergrade.environment import capture_environment
+from infergrade import experimental_setup
 from infergrade.images import install_known_images
 from infergrade.adapters.openai_compatible import OpenAICompatibleAdapter
 from infergrade.observed_runtime import (
@@ -41,6 +44,7 @@ from infergrade.pairing import (
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
 from infergrade.run_configs import request_from_run_config_document
+from infergrade.measurement_readiness import EXIT_DEFERRED, MeasurementDeferred
 from infergrade.runner import run_infergrade
 from infergrade.runtimes import NativeRuntimeCommandError, install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
 from infergrade.support import build_support_export, write_support_export
@@ -64,6 +68,15 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 
 ADVANCED_COMMANDS = {
+    "agent-tasks",
+    "experimental-setup",
+    "experimental-worker",
+    "endpoint-performance",
+    "engine-qualification",
+    "index-components",
+    "endpoint-tune",
+    "public-benchmark",
+    "helmet-rag",
     "run",
     "private-history",
     "run-job",
@@ -158,6 +171,14 @@ def _add_run_request_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+READINESS_HELP = (
+    "On macOS with native llama.cpp, this command checks the kernel memory pressure level before resolving and "
+    "loading the model and before each speed profile. If the host is not ready it launches nothing more, scores "
+    "nothing and exits 75; rerun with --resume and the same --output to continue. Listener jobs (start, worker, "
+    "run-job) and benchmark-local do not take these readings."
+)
+
+
 def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     """Build the top-level InferGrade CLI parser."""
     parser = argparse.ArgumentParser(
@@ -170,7 +191,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     metavar = None if show_advanced else "{%s}" % ",".join(DEFAULT_COMMANDS)
     subparsers = parser.add_subparsers(dest="command", required=True, metavar=metavar)
 
-    run_parser = subparsers.add_parser("run", help=_command_help("run", "Run or simulate an InferGrade bundle.", show_advanced))
+    run_parser = subparsers.add_parser("run", help=_command_help("run", "Run or simulate an InferGrade bundle.", show_advanced), epilog=READINESS_HELP)
     _add_run_request_arguments(run_parser)
 
     history_parser = subparsers.add_parser("private-history", help=_command_help("private-history", "Read local private benchmark metadata.", show_advanced))
@@ -339,7 +360,7 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     publish_config_parser.add_argument("--created-by")
     _add_api_token_argument(publish_config_parser)
 
-    run_config_parser = subparsers.add_parser("run-config", help=_command_help("run-config", "Fetch a run config from the API and execute it.", show_advanced))
+    run_config_parser = subparsers.add_parser("run-config", help=_command_help("run-config", "Fetch a run config from the API and execute it.", show_advanced), epilog=READINESS_HELP)
     run_config_parser.add_argument("--api-url", required=True)
     run_config_parser.add_argument("--run-config-id", required=True)
     run_config_parser.add_argument("--output")
@@ -462,13 +483,71 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     observe_parser.add_argument("--generation-timeout-seconds", type=float, default=300.0)
     observe_parser.add_argument("--output", help="Optional path for the redacted observed result.")
 
+    harness_parser = subparsers.add_parser(
+        "public-benchmark",
+        help=_command_help("public-benchmark", "Experimental: run a pinned public benchmark harness against a local model.", show_advanced),
+    )
+    public_harness.add_arguments(harness_parser)
+
+    helmet_parser = subparsers.add_parser(
+        "helmet-rag",
+        help=_command_help("helmet-rag", "Experimental: run HELMET's fixed-passage questions against a local model server.", show_advanced),
+    )
+    public_harness_helmet.add_arguments(helmet_parser)
+
+    performance_parser = subparsers.add_parser(
+        "endpoint-performance",
+        help=_command_help("endpoint-performance", "Experimental: time a local model server under a fixed load.", show_advanced),
+    )
+    endpoint_performance.add_arguments(performance_parser)
+
+    qualification_parser = subparsers.add_parser(
+        "engine-qualification",
+        help=_command_help("engine-qualification", "Experimental: compare a new llama.cpp build with the one in use.", show_advanced),
+    )
+    engine_qualification.add_arguments(qualification_parser)
+    tuner_parser = subparsers.add_parser(
+        "endpoint-tune",
+        help=_command_help("endpoint-tune", "Experimental: plan performance runs that find a setup for your traffic.", show_advanced),
+    )
+    endpoint_tuner.add_arguments(tuner_parser)
+
+    agent_parser = subparsers.add_parser(
+        "agent-tasks",
+        help=_command_help("agent-tasks", "Experimental: run pinned Terminal-Bench tasks against a local model.", show_advanced),
+    )
+    agent_tasks.add_arguments(agent_parser)
+
+    index_parser = subparsers.add_parser(
+        "index-components",
+        help=_command_help("index-components", "Experimental: check finished benchmark runs against the draft rules for a capability index.", show_advanced),
+    )
+    index_components.add_arguments(index_parser)
+
+    jobs_parser = subparsers.add_parser(
+        "experimental-worker",
+        help=_command_help("experimental-worker", "Experimental: run typed benchmark jobs queued by the paired Hub.", show_advanced),
+    )
+    experimental_jobs.add_arguments(jobs_parser)
+
+    setup_parser = subparsers.add_parser(
+        "experimental-setup",
+        help=_command_help("experimental-setup", "Experimental: name one model and server for the experimental worker.", show_advanced),
+    )
+    experimental_setup.add_arguments(setup_parser)
+
     return parser
+
+
+def _warn_ignored_field(line: str) -> None:
+    """Standard error only: commands print machine-readable results on standard output."""
+    print("warning: request file: %s" % line, file=sys.stderr)
 
 
 def _request_from_args(args: argparse.Namespace):
     """Resolve a RunRequest from either a request file or direct CLI flags."""
     if args.request_file:
-        request = request_from_file(args.request_file, simulate=not args.real_run)
+        request = request_from_file(args.request_file, simulate=not args.real_run, warn=_warn_ignored_field)
         request.resume = bool(args.resume)
         if args.output:
             request.output_dir = args.output
@@ -504,7 +583,7 @@ def _request_for_doctor(args: argparse.Namespace):
             raise SystemExit("Failed to fetch run config %s from %s: %s" % (args.run_config_id, api_url, exc))
         return request_from_run_config_document(payload, simulate=False)
     if args.request_file:
-        return request_from_file(args.request_file, simulate=False)
+        return request_from_file(args.request_file, simulate=False, warn=_warn_ignored_field)
     provided = any(getattr(args, name, None) is not None for name in ("model", "backend", "tier"))
     if provided:
         missing = [name for name in ("model", "backend", "tier") if getattr(args, name) is None]
@@ -730,15 +809,40 @@ def main(argv: Optional[list] = None) -> int:
               "Private benchmarks on this machine: %s" % len(result["results"]))
         return 0
 
+    if args.command == "public-benchmark":
+        return public_harness.command(args)
+
+    if args.command == "helmet-rag":
+        return public_harness_helmet.command(args)
+
+    if args.command == "agent-tasks":
+        return agent_tasks.command(args)
+
+    if args.command == "index-components":
+        return index_components.command(args)
+    if args.command == "experimental-setup":
+        return experimental_setup.command(args)
+    if args.command == "experimental-worker":
+        return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
+    if args.command == "endpoint-performance":
+        return endpoint_performance.command(args)
+    if args.command == "engine-qualification":
+        return engine_qualification.command(args)
+    if args.command == "endpoint-tune":
+        return endpoint_tuner.command(args)
+
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
         try:
-            result = run_private_benchmark(
-                args.model_file, args.use_case, args.tier,
-                args.llama_cpp_cli_path, args.llama_cpp_server_path,
-                emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
-                **({"cuda_device_uuids": args.cuda_device_uuids} if args.cuda_device_uuids else {}),
-            )
+            with one_benchmark.by_hand():
+                result = run_private_benchmark(
+                    args.model_file, args.use_case, args.tier,
+                    args.llama_cpp_cli_path, args.llama_cpp_server_path,
+                    emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                    **({"cuda_device_uuids": args.cuda_device_uuids} if args.cuda_device_uuids else {}),
+                )
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit("Private benchmark could not finish: %s" % exc) from exc
         print(json.dumps(result, sort_keys=True) if args.json else
@@ -748,7 +852,11 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "bench":
         from infergrade.speed_bench import cli_main as bench_main
 
-        return bench_main(args)
+        try:
+            with one_benchmark.by_hand():
+                return bench_main(args)
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
 
     if args.command == "gpu-choice":
         from infergrade.cuda_device_policy import policy_status, set_policy
@@ -869,11 +977,14 @@ def main(argv: Optional[list] = None) -> int:
                 timeout_seconds=args.probe_timeout_seconds,
                 generation_timeout_seconds=args.generation_timeout_seconds,
             )
-            payload = run_observed_quick_suite(
-                adapter,
-                tier=args.tier,
-                max_tokens=args.max_tokens,
-            )
+            with one_benchmark.by_hand():
+                payload = run_observed_quick_suite(
+                    adapter,
+                    tier=args.tier,
+                    max_tokens=args.max_tokens,
+                )
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
         except ObservedRuntimeError as exc:
             raise SystemExit("Observed runtime could not be used: %s" % exc.code)
         except ValueError as exc:
@@ -1256,9 +1367,7 @@ def main(argv: Optional[list] = None) -> int:
             request.output_dir = args.output
         request.resume = bool(args.resume)
         _reject_unavailable_standalone_upload(request)
-        result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
-        print(json.dumps(result, indent=2, sort_keys=True))
-        return 0
+        return _run_local_request(request)
 
     if args.command == "run-job":
         execution_mode = _resolve_local_execution_mode(args.execution_mode, allow_cloud=True)
@@ -1350,6 +1459,8 @@ def main(argv: Optional[list] = None) -> int:
         elif args.once:
             if result.get("admission_paused"):
                 print("New benchmarks are paused; queued jobs keep their place.")
+            elif result.get("held_back_by"):
+                print("%s Queued jobs keep their place." % result["held_back_by"])
             elif result.get("completed"):
                 print("Benchmark completed.")
             elif result.get("claimed"):
@@ -1416,7 +1527,36 @@ def main(argv: Optional[list] = None) -> int:
 
     request = _request_from_args(args)
     _reject_unavailable_standalone_upload(request)
-    result = run_infergrade(request, emit_progress=lambda message: print(message, file=sys.stderr, flush=True))
+    return _run_local_request(request)
+
+
+def _not_now(reason: Exception) -> int:
+    """Say why a run did not start. The exit status is the one of a deferral, because it can be tried again later."""
+    print(str(reason), file=sys.stderr, flush=True)
+    return EXIT_DEFERRED
+
+
+def _run_local_request(request) -> int:
+    """Run one direct `run` or `run-config` request with host readiness checkpoints.
+
+    These are the only callers that opt in, because the user can continue the same output with --resume. A deferral
+    prints its reason and the resume command, then exits 75 (EX_TEMPFAIL). Other failures are unchanged.
+    """
+    try:
+        with contextlib.nullcontext() if request.simulate else one_benchmark.by_hand():
+            result = run_infergrade(
+                request,
+                emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                measurement_readiness=True,
+            )
+    except one_benchmark.Busy as exc:
+        return _not_now(exc)
+    except MeasurementDeferred as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        if request.output_dir:
+            print("To continue, rerun the same command with --resume --output %s" % shlex.quote(str(request.output_dir)),
+                  file=sys.stderr, flush=True)
+        return exc.exit_code
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

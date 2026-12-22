@@ -1,0 +1,660 @@
+# Public benchmark lane (experimental)
+
+Runs a pinned, unmodified public benchmark harness against one local model
+server, then regrades the saved replies offline. Runner starts or attaches to
+the server, calls the harness's own command line, reads its logs and counts
+outcomes. The harness writes every prompt and grades every reply.
+
+Results stay on this machine. They are not result bundles, feed no score and
+appear in no ranking. These panels test the machinery and estimate cost. They are
+too small to compare models.
+
+| Panel | Benchmark | Harness | Items |
+|---|---|---|---|
+| `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
+| `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
+| `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
+| `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
+| `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |
+| `longbench-v2-docs-24-v1`, `-88-v1` | LongBench v2 | EvalScope 1.16.0 | 24 or 88 questions about whole documents, several at once if asked. See [document questions](document_questions.md) |
+| `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
+| `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
+
+Two benchmarks are diagnostics with weight 0: BFCL multi-turn and SuperGPQA. Every report, regrade and
+comparison says so. `index-components` shows them beside the components of a capability index but never judges
+them. Code that combines results of several benchmarks has to use `public_harness.headline_reports`,
+which refuses both by default.
+
+## Use it
+
+```bash
+infergrade public-benchmark prepare
+infergrade public-benchmark run --request-file request.json --output runs/one
+infergrade public-benchmark run --request-file request.json --output runs/one --resume
+infergrade public-benchmark rescore --output runs/one
+```
+
+`prepare` is the only step that uses the network. It installs both locked harnesses
+(about 1.2 GB, Python 3.11 to 3.13; `--harness` picks one) under `~/.cache/infergrade/harness`, or
+`INFERGRADE_HARNESS_CACHE_DIR`. macOS and Linux only. A change to a dataset or scorer gets its own folder.
+New preparations can reuse a verified Python environment under `packages/` when
+the interpreter, package pins, lock and build settings match. Older standalone
+installs still work. Keep the shared package folders while any prepared harness
+links to them. An incomplete or damaged environment is never rebuilt in place.
+
+MRCR needs a 191 MB dataset that is fetched only on request:
+`infergrade public-benchmark prepare --data openai_mrcr`. Give the server at least
+40,960 tokens of context and allow at least 1,024 output tokens per item. The longest
+item has 31,162 tokens, counted with another tokenizer than your model's. If a
+conversation does not fit, llama-server refuses it and the run gets no score. **A reply
+that is cut off still earns part of the score,** so check that `hit_token_cap` is 0.
+
+```json
+{
+  "request_version": "infergrade.public_harness_request.experimental_v1",
+  "panel": "ifbench-30-v1",
+  "protocol": "paired_v1",
+  "model": {"label": "my-model-q4", "path": "/models/m.gguf", "sha256": "<sha256>"},
+  "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
+             "context_tokens": 8192, "gpu_layers": 99},
+  "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 61440,
+             "wall_seconds": 3600, "request_timeout_seconds": 600}
+}
+```
+
+To use a server you already run, give `"model": {"label": "..."}` and
+`"server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "..."}`.
+Loopback only. Runner leaves that server running and labels the result
+`community_observation`. On Linux with NVIDIA cards, Runner can also start [vLLM](#vllm).
+
+Three protocols. They differ in the sampler and in the thinking switch,
+`chat_template_kwargs.enable_thinking`, which two of them send with every request and the
+third never sends:
+
+| Protocol | Thinking switch sent | Sampler | `thinking.requested` in the report |
+|---|---|---|---|
+| `paired_v1` | `false` | Greedy, every other sampler off | `off` |
+| `reference_v1` | `true` | Quoted from the model card | `on` |
+| `default_v1` | None. The request holds no `chat_template_kwargs` at all | Quoted from the model card | `no_switch_sent` |
+
+- `paired_v1` compares setups of one model.
+- `reference_v1` runs a model as its makers recommend. The sampler is quoted from the
+  model card at a fixed revision. Settings the card does not mention are switched off,
+  not left to the server.
+- `default_v1` means: no switch sent; the engine decides. It is what a chat app sends that
+  says nothing about thinking, and it is not "the model's own default", because the engine
+  can fill in a default before the model's template runs (see below). It takes the same
+  quoted sampler and seed as `reference_v1`. A test compares the request bodies a stand-in
+  server received under both: they are equal except for the switch.
+
+```json
+"protocol": "reference_v1",
+"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95},
+            "source": "https://huggingface.co/<org>/<model>/blob/<commit>/README.md"},
+"seed": 2
+```
+
+`seed` is optional: a whole number from 1 to 2147483647, or 1 if left out. Only `reference_v1` and
+`default_v1` with a temperature above 0 take one. `paired_v1` draws nothing and always sends 1.
+
+### What happens when no switch is sent
+
+Runner does not assume it. Before the first question it asks the server to render one short
+question three times: with thinking switched on, switched off, and with no switch.
+`reported_server.thinking_switch` says whether on and off gave different prompts.
+`reported_server.prompt_without_switch` says what the third prompt looked like:
+
+| Value | The prompt without a switch |
+|---|---|
+| `same_as_on` | equals the one with thinking switched on |
+| `same_as_off` | equals the one with thinking switched off |
+| `differs_from_both` | equals neither |
+| `template_has_no_switch` | equals both, because on and off give the same prompt |
+| empty | was not rendered by this server |
+
+Every protocol records this. What the model then did is read from its replies, as before:
+`summary.items_with_reasoning` counts the replies that hold thinking, and `thinking.verdict`
+sums up what the replies and the template showed. See the [limits](#limits-of-this-version) of this evidence.
+
+**On a managed llama-server, no switch means the server's default: on, for a template that has the switch.** In the
+pinned build b13368 (llama.cpp commit `7b923e60a`), the server decides once at start-up:
+thinking is enabled unless it was started with `--reasoning off`, and only if the template
+supports the switch (`tools/server/server-context.cpp`). `--reasoning` defaults to `auto`
+(`common/arg.cpp`, `common/common.h`), Runner's launch does not pass it, and a managed server
+gets no `LLAMA_ARG_*` variable from the environment. Every request starts from that value, and
+of what Runner sends only `enable_thinking` changes it (`tools/server/server-common.cpp`). The
+template is always given an explicit true or false (`common/chat.cpp`), so it never sees an
+undefined switch and its own default is never reached. `/apply-template` goes through the same
+code, so the probe shows what a chat request gets.
+
+So on this engine, whenever `prompt_without_switch` is `same_as_on`, a `default_v1` run sends
+the same prompts as a `reference_v1` run with the same sampler and seed. It is a second run of
+the same setup, not a third state. The value is on disk before the first question, in `run.json`
+under `attempts[-1].server.prompt_without_switch`, so such a run can be stopped before it costs
+anything. Other engines, other llama.cpp builds and an attached server started with other
+options can behave differently, which is why the value is recorded on every run and never assumed.
+A resumed run reports the value of its last attempt.
+
+Unknown fields are refused. There is no simulated mode.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every scheduled item was answered and graded, or the regrade matched |
+| 2 | Refused or failed; nothing to score |
+| 3 | Stopped early; `--resume` continues it |
+| 4 | The regrade did not match |
+
+## What is checked
+
+- **Same questions.** A panel is a list of item ids chosen by a written rule
+  before any model ran. Every saved reply must carry the pinned item's id and its
+  question, and each grade must be for the saved reply. For Inspect panels the
+  message sent must equal, byte for byte, what plain Inspect sends for that item.
+- **Same harness.** On each run every file of EvalScope, inspect-ai and inspect-evals is
+  compared with a pinned copy of the published package's file list, and the authors' scorer and data with fixed
+  digests. Other dependencies are digest-checked when downloaded, not on each run.
+- **Same requests.** A test compares all 30 request bodies with a plain EvalScope
+  call that loads the dataset itself. They are identical.
+- **Settings that took effect.** A managed server must confirm its context size,
+  its chat template and its GPU layers in this attempt, or no question is asked.
+  If the request names [KV cache types](kv_cache_precision.md), the server's log must
+  show those too, with flash attention on.
+- **One server per run.** An attached server is checked before and after each attempt.
+  If the two differ, the run never gets a score. A resume is refused if the server's build, model, chat
+  template, context, slots or GPU layers changed, or if it does not report them.
+  vLLM does not, so an interrupted run against an attached vLLM server has to start
+  again in a new folder.
+- **Real replies only.** EvalScope stores some server errors as if they were
+  replies. An item counts only if the model finished it, with a token count inside
+  the cap.
+- **A logged generation per reply.** For a managed server, each saved reply needs
+  its own generation of the same token length in the server's log, over all
+  attempts. An attached server offers no such proof.
+- **Plain greedy sampling.** Model files can carry their own sampling defaults, which
+  llama-server applies to anything a request leaves out. LFM3, for example, brings
+  a repetition penalty of 1.1. The paired protocol switches these off by name and
+  fixes the sampler order. A managed run gets no score unless the server's log shows
+  the same settings and greedy selection. It stops after two replies if they differ.
+- **One outcome per item.** Missing, repeated and failed items are counted over
+  all scheduled items. There is no score unless every item was graded.
+- **Limits.** Output tokens, total tokens and wall time, including model loading,
+  earlier attempts and killed ones. The total-token limit is checked after each
+  reply, so one reply can pass it; that run gets no score.
+- **A calm machine.** On macOS a run starts only at normal memory pressure, and
+  stops at critical pressure. No run starts beside another benchmark. A managed run
+  also refuses to start beside another local model server. An attached run cannot
+  tell which server is being measured, so other servers are your responsibility.
+
+`rescore` grades the saved replies again without a model server. First it reads every reply's
+length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
+anything else. The report must also be what the run left in its folder: the same settings and attempts as in
+`run.json`, a last attempt that finished, and clear about who started the server. For managed vLLM everything
+that the report says about the server is worked out again from the saved log, replies and settings.
+For managed llama.cpp the saved server log is read again too: each attempt must say what its own part of the
+log says, and the log must show every reply, at its length and under the requested sampler. A run from before
+`run.json` kept the place where each attempt begins is checked on the sum of its attempts.
+The answers to grade against always come from the pinned dataset, not from the copy in the run's folder.
+This finds a report that does not fit its own folder. It is no proof of where the folder came from:
+someone who changes every file to fit is not found out.
+
+If Runner was killed in the moment between writing the report and `run.json`, `rescore` refuses and says so.
+Continue the run with `--resume`. A run on managed vLLM cannot be resumed and has to be made again.
+
+- **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
+  commit. EvalScope carries its own version of the IFBench scorer, so agreement is
+  worth checking.
+- **SuperGPQA:** by the harness only, and its answer reader has a serious weakness. It
+  reads the last line first, and takes a line that starts with the word "I" or "A" as
+  that choice. So a correct `ANSWER: C` followed by "I hope this helps!" is scored as I.
+  In a test with 26 correct replies, adding that line left 1 correct. Nothing in the
+  report flags it. Use this panel as a diagnostic only, and never to compare models
+  that differ in how they end a reply.
+- **MRCR:** by the harness only. The score is how closely the reply matches the hidden
+  passage, from 0 to 1, so the report gives a mean and no pass count. EvalScope ignores
+  blank space before the required opening code, which OpenAI's own script does not.
+- **Inspect panels:** the whole upstream task runs again against a loopback stub that
+  can only repeat saved replies to exactly the same questions. A changed question
+  would get no answer, so this also checks the questions. No separate authors' scorer
+  is pinned, and the report says so.
+
+This proves the grading of the saved text, not where the text came from.
+
+An item the model left unanswered counts as wrong, as in both harnesses.
+
+## vLLM
+
+**State:** built and tested with stand-ins for Docker, the cards and the server. No NVIDIA card and no
+real vLLM has run it yet, so there is no CUDA result.
+
+This asks the same questions on the same pinned container that
+[`endpoint-performance`](endpoint_performance.md#vllm) times, started with the same command. So the
+quality of a vLLM setup can be checked at the setting and load that its speed was measured at. Image, model files,
+machine needs, options and names of failures are described there. Take `model` and `server` from the speed run's request:
+
+```json
+"protocol": "paired_v1",
+"model": {"label": "my-model", "repository": "ORG/MODEL", "revision": "<commit>",
+          "folder": "/models/my-model", "files": {"config.json": "<sha256>", "model.safetensors": "<sha256>"}},
+"server": {"mode": "managed_vllm", "cards": [0], "format": "bfloat16", "context_tokens": 49152,
+           "max_sessions": 4, "memory_share": 0.9, "prefix_caching": false},
+"concurrency": 4
+```
+
+`concurrency` is for [document panels](document_questions.md) only. Every other panel asks one question at a time.
+
+**Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
+`concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
+and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
+
+**What the report adds.** `operating_point` has one line for each of model, weight format, engine build, image, chat
+template, cards, context, KV cache precision, sessions, batch size and prefix caching:
+
+| `state` | Meaning |
+|---|---|
+| `confirmed` | The server shows what was requested |
+| `observed` | Nothing was requested; this is what the server shows |
+| `unknown` | Nothing shows it. `observed` is null and is never filled in from the request |
+| `differs` | Not as requested. Such a server is refused before the first question |
+
+`source` says where it was read. The KV cache precision is usually `unknown`: vLLM says `auto`, which is a rule and
+not a precision. `sessions` rests on the options as the server read them. The model line shows the folder the server read,
+beside the digest of the weights Runner found there before the start.
+
+**What a score needs.** All settings are read again after the last question and must be the same. Docker must confirm that
+the container is gone. And the container's whole log and token counter must fit the saved replies exactly:
+
+- **Sampler.** vLLM logs 24 settings for each request. All must be the expected ones for plain greedy answers with the full
+  reply limit. Any other value, a missing setting or one that Runner does not know gives `server_used_another_sampler`.
+- **Requests and tokens.** The server belongs to this run, so there must be one request per reply, and as many counted
+  tokens as the replies hold together. More gives `server_logged_more_than_this_run`, fewer
+  `server_log_does_not_account_for_every_reply`. A question that the harness had to ask twice also leaves too many, so
+  such a run gets no score.
+- **Origin.** vLLM returns the ID that it logs. The IDs of the saved replies and of the logged requests must be the same
+  ones, each once, in any order, or the outcome is `replies_are_not_from_this_server`. Every reply must name the served
+  model (`replies_name_another_model`). A missing ID or model name gives `replies_do_not_say_where_they_came_from`.
+  EvalScope and Inspect both save the two fields, and a harness that is not known to is refused before the start.
+
+Without a score the replies stay in the report, and `accounting` shows both sides of the count, how many saved IDs are
+in the log and one digest over them. The IDs themselves stay in the private folder. After the first two replies Runner
+looks at the sampler once, only to stop a wrong run early. Passing that proves nothing.
+
+**What the server does not show**, listed in `accounting` too: the length of each single reply, which llama-server
+does log; the question of each request, so an ID ties a reply to this server and not to its question; `logit_bias`,
+`allowed_token_ids`, `repetition_detection` and `trace_decode_token_ids`, which vLLM accepts but does not log and
+Runner never asks for; and the end tokens that vLLM adds from the model's own files after it has logged the request.
+
+vLLM can log each reply with its ID (`--enable-log-outputs`), and the number of its tokens only in its debug log. Runner uses
+neither, because the container is started exactly as for a speed run. So tokens are compared in total, not per reply.
+
+**The load** of a document run is read from vLLM's log, where Runner has it write once per second how many requests are
+running. `most_at_once` is therefore a sample: it can miss a very short peak. Requests that wait for memory do not count. The log has to
+show exactly the requested load, also if `max_sessions` allows more. Less gives no score (`load_was_not_reached`), and
+neither does more (`server_did_more_at_once_than_asked`), because then the server did other work too. `rescore` checks this again
+and refuses a document report that does not state its load.
+
+**Stopping.** The container is removed after the run, after Ctrl-C at any point, when Runner is killed, and after a refusal.
+`server_removed` is Docker's confirmation. A stopped run keeps its replies but **cannot be resumed**: vLLM's counters
+start again with each container, so they could not account for the earlier replies. Choose a new folder.
+
+**Not yet:** `check-load`, `check-curve`, `index-components` and the [experimental worker](experimental_worker.md) refuse these runs. `rescore` takes them, and
+`compare` takes [two of them](#two-weight-formats-on-vllm).
+
+## Compare two runs
+
+```bash
+infergrade public-benchmark compare --comparator runs/q8 --candidate runs/q4 --margin 0.03 --repeat runs/q4-again
+```
+
+Every run must be finished, and regraded as it is now: the regrade holds a digest of
+the report. The command asks no model and grades nothing. It recomputes the totals from
+the items and refuses a report that does not add up.
+Choose the margin, the loss you accept, before the runs. For several planned claims,
+divide the error rate: `--alpha 0.01` for five.
+
+The comparator, such as Q8, is what the candidate is measured against. It is not the
+truth: nothing here says how the full-precision model would answer, and a difference can
+be an improvement.
+
+For llama.cpp it **refuses** two runs that differ in anything but the model file: panel, protocol,
+limits, seed, server file and settings, harness, Runner's lane code, or what the server
+reported about its build, chat template, context and GPU layers. It does not know whether both ran
+on the same machine, so make sure of that yourself.
+
+One other pair is taken: two runs of **one** model file that name different
+[KV cache types](kv_cache_precision.md) and differ in nothing else. The output then says
+`"differs_in": "kv_cache"`. A pair that differs in the file and in the types is refused.
+
+### Two weight formats on vLLM
+
+Two runs on [Runner's vLLM container](#vllm) answer the question whether, for example, an AWQ folder does as well as the bfloat16
+one it was made from. `compare` takes them if **only the model folder and `server.format` differ**. Everything else has to be the same: image, card numbers,
+names and driver, context, sessions, memory share, prefix caching, limits, harness and Runner's code, and what the servers reported about their build, chat
+template, context, sessions and tokens per batch. Each report must also agree with its request, with the pinned container and with itself: every setting that Runner
+asks for has to be there with its value, and the server after the last question has to be the one from before the first.
+If both sides have the same files and the same format, vLLM must also have loaded them the same way: architecture, weight method, number type and cache type. So a
+repeat on a server that computed in another type is refused and never passes as noise.
+A run from before Runner recorded the number type (`computes_in`) can still be regraded, but not compared.
+
+A model folder is more than its weights. So the output has a `vllm` section:
+
+| Field | Meaning |
+|---|---|
+| `same_on_both` | What both servers reported and what had to be equal. Null means that neither showed it |
+| `weights` | For each side: the format, how the model's own `config.json` describes it, the number type vLLM computes in, and the one it says for the KV cache. With `auto` it does not say which. For a quantized model the folder chooses the type, so this is part of what is compared |
+| `model_files_that_differ` | Also files besides the weights, such as another tokenizer or other end tokens. A note names them, because a difference in answers can then come from them |
+| `prompts_with_another_token_count` | If it is not 0, the two models did not read the same input. Null if a count is missing |
+| `preemptions` | How often vLLM threw out a running request and started it over |
+
+None of these changes a verdict: the comparison is about the two folders as they are. vLLM does not promise the same reply twice, so use `--repeat`.
+
+**Refused:** a run on llama.cpp against one on vLLM, one card against two, or another image. There the whole setup differs, and this comparison could not say what a
+difference comes from. Nobody has run this on a real container or card yet. The tests use a stand-in for both.
+
+### What was found
+
+Each question lands in one of four groups: both right, both wrong, gained or lost. So an
+equal total cannot hide changed answers. `outcome` sums them up, the same way in both
+directions, from the interval of candidate minus comparator (95% unless you set `--alpha`):
+
+| `outcome` | Meaning |
+|---|---|
+| `improvement_detected`, `loss_detected` | The whole interval is on one side of zero. `change_detected` says the same as `gain` or `loss` |
+| `equivalent_within_margin` | The whole interval is within the margin, and includes zero |
+| `unresolved` | None of these |
+| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
+
+A `default_v1` run asked for nothing about thinking, so nothing its replies hold can contradict
+the request: neither thinking rule applies to it. How many replies hold thinking is shown and is
+never a reason to withhold or a judgement of quality. Every other reason applies as before.
+A `default_v1` run is never compared with a run of another protocol, even where the engine made
+both send the same prompts. A managed `default_v1` run is refused if its report lacks
+`prompt_without_switch`, because the state it ran in was then not established. Two `default_v1`
+runs are refused if the values differ, also if only one of them has a value.
+
+Found is not the same as important. `larger_than_margin` is true if the whole interval lies
+beyond the margin, false if all of it lies within, and empty if neither is certain. An
+interval from -2.8 to -0.4 points is a real loss **and** within a 3-point margin. An
+improvement is not a claim until new questions confirm it.
+
+`verdict` answers the narrower question "is damage ruled out?":
+
+| `verdict` | The interval |
+|---|---|
+| `no_damage_beyond_margin` | Lies entirely above minus the margin |
+| `damage_beyond_margin` | Lies entirely below minus the margin |
+| `unresolved` | Neither. `items_to_clear` estimates how many questions it would take to rule out damage, and `items_for_equivalence` how many for `outcome` |
+
+So an interval from -1 to 5 points rules out damage, while `outcome` is `unresolved`.
+
+"No damage" also needs a low-bit control that does show a loss, and a repeat. The command
+does not check the control, and a withheld run cannot serve as one. `passed` shows what each
+run got right, so that two runs near zero are not mistaken for two good ones. Use one Runner
+version for all runs you compare; `analysis` records which code made the comparison. The
+method and its limits are in [paired difference](paired_difference.md).
+
+### The reply limit
+
+A reply is **cut off** (`hit_token_cap`) when the server says it stopped the reply at the
+limit: the finish reason is `max_tokens`. A reply that ended by itself (`stop`) is whole,
+also when it is exactly as long as the limit. Only when the server gives no usable finish
+reason does the length decide, and then reaching the limit counts as cut off. Such a reply
+is not graded in any case, and neither is one longer than its limit, because then the
+limit was ignored.
+
+A reply that was cut off might have ended differently with more room. So every result is
+worked out three times: as graded, with every question that was cut off in either run
+counted as lost, and with all of them counted as won. If `outcome`, `larger_than_margin`,
+`verdict` or `change_detected` is not the same all three times, `budget_specific` is true and
+`budget_label` names the limit it holds for. `cut_off_check` shows all three.
+
+### Time and length
+
+Every report has an `observed` section, and the comparison shows it for both sides.
+
+- **Seconds and output tokens per question:** median, 95th percentile (nearest rank),
+  longest and total. A missing value is counted, ranks as the largest and leaves no total.
+- **Per correct and finished answer:** all time or tokens spent, also on wrong answers,
+  divided by the answers that were correct and finished. Empty if there were none. Cut-off
+  and empty replies are never finished. It depends on the reply limit: a higher one lets
+  hopeless replies run longer.
+- **On time:** the share of all scheduled questions that were correct and finished within
+  10, 30, 60, 120 and 240 seconds.
+- `side_by_side` has the ratios, question by question, and is empty if any value is missing.
+
+These times are **indicative**. They come from quality runs, on a machine that other
+programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
+other machines, but only compare them between files of one model.
+
+BFCL conversations and SciCode problems span multiple replies. Their time and token
+totals cover the whole item. The token cap applies to each reply, so these reports
+leave the per-item limit and token curve null and record the per-reply limit.
+`check-curve` refuses these panels. SciCode step counts have no binary success label.
+Step changes stay grouped by problem across all seeds. In these comparisons, `items`
+counts distinct problems or conversations and `items_per_side` includes each seed.
+`reply_counts` counts individual replies on each side. `replies_per_side` is null if
+the counts differ or are unknown. A changed hash identifies a changed item. The number of
+changed replies within it is unknown. BFCL timing uses elapsed conversation time
+including tool calls. SciCode uses cumulative model response time and reports
+elapsed problem time separately.
+
+`correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
+questions that were correct and finished in fewer than N tokens. It stops at the run's own
+limit. A reply that ended by itself at exactly N tokens is whole at a limit of N, but it is
+not among the replies that finished in fewer than N, so each point can be too low by those
+replies and never too high. It is not the score a cut-off reply would get. To see whether one point of such a curve
+holds, run the same setup with that number of tokens as its limit and compare the two question by question:
+
+```bash
+infergrade public-benchmark check-curve --longer runs/q4-8k --shorter runs/q4-4k
+```
+
+`holds_at_the_shorter_limit` is about that one limit, here 4,096 tokens, and so is `beyond_these_questions`. The table shows lower points too, with the number of questions
+that differ at each. They are worked out from both runs, so a difference there means that replies got longer or shorter from one run to the other. Agreement there
+does **not** show what a run with such a limit would do. To know that, run it.
+
+### A repeat
+
+`--repeat` takes a second run of the comparator's or the candidate's setup. It shows how
+many answers, replies and seconds change when nothing was changed. Any other setup is refused.
+Look at the direction too, not only at how many answers changed: noise goes both ways. So 0
+gained and 12 lost is a loss, also beside a repeat with 6 gained and 6 lost.
+
+`shows` says what the repeat turned out to be. With greedy sampling or the same seed it
+shows whether the setup repeats itself. With another seed it shows how much another draw
+changes. If another seed changed no reply, the seed had no effect, and the share of changed
+answers stays empty.
+
+### Several seeds
+
+A `reference_v1` or `default_v1` run draws its answers at random. One seed for each file is a fair test, but
+needs more questions. If the panel is too small for that, run every file with the same few
+seeds and give one folder for each:
+
+```bash
+infergrade public-benchmark compare --margin 0.03 \
+  --comparator runs/q8-seed1 runs/q8-seed2 --candidate runs/q4-seed1 runs/q4-seed2
+```
+
+Answers are paired by question and seed. Whole questions are resampled, so three draws
+of one question never count as three questions.
+
+Questions needed for an 80% chance of "equivalent within the margin", if the candidate
+really answers like the comparator:
+
+| Margin | Changed by another draw | 1 seed | 2 seeds | 3 seeds | 5 seeds |
+|---|---|---|---|---|---|
+| 3 points | 10% | 1,168 | 690 | 460 | 276 |
+| 3 points | 20% | 2,335 | 1,380 | 920 | 552 |
+| 3 points | 30% | 3,503 | 2,069 | 1,380 | 828 |
+| 5 points | 10% | 421 | 249 | 200 | 200 |
+| 5 points | 20% | 841 | 497 | 331 | 200 |
+| 5 points | 30% | 1,261 | 745 | 497 | 298 |
+
+- The second column is `changed_share_in_repeat`, from a repeat with another seed. Measure it first.
+- The sizes are `items_to_clear(changed / seeds, margin, alpha, power=0.9)`, with half the
+  error rate for several seeds, as `compare_groups` uses, and never fewer than 200. Below
+  that the estimate is too low: at 100 questions the simulated chance was 67%.
+- How it was checked: at least 100 simulated comparisons for every cell. The chance was 73 to 82%, and
+  85 and 98% in the two cells raised most, 5 points and 10% with 3 and 5 seeds.
+- **Seeds do not rescue a small panel.** At a 3-point margin, fewer than 125 questions can miss a rare
+  collapse, however often the same ones are asked again. What counts is questions, not draws.
+- With several seeds and fewer than 10 changed questions there is no interval, so the answer is
+  `unresolved`, even where one seed could have settled it.
+- **Seeds save questions, not time.** Two or more seeds take about 18% more replies in all
+  than one seed with more questions.
+- This is the best case. If the change also moves 3% of the questions for good, more seeds
+  do not help with that part: at 3 points and 20%, 3 seeds then need 1,334 questions, not 920.
+- "No damage" alone needs about a quarter fewer.
+
+### Changed in version 2 of the comparison
+
+`reference` is called `comparator` in the output. `--comparator` replaces `--reference`, which
+still works. `identity_sha256` now lists each side's runs. The other fields of version 1
+keep their names and meaning, and the rest is new. Reports made before `observed` was added
+can still be compared: the same numbers are worked out from their items. A report that
+lacks what this needs is refused.
+
+Still version 2: a comparison of runs that name [KV cache types](kv_cache_precision.md)
+adds `differs_in` and `kv_cache`. No other comparison has them. Likewise only a comparison of two runs on Runner's vLLM container has `vllm`. `items_for_equivalence` and
+`method_check`, which gives the error rates of the method for this number of questions, are
+additions too. Nothing else changed.
+
+## SciCode
+
+65 research problems, each split into 1 to 15 steps. The model writes one Python function per
+step and sees its own earlier answers. The harness then runs the code against the authors'
+stored results. **This panel needs Docker**, for the run and for `rescore`.
+
+```bash
+infergrade public-benchmark prepare --harness inspect --scicode
+```
+
+That fetches 1 GB of test data and builds a container on your machine. Nothing is uploaded.
+
+**What is scored, and why**
+
+- **Scientific background is on.** Each question carries the scientists' own background text, where they wrote
+  one: 83 of the 291 steps have none, 6 of the 23 in the small panel. The authors say this makes the test more about
+  coding and following instructions. Widely used scores, such as those of Artificial Analysis, were made with it.
+  It is the harness's own option (`provide_scientific_background`). It changes only the wording of the questions.
+  It is part of a run's identity and is shown beside each score.
+- **Scores without background are not comparable.** In the authors' paper every model scored lower without it. Their
+  leaderboard does not say which it used. We infer background off, because it shows the same figures as the paper's
+  table for that setup, which the authors call standard. Scores with background are closer, but Artificial
+  Analysis uses the authors' prompt, which is not this harness's prompt.
+- **The headline is `subproblems`, the share of steps passed.** `main_problem`, where every step
+  has to pass, is always shown beside it. The authors rank by the second. With background, the best model in
+  their paper solved 12.3% of the problems and 35.4% of the steps, and the weakest one problem in 65. So for small local models only the steps can show a difference.
+- **Whole problems are resampled, never steps,** because steps build on each other. The report
+  gives an interval from 10 problems with a passed step, so never for the 6. `compare` pairs the steps
+  and follows the same rule. A passed step never counts as a solved problem.
+
+**The panels.** `scicode-6-v1` is for measuring time and cost, not for comparing models.
+`scicode-59-v1` holds every other problem and is kept apart.
+
+**Why Runner builds its own container.** The one that comes with the harness installs whatever is
+newest. At least 40 of the 291 steps, in 21 of the 65 problems, could not pass in it on 19 December 2026, however good
+the model's code was. Those 21 problems ask for something that is missing there. We ran them in it, and 40 of their
+118 steps failed with import errors. The other 44 problems were not run in it. Newer SciPy has no `simps`
+(problems 2 and 28), matplotlib is missing (problem 80), and 31 tests import the authors' `scicode` module, which is
+not installed. So a SciCode score from this harness with its own
+container is too low. Runner uses Inspect's public `--sandbox` option to swap the container. Prompts,
+tests and grading stay as they are. Ours has a fixed base image, hash-locked packages with SciPy 1.13.1, and the
+authors' own comparison module. `prepare` checks every installed file against a pinned digest.
+The authors publish solutions for 15 other problems. In our container 48 of those 50 steps pass, on x86 and on
+ARM. The other two fail because of their stored answers: one depends on the last digits of a very large angle,
+the other on a clock that shows zero for a short calculation.
+
+**Model-written code runs only in there:** no network, no folder of yours, no Docker
+socket, no root, no credentials. It gets 2 processors, 8 GB of memory (3 GB of it for files), 512 processes,
+and 5 minutes per step, the harness's default. Runner refuses to start if Docker itself has less than that. Steps are tested one after another. Each
+problem starts in a new container. Docker itself is the wall, so keep it up to date. If you connected an
+experimental worker to a Hub, the Hub can queue this panel, but only after you prepared it here.
+
+**What differs from the other panels**
+
+- A problem counts once. Inside it is one entry per step: reply length, time, how the reply ended, and whether it
+  passed. An interrupted problem is asked again from its first step, and finished ones are kept.
+- A problem has two times. `seconds` is model response time, added up over its replies. `problem_seconds` is how long
+  the whole problem took: replies, tests and harness work, but not starting the container and copying the data.
+  Tokens are added up like `seconds`. If one reply's time or count is missing, the problem's total is unknown, never
+  smaller. Its grade stays.
+- `rescore` runs the saved replies through the whole benchmark again. It asks no model, but the tests need
+  the container, so `rescore.json` says `test_container_used`. No separate authors' scorer is pinned.
+- The total-token limit is checked after each problem, not after each reply.
+- `tests_out_of_time` counts steps stopped by the clock. Those depend on this machine's speed.
+- Three of the 291 steps have no test, because the authors supply their code in their own runs. The harness asks
+  for them and passes any code that runs. `steps_without_a_test` and `passed_without_a_test` show them. None is
+  among the 6.
+- **One reply that ends the program early can solve a whole problem.** The harness puts its tests after the model's
+  code and looks only at how the program ended. Code such as `exit()`, `sys.exit(main())` or `unittest.main()` passes
+  its own step untested, and every later step too, because their tests run the earlier code again. We do not change
+  those grades. Our container notes when the harness's test module is loaded, just before the first test.
+  `infergrade_check` beside each score counts the passed steps and solved problems without that note, or whose code
+  holds a call that ends the program. It also gives both figures as if those steps had failed. This is our hint, not the
+  benchmark's. It can flag harmless code, and a step that is not counted is no proof that all its tests ran.
+- **The stored answers are within reach of the model's code.** They are in the same program, so
+  `def f(x): return target` passes. That is upstream's design, and nothing in the report flags it.
+  Read the saved replies before you trust a surprising score.
+- Give the server room for the whole conversation: up to 10,000 tokens of questions (4,000 for the 6 problems)
+  plus all replies. With 4,096 output tokens per reply, that is 32,768 for the 6. A conversation that does not fit
+  gets no score.
+- The harness needs 6 GB of memory for itself while it copies the test data into a container, besides the container's
+  8 GB. Each problem takes about 10 seconds for that copy, and a few seconds for each step's test. The container takes
+  0.6 GB of disk.
+- If Runner itself is killed, a container can stay behind, idle. The next start for that run, or its next `rescore`, removes it, or use
+  `docker rm -f $(docker ps -aq --filter label=infergrade.scicode)`.
+
+## Files
+
+`report.json` holds counts, settings, token totals, lengths, times and per-item outcomes without
+question or reply text. `private/` (owner-only) holds the native logs, questions,
+replies and server log. `run.json` records identity and attempts, and is what
+`--resume` checks. EvalScope saves replies at once but publishes grades only when
+it finishes, so an interrupted run shows its replies as `ungraded`.
+
+## Limits of this version
+
+- The report says what the template and replies showed about thinking.
+  `none_observed` is not proof that thinking was off, and a model without a thinking
+  switch makes all three protocols behave alike in this respect.
+- `prompt_without_switch` is about one prompt: a single short question with no system
+  message and no tools, as this server rendered it. A template can treat a long
+  conversation or tools differently. llama-server fills in a default of its own before the
+  template runs, as described above, so the value belongs to this server build and this
+  template together, and another engine can start the same model file in another state. It
+  shows the prompt, not the replies: a model can think after a prompt that looks like "off",
+  and can leave it out after one that looks like "on". Thinking that the server neither
+  separates nor leaves inside `<think>` tags is not counted at all.
+- The probe is not part of what a resume compares. A resume is refused if the build, model or
+  chat template changed, which fixes the value on a managed server. On an attached server
+  that was restarted with other options it could change between attempts, and the report
+  then shows only the last one.
+- `default_v1` has only run against a stand-in server so far, not against a real model or
+  the real harnesses. `index-components` and the experimental worker refuse it by name.
+  Agent tasks share this lane's request check, so they accept it; that path is untested.
+- Inspect panels are regraded by Inspect only. No separate authors' scorer is pinned
+  for MMLU-Pro or BBEH, and the report says so. BBEH's scorer in inspect-evals is a
+  copy of its authors' code.
+- EvalScope makes up to five attempts per question and its client library retries
+  inside each, so one question can send up to 15 requests. Managed runs record how
+  many generations the server logged, so discarded ones show up as a surplus.
+  Inspect makes up to three attempts with the same inner retries, so up to 9 requests.
+- On an attached server Runner cannot confirm which sampler was used. vLLM can also
+  take defaults from the model's `generation_config.json`.
+- llama-server does not log the seed, so a run cannot prove that it took effect. A
+  comparison is withheld if two seeds gave exactly the same replies.
+- For managed vLLM, the readers of its log follow the wording in the source of the pinned release, not a recorded log.
+  If the real one differs, a run is refused or gets no score.
+- The log check reads llama-server's format at b13368. A build that logs differently
+  gets no score until its format is added.
+- The server is identified by the digest of its binary and of the shared libraries
+  beside it. Libraries stored elsewhere, as Homebrew does, are not covered. It is
+  not matched to a managed Runner build.
+- Split GGUF files are refused.
+- A reply that is nothing but a data URI or an `attachment://` link stops an Inspect run
+  with an error, because Inspect stores such text differently in its log.
+- If only the small supervisor process beside the server is killed, the server
+  keeps running and has to be stopped by hand.
+- No GPU placement evidence beyond the server's own report.
