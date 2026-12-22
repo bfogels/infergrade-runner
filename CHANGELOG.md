@@ -5,20 +5,19 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
-## Unreleased
+## 0.3.73 (contract 0.3.43)
 
-- Updates the managed llama.cpp from v0.6.0 to v1.2.0 on Apple Silicon, Windows
-  and Linux, so newer models open, including LFM3 and MiniCPM5 MoE. Intel Macs
-  move to v1.1.1, the last release llama.cpp built for them. The previous build
-  stays available for rollback.
-- Tells people when a newer llama.cpp is ready: "Update llama.cpp" on Desktop
-  Home, and `runtime_update` in `infergrade-runner runtime status`. Nothing is
-  downloaded or switched until they choose it.
-- Opens a tracking issue when the default llama.cpp falls behind upstream.
-- Checks the signed runtime catalog that production serves every day, including a
-  clean install and rollback, and keeps an issue open when it needs renewal. Adds
-  a helper and runbook for staging a renewal. The public catalog itself is still
-  expired until a renewal is signed and deployed.
+- Offers managed llama.cpp v1.2.0 (b13368) on Apple silicon, Windows and
+  Linux, and v1.1.1 (b12977) on Intel Macs. Existing users can choose
+  “Update llama.cpp” on Desktop Home. The previous build stays available
+  for rollback. The CLI reports availability in `runtime_update`.
+- Queues runtime installs one at a time and waits for pending installs
+  before checking readiness.
+- Preserves host access to atomically written result bundles. Warns about
+  expired catalog metadata without blocking verified local speed benchmarks.
+- Adds daily monitoring for the hosted runtime catalog and checks for
+  newer upstream llama.cpp releases.
+
 ## 0.3.72 (contract 0.3.43)
 
 - Checks that Hub confirmed the same run and bundle before announcing success.
