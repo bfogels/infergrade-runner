@@ -204,7 +204,7 @@ lifetime, is an open decision for the repository owner.
 | Watch the tracking issue, stage and review the renewal | Any maintainer |
 | Merge the staged source to `main` | Repository owner |
 | Approve `runtime-catalog-release` (targets and snapshot keys) | Repository owner |
-| Approve `runtime-catalog-timestamp` (timestamp key) | Repository owner |
+| Authorize timestamp signing before dispatch (automatic after release approval unless a reviewer is configured) | Repository owner |
 | Import into Runner and Hub, deploy Hub | Repository owner |
 | Root keys | Repository owner, offline. Not used in a renewal. |
 
@@ -218,17 +218,28 @@ lifetime, is an open decision for the repository owner.
    check decides whether the versions are free.
 2. Review and merge that one-file change to `main`. This reserves the versions.
    If the signing window passes after that, run the script again.
-3. Dispatch `runtime-catalog-release.yml` from `main` and approve both
-   environments. Download `runtime-catalog-generation-<run id>` and check
+3. Verify both environments restrict deployment to `main` and check the
+   required reviewers before dispatch. Obtain authorization for all three
+   operational keys together. Dispatch `runtime-catalog-release.yml` from the
+   reviewed `main` commit. Approval of `runtime-catalog-release` releases
+   targets and snapshot signing. The separate timestamp job can then sign
+   automatically unless its environment also requires review.
+   Download `runtime-catalog-generation-<run id>` and check
    `SHA256SUMS`.
 4. Rehearse on a Mac before publishing, using an empty cache:
    `python3 scripts/smoke_runtime_catalog_install.py --cli <infergrade-runner>
    --output <new folder> --catalog-dir <generation folder>`.
 5. Import the four role files into `runtime/catalog/signed/` in Runner and Hub,
    with the trust projection, and set the source back to `active`. Deploy Hub.
-6. Wait for the five-minute cache, then dispatch
-   `runtime-catalog-served-check.yml`. The renewal is finished when it passes
-   and the tracking issue closes.
+6. Compare all four served file hashes with the verified generation.
+   Check live Cache-Control headers before declaring convergence. For example,
+   snapshot freshness of 3,600 seconds plus 14,400 seconds of stale-while-revalidate
+   allows up to five hours of pre-cutover responses. Timestamp freshness alone
+   cannot establish convergence. Recheck after the longest window or an authorized
+   coordinated cache purge. Dispatch `runtime-catalog-served-check.yml` and
+   confirm clean installation, rollback and tracking issue closure. If responses
+   disagree, preserve the signed generation and resolve cache or origin drift.
+   Never roll a client back to expired metadata.
 
 ## Renewing the generation 8 snapshot and timestamp
 
