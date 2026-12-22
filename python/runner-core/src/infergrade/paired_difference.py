@@ -6,14 +6,17 @@ released score, recommendation or Hub surface. See docs/paired_difference.md.
 Difference is always candidate minus reference, as a fraction. "No damage" needs the
 whole interval above a margin chosen before the run, and "damage" needs all of it below.
 The rest is unresolved, even when a loss is certain but its size is not.
+"No damage" is not "equivalent": it leaves a gain of any size open. That needs both ends
+of the interval inside the margin, and more items.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 import random
 from statistics import NormalDist
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 Interval = Tuple[float, float]
 # With fewer changed groups, resampling often never sees one kind of change and its
@@ -124,8 +127,9 @@ def transfer_interval(here: Mapping[str, int], there: Mapping[str, int], alpha: 
 def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alpha: float = 0.05, power: float = 0.8) -> Optional[int]:
     """Items for "no damage" to be the answer about this often, if the true difference is `difference`.
 
-    A planning estimate. Below about 3% flips it is optimistic, because one flip then moves
-    the interval a lot. None if that difference is itself at or beyond the margin: no panel would clear it.
+    Too few for "equivalent": see items_for_equivalence. A planning estimate, and optimistic when
+    few items flip, because one flip then moves the interval a lot: docs/paired_difference.md has
+    the real chances. None if that difference is itself at or beyond the margin: no panel would clear it.
     """
     if not 0 <= flip_rate <= 1 or not 0 < margin < 1 or not -1 <= difference <= 1:
         raise ValueError("flip_rate, margin and difference must be fractions")
@@ -136,8 +140,102 @@ def items_to_clear(flip_rate: float, margin: float, difference: float = 0.0, alp
     return max(math.ceil(flip_rate * (reach / gap) ** 2), fewest_items(margin, alpha))
 
 
+def items_for_equivalence(flip_rate: float, margin: float, difference: float = 0.0, alpha: float = 0.05, power: float = 0.8) -> Optional[int]:
+    """Items for both ends of the interval to lie inside the margin about this often, if the true difference is `difference`.
+
+    Never fewer than items_to_clear, and a third more if nothing really changed (at 80% power). A gain and
+    a loss of one size need the same number. The same kind of estimate, and more optimistic at few flips.
+    """
+    near = items_to_clear(flip_rate, margin, -abs(difference), alpha, power)
+    # Missing the nearer side half as often is always enough, because the other side is missed no more often.
+    enough = items_to_clear(flip_rate, margin, -abs(difference), alpha, (1 + power) / 2)
+    if near is None or enough is None:
+        return None
+    normal, reach = NormalDist(), NormalDist().inv_cdf(1 - alpha / 2)
+
+    def chance(items: int) -> float:
+        error = math.sqrt(flip_rate / items)
+        return sum(normal.cdf((margin + side * abs(difference)) / error - reach) for side in (-1, 1)) - 1
+
+    low, high = near - 1, enough
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if chance(middle) >= power else (middle, high)
+    return high
+
+
+def _binomial(count: int, p: float) -> List[Tuple[int, float]]:
+    """(k, chance) for all but about one in 10^12 of the outcomes."""
+    if p <= 0 or p >= 1:
+        return [(count if p >= 1 else 0, 1.0)]
+    middle, reach = count * p, 8 * math.sqrt(count * p * (1 - p)) + 12
+    whole, yes, no = math.lgamma(count + 1), math.log(p), math.log1p(-p)
+    return [(k, math.exp(whole - math.lgamma(k + 1) - math.lgamma(count - k + 1) + k * yes + (count - k) * no))
+            for k in range(max(0, math.floor(middle - reach)), min(count, math.ceil(middle + reach)) + 1)]
+
+
+def _first_gain(flipped: int, items: int, at: float, beyond: float) -> int:
+    """The fewest gains among the flipped items that put the score above `beyond`, or flipped + 1."""
+    enough, too_few = flipped + 1, -1
+    while enough - too_few > 1:
+        middle = (enough + too_few) // 2
+        enough, too_few = (middle, too_few) if _score(middle, flipped - middle, items, at) > beyond else (enough, middle)
+    return enough
+
+
+@lru_cache(maxsize=256)
+def chance_if_unchanged(items: int, flip_rate: float, margin: float, alpha: float = 0.05) -> Optional[Tuple[float, float]]:
+    """Exact chance of ("no damage", "equivalent") if items flip at this rate, both ways alike. What a planned size really delivers.
+
+    None above 2,000 expected flips, where it takes long and the plans' approximation is close.
+    """
+    if items * flip_rate > 2000:
+        return None
+    z, clear, equivalent = NormalDist().inv_cdf(1 - alpha / 2), 0.0, 0.0
+    for flipped, weight in _binomial(items, flip_rate):
+        least = _first_gain(flipped, items, -margin, z)
+        for gains, share in _binomial(flipped, 0.5):
+            clear += weight * share * (gains >= least)
+            equivalent += weight * share * (least <= gains <= flipped - least)
+    return clear, equivalent
+
+
+@lru_cache(maxsize=64)
+def worst_errors(items: int, margin: float, alpha: float = 0.05) -> Optional[Dict[str, float]]:
+    """How often compare() gives each wrong answer with exactly this many items, by enumeration. alpha / 2 is nominal.
+
+    The true loss equals the margin, or is zero for `loss_detected`. Gains are the mirror image. The worst over
+    flip rates from the margin (0.1 points for zero) in steps of 0.1 points to 10% and of 2 points to 50%, so
+    a rate in between could be a little worse. None above 1,000 items: not computed.
+    Every item has the same chances here, as if drawn at random from one population. A fixed set of unequal items can
+    do worse: see "A fixed set of questions" in docs/paired_difference.md.
+    """
+    if items > 1000:
+        return None
+    z = NormalDist().inv_cdf(1 - alpha / 2)
+    clear, damage, lost = ([_first_gain(flipped, items, at, beyond) for flipped in range(items + 1)] for at, beyond in ((-margin, z), (-margin, -z), (0.0, -z)))
+    worst = dict.fromkeys(("no_damage_beyond_margin", "damage_beyond_margin", "equivalent_within_margin", "loss_detected"), 0.0)
+    for truth in (margin, 0.0):
+        first = truth or 0.001
+        for rate in [first, *(step / 1000 for step in range(1, 101) if step / 1000 > first), *(step / 100 for step in range(12, 51, 2) if step / 100 > first)]:
+            found = dict.fromkeys(worst, 0.0)
+            for flipped, weight in _binomial(items, rate):
+                for gains, share in _binomial(flipped, (rate - truth) / (2 * rate)):
+                    chance = weight * share
+                    if not truth:
+                        found["loss_detected"] += chance * (gains < lost[flipped])
+                    elif gains >= clear[flipped]:
+                        found["no_damage_beyond_margin"] += chance
+                        found["equivalent_within_margin"] += chance * (gains <= flipped - clear[flipped])
+                    elif gains < damage[flipped]:
+                        found["damage_beyond_margin"] += chance
+            worst = {name: max(worst[name], found[name]) for name in worst}
+    return worst
+
+
+@lru_cache(maxsize=256)
 def fewest_items(margin: float, alpha: float = 0.05) -> int:
-    """The smallest panel that clears the margin when not one item flips."""
+    """The smallest panel that clears the margin, on both sides, when not one item flips."""
     low, high = 0, 1
     while score_interval(0, 0, high, alpha)[0] <= -margin:
         low, high = high, high * 2
@@ -163,17 +261,31 @@ def _answer(interval: Optional[Interval], difference: float, margin: float, alph
             "change_detected": None if interval is None else "gain" if low > 0 else "loss" if high < 0 else None}
 
 
+def plausible_flip_rate(flipped: int, items: int) -> float:
+    """What the plans assume. No flips seen still allows a flip rate of about 3 / items."""
+    return min(1.0, max(flipped, 3) / items)
+
+
 def compare(gains: int, losses: int, items: int, margin: float, alpha: float = 0.05) -> Dict[str, Any]:
-    """The whole answer for one capability with independent pass/fail items."""
+    """The whole answer for one capability with independent pass/fail items.
+
+    `items` counts different questions. Counts cannot show whether some of them are repeats, other seeds
+    or other models on one question, and those give false answers: use compare_groups, one group a question.
+    The stated confidence is for items drawn at random from the population that the answer is about.
+    """
     answer = _answer(score_interval(gains, losses, items, alpha), (gains - losses) / items, margin, alpha)
-    rate = (gains + losses) / items
-    plausible = min(1.0, max(rate, 3 / items))  # no flips seen still allows a flip rate of about 3 / items
-    plans: Dict[str, Optional[int]] = {"if_nothing_really_changed": None, "if_this_difference_is_real": None}
-    if answer["verdict"] == "unresolved":
-        for name, difference in zip(plans, (0.0, answer["difference"])):
-            needed = items_to_clear(plausible, margin, difference, alpha)
-            plans[name] = needed if needed is not None and needed > items else None  # a smaller number explains nothing
-    return {"items": items, "gains": gains, "losses": losses, "flip_rate": rate, **answer, "items_to_clear": plans}
+    rate, plausible = (gains + losses) / items, plausible_flip_rate(gains + losses, items)
+    low, high = answer["interval"]
+
+    def plans(wanted: bool, size: Callable[..., Optional[int]]) -> Dict[str, Optional[int]]:
+        needed = {name: size(plausible, margin, difference, alpha) if wanted else None
+                  for name, difference in (("if_nothing_really_changed", 0.0), ("if_this_difference_is_real", answer["difference"]))}
+        return {name: count if count is not None and count > items else None for name, count in needed.items()}  # a smaller number explains nothing
+
+    return {"items": items, "gains": gains, "losses": losses, "flip_rate": rate, **answer,
+            "items_to_clear": plans(answer["verdict"] == "unresolved", items_to_clear),
+            # Still open on either side: neither inside the margin nor beyond it.
+            "items_for_equivalence": plans(not transfers((low, high), margin) and low <= margin and high >= -margin, items_for_equivalence)}
 
 
 def _include_unseen_groups(interval: Interval, mean: float, sizes: Sequence[int], alpha: float) -> Interval:
@@ -197,6 +309,8 @@ def compare_groups(differences: Mapping[str, Sequence[float]], margin: float, al
     if not 0 < margin < 1:
         raise ValueError("margin must be a fraction above 0")
     values, reason = [value for group in differences.values() for value in group], None
+    if any(abs(value) > 1 for value in values):
+        raise ValueError("every difference must be a fraction from -1 to 1")  # the allowance for unseen groups rests on it
     try:
         interval: Optional[Interval] = clustered_interval(differences, alpha / 2, **options)
     except TooFewChanges as error:
@@ -228,9 +342,11 @@ def family_alpha(comparisons: int, alpha: float = 0.05) -> float:
 
 
 def flips(reference: Mapping[str, bool], candidate: Mapping[str, bool]) -> Tuple[int, int, List[str]]:
-    """(gains, losses, changed item ids). Refuses two different item sets."""
+    """(gains, losses, changed item ids). Refuses two different item sets, and an item without a grade."""
     if set(reference) != set(candidate) or not reference:
         raise ValueError("both runs must cover the same, non-empty set of items")
+    if any(type(grade) is not bool for side in (reference, candidate) for grade in side.values()):
+        raise ValueError("every item needs a grade of true or false on both sides")
     changed = sorted(item for item in reference if reference[item] != candidate[item])
     gains = sum(candidate[item] for item in changed)
     return gains, len(changed) - gains, changed

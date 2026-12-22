@@ -352,7 +352,7 @@ improvement is not a claim until new questions confirm it.
 |---|---|
 | `no_damage_beyond_margin` | Lies entirely above minus the margin |
 | `damage_beyond_margin` | Lies entirely below minus the margin |
-| `unresolved` | Neither. `items_to_clear` estimates how many questions it would take |
+| `unresolved` | Neither. `items_to_clear` estimates how many questions it would take to rule out damage, and `items_for_equivalence` how many for `outcome` |
 
 So an interval from -1 to 5 points rules out damage, while `outcome` is `unresolved`.
 
@@ -481,7 +481,9 @@ can still be compared: the same numbers are worked out from their items. A repor
 lacks what this needs is refused.
 
 Still version 2: a comparison of runs that name [KV cache types](kv_cache_precision.md)
-adds `differs_in` and `kv_cache`. No other comparison has them, and nothing else changed.
+adds `differs_in` and `kv_cache`. No other comparison has them. `items_for_equivalence` and
+`method_check`, which gives the error rates of the method for this number of questions, are
+additions too. Nothing else changed.
 
 ## SciCode
 
