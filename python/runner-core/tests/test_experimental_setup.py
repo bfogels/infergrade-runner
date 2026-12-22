@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import tempfile
 import unittest
@@ -68,6 +69,75 @@ class ExperimentalSetupTests(unittest.TestCase):
         found = jobs.load_setups(self.file)["small-q4"]["model"]["path"]
         self.assertTrue(os.path.isabs(found) and Path(found).samefile(self.model))
 
+    @unittest.skipIf(os.name == "nt", "needs symbolic links")
+    def test_a_path_through_a_link_names_the_file_that_the_system_opens(self):
+        # link/../x is next to the folder that the link points to, not next to the link.
+        away = self.work / "away/child"
+        away.mkdir(parents=True)
+        (self.work / "link").symlink_to(away)
+        chosen = {}
+        for name in ("model.gguf", "server", "setups.json"):
+            chosen[name] = self.work / "link" / ".." / name
+        (self.work / "model.gguf").write_bytes(b"GGUF, the wrong one")
+        (self.work / "away/model.gguf").write_bytes(b"GGUF, the right one")
+        for folder, content in ((self.work, b"wrong"), (self.work / "away", b"right")):
+            (folder / "server").write_bytes(content)
+            (folder / "server").chmod(0o755)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["experimental-setup", "linked", "--setups", str(chosen["setups.json"]), "--model-file", str(chosen["model.gguf"]),
+                             "--llama-server-path", str(chosen["server"]), "--context-tokens", "8192"])
+        self.assertEqual(code, 0)
+        written = self.work / "away/setups.json"
+        found, shown = jobs.load_setups(written)["linked"], json.loads(out.getvalue())
+        self.assertFalse((self.work / "setups.json").exists())
+        self.assertTrue(Path(shown["setups_file"]).samefile(written))
+        self.assertEqual((shown["model"], shown["server"]), (found["model"], found["server"]))
+        for path, digest, right in ((found["model"]["path"], found["model"]["sha256"], self.work / "away/model.gguf"),
+                                    (found["server"]["binary"], found["server"]["binary_sha256"], self.work / "away/server")):
+            self.assertTrue(Path(path).samefile(right))
+            self.assertEqual(digest, hashlib.sha256(right.read_bytes()).hexdigest())
+
+    @unittest.skipIf(os.name == "nt", "needs symbolic links")
+    def test_a_link_keeps_its_own_name(self):
+        # Download caches store a file under its digest. Only the link's name says that it is one part of several.
+        (self.work / "blob").write_bytes(b"GGUF part")
+        part, whole = self.work / "big-00001-of-00002.gguf", self.work / "whole.gguf"
+        part.symlink_to(self.work / "blob")
+        whole.symlink_to(self.model)
+        self.refused("split GGUF files are not supported", model=part)
+        self.write(model=whole)
+        self.assertEqual(jobs.load_setups(self.file)["small-q4"]["model"]["path"], str(whole))
+
+    @unittest.skipIf(os.name == "nt", "needs symbolic links")
+    def test_a_linked_setup_file_is_changed_where_it_really_is(self):
+        real = self.work / "kept/setups.json"
+        real.parent.mkdir()
+        self.file.symlink_to(real)
+        self.write()
+        self.write("second")
+        self.assertTrue(self.file.is_symlink())
+        self.assertEqual(sorted(jobs.load_setups(real)), ["second", "small-q4"])
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_a_pipe_is_refused_at_once(self):
+        pipe = self.work / "pipe"
+        os.mkfifo(pipe, 0o700)
+
+        def waited(*_unused):
+            raise AssertionError("waited for a pipe")
+        before = signal.signal(signal.SIGALRM, waited)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        self.addCleanup(signal.alarm, 0)
+        for why, changed in (("is not a GGUF file", {"model": pipe}), ("is not a program", {"server": pipe})):
+            signal.alarm(2)
+            self.refused(why, **changed)
+        self.file = pipe
+        signal.alarm(2)
+        with self.assertRaisesRegex(jobs.JobError, "setup file"):
+            self.write()
+        signal.alarm(0)
+
     def test_a_setup_changes_only_when_asked(self):
         self.write()
         self.refused("already has a setup named small-q4", context_tokens=4096)
@@ -128,7 +198,8 @@ class ExperimentalSetupTests(unittest.TestCase):
                                  "--llama-server-path", str(self.server), "--context-tokens", "8192", *more])
             return code, out.getvalue(), err.getvalue()
         code, out, _err = run()
-        self.assertEqual((code, json.loads(out)["setup"], json.loads(out)["setups_file"]), (0, "small-q4", str(self.file)))
+        self.assertEqual((code, json.loads(out)["setup"]), (0, "small-q4"))
+        self.assertTrue(Path(json.loads(out)["setups_file"]).samefile(self.file))
         self.assertEqual(jobs.load_setups(self.file)["small-q4"]["server"]["gpu_layers"], 99)
         code, out, err = run()
         self.assertEqual((code, out), (2, ""))

@@ -21,6 +21,8 @@ _UNREAD = "0" * 64
 
 
 def _is_gguf(path: Path) -> bool:
+    if not path.is_file():  # a named pipe would wait for a writer
+        return False
     try:
         with path.open("rb") as handle:
             return handle.read(4) == b"GGUF"
@@ -29,14 +31,14 @@ def _is_gguf(path: Path) -> bool:
 
 
 def _digest_of(path: Path, what: str) -> str:
-    """SHA-256 of a file that stays the same while it is read. A download that is still running does not."""
+    """SHA-256 of a file that nothing changes while it is read. A download that has paused is not noticed."""
     def state() -> Any:
         found = path.stat()
         return found.st_size, found.st_mtime_ns, found.st_ino
     before = state()
     digest = lane._sha256_file(path)
     if state() != before:
-        raise jobs.JobError("the %s changed while it was read; try again when it is complete" % what)
+        raise jobs.JobError("the %s changed while it was read; try again when nothing writes to it" % what)
     return digest
 
 
@@ -51,8 +53,10 @@ def write(file: Path, name: str, *, model: Path, server: Path, context_tokens: i
     """Add one setup to the file, or change it if `replace`. The other setups stay as they are."""
     if not jobs._NAME.fullmatch(name):
         raise jobs.JobError("a setup name uses up to 64 lowercase letters, digits, dots, dashes and underscores, and starts with a letter or digit")
-    # Absolute, because the worker may start in another folder. Not resolved, because a link can carry the name that says more.
-    model, server, file = (Path(os.path.abspath(path)) for path in (model, server, file))
+    # Absolute, because the worker may start in another folder. Links keep their names, which can say more than their targets'.
+    # A ".." stays too: behind a link it leads elsewhere than the text suggests, and only the system knows where.
+    model, server = model.absolute(), server.absolute()
+    file = file.resolve()  # a linked setup file is changed where it really is, and the link stays
     if not _is_gguf(model):
         raise jobs.JobError("the model file is not a GGUF file that can be read")
     if not server.is_file() or not os.access(server, os.X_OK):
@@ -62,7 +66,9 @@ def write(file: Path, name: str, *, model: Path, server: Path, context_tokens: i
     _checked({name: setup})  # before a large file is read
     file.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(file.with_name(file.name + ".lock"), blocking=False, busy_message="another command is changing this setup file"):
-        setups = jobs.load_setups(file) if os.path.lexists(file) else {}
+        if file.exists() and not file.is_file():
+            raise jobs.JobError("the setup file is not a regular file")
+        setups = jobs.load_setups(file) if file.exists() else {}
         if name in setups and not replace:
             raise jobs.JobError("this file already has a setup named %s; use --replace to change it" % name)
         say("Reading the model file to record its SHA-256. This can take a minute.")
@@ -85,11 +91,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def command(args: argparse.Namespace) -> int:
     try:
-        setup = write(Path(args.setups).expanduser(), args.name, model=Path(args.model_file).expanduser(), server=Path(args.llama_server_path).expanduser(),
+        file = Path(args.setups).expanduser().resolve()
+        setup = write(file, args.name, model=Path(args.model_file).expanduser(), server=Path(args.llama_server_path).expanduser(),
                       context_tokens=args.context_tokens, gpu_layers=args.gpu_layers, label=args.label, replace=args.replace,
                       say=lambda line: print(line, file=sys.stderr, flush=True))
     except (RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
-    print(json.dumps({"setup": args.name, "setups_file": os.path.abspath(os.path.expanduser(args.setups)), **setup}, indent=2))
+    print(json.dumps({"setup": args.name, "setups_file": str(file), **setup}, indent=2))
     return 0

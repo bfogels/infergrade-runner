@@ -28,7 +28,8 @@ SHA-256 and adds the setup to the file, which looks like this:
 ```
 
 It starts nothing and sends nothing. It refuses what the worker would refuse, and it changes a setup
-that is already there only with `--replace`. If you replace the model file or update the server, run
+that is already there only with `--replace`. Wait until a download has finished: the command notices a
+file that changes while it is read, but not a download that has paused. If you replace the model file or update the server, run
 it again: a job fails if the SHA-256 of either no longer matches. The worker reads the setup file only
 when it starts, so start the worker again after a change.
 
