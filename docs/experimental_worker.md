@@ -12,8 +12,13 @@ operator switches a job type on.
 
 ```bash
 infergrade public-benchmark prepare
+infergrade experimental-setup small-q4 --setups setups.json \
+  --model-file /models/m.gguf --llama-server-path /path/llama-server --context-tokens 8192
 infergrade experimental-worker --setups setups.json
 ```
+
+`experimental-setup` gives one model and server a name. It reads both files, records their
+SHA-256 and adds the setup to the file, which looks like this:
 
 ```json
 {"setups": {"small-q4": {
@@ -21,6 +26,11 @@ infergrade experimental-worker --setups setups.json
   "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
              "context_tokens": 8192, "gpu_layers": 99}}}}
 ```
+
+It starts nothing and sends nothing. It refuses what the worker would refuse, and it changes a setup
+that is already there only with `--replace`. If you replace the model file or update the server, run
+it again: a job fails if the SHA-256 of either no longer matches. The worker reads the setup file only
+when it starts, so start the worker again after a change.
 
 The setup file stays here. When the worker asks for work, the Hub learns only the setup
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
