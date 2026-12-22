@@ -473,7 +473,7 @@ pub fn redact_worker_response(value: Value, sensitive_values: &[String]) -> Valu
             entries
                 .into_iter()
                 .map(|(key, value)| {
-                    let normalized_key = key.to_lowercase();
+                    let normalized_key = key.to_lowercase().replace('-', "_");
                     let redacted_value = if normalized_key.contains("authorization")
                         || (normalized_key.contains("token") && value.is_string())
                     {
@@ -1404,14 +1404,27 @@ pub fn redact_support_value(value: Value) -> Value {
             entries
                 .into_iter()
                 .map(|(key, item)| {
-                    let normalized_key = key.to_lowercase();
+                    let normalized_key = key.to_lowercase().replace('-', "_");
                     let redacted_value = if normalized_key.contains("authorization")
                         || normalized_key == "access_token"
                         || normalized_key == "runner_token"
                         || normalized_key == "upload_token"
                         || normalized_key == "bearer_token"
                         || normalized_key == "pairing_code"
-                    {
+                        || matches!(
+                            normalized_key.as_str(),
+                            "cookie"
+                                | "cookies"
+                                | "set_cookie"
+                                | "pair_code"
+                                | "prompt"
+                                | "raw_output"
+                                | "raw_outputs"
+                                | "model_output"
+                                | "completion_text"
+                                | "output_text"
+                                | "signed_url"
+                        ) {
                         Value::String("[redacted]".to_string())
                     } else {
                         redact_support_value(item)
@@ -1425,6 +1438,17 @@ pub fn redact_support_value(value: Value) -> Value {
 }
 
 pub fn redact_support_text(text: &str) -> String {
+    // A header or signed URL can contain several tokens. Drop the whole diagnostic.
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("cookie:")
+        || lower.contains("authorization:")
+        || ((lower.contains("https://") || lower.contains("http://"))
+            && ["signature=", "credential=", "signed=", "token="]
+                .iter()
+                .any(|marker| lower.contains(marker)))
+    {
+        return "[redacted]".to_string();
+    }
     let mut redact_next = false;
     text.split_whitespace()
         .map(|part| {
@@ -1444,12 +1468,8 @@ pub fn redact_support_text(text: &str) -> String {
                 || lower.starts_with("igrp_")
                 || lower.starts_with("igrp-")
                 || upper.starts_with("IGRP-")
-                || lower.contains("authorization:")
             {
-                if lower == "bearer"
-                    || lower.ends_with("bearer")
-                    || lower.contains("authorization:")
-                {
+                if lower == "bearer" || lower.ends_with("bearer") {
                     redact_next = true;
                 }
                 "[redacted]".to_string()
@@ -4711,6 +4731,22 @@ mod tests {
             env::remove_var("INFERGRADE_RUNTIME_CACHE_DIR");
         }
         let _ = fs::remove_dir_all(runtime_cache_dir);
+    }
+
+    #[test]
+    fn support_redacts_private_fields_and_entire_headers() {
+        let result = redact_support_value(json!({
+            "Cookie": "session=FIXTURE_PRIVATE",
+            "Set-Cookie": "session=FIXTURE_PRIVATE",
+            "raw_outputs": ["FIXTURE_PRIVATE"],
+            "prompt": "FIXTURE_PRIVATE",
+            "message": "HTTP Cookie: session=FIXTURE_PRIVATE; other=FIXTURE_PRIVATE",
+            "error": "Authorization: Basic FIXTURE_PRIVATE",
+            "download": "fetch https://example.test/file?X-Amz-Signature=FIXTURE_PRIVATE",
+            "progress": "loading"
+        }));
+        assert_eq!(result["progress"], "loading");
+        assert!(!result.to_string().contains("FIXTURE_PRIVATE"));
     }
 
     #[test]

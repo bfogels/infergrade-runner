@@ -79,6 +79,9 @@ class SupportExportTests(unittest.TestCase):
                                 "raw_outputs": ["PRIVATE MODEL OUTPUT"],
                                 "nested": {
                                     "prompt": "PRIVATE PROMPT",
+                                    "Cookie": "session=PRIVATE COOKIE",
+                                    "Set-Cookie": "session=PRIVATE COOKIE",
+                                    "message": "HTTP Cookie: session=PRIVATE COOKIE",
                                     "completion_text": "PRIVATE COMPLETION",
                                     "download_url": "https://storage.example/object?X-Amz-Signature=secret&X-Amz-Credential=secret",
                                 },
@@ -103,6 +106,7 @@ class SupportExportTests(unittest.TestCase):
         encoded = json.dumps(payload)
         self.assertNotIn("PRIVATE MODEL OUTPUT", encoded)
         self.assertNotIn("PRIVATE PROMPT", encoded)
+        self.assertNotIn("PRIVATE COOKIE", encoded)
         self.assertNotIn("PRIVATE COMPLETION", encoded)
         self.assertNotIn("X-Amz-Signature", encoded)
 

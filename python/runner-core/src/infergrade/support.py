@@ -1,6 +1,7 @@
 """Support export helpers for local operator debugging."""
 
 import os
+import re
 from typing import Any, Dict, Optional
 
 from infergrade import __version__
@@ -278,6 +279,7 @@ _SENSITIVE_KEY_MARKERS = (
     "authorization",
     "bearer",
     "completion_text",
+    "cookie",
     "credential",
     "hf_token",
     "huggingface_token",
@@ -329,6 +331,8 @@ def _support_key_is_sensitive(key: str) -> bool:
 
 def _support_value_is_sensitive(value: str) -> bool:
     normalized = value.lower()
-    if not (normalized.startswith("http://") or normalized.startswith("https://")):
+    if re.search(r"\b(?:cookie|authorization)\s*:", normalized):
+        return True
+    if "http://" not in normalized and "https://" not in normalized:
         return False
     return any(marker in normalized for marker in _SENSITIVE_URL_MARKERS)
