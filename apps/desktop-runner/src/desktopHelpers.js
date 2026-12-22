@@ -505,22 +505,72 @@ export function isTerminalHandoffStatus(status = "") {
   return ["completed", "failed", "cancelled"].includes(String(status || "").trim().toLowerCase());
 }
 
-// Whether Hub's own answer says this run is waiting for a machine to claim it.
-// Receiving a link for a run is not that answer.
-export function hubConfirmsQueued(runId = "", result = null) {
-  return Boolean(runId) && result?.run_id === runId && result.terminal !== true
-    && String(result.status || "").trim().toLowerCase() === "awaiting_execution";
+// What Hub itself said about a saved run. Receiving a link for a run is not an
+// answer. "queued" is the only one that means this run is waiting to be claimed.
+export function hubRunState(runId = "", result = null) {
+  if (!runId || result?.run_id !== runId || result.terminal === true) return "unknown";
+  const status = String(result.status || "").trim().toLowerCase();
+  return { awaiting_execution: "queued", running: "running", paused: "held" }[status] || "unknown";
+}
+
+// The run panel for a run that arrived from Hub and that this machine has not
+// begun. It promises a claim only when Hub has said the run is waiting.
+// `state` is Hub's answer, "failed" when it could not be asked, "none" when Hub
+// had nothing for this machine to claim, or "" while the question is open.
+export function savedRunPanel({ listening = false, state = "" } = {}) {
+  if (!listening) {
+    return {
+      phase: "Listening paused",
+      description: state === "queued"
+        ? "Hub has this run waiting. Start listening to claim it; the benchmark has not started."
+        : "Start listening, and this machine will claim this run if Hub still has it waiting.",
+      checkName: "Waiting for you",
+    };
+  }
+  if (state === "queued") {
+    return {
+      phase: "Ready to claim",
+      description: "Hub has this run waiting, and this machine is listening for it.",
+      checkName: "Waiting for Hub claim",
+    };
+  }
+  if (state === "running") {
+    return {
+      phase: "Running in Hub",
+      description: "Hub reports this run as running. No progress from it has reached this app.",
+      checkName: "",
+    };
+  }
+  if (state === "") {
+    return { phase: "Checking with Hub", description: "Asking Hub about this run.", checkName: "" };
+  }
+  return {
+    phase: "Not confirmed",
+    description: {
+      failed: "Couldn’t check this run in Hub. Open it there to see where it stands.",
+      none: "Hub has nothing for this machine to claim right now. Open this run in Hub to see where it stands.",
+    }[state] || "Hub did not say this run is waiting. Open it there to see where it stands.",
+    checkName: "",
+  };
+}
+
+// Phases that say where a saved run stands with Hub, and nothing about work on
+// this machine. They have no steps, no progress and no clock to show.
+const UNCONFIRMED_PHASES = new Set(["checking with hub", "running in hub", "not confirmed"]);
+export function assignmentUnconfirmed(phase = "") {
+  return UNCONFIRMED_PHASES.has(String(phase || "").trim().toLowerCase());
 }
 
 // What the ready hero may say about the run on screen: "queued" only when Hub
 // confirmed that very run, "hub" when Hub holds it for a decision there, and
-// "unconfirmed" when a run is saved here and nothing says what state it is in.
-export function savedRunStanding({ visible = false, runId = "", phase = "", confirmedRunId = "" } = {}) {
+// "unconfirmed" for any other run that is saved here and has not begun.
+export function savedRunStanding({ visible = false, runId = "", phase = "", hubRunId = "", hubState = "" } = {}) {
   if (!visible || !runId) return "";
   const normalized = String(phase || "").trim().toLowerCase();
   if (["hub action needed", "check in hub"].includes(normalized)) return "hub";
+  if (assignmentUnconfirmed(phase)) return "unconfirmed";
   if (!["ready to claim", "ready to start", "handoff received", "listening paused"].includes(normalized)) return "";
-  return runId === confirmedRunId ? "queued" : "unconfirmed";
+  return runId === hubRunId && hubState === "queued" ? "queued" : "unconfirmed";
 }
 
 export function assignmentPreflightPresentation({
@@ -781,7 +831,7 @@ export function assignmentStopped(phase = "") {
 // progress and no elapsed time to show.
 export function assignmentWaiting(phase = "") {
   const normalized = String(phase || "").trim().toLowerCase();
-  return /^ready to |^handoff received$| needed$|^check in hub$|^no assignment$|^listening paused$/.test(normalized);
+  return assignmentUnconfirmed(phase) || /^ready to |^handoff received$| needed$|^check in hub$|^no assignment$|^listening paused$/.test(normalized);
 }
 
 // The worker names its own pre-execution stage. Its word outranks any guess

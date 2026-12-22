@@ -9,7 +9,9 @@ import {
   assignmentProgressStage,
   assignmentStopped,
   assignmentWaiting,
-  hubConfirmsQueued,
+  assignmentUnconfirmed,
+  hubRunState,
+  savedRunPanel,
   savedRunStanding,
   assignmentStageStates,
   assignmentTitleFromRunId,
@@ -842,30 +844,49 @@ test("a running task's name never outranks the worker's stage", () => {
   assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Upload unconfirmed" }), "publish");
 });
 
-test("a run is confirmed as queued only by Hub's answer about that run", () => {
-  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status: "awaiting_execution" }), true);
-  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_2", status: "awaiting_execution" }), false);
-  assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status: "awaiting_execution", terminal: true }), false);
-  for (const status of ["paused", "running", "completed", "failed", "cancelled", "", undefined]) {
-    assert.equal(hubConfirmsQueued("run_1", { run_id: "run_1", status }), false, String(status));
-  }
-  assert.equal(hubConfirmsQueued("run_1", null), false);
-  assert.equal(hubConfirmsQueued("", { run_id: "", status: "awaiting_execution" }), false);
+test("a run's state in Hub comes only from Hub's answer about that run", () => {
+  const answer = (status, extra = {}) => hubRunState("run_1", { run_id: "run_1", status, ...extra });
+  assert.equal(answer("awaiting_execution"), "queued");
+  assert.equal(answer("running"), "running");
+  assert.equal(answer("paused"), "held");
+  for (const status of ["completed", "failed", "cancelled", "something_new", "", undefined]) assert.equal(answer(status), "unknown", String(status));
+  assert.equal(answer("awaiting_execution", { terminal: true }), "unknown");
+  assert.equal(answer("awaiting_execution", { run_id: "run_2" }), "unknown");
+  assert.equal(hubRunState("run_1", null), "unknown");
+  assert.equal(hubRunState("", { run_id: "", status: "awaiting_execution" }), "unknown");
 });
 
-test("what may be said of a saved run follows the run, its phase and Hub's confirmation", () => {
-  const run = { visible: true, runId: "run_1", phase: "Ready to claim" };
-  assert.equal(savedRunStanding({ ...run, confirmedRunId: "run_1" }), "queued");
-  // A link alone, a confirmation of another run, and a failed check are all unconfirmed.
-  assert.equal(savedRunStanding(run), "unconfirmed");
-  assert.equal(savedRunStanding({ ...run, confirmedRunId: "run_0" }), "unconfirmed");
-  for (const phase of ["Ready to start", "Handoff received", "Listening paused"]) assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "queued", phase);
-  for (const phase of ["Hub action needed", "Check in Hub"]) assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "hub", phase);
-  // A run that is working, stopped, or only asks to be retried in Hub is not a waiting one.
-  for (const phase of ["Running", "Preparing", "Complete", "Needs attention", "Interrupted", "Ready to retry", "Runtime needed", ""]) {
-    assert.equal(savedRunStanding({ ...run, phase, confirmedRunId: "run_1" }), "", phase);
+test("the run panel promises a claim only when Hub has said the run is waiting", () => {
+  const panel = (state) => savedRunPanel({ listening: true, state });
+  assert.equal(panel("queued").phase, "Ready to claim");
+  assert.equal(assignmentUnconfirmed(panel("queued").phase), false);
+  for (const [state, phase] of [["", "Checking with Hub"], ["running", "Running in Hub"], ["failed", "Not confirmed"], ["none", "Not confirmed"], ["unknown", "Not confirmed"], ["held", "Not confirmed"]]) {
+    const shown = panel(state);
+    assert.equal(shown.phase, phase, state);
+    assert.doesNotMatch(`${shown.phase} ${shown.description} ${shown.checkName}`, /ready to claim|waiting for hub claim|listener is ready|not started/i, state);
+    // Nothing is known of any work, so there is no step, no progress and no clock.
+    assert.equal(assignmentUnconfirmed(phase), true, state);
+    assert.equal(assignmentWaiting(phase), true, state);
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: shown.checkName, progress: 6 })).join(" "), "pending pending pending pending pending pending", state);
+    assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase }).startedAt, null, state);
   }
-  // Nothing on screen, nothing to point at.
-  assert.equal(savedRunStanding({ ...run, visible: false, confirmedRunId: "run_1" }), "");
+  assert.match(panel("failed").description, /Couldn’t check this run in Hub/);
+  // Not listening: only a confirmed run is said not to have started.
+  assert.match(savedRunPanel({ state: "queued" }).description, /has not started/);
+  for (const state of ["", "failed", "none", "unknown"]) assert.doesNotMatch(savedRunPanel({ state }).description, /has not started/, state);
+  // A run at work on this machine is none of these.
+  for (const phase of ["Running", "Preparing", "Uploading", "Ready to claim", "Needs attention", "Complete", ""]) assert.equal(assignmentUnconfirmed(phase), false, phase);
+});
+
+test("what the hero may say of a saved run follows the run, its phase and Hub's answer", () => {
+  const run = { visible: true, runId: "run_1", phase: "Ready to claim", hubRunId: "run_1", hubState: "queued" };
+  assert.equal(savedRunStanding(run), "queued");
+  assert.equal(savedRunStanding({ ...run, hubRunId: "run_0" }), "unconfirmed");
+  for (const hubState of ["", "failed", "none", "running", "unknown"]) assert.equal(savedRunStanding({ ...run, hubState }), "unconfirmed", hubState);
+  for (const phase of ["Ready to start", "Handoff received", "Listening paused"]) assert.equal(savedRunStanding({ ...run, phase }), "queued", phase);
+  for (const phase of ["Checking with Hub", "Running in Hub", "Not confirmed"]) assert.equal(savedRunStanding({ ...run, phase }), "unconfirmed", phase);
+  for (const phase of ["Hub action needed", "Check in Hub"]) assert.equal(savedRunStanding({ ...run, phase }), "hub", phase);
+  for (const phase of ["Running", "Preparing", "Complete", "Needs attention", "Interrupted", "Ready to retry", "Runtime needed", ""]) assert.equal(savedRunStanding({ ...run, phase }), "", phase);
+  assert.equal(savedRunStanding({ ...run, visible: false }), "");
   assert.equal(savedRunStanding({ ...run, runId: "" }), "");
 });
