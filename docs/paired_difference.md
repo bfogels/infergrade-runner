@@ -214,7 +214,7 @@ scores still return the original bootstrap interval.
 - A higher-precision file is a comparator, not the truth. These answers are about the difference in
   graded results. They do not say that either file is good, that the two give the same replies, or
   that a user will notice.
-- `check-curve` compares the same questions at two limits. Its `holds` covers those questions only.
+- `check-curve` compares the same questions at two limits. Its `holds_at_the_shorter_limit` covers those questions at that one limit only.
   `beyond_these_questions` gives the upper end of a 95% Wilson interval for others like them: 3.7% after 100 questions
   without a difference, more than a 3-point margin. It counts every question once. It takes them as
   independent, so shared sources or subjects, or anything that affected a whole run, can make the real limit higher.
