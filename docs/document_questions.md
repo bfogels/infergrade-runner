@@ -94,6 +94,7 @@ Token counts and reuse are checked after the first two replies, so a server that
 The report's `load` section holds `most_at_once` and `share_of_time_at_full_load` (null on an attached server),
 where the model's weights were, `reused_input_tokens`, and two figures to read beside the score. Towards the end of every run fewer
 questions are left, so the share is always under 1 with several at once.
+A run on a server that Runner started gets no score if its log shows fewer or more at once than was asked for.
 
 - **`answers_not_read`**: replies in which EvalScope found no answer. They count as wrong. The
   prompt asks for a last line `ANSWER: C`. The reader takes the last such marker and is not

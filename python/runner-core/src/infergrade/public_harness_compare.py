@@ -280,6 +280,8 @@ def _settings(report: Report, free: Collection[str]) -> Dict[str, Any]:
 
 def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -> Optional[str]:
     """What else differs, so that a difference in answers would not be about what is free to differ."""
+    if any(report.get("engine") == "vllm" or report["identity"]["server"].get("mode") == "managed_vllm" for report in (first, second)):
+        return "Runner cannot compare runs on its vLLM container yet"
     one, two = _settings(first, free), _settings(second, free)
     other = sorted(key for key in set(one) | set(two) if one.get(key) != two.get(key))
     if other:

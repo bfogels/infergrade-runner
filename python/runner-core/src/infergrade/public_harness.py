@@ -1516,7 +1516,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
     report.update(diagnostic_mark(panel["benchmark"]))  # adds nothing to other panels, whose reports keep their exact fields
     if container:
-        report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel)))
+        report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
     write_json_atomic(str(output / "report.json"), report)
@@ -1555,6 +1555,10 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
             or ("load" in report and report["load"] != documents.load_seen(identity, panel, logged, private / "server.log" if report["evidence_tier"] == "managed_local_run" else None, report["attempts"])):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
+    if "load" in report:
+        problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
+        if problem:
+            raise HarnessError("this run should have had no score: %s" % problem)
     if kv_cache.FIELD in identity["server"]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:

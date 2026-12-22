@@ -119,7 +119,8 @@ def operating_point(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Dict
 
 
 def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]], outcome: str, removed: Optional[bool], text: str,
-                  items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any], saved: Sequence[Tuple[Any, Any]]) -> Dict[str, Any]:
+                  items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any], saved: Sequence[Tuple[Any, Any]],
+                  cards: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """What a report on vLLM holds besides the fields of every report."""
     pin, replies, names = vllm.load_pin(), _replies(items), [name for name, _ in saved]
     known = {entry[0] for entry in vllm.logged_requests(text) if entry}
@@ -131,5 +132,7 @@ def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]],
                            "reply_ids_sha256": lane._digest(sorted(names)) if names and all(isinstance(name, str) for name in names) else None,
                            "models_named": len({model for _, model in saved if isinstance(model, str) and model}), "not_shown_by_the_server": vllm.NOT_IN_THE_LOG},
             "operating_point": operating_point(request, seen) if seen else None, "server_removed": removed,
+            # Read before the start. The driver in use cannot change while a container computes on the card.
+            "cards": [{"card": int(card["index"]), "name": card["name"], "driver_version": card["driver_version"]} for card in cards],
             "server_failure": vllm.diagnose(text, loading=False) if outcome == "server_exited" else None,
             "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM}

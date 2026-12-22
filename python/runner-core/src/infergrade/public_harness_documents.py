@@ -175,6 +175,6 @@ def run_problem(request: Mapping[str, Any], panel: Mapping[str, Any], items: Seq
             return "server_reused_prompts_although_told_not_to"
         if not request["prompt_cache"] and item["reused_input_tokens"] is None and request["server"]["mode"] == "managed":
             return "server_did_not_say_whether_it_reused_prompts"
-    if at_once is not None and at_once < request["concurrency"]:
-        return "load_was_not_reached"
+    if at_once is not None and at_once != request["concurrency"]:
+        return "load_was_not_reached" if at_once < request["concurrency"] else "server_did_more_at_once_than_asked"
     return None

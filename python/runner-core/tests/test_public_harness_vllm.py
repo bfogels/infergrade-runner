@@ -467,10 +467,10 @@ class RealHarnessTests(machine.Host):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def documents(self, name, load=4, cap=64, **behavior):
+    def documents(self, name, load=4, cap=64, places=4, **behavior):
         if not (lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache) / "scorers/longbench_v2/data.json").is_file():
             self.skipTest("needs `prepare --data longbench_v2`")
-        request = make_request(self.work / name, {"context_tokens": 49152, "max_sessions": 4}, "longbench-v2-docs-24-v1", cap, letters=True, characters_per_token=3, delay=0.3, **behavior)
+        request = make_request(self.work / name, {"context_tokens": 49152, "max_sessions": places}, "longbench-v2-docs-24-v1", cap, letters=True, characters_per_token=3, delay=0.3, **behavior)
         report = lane.run({**request, "concurrency": load}, self.work / ("out-" + name), self.cache, poll_seconds=0.1)
         self.assertEqual((self.left(), report["server_removed"]), ([], True))
         return report
@@ -483,6 +483,9 @@ class RealHarnessTests(machine.Host):
         # Comparing such runs is not built yet. It is refused, not guessed.
         with self.assertRaisesRegex(lane.HarnessError, "requires a managed server"):
             public_harness_compare.load(self.work / "out")
+        with self.assertRaisesRegex(lane.HarnessError, "cannot compare runs on its vLLM container"):
+            public_harness_compare.compare([report], [report], 0.05)
+        self.assertEqual(report["cards"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "driver_version": "595.71.05"}])
 
     def test_both_harnesses_keep_the_ids_that_tie_a_reply_to_its_server(self):
         for panel, size in (("mmlu-pro-28-v1", 28), ("ifbench-30-v1", 30)):
@@ -503,9 +506,15 @@ class RealHarnessTests(machine.Host):
         self.assertTrue(again["harness_regrade_identical"], again)
         self.assertTrue(0 < again["metrics"]["accuracy"]["run"] < 24 - load["answers_not_read"] < 24, "right, wrong and unreadable replies are all there")
         log = self.work / "out-model/private/server.log"
-        log.write_bytes(log.read_bytes().replace(b"Running: 4 reqs", b"Running: 3 reqs"))
-        with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
-            lane.rescore(self.work / "out-model", self.cache)
+        saved = log.read_bytes()
+        for shown, together, message in ((3, False, "does not say what its saved logs say"), (3, True, "no score: load_was_not_reached"), (9, True, "no score: server_did_more")):
+            with self.subTest(shown=shown, together=together):
+                log.write_bytes(saved.replace(b"Running: 4 reqs", b"Running: %d reqs" % shown))
+                if together:  # the report was made to fit
+                    seen = documents.running_at_once(log.read_bytes(), 4)
+                    lane.write_json_atomic(str(self.work / "out-model/report.json"), {**report, "load": {**load, **seen}})
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    lane.rescore(self.work / "out-model", self.cache)
 
     def test_a_load_that_was_never_reached_gets_no_score(self):
         for name, behavior in (("queues", {"contexts_that_fit": 2}), ("mute", {"no_statistics": True})):
@@ -513,6 +522,14 @@ class RealHarnessTests(machine.Host):
                 report = self.documents(name, **behavior)
                 self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"], report["summary"]["scores"], report["load"]["most_at_once"]),
                                  ("incomplete", "load_was_not_reached", 24, None, 2 if name == "queues" else 0))
+
+    def test_a_log_that_shows_more_at_once_than_was_asked_gets_no_score(self):
+        line = "INFO Avg generation throughput: 14.7 tokens/s, Running: %d reqs, Waiting: 0 reqs"
+        for shown, places, outcome in ((9, 4, "server_did_more_at_once_than_asked"), (5, 8, "server_did_more_at_once_than_asked"), (4, 8, "finished")):
+            with self.subTest(shown=shown, places=places):
+                report = self.documents("shows-%d" % shown, places=places, no_statistics=True, also_logs=[line % shown])
+                self.assertEqual((report["attempts"][0]["outcome"], report["summary"]["graded"], report["summary"]["scores"] is None, report["load"]["most_at_once"]),
+                                 (outcome, 24, outcome != "finished", shown))
 
 
 if __name__ == "__main__":
