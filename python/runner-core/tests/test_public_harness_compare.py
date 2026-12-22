@@ -544,7 +544,7 @@ class CompareTests(unittest.TestCase):
         self.assertIn("not computed for these 350 questions", check["worst_error_from"])
 
     def test_error_rates_are_those_of_this_many_questions_or_absent(self):
-        """WD-179: a placeholder of zero once stood here, labelled as enumerated."""
+        """A placeholder of zero once stood here, labelled as enumerated."""
         check = pair.method_check(paired.compare(0, 3, 134, 0.03), 134, 0.05)
         self.assertGreaterEqual(check["worst_error"]["damage_beyond_margin"], 0.052817)
         self.assertTrue(all(0.01 < error < 0.06 for error in check["worst_error"].values()), check)
