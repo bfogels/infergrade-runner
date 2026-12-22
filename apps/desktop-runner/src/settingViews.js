@@ -32,6 +32,7 @@ export function renderAdmission({ paused, pending, error } = {}) {
     pending || paused === null || !!error,
   )
     .replace('<label class="switch">', "")
+    .replace("<input", '<input aria-describedby="pause-help"')
     .replace(
       "</label>",
       "",
