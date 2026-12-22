@@ -1546,10 +1546,14 @@ def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str,
         return "run.json holds other attempts"
     if not attempts or attempts[-1]["outcome"] != "finished" or _digest(attempts[-1]["server"]) != _digest(report["reported_server"]):
         return "its last attempt did not finish, or on another server"
+    if any(type(entry.get("started_unix")) is not int or entry["started_unix"] <= 0 for entry in attempts):
+        return "an attempt does not say when it started"
     attached = server["mode"] == "attach"
     if server["mode"] not in ("managed", _VLLM, "attach") or report["evidence_tier"] != ("community_observation" if attached else "managed_local_run") or any(
             attached != sign for sign in (identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
         return "it is not clear whether Runner started the server"
+    if not attached and (type(identity["port"]) is not int or not 0 < identity["port"] < 65536):
+        return "it does not name the port of the server"
     if (server["mode"] == _VLLM) != (report.get("engine") == "vllm"):
         return "it is not clear which engine ran"
     if server["mode"] == _VLLM:

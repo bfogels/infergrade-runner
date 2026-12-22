@@ -368,6 +368,25 @@ class RegradeTests(Lane):
                     self.regrade()
                 self.assertFalse((self.out / "rescore.json").exists())
 
+        DROP = object()
+        # Both files agree, and still nobody can have started this run then, or reached a server there.
+        for path, values, message in ((("attempts", 0, "started_unix"), (DROP, None, 0, -1, True, 1.0, "1"), "when it started"), (("identity", "port"), (None, 0, -1, 65536, True, 8000.0, "8000"), "server")):
+            for value in values:
+                with self.subTest(path[-1], value=value):
+                    report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+                    for document in (report, saved):
+                        place = document
+                        for key in path[:-1]:
+                            place = place[key]
+                        if value is DROP:
+                            place.pop(path[-1])
+                        else:
+                            place[path[-1]] = value
+                        document["identity_sha256"] = lane._digest(document["identity"])
+                    self.saved_as(report, saved)
+                    with self.assertRaisesRegex(lane.HarnessError, "not what this run left behind.*" + message):
+                        self.regrade()
+
         # What the server said, what was started and what became of it. Each change is made in the report and in run.json, as far as
         # that holds it, unless only one is named.
         def edit(path, value, only=None):
@@ -386,7 +405,7 @@ class RegradeTests(Lane):
         def option(name, value):
             return lambda options: [value if before == name else one for before, one in zip([None, *options], options)]
 
-        DROP, attempt = object(), ("attempts", 0)
+        attempt = ("attempts", 0)
         limit = ("settings", "max_sessions")
         for path, value, message in (
                 *(((*attempt, state, *limit, key), value, "another server" if state == "server" else "did not confirm") for state in ("server", "server_after") for key in ("effective", "requested") for value in (1, None)),
