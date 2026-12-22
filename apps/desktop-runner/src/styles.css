@@ -1,64 +1,131 @@
+/* Register, the design language shared with Hub. Blue is the product's ink: actions, progress, the
+   current page. Amber is a warning and red an error. Orange (--own) marks a comparison or the user's
+   own setup and is never a warning. Token names are unchanged from the previous theme. */
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./fonts/bricolage-grotesque-9e9260d98367.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./fonts/bricolage-grotesque-27bc082766ae.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/inter-tight-83d548cd73ef.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/inter-tight-3c299662298b.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./fonts/jetbrains-mono-2c32b9b3ee35.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("./fonts/jetbrains-mono-9c38cb2d0d2d.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
 :root {
-  --bg: #eceff0;
-  --win: #fbfcfb;
-  --side: #f3f5f4;
-  --card: #ffffff;
-  --text: #131c17;
-  --muted: #5b6a62;
-  --faint: #8b978f;
-  --line: #e3e8e5;
-  --line2: #d2d9d5;
-  --accent: #18774d;
-  --accent2: #1d8d5c;
-  --tint: #e8f4ed;
-  --amber: #9a5f08;
-  --amberbg: #fcf2df;
+  color-scheme: light;
+  --bg: #f1ebdd;
+  --win: #fffaf1;
+  --side: #f6f0e4;
+  --card: #fffcf7;
+  --text: #1c1c34;
+  --muted: #525368;
+  --faint: #66677a;
+  --line: #e3ded5;
+  --line2: #bab8b0;
+  --accent: #253fbc;
+  --accent2: #3350d2;
+  --tint: #e8ecfc;
+  --amber: #8a5200;
+  --amberbg: #fbefd2;
   --red: #b0352d;
-  --redbg: #fbecea;
+  --redbg: #fbe9e3;
+  --own: #a03911;
+  --focus: #a03911;
   --shadow:
-    0 1px 2px rgba(19, 28, 23, 0.05), 0 12px 36px rgba(19, 28, 23, 0.09);
-  --r: 12px;
+    0 1px 2px rgba(28, 28, 52, 0.05), 0 12px 36px rgba(28, 28, 52, 0.09);
+  --r: 6px;
+  --rc: 4px;
   --gap: 16px;
+  --display: "Bricolage Grotesque", "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --ui: "Inter Tight", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  accent-color: var(--accent);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0b100d;
-    --win: #131a16;
-    --side: #101713;
-    --card: #18211c;
-    --text: #e7eee9;
-    --muted: #9daea4;
-    --faint: #6e7f76;
-    --line: #243029;
-    --line2: #2e3a33;
-    --accent: #5ed39a;
-    --accent2: #80e0b1;
-    --tint: #163125;
+    color-scheme: dark;
+    --bg: #0f1120;
+    --win: #141626;
+    --side: #101222;
+    --card: #1a1b30;
+    --text: #eef0f8;
+    --muted: #b4bad2;
+    --faint: #a0a6c0;
+    --line: #2a2d48;
+    --line2: #454867;
+    --accent: #99afff;
+    --accent2: #b7c6ff;
+    --tint: #1f2547;
     --amber: #efbf68;
-    --amberbg: #32260e;
+    --amberbg: #33290f;
     --red: #ff8b81;
-    --redbg: #391a17;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 44px rgba(0, 0, 0, 0.45);
+    --redbg: #3b1c1f;
+    --own: #ffa686;
+    --focus: #ffa686;
+    --shadow:
+      0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 44px rgba(0, 0, 0, 0.45);
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0b100d;
-  --win: #131a16;
-  --side: #101713;
-  --card: #18211c;
-  --text: #e7eee9;
-  --muted: #9daea4;
-  --faint: #6e7f76;
-  --line: #243029;
-  --line2: #2e3a33;
-  --accent: #5ed39a;
-  --accent2: #80e0b1;
-  --tint: #163125;
+  color-scheme: dark;
+  --bg: #0f1120;
+  --win: #141626;
+  --side: #101222;
+  --card: #1a1b30;
+  --text: #eef0f8;
+  --muted: #b4bad2;
+  --faint: #a0a6c0;
+  --line: #2a2d48;
+  --line2: #454867;
+  --accent: #99afff;
+  --accent2: #b7c6ff;
+  --tint: #1f2547;
   --amber: #efbf68;
-  --amberbg: #32260e;
+  --amberbg: #33290f;
   --red: #ff8b81;
-  --redbg: #391a17;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 44px rgba(0, 0, 0, 0.45);
+  --redbg: #3b1c1f;
+  --own: #ffa686;
+  --focus: #ffa686;
+  --shadow:
+    0 1px 2px rgba(0, 0, 0, 0.3), 0 14px 44px rgba(0, 0, 0, 0.45);
 }
 * {
   box-sizing: border-box;
@@ -70,13 +137,7 @@ body {
 body {
   background: var(--bg);
   color: var(--text);
-  font:
-    14px/1.45 -apple-system,
-    BlinkMacSystemFont,
-    "SF Pro Text",
-    "Segoe UI",
-    system-ui,
-    sans-serif;
+  font: 14px/1.45 var(--ui);
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
 }
@@ -97,9 +158,13 @@ a {
   color: var(--accent);
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
-  border-radius: 6px;
+  border-radius: var(--rc);
+}
+::selection {
+  background: var(--accent);
+  color: var(--win);
 }
 .num {
   font-variant-numeric: tabular-nums;
@@ -215,7 +280,7 @@ a {
   gap: 5px;
   font-size: 11px;
   font-weight: 650;
-  border-radius: 999px;
+  border-radius: var(--rc);
   padding: 2px 8px;
   background: var(--tint);
   color: var(--accent);
@@ -242,7 +307,7 @@ a {
 .examples span {
   font-size: 12px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--rc);
   padding: 3px 8px;
   background: var(--card);
 }
@@ -285,14 +350,14 @@ a {
 .seg {
   display: inline-flex;
   background: color-mix(in srgb, var(--text) 6%, transparent);
-  border-radius: 8px;
+  border-radius: var(--rc);
   padding: 2px;
 }
 .seg button {
   border: 0;
   background: transparent;
   padding: 5px 12px;
-  border-radius: 6px;
+  border-radius: var(--rc);
   font-size: 13px;
   color: var(--muted);
 }
@@ -327,7 +392,7 @@ body {
 }
 .desktop-side {
   background: var(--side);
-  border-right: 1px solid var(--line);
+  border-right: 3px solid var(--text);
   display: flex;
   flex-direction: column;
   padding: 24px 10px 12px;
@@ -338,14 +403,16 @@ body {
   gap: 9px;
   padding: 0 8px 26px;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
+  font-family: var(--display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   text-decoration: none;
 }
 .desktop-brand > span {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: var(--rc);
   background: var(--accent);
   color: var(--win);
   display: grid;
@@ -364,7 +431,7 @@ body {
   border: 0;
   background: transparent;
   padding: 9px 10px;
-  border-radius: 8px;
+  border-radius: var(--rc);
   text-align: left;
   color: var(--muted);
   font-weight: 500;
@@ -374,14 +441,13 @@ body {
   font-size: 18px;
 }
 .desktop-side nav button[aria-current="page"] {
-  background: var(--card);
-  color: var(--text);
-  box-shadow: 0 1px 2px #0000000d;
+  background: var(--tint);
+  color: var(--accent);
 }
 .desktop-machine {
   margin-top: auto;
   padding: 12px;
-  border-radius: 10px;
+  border-radius: var(--rc);
   border: 1px solid var(--line);
   background: var(--card);
   font-size: 12px;
@@ -421,10 +487,11 @@ body {
   margin: auto;
 }
 h1 {
-  font-size: 26px;
-  letter-spacing: -0.4px;
-  line-height: 1.2;
-  font-weight: 650;
+  font-family: var(--display);
+  font-size: 28px;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  font-weight: 700;
   margin: 0;
 }
 h2,
@@ -456,7 +523,13 @@ p {
   margin-bottom: 14px;
 }
 .mark[data-state="needs-attention"] {
+  background: var(--amberbg);
   color: var(--amber);
+}
+.mark[data-state="paused"],
+.mark[data-state="connect-this-machine"] {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--muted);
 }
 .mark[data-state="running"] {
   animation: pulse 1.6s ease-in-out infinite;
@@ -464,7 +537,7 @@ p {
 button {
   border: 1px solid var(--line2);
   background: var(--card);
-  border-radius: 8px;
+  border-radius: var(--rc);
   padding: 7px 12px;
   font-weight: 550;
   min-height: 32px;
@@ -497,7 +570,7 @@ button.ghost {
 }
 .destination {
   background: var(--tint);
-  border-radius: 8px;
+  border-radius: var(--rc);
   color: var(--accent);
   font-size: 12px;
   padding: 10px 12px;
@@ -551,6 +624,15 @@ button.ghost {
 .assignment-stages li[data-state="current"] {
   color: var(--text);
 }
+.assignment-stages li[data-state="blocked"] {
+  color: var(--amber);
+}
+.assignment-stages li[data-state="blocked"] > span {
+  background: var(--amber);
+}
+.assignment-panel[data-state="waiting-for-listener"] .progress-bar > span {
+  background: var(--faint);
+}
 .assignment-panel[data-state="completed"] {
   border-color: var(--line2);
 }
@@ -564,7 +646,7 @@ button.ghost {
 .settings-list {
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r);
   overflow: hidden;
 }
 .setting-row {
@@ -655,7 +737,7 @@ select,
 input:not([type="checkbox"]) {
   border: 1px solid var(--line2);
   background: var(--card);
-  border-radius: 7px;
+  border-radius: var(--rc);
   padding: 7px 9px;
   max-width: 100%;
 }
@@ -697,7 +779,7 @@ details details {
 }
 .desktop-storage {
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r);
   padding: 16px 18px;
   margin: 16px 0;
 }
@@ -776,7 +858,7 @@ meter {
 .desktop-private-history,
 .desktop-history {
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r);
   padding: 16px 18px;
   margin: 16px 0;
 }
@@ -807,15 +889,14 @@ meter {
 }
 pre {
   font:
-    12px/1.5 ui-monospace,
-    monospace;
+    12px/1.5 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 280px;
   overflow: auto;
   background: var(--side);
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--rc);
 }
 .home-accepted-results > div {
   display: flex;
@@ -899,12 +980,6 @@ pre {
   color: var(--muted);
 }
 
-:root {
-  --faint: #65756b;
-}
-:root[data-theme="dark"] {
-  --faint: #9daea4;
-}
 .eyebrow {
   color: var(--muted);
 }
@@ -938,4 +1013,38 @@ pre {
 }
 .status-dot[data-state="Paused"] {
   background: var(--faint);
+}
+.status-dot[data-state="Connect this machine"] {
+  background: var(--faint);
+}
+/* The Settings row for the machine name is a plain row, not the sidebar's machine card. */
+.machine-name-setting > strong {
+  display: block;
+}
+/* A native meter is green by default. Storage use is information, so it takes the product's ink;
+   the browser's own low and high colours still apply past the thresholds the markup sets. */
+meter {
+  appearance: none;
+  border: 0;
+  background: var(--line);
+  border-radius: var(--rc);
+  overflow: hidden;
+}
+meter::-webkit-meter-bar {
+  border: 0;
+  background: var(--line);
+  border-radius: var(--rc);
+  height: 100%;
+}
+meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+meter::-webkit-meter-suboptimum-value {
+  background: var(--amber);
+}
+meter::-webkit-meter-even-less-good-value {
+  background: var(--red);
+}
+meter::-moz-meter-bar {
+  background: var(--accent);
 }

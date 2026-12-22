@@ -1,0 +1,49 @@
+# Desktop Runner in the Register design language
+
+December 2026. Frontend only: `apps/desktop-runner/src/styles.css`, bundled fonts, one class name and the dev favicon. No Tauri, Rust, sidecar or Python change. Develop only.
+
+Register is the direction chosen in the December design review and is shared with Hub. It was designed for one Hub screen, so the Runner's treatment here is derived from its tokens, not ported from a mock-up.
+
+## What changed
+
+- **Colour.** Cream ground, ink text, ultramarine for actions, progress and the current page. Token names are unchanged; values are new. Amber stays the warning colour and red the error colour. `--own` and `--focus` are added.
+- **Type.** Bricolage Grotesque for the page heading and brand, Inter Tight for the interface, JetBrains Mono for logs. Six WOFF2 files (Latin and Latin Extended) are bundled by Vite from `src/fonts/` with their OFL licences and a `sources.json` of upstream URLs and SHA-256 digests. Nothing loads from the network.
+- **Shell.** A 3px ink rule divides the sidebar from the page. Controls are 4px, panels 6px. The focus ring is 3px. `color-scheme` is declared in both themes, so native selects and scrollbars follow dark mode.
+
+## Defects fixed in passing
+
+| Defect | Fix |
+|---|---|
+| The Settings row for the machine name used the sidebar card's class and drew a box inside a box | The row has its own class, `machine-name-setting` |
+| "Needs attention" drew an amber icon on the accent tint | The mark takes the amber ground |
+| A blocked stage and a run waiting for the listener had no style | Blocked is amber; a waiting run's bar is neutral |
+| The sidebar status dot was accent-coloured before the machine was connected | It is neutral for "Connect this machine" |
+| The native storage meter was the browser's default green | It takes the accent, with amber and red past the markup's thresholds |
+| Two late `--faint` overrides patched contrast for the old palette | Removed; the new value passes on every ground |
+
+## What it keeps
+
+Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).
+
+## Evidence
+
+Run at 1000×700 against the Vite dev server with the redesign's own fixture (`../runner-redesign/capture-after.cjs`), its output folder, port and theme swapped by a wrapper so the earlier evidence was not overwritten.
+
+- `npm run check`: 131 tests pass and the production build emits the six font files.
+- `test_desktop_runner_capabilities.py`: 7 pass. `scripts/run_product_acceptance.py --skip-commands`: pass.
+- axe-core 4.14.1, WCAG 2 A and AA and 2.1 AA: **0 violations** in each of the nine Home states (first launch, ready, running, finished, failed, offline, low disk, needs Hugging Face token, paired idle) and on all four pages, in light and in dark. No console errors. No horizontal overflow.
+- Token contrast by script: every text colour on every ground it sits on is at least 4.5:1 in both themes.
+
+Screens: [light, first launch](light-first-launch.png), [ready](light-ready.png), [running](light-running.png), [needs attention](light-failed.png), [Models](light-page-models.png), [Settings](light-page-settings.png); and the same six in dark ([first launch](dark-first-launch.png), [ready](dark-ready.png), [running](dark-running.png), [needs attention](dark-failed.png), [Models](dark-page-models.png), [Settings](dark-page-settings.png)).
+
+## Not checked
+
+- The packaged Tauri app on macOS, Windows or Linux. The checks above ran in Chromium against the dev server.
+- VoiceOver or any other screen reader.
+- App icons in `src-tauri/icons`. They are unchanged and still use the earlier mark.
+
+## Decisions
+
+- **Token names stay.** Tests and scripts read the stylesheet; only values moved.
+- **Cards stay boxed.** Register's own panels are ruled, not boxed. Converting each card is a layout change per page and belongs in a later pass.
+- **Orange is never a warning.** In Register, orange marks a comparison or the user's own setup. The Runner has neither yet, so `--own` is defined for parity with Hub and not used. The focus ring has the same colour through its own token, `--focus`.
