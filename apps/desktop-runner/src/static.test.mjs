@@ -13,6 +13,17 @@ test("a llama.cpp update installs the offered build and rechecks the notice afte
 
 const listener = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
 
+test("the window fits a small laptop screen, and its side column can always be reached", () => {
+  // A 1080p screen at 150% leaves about 1280 by 670 points once the taskbar is gone, title bar included.
+  const [main] = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8")).app.windows;
+  assert.ok(main.minWidth <= 1000 && main.minHeight <= 560, "the smallest window has to fit that screen");
+  // Tauri shrinks a new window to the free part of the screen, but never below the minimum.
+  // The margin is in physical pixels. It leaves room for the title bar, which Tauri does not count on a Mac.
+  assert.ok(main.preventOverflow.height >= 56);
+  const side = readFileSync(new URL("./styles.css", import.meta.url), "utf8").match(/\n\.desktop-side \{([^}]*)\}/)[1];
+  assert.match(side, /overflow-y: auto/);
+});
+
 test("desktop shell permission shapes keep version separate from URL-scoped commands", () => {
   const capability = JSON.parse(
     readFileSync(new URL("../src-tauri/capabilities/default.json", import.meta.url), "utf8")
@@ -384,7 +395,7 @@ test("desktop assignment panel renders real listener progress updates", () => {
 
   assert.ok(js.includes("assignmentTitleFromRunId"));
   assert.ok(js.includes("waitingForListener: !childProcess"));
-  assert.ok(js.includes('assignmentTime.textContent = "Not started"'));
+  assert.ok(js.includes('assignmentTime.textContent = assignmentUnconfirmed(currentAssignmentPhase) ? "" : "Not started"'));
   assert.ok(js.includes("assignmentClockTransition"));
   assert.ok(js.includes("currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle()"));
   assert.ok(js.includes("renderAssignmentFromHandoff({ force: true })"));
@@ -394,7 +405,8 @@ test("desktop assignment panel renders real listener progress updates", () => {
   assert.ok(js.includes("Claimed run"));
   assert.ok(js.includes("Runner claimed Hub-assigned work and is preparing local execution."));
   assert.ok(js.includes("Handoff received"));
-  assert.ok(js.includes("Start listening to claim this run"));
+  // What the panel says of a run from Hub is decided, and tested, in desktopHelpers.js.
+  assert.ok(js.includes("savedRunPanel({ listening: Boolean(childProcess), state: hubRun.state(runId) })"));
   assert.ok(js.includes("install_required_runtime_catalog_target"));
   assert.ok(js.includes('invoke("resume_hub_run"'));
   assert.ok(js.includes("Runtime installed · Hub run requeued"));

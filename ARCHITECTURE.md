@@ -114,11 +114,6 @@ owns live polling, benchmark orchestration, scoring and bundle generation.
 [Native IFEval](docs/native_ifeval_execution.md) runs in a separate process
 with its own verified runtime and scoring files.
 
-The migration proposals live in
-[docs/desktop_runner_rust_migration.md](docs/desktop_runner_rust_migration.md)
-and
-[docs/desktop_runner_rust_engine_workplan.md](docs/desktop_runner_rust_engine_workplan.md).
-
 ### Contract flow
 
 ```

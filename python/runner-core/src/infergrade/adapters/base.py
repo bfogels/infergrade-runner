@@ -6,6 +6,16 @@ from infergrade.models import CapabilityExecution, DeploymentExecution, Fidelity
 from infergrade.utils import stable_hash, utcnow_iso
 
 
+def capability_requested(request: RunRequest) -> bool:
+    """Whether run_capability will execute a suite rather than return a skipped result."""
+    has_explicit_selection = bool(
+        request.benchmark_check_ids
+        or request.benchmark_group_ids
+        or request.capability_suite_ids
+    )
+    return request.capability != "none" and bool(request.use_case or has_explicit_selection)
+
+
 class BaseAdapter(object):
     backend_name = "base"
 
@@ -60,12 +70,7 @@ class BaseAdapter(object):
         request: RunRequest,
         progress_callback: Optional[Callable[[Dict[str, object]], None]] = None,
     ) -> CapabilityExecution:
-        has_explicit_selection = bool(
-            request.benchmark_check_ids
-            or request.benchmark_group_ids
-            or request.capability_suite_ids
-        )
-        if request.capability == "none" or (not request.use_case and not has_explicit_selection):
+        if not capability_requested(request):
             return CapabilityExecution(
                 use_case=request.use_case,
                 suite_id=None,

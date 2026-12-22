@@ -7,6 +7,13 @@ import {
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
   assignmentProgressStage,
+  assignmentStopped,
+  assignmentWaiting,
+  assignmentUnconfirmed,
+  hubRunState,
+  savedRunPanel,
+  savedRunStanding,
+  assignmentStageStates,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -41,6 +48,62 @@ test("maps assignment progress to stable user-facing stages", () => {
   assert.equal(assignmentProgressStage({ phase: "Running", checkName: "assistant suite" }), "benchmark");
   assert.equal(assignmentProgressStage({ phase: "Uploading", progress: 94 }), "publish");
   assert.equal(assignmentProgressStage({ phase: "Complete", progress: 100 }), "complete");
+});
+
+test("the worker's own stage outranks the wording of a check, and progress is never a stage", () => {
+  // Events as the worker sends them.
+  const event = (phase, checkName, stage, progress) => assignmentProgressStage({ phase, checkName, preflightStage: stage, progress });
+  // The readiness pass comes before any bytes are fetched: no stage yet.
+  assert.equal(event("Preparing", "Claim-bound checks pending", "non_executing", 16), "");
+  assert.equal(event("Preparing", "Local preflight", "", 12), "");
+  assert.equal(event("Preparing", "Resolve exact artifact", "artifact", 24), "download");
+  assert.equal(event("Preparing", "Bind immutable runtime", "runtime_lock", 30), "verify");
+  // "runtime" in the check's name does not make loading the model a runtime check.
+  assert.equal(event("Preparing", "Load model with locked runtime", "model_load", 36), "load");
+  // 93% of the iterations and a finished benchmark are not an upload.
+  assert.equal(event("Running", "deployment", "complete", 93), "benchmark");
+  assert.equal(event("Finalizing", "finalization", "complete", 96), "benchmark");
+  assert.equal(event("Uploading", "", "complete", 97), "publish");
+  // Without a structured stage the phase still places a run.
+  assert.equal(event("Running", "deployment", "", 93), "benchmark");
+  assert.equal(event("Finalizing", "finalization", "", 96), "benchmark");
+  assert.equal(event("Preparing", "Resolve configured backend", "", 30), "");
+  assert.equal(event("", "", "", 0), "");
+  assert.equal(event("Preparing", "Downloading model", "", 20), "download");
+  // A state that is not a stage of the run names none, whatever its progress.
+  for (const phase of ["New run needed", "Hub action needed", "Check in Hub"]) assert.equal(event(phase, "Terminal Hub handoff cleared", "", 100), "", phase);
+  // An unknown structured stage is ignored, not trusted.
+  assert.equal(event("Running", "assistant suite", "something_new", 50), "benchmark");
+});
+
+test("a stopped run is placed by what its failure names, never by its progress", () => {
+  // The worker reports progress 100 with every failure and interruption.
+  const stopped = (phase, checkName) => assignmentProgressStage({ phase, checkName, progress: 100 });
+  // A failed download did not finish Download, let alone the stages after it.
+  assert.equal(stopped("Needs attention", "Model download failed"), "download");
+  assert.equal(stopped("Needs attention", "artifact_download_failed"), "download");
+  // The last stage the worker reported does not place a run that has stopped.
+  assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Model download failed", preflightStage: "complete", progress: 100 }), "download");
+  assert.equal(assignmentProgressStage({ phase: "Interrupted", checkName: "runner_interrupted", preflightStage: "model_load", progress: 100 }), "");
+  // Failures the stage list can place keep their place.
+  assert.equal(stopped("Needs attention", "Model load"), "load");
+  assert.equal(stopped("Needs attention", "Runtime installation required"), "verify");
+  assert.equal(stopped("Needs attention", "Saved runtime needs repair"), "verify");
+  assert.equal(stopped("Needs attention", "assistant suite"), "benchmark");
+  assert.equal(stopped("Needs attention", "Upload unconfirmed"), "publish");
+  assert.equal(stopped("Needs attention", "Completion unconfirmed"), "publish");
+  assert.equal(stopped("Needs attention", "bundle_upload_failed"), "publish");
+  // Where nothing names a stage, none is claimed.
+  for (const unknown of ["See logs for recovery detail", "worker_execution_failed", "Choose reviewed artifact in Hub", "insufficient_disk", ""]) {
+    assert.equal(stopped("Needs attention", unknown), "", unknown);
+  }
+  // An interrupted run is stopped too, and nothing says where.
+  assert.equal(stopped("Interrupted", "runner_interrupted"), "");
+  assert.equal(assignmentStopped("Interrupted"), true);
+  assert.equal(assignmentStopped("needs attention"), true);
+  for (const live of ["Running", "Preparing", "Uploading", "Finalizing", "Complete", "Ready to retry", "", undefined]) {
+    assert.equal(assignmentStopped(live), false, String(live));
+  }
 });
 
 test("accepts only the non-secret pairing intent deep link", () => {
@@ -729,4 +792,115 @@ test("runtime installs run one at a time and stay busy until the last one ends",
   assert.deepEqual(log, ["busy", "start a", "end a", "start b", "end b", "idle"]);
   assert.equal(await run(slow("c")), "c");
   assert.deepEqual(log.slice(-4), ["busy", "start c", "end c", "idle"]);
+});
+
+test("stages before the current one are marked done only when the run's order proves it", () => {
+  const states = (phase, checkName, preflightStage = "") => Object.values(assignmentStageStates({ phase, checkName, preflightStage })).join(" ");
+  // A runtime check can fail in the readiness pass, before anything is downloaded.
+  assert.equal(states("Needs attention", "Runtime installation required"), "pending blocked pending pending pending pending");
+  assert.equal(states("Needs attention", "Saved runtime needs repair"), "pending blocked pending pending pending pending");
+  assert.equal(states("Needs attention", "Specialized runtime required"), "pending blocked pending pending pending pending");
+  // A failed download finished nothing.
+  assert.equal(states("Needs attention", "Model download failed"), "blocked pending pending pending pending pending");
+  // An unconfirmed upload did finish everything before it.
+  assert.equal(states("Needs attention", "Upload unconfirmed"), "complete complete complete complete blocked pending");
+  // A stopped run that names no stage claims none.
+  assert.equal(states("Interrupted", "runner_interrupted"), "pending pending pending pending pending pending");
+  assert.equal(states("Needs attention", "See logs for recovery detail"), "pending pending pending pending pending pending");
+  // A running job has passed the stages before its own.
+  assert.equal(states("Preparing", "Bind immutable runtime", "runtime_lock"), "complete current pending pending pending pending");
+  assert.equal(states("Running", "deployment", "complete"), "complete complete complete current pending pending");
+  assert.equal(states("Uploading", ""), "complete complete complete complete current pending");
+  assert.equal(states("Complete", ""), "complete complete complete complete complete complete");
+  // Before the worker names a stage, and while waiting for the listener, nothing is marked.
+  assert.equal(states("Preparing", "Local preflight"), "pending pending pending pending pending pending");
+  assert.equal(Object.values(assignmentStageStates({ phase: "Running", waitingForListener: true })).join(" "), "pending pending pending pending pending pending");
+});
+
+test("a run waiting to be claimed, retried or queued again shows no stage and runs no clock", () => {
+  const waiting = ["Ready to retry", "Ready to claim", "Ready to start", "Handoff received", "Runtime needed", "New run needed", "Hub action needed", "Hub run needed", "Check in Hub", "No assignment", "Listening paused"];
+  for (const phase of waiting) {
+    assert.equal(assignmentWaiting(phase), true, phase);
+    // After "Repair runtime" the app reports progress 100 and a check named for the runtime. Neither places the run.
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: "Runtime repaired", progress: 100 })).join(" "), "pending pending pending pending pending pending", phase);
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: "Runtime repaired", preflightStage: "model_load" })).join(" "), "pending pending pending pending pending pending", phase);
+    const clock = assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase });
+    assert.equal(clock.startedAt, null, phase);
+    assert.equal(clock.shouldRun, false, phase);
+  }
+  for (const phase of ["Preparing", "Downloading", "Running", "Finalizing", "Uploading", "Complete", "Needs attention", "Interrupted", "", "Something new"]) {
+    assert.equal(assignmentWaiting(phase), false, String(phase));
+  }
+  // A run doing work keeps its clock, and a stopped one keeps its start without running on.
+  assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase: "Running" }).shouldRun, true);
+  assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase: "Interrupted" }).shouldRun, false);
+});
+
+test("a running task's name never outranks the worker's stage", () => {
+  // A benchmark task may be called anything. Only the phase, or a stopped run's failure, places a run at Upload.
+  assert.equal(assignmentProgressStage({ phase: "Running", checkName: "file upload task", preflightStage: "complete" }), "benchmark");
+  assert.equal(assignmentProgressStage({ phase: "Running", checkName: "file upload task" }), "benchmark");
+  assert.equal(assignmentProgressStage({ phase: "Uploading", checkName: "file upload task", preflightStage: "complete" }), "publish");
+  assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Upload unconfirmed" }), "publish");
+});
+
+test("a run's state in Hub comes only from Hub's answer about that run", () => {
+  const answer = (status, extra = {}) => hubRunState("run_1", { run_id: "run_1", status, ...extra });
+  assert.equal(answer("awaiting_execution"), "queued");
+  assert.equal(answer("running"), "running");
+  assert.equal(answer("paused"), "held");
+  for (const status of ["completed", "failed", "cancelled", "something_new", "", undefined]) assert.equal(answer(status), "unknown", String(status));
+  assert.equal(answer("awaiting_execution", { terminal: true }), "unknown");
+  assert.equal(answer("awaiting_execution", { run_id: "run_2" }), "unknown");
+  assert.equal(hubRunState("run_1", null), "unknown");
+  assert.equal(hubRunState("", { run_id: "", status: "awaiting_execution" }), "unknown");
+});
+
+test("the run panel promises a claim only when Hub has said the run is waiting", () => {
+  const panel = (state) => savedRunPanel({ listening: true, state });
+  assert.equal(panel("queued").phase, "Ready to claim");
+  assert.equal(assignmentUnconfirmed(panel("queued").phase), false);
+  for (const [state, phase] of [["", "Checking with Hub"], ["running", "Running in Hub"], ["failed", "Not confirmed"], ["none", "Not confirmed"], ["unknown", "Not confirmed"], ["held", "Not confirmed"]]) {
+    const shown = panel(state);
+    assert.equal(shown.phase, phase, state);
+    assert.doesNotMatch(`${shown.phase} ${shown.description} ${shown.checkName}`, /ready to claim|waiting for hub claim|listener is ready|not started/i, state);
+    // Nothing is known of any work, so there is no step, no progress and no clock.
+    assert.equal(assignmentUnconfirmed(phase), true, state);
+    assert.equal(assignmentWaiting(phase), true, state);
+    assert.equal(Object.values(assignmentStageStates({ phase, checkName: shown.checkName, progress: 6 })).join(" "), "pending pending pending pending pending pending", state);
+    assert.equal(assignmentClockTransition({ previousStartedAt: new Date(0), previousRunId: "run", runId: "run", phase }).startedAt, null, state);
+  }
+  assert.match(panel("failed").description, /Couldn’t check this run in Hub/);
+  // Not listening: only a confirmed run is said not to have started.
+  assert.match(savedRunPanel({ state: "queued" }).description, /has not started/);
+  for (const state of ["", "failed", "none", "unknown"]) assert.doesNotMatch(savedRunPanel({ state }).description, /has not started/, state);
+  // A run at work on this machine is none of these.
+  for (const phase of ["Running", "Preparing", "Uploading", "Ready to claim", "Needs attention", "Complete", ""]) assert.equal(assignmentUnconfirmed(phase), false, phase);
+});
+
+test("what the hero may say of a saved run follows the run, its phase and Hub's answer", () => {
+  const run = { visible: true, runId: "run_1", phase: "Ready to claim", hubState: "queued" };
+  assert.equal(savedRunStanding(run), "queued");
+  for (const hubState of ["", "failed", "none", "running", "unknown"]) assert.equal(savedRunStanding({ ...run, hubState }), "unconfirmed", hubState);
+  for (const phase of ["Ready to start", "Handoff received", "Listening paused"]) assert.equal(savedRunStanding({ ...run, phase }), "queued", phase);
+  for (const phase of ["Checking with Hub", "Running in Hub", "Not confirmed"]) assert.equal(savedRunStanding({ ...run, phase }), "unconfirmed", phase);
+  for (const phase of ["Hub action needed", "Check in Hub"]) assert.equal(savedRunStanding({ ...run, phase }), "hub", phase);
+  for (const phase of ["Running", "Preparing", "Complete", "Needs attention", "Interrupted", "Ready to retry", "Runtime needed", ""]) assert.equal(savedRunStanding({ ...run, phase }), "", phase);
+  assert.equal(savedRunStanding({ ...run, visible: false }), "");
+  assert.equal(savedRunStanding({ ...run, runId: "" }), "");
+});
+
+test("setup passing adds nothing to a run that is not waiting for this machine", () => {
+  const waiting = { runId: "run_1", status: "awaiting_execution", listening: true, setupReady: true };
+  assert.equal(assignmentPreflightPresentation({ ...waiting, hubState: "queued" }).phase, "Ready to claim");
+  assert.equal(assignmentPreflightPresentation({ ...waiting, hubState: "none" }), null);
+  // Running in Hub is not work on this machine, and neither is an answer this app does not know.
+  for (const status of ["running", "draft", "", "constructor"]) {
+    assert.equal(assignmentPreflightPresentation({ ...waiting, status }), null, status);
+  }
+  assert.equal(assignmentPreflightPresentation({ ...waiting, listening: false, status: "draft" }), null);
+  // A run that is held or over still says so, whatever the listener heard.
+  for (const [status, kind] of [["paused", "assignment_paused"], ["completed", "terminal_handoff_cleared"]]) {
+    assert.equal(assignmentPreflightPresentation({ ...waiting, status, hubState: "none" }).kind, kind);
+  }
 });

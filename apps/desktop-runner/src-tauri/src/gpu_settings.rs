@@ -189,6 +189,7 @@ async fn action(app: &AppHandle, args: Vec<String>) -> Result<Value, String> {
             "INFERGRADE_BUNDLED_RUNNER_CORE",
             "INFERGRADE_BUNDLED_PYTHON_ROOT",
             "INFERGRADE_NATIVE_IFEVAL_BUNDLE",
+            "INFERGRADE_PUBLIC_EVALUATORS_BUNDLE",
         ]);
     }
     for name in names {

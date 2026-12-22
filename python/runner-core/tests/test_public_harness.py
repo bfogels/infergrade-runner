@@ -1,0 +1,1267 @@
+"""The experimental public benchmark lane, with a stand-in server and a stand-in harness.
+
+test_public_harness_real.py repeats the important paths with the real EvalScope.
+"""
+import ast
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from infergrade import cli
+from infergrade import public_harness as lane
+from infergrade import public_harness_evidence
+
+REAL_WRITE = lane.write_json_atomic
+FAKE_SERVER = Path(__file__).with_name("fake_llama_server.py")
+DIGEST = "0" * 64
+# Answers the same command line as EvalScope and writes the same log layout.
+FAKE_HARNESS = r'''#!%s
+import json, os, sys, time, urllib.request, urllib.error
+from pathlib import Path
+arg = lambda n: sys.argv[sys.argv.index(n) + 1]
+assert sys.argv[1:5] == ["-I", "-m", "evalscope.cli.cli", "eval"]
+assert os.environ["HF_HUB_OFFLINE"] == "1" and "SECRET_TOKEN" not in os.environ
+work, name = Path(arg("--work-dir")), arg("--datasets")
+if Path(sys.argv[0]).with_name("slow").exists(): time.sleep(1)
+rows = [json.loads(l) for l in (Path(json.loads(arg("--dataset-args"))[name]["local_path"]) / "default_train.jsonl").read_text().splitlines()]
+files = [work / kind / arg("--model-id") / (name + "_default.jsonl") for kind in ("predictions", "reviews")]
+for f in files: f.parent.mkdir(parents=True, exist_ok=True)
+done = {json.loads(l)["index"] for l in files[0].read_text().split("\n") if l} if files[0].exists() else set()
+if done: assert "--use-cache" in sys.argv
+for i, row in enumerate(rows):
+    if i in done: continue
+    settings = json.loads(arg("--generation-config")); extra = settings.pop("extra_body")
+    body = dict(model="m", messages=[{"role": "user", "content": row["prompt"]}], **settings, **extra)
+    try:
+        r = json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(
+            arg("--api-url") + "/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})))
+    except urllib.error.HTTPError as e:  # what EvalScope does with some 400 replies
+        r = {"choices": [{"finish_reason": "model_length", "message": {"content": e.read().decode()}}]}
+    c = r["choices"][0]; m = c["message"]; content = m["content"]
+    if m.get("reasoning_content"): content = [{"type": "reasoning", "reasoning": "hidden"}, {"type": "text", "text": content}]
+    u = r.get("usage"); out = {"id": r.get("id"), "model": r.get("model"), "usage": u and {"input_tokens": 5, "output_tokens": u["completion_tokens"]}, "time": 0.1, "error": None,
+           "choices": [{"message": {"content": content}, "stop_reason": {"length": "max_tokens"}.get(c["finish_reason"], c["finish_reason"])}]}
+    with files[0].open("a") as f: f.write(json.dumps({"index": i, "model_output": out, "metadata": row,
+        "messages": [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": content}]}, ensure_ascii=False) + "\n")
+if Path(sys.argv[0]).with_name("fail").exists(): sys.exit(1)
+saved = {p["index"]: p for p in map(json.loads, files[0].read_text().strip("\n").split("\n"))}
+files[1].write_text("".join(json.dumps({"index": i, "messages": saved[i]["messages"], "sample_score": {"sample_metadata": row, "score": {
+    "status": "success", "value": {"prompt_level_loose": float(i %% 3 == 0), "prompt_level_strict": float(i %% 5 == 0)}}}}) + "\n"
+    for i, row in enumerate(rows)))
+'''
+
+
+def make_request(work, **behavior):
+    model = work / "model.gguf"
+    model.write_text(json.dumps(behavior))
+    binary = work / "ig-test-server"  # A real benchmark must not mistake this fixture for a model server.
+    binary.write_text("#!%s\n" % sys.executable + FAKE_SERVER.read_text())
+    binary.chmod(0o755)
+
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    return {"request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1",
+            "model": {"label": "stand-in", "path": str(model), "sha256": sha(model)},
+            "server": {"mode": "managed", "binary": str(binary), "binary_sha256": sha(binary),
+                       "context_tokens": 4096, "gpu_layers": 10},
+            "limits": {"output_tokens_per_item": 256, "total_output_tokens": 100000,
+                       "wall_seconds": 120, "request_timeout_seconds": 30}}
+
+
+class RequestTests(unittest.TestCase):
+    def setUp(self):
+        self.request = {
+            "request_version": lane.REQUEST_VERSION, "panel": "ifbench-30-v1", "protocol": "paired_v1",
+            "model": {"label": "m", "path": "/m.gguf", "sha256": DIGEST},
+            "server": {"mode": "managed", "binary": "/s", "binary_sha256": DIGEST, "context_tokens": 8192, "gpu_layers": 99},
+            "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 60000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+
+    def test_accepts_managed_and_attached(self):
+        lane.validate_request(self.request)
+        self.request.update(model={"label": "m"}, server={"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "org/m"})
+        lane.validate_request(self.request)
+
+    def test_every_unknown_missing_or_mistyped_field_is_refused(self):
+        for path in ((), ("model",), ("server",), ("limits",)):
+            for change in ("unknown", "missing", "mistyped"):
+                request = copy.deepcopy(self.request)
+                node = request
+                for key in path:
+                    node = node[key]
+                first = sorted(k for k in node if k != "mode")[0]
+                if change == "unknown":
+                    node["simulate"] = True
+                elif change == "missing":
+                    del node[first]
+                else:
+                    node[first] = [1]
+                with self.subTest(path=path, change=change), self.assertRaises(lane.HarnessError):
+                    lane.validate_request(request)
+
+    def test_values_outside_the_contract_are_refused(self):
+        for path, value in ((("protocol",), "custom"), (("panel",), "../x"), (("model", "label"), "a/b"), (("model", "sha256"), "A" * 64),
+                            (("limits", "wall_seconds"), 0), (("limits", "wall_seconds"), True), (("server", "gpu_layers"), -1), (("model", "path"), "/m-00001-of-00003.gguf"),
+                            (("server", "mode"), "simulate"), (("request_version",), "v0")):
+            request = copy.deepcopy(self.request)
+            node = request
+            for key in path[:-1]:
+                node = node[key]
+            node[path[-1]] = value
+            with self.subTest(path=path, value=value), self.assertRaises(lane.HarnessError):
+                lane.validate_request(request)
+
+    def test_the_recommended_sampler_needs_a_fixed_source_and_known_settings(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        good = dict(self.request, protocol="reference_v1", sampler={"source": source, "settings": {"temperature": 0.6, "top_k": 20}})
+        chosen = lane.sampler(lane.validate_request(good))
+        self.assertEqual((chosen["temperature"], chosen["top_k"], chosen["top_p"], chosen["repeat_penalty"]), (0.6, 20, 1.0, 1.0))
+        self.assertEqual(lane.generation_config(good)["extra_body"]["samplers"][-1], "temperature")
+        self.assertEqual(lane.generation_config(self.request)["extra_body"]["samplers"], ["temperature"])
+        self.assertTrue(lane.generation_config(good)["extra_body"]["chat_template_kwargs"]["enable_thinking"])
+        for change in ({"source": source.replace("a" * 40, "main")}, {"settings": {"top_k": 20}}, {"settings": {"temperature": 3.0}},
+                       {"settings": {"temperature": 0.6, "grammar": 1}}, {"settings": {"temperature": True}},
+                       {"settings": {"temperature": 0.6, "top_p": 0.9995}}):
+            with self.subTest(change), self.assertRaises(lane.HarnessError):
+                lane.validate_request(dict(good, sampler=dict(good["sampler"], **change)))
+        with self.assertRaisesRegex(lane.HarnessError, "required for reference_v1"):
+            lane.validate_request(dict(self.request, protocol="reference_v1"))
+        with self.assertRaisesRegex(lane.HarnessError, "not allowed otherwise"):
+            lane.validate_request(dict(self.request, sampler=good["sampler"]))
+
+    def test_a_seed_is_only_for_answers_drawn_at_random(self):
+        sampler = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        drawn = dict(self.request, protocol="reference_v1", sampler=sampler)
+        self.assertEqual([lane.generation_config(lane.validate_request(request))["seed"] for request in (self.request, drawn, dict(drawn, seed=7), dict(drawn, seed=lane.MAX_SEED))],
+                         [1, 1, 7, lane.MAX_SEED])
+        for seed in (0, -1, lane.MAX_SEED + 1, 2**32 - 1, True, 1.0, "1", None):
+            with self.subTest(seed), self.assertRaisesRegex(lane.HarnessError, "seed must be"):
+                lane.validate_request(dict(drawn, seed=seed))
+        for request in (dict(self.request, seed=1), dict(drawn, sampler=dict(sampler, settings={"temperature": 0.0}), seed=2)):
+            with self.assertRaisesRegex(lane.HarnessError, "seed is only for reference_v1"):
+                lane.validate_request(request)
+
+    def test_the_default_protocol_is_the_reference_one_without_any_thinking_switch(self):
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_k": 20}}
+        self.assertEqual({name: lane.THINKING_REQUESTED[protocol["thinking"]] for name, protocol in lane.PROTOCOLS.items()},
+                         {"paired_v1": "off", "reference_v1": "on", "default_v1": "no_switch_sent"})
+        default, reference = (lane.generation_config(lane.validate_request(dict(self.request, protocol=protocol, sampler=quoted, seed=7)))
+                              for protocol in ("default_v1", "reference_v1"))
+        self.assertNotIn("chat_template_kwargs", default["extra_body"])
+        self.assertNotIn("enable_thinking", json.dumps(default))
+        self.assertEqual(reference["extra_body"].pop("chat_template_kwargs"), {"enable_thinking": True})
+        self.assertEqual(default, reference, "the switch is the only difference")
+        self.assertEqual(lane.generation_config(self.request)["extra_body"]["chat_template_kwargs"], {"enable_thinking": False})
+        asked = dict(self.request, protocol="default_v1", sampler=quoted)
+        for change, message in (({"sampler": None}, "sampler"), ({"thinking": True}, "unknown fields"), ({"chat_template_kwargs": {}}, "unknown fields"),
+                                ({"sampler": dict(quoted, settings={"temperature": 0.0}), "seed": 2}, "seed is only for"),
+                                ({"sampler": dict(quoted, source="https://example.com/card")}, "fixed revision")):
+            with self.subTest(change), self.assertRaisesRegex(lane.HarnessError, message):
+                lane.validate_request(dict(asked, **change))
+        with self.assertRaisesRegex(lane.HarnessError, "required for reference_v1 and default_v1"):
+            lane.validate_request(dict(self.request, protocol="default_v1"))
+
+    def test_attach_is_loopback_http_only(self):
+        for url in ("http://example.com:8000/v1", "https://127.0.0.1:8000/v1", "http://127.0.0.1/v1", "http://u:p@127.0.0.1:1/v1",
+                    "http://10.0.0.2:8000/v1", "http://[::1]:8000/v1", "http://127.0.0.1:8000/v1?key=x"):
+            request = dict(self.request, model={"label": "m"}, server={"mode": "attach", "url": url, "model_name": "m"})
+            with self.subTest(url), self.assertRaisesRegex(lane.HarnessError, "loopback"):
+                lane.validate_request(request)
+
+
+class PinTests(unittest.TestCase):
+    def test_pins_and_lock_agree(self):
+        pins = lane.load_pins()
+        for name in pins["harnesses"]:
+            spec = lane.harness_pins(pins, name)
+            lock = lane._resources() / spec["lock_file"]
+            self.assertEqual(lane._sha256_file(lock), spec["lock_sha256"])
+            for package in spec["packages"]:
+                self.assertIn("%s==%s " % (package["name"].replace("_", "-"), package["version"]), lock.read_text())
+            urls = [item["url"] for item in spec.get("nltk_data", [])] + [s["base_url"] for s in spec["scorers"].values()]
+            for url in urls:
+                self.assertRegex(url, r"^https://(raw\.githubusercontent\.com/[^/]+/[^/]+|huggingface\.co/datasets/[^/]+/[^/]+/resolve)/[0-9a-f]{40}/")
+            for pin in spec.get("datasets", {}).values():
+                self.assertRegex(pin["revision"], r"\A[0-9a-f]{40}\Z")
+
+    def test_changing_one_harness_does_not_move_the_other(self):
+        pins = lane.load_pins()
+        before = {name: lane.harness_home(lane.harness_pins(pins, name), Path("/c")) for name in pins["harnesses"]}
+        pins["harnesses"]["inspect"]["lock_sha256"] = "changed"
+        after = {name: lane.harness_home(lane.harness_pins(pins, name), Path("/c")) for name in pins["harnesses"]}
+        self.assertEqual(before["evalscope"], after["evalscope"])
+        self.assertNotEqual(before["inspect"], after["inspect"])
+        with self.assertRaisesRegex(lane.HarnessError, "unknown harness"):
+            lane.harness_pins(pins, "other")
+
+    def test_every_panel_is_complete_and_balanced(self):
+        panels = lane.list_panels()
+        self.assertEqual({name: len(panel["item_ids"]) for name, panel in panels.items()},
+                         {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
+                          "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
+                          "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
+                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88})
+        pins = lane.load_pins()
+        for name, panel in panels.items():
+            self.assertIn(panel["benchmark"], lane.METRICS)
+            if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
+                continue
+            if "compare" not in name:
+                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
+            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
+            pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
+            self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
+
+    def test_panel_follows_its_written_rule(self):
+        panel = lane.load_panel("ifbench-30-v1")
+        keys = [str(number) for number in range(panel["dataset"]["rows"])]
+        chosen = sorted(keys, key=lambda k: hashlib.sha256(("ifbench-30-v1:" + k).encode()).hexdigest())[:30]
+        self.assertEqual(panel["item_ids"], sorted(chosen, key=int))
+
+    def test_changed_rows_are_refused(self):
+        rows = [{"key": "0", "prompt": "a"}, {"key": "1", "prompt": "b"}]
+        panel = {"benchmark": "ifbench", "dataset": {"rows": 2}, "item_ids": ["1"], "rows_sha256": hashlib.sha256(lane._canonical_row(rows[1]).encode()).hexdigest()}
+        data = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        self.assertEqual(lane.panel_rows(panel, data), [rows[1]])
+        for changed in (data.replace(b'"b"', b'"c"'), data + data, data.replace(b'"1"', b'"9"')):
+            with self.assertRaises(lane.HarnessError):
+                lane.panel_rows(panel, changed)
+
+    def test_no_infergrade_prompt_parser_or_scorer_can_reach_a_scored_path(self):
+        tree = ast.parse(Path(lane.__file__).read_text(encoding="utf-8"))
+        used = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("infergrade")}
+        used |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}
+        self.assertEqual({a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module == "infergrade"
+                          for a in node.names}, {"__version__", "public_harness_inspect", "public_harness_bfcl", "public_harness_scicode", "public_harness_evidence", "public_harness_documents",
+                                                "public_harness_kv_cache", "managed_vllm", "public_harness_vllm"})
+        # These two start and read a server. Their imports are relative, so those are counted here too.
+        for name, allowed in (("managed_vllm", {"artifacts", "public_harness", "version_at_least", "runner_root", "verified_https_context"}),
+                              ("public_harness_vllm", {"managed_vllm", "public_harness"})):
+            code = ast.parse(Path(lane.__file__).with_name(name + ".py").read_text(encoding="utf-8"))
+            self.assertEqual({a.name for node in ast.walk(code) if isinstance(node, (ast.Import, ast.ImportFrom)) and (getattr(node, "level", 0) or "infergrade" in (getattr(node, "module", None) or ""))
+                              for a in node.names} | {a.name for node in ast.walk(code) if isinstance(node, ast.Import) for a in node.names if a.name.startswith("infergrade")}, allowed)
+        for module, allowed in ((lane.inspect_log, set()), (lane.bfcl, {"public_harness_inspect"}),
+                                (lane.scicode, {"public_harness", "public_harness_inspect", "TooFewChanges", "clustered_interval", "file_lock"}),
+                                (lane.public_harness_evidence, set()), (lane.documents, set()), (lane.kv_cache, set())):
+            adapter = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            self.assertEqual({a.name for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "") for a in node.names}, allowed)
+        adapter = ast.parse(Path(lane.scicode.__file__).read_text(encoding="utf-8"))
+        self.assertEqual({node.module for node in ast.walk(adapter) if isinstance(node, ast.ImportFrom) and "infergrade" in (node.module or "")},
+                         {"infergrade", "infergrade.paired_difference", "infergrade.process_locks"})
+        self.assertEqual(used, {"infergrade", "infergrade.atomic_json", "infergrade.paths", "infergrade.process_locks", "infergrade.statistical_bounds"})
+        command = lane.harness_command(Path("/h"), {"server": {}, "model": {"label": "m"}, "protocol": "paired_v1", "limits": {
+            "output_tokens_per_item": 1, "request_timeout_seconds": 5}}, {"benchmark": "ifbench", "harness": "evalscope"}, "u", Path("/d"), Path("/w"))
+        dataset = json.loads(command[command.index("--dataset-args") + 1])
+        self.assertEqual(dataset, {"ifbench": {"local_path": "/d"}}, "no prompt template, filter or system prompt may be set")
+        self.assertEqual(set(lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 1, "request_timeout_seconds": 5}})),
+                         {"temperature", "seed", "max_tokens", "timeout", "extra_body"})
+
+    def test_a_modified_install_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            site = home / "venv/lib/python3.12/site-packages"
+            (site / "evalscope").mkdir(parents=True)
+            (site / "evalscope/a.py").write_text("x")
+            info = site / "evalscope-1.16.0.dist-info"
+            info.mkdir()
+            digest = lane.base64.urlsafe_b64encode(hashlib.sha256(b"x").digest()).rstrip(b"=").decode()
+            (info / "RECORD").write_text("evalscope/a.py,sha256=%s,1\n" % digest)
+            listing = hashlib.sha256(("evalscope/a.py,sha256=%s\n" % digest).encode()).hexdigest()
+            pins = {"name": "evalscope", "lock_sha256": "l", "scorers": {},
+                    "packages": [{"name": "evalscope", "version": "1.16.0", "files_sha256": listing}]}
+            with self.assertRaisesRegex(lane.HarnessError, "not prepared"):
+                lane.verify_prepared(home, pins)
+            (home / "ready.json").write_text("{}")
+            self.assertEqual(lane.verify_prepared(home, pins)["packages"][0]["files_verified"], 1)
+            (site / "evalscope/extra.py").write_text("")
+            with self.assertRaisesRegex(lane.HarnessError, "unexpected files"):
+                lane.verify_prepared(home, pins)
+            (site / "evalscope/extra.py").unlink()
+            (site / "evalscope/a.py").write_text("y")
+            with self.assertRaisesRegex(lane.HarnessError, "modified"):
+                lane.verify_prepared(home, pins)
+            # Editing a file and its own checksum line together is caught too.
+            changed = lane.base64.urlsafe_b64encode(hashlib.sha256(b"y").digest()).rstrip(b"=").decode()
+            (info / "RECORD").write_text("evalscope/a.py,sha256=%s,1\n" % changed)
+            with self.assertRaisesRegex(lane.HarnessError, "file list differs"):
+                lane.verify_prepared(home, pins)
+
+    def test_source_packages_are_built_with_the_locked_setuptools(self):
+        lock = (lane._resources() / "evalscope-1.16.0.lock.txt").read_text()
+        entry = lane._lock_entry(lock, "setuptools")
+        self.assertRegex(entry, r"\Asetuptools==[\d.]+ \\\n    --hash=sha256:")
+        self.assertEqual(entry.count("=="), 1)
+        with self.assertRaisesRegex(lane.HarnessError, "no nothing"):
+            lane._lock_entry(lock, "nothing")
+
+
+class ReadinessTests(unittest.TestCase):
+    def test_only_a_calm_free_machine_may_start(self):
+        calm = {"system": "Darwin", "pressure_level": 1}
+        self.assertIsNone(lane.readiness_problem(calm, False))
+        self.assertIn("another", lane.readiness_problem(calm, True))
+        for level in (2, 4, None):
+            self.assertIn("pressure", lane.readiness_problem(dict(calm, pressure_level=level), False))
+
+    def test_the_stand_in_does_not_block_a_run_but_a_second_server_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            command = lane.server_command(make_request(Path(folder)), 8000)
+            # A shebang script can appear as the interpreter or as the script itself.
+            for program, args in (("python3", "python3 " + " ".join(command)), (command[0], " ".join(command))):
+                with self.subTest(program=program), mock.patch.object(lane, "_output", side_effect=[
+                        program, args, program + "\n/bin/llama-server", args + "\n/bin/llama-server -m real.gguf"]):
+                    self.assertFalse(lane.competing_benchmark())
+                    self.assertTrue(lane.competing_benchmark())
+
+    def test_a_hostile_command_line_cannot_stall_the_check(self):
+        started = time.monotonic()
+        self.assertEqual(lane._running_programs("", "python " + "-W -! " * 50000), [])
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_recognizes_running_benchmarks_and_servers_not_text_about_them(self):
+        for program, line, managed, attached in (
+                ("/x/llama-server", "/x/llama-server -m a", True, False), ("llama-server", "llama-server -m a", True, False),
+                ("/Users/b/Library/Application Support/Jan/llama-server", "/Users/b/Library/Application Support/Jan/llama-server -m a", True, False),
+                ("/x/llama", "/x/llama serve", True, False), ("/x/llama-batched-bench", "/x/llama-batched-bench -m a", True, True),
+                ("llama-batched-b", "llama-batched-bench -m a", True, True), ("ollama", "/usr/bin/ollama runner --model x", True, False),
+                ("python3", "python -m vllm.entrypoints.openai.api_server", True, False), ("python3", "/v/bin/python /v/bin/vllm serve m", True, False),
+                ("python3", "python3 -X faulthandler -m vllm serve m", True, False), ("python3", "python -W ignore /v/bin/harbor run", True, True),
+                ("python3.12", "/v/bin/python3.12 /v/bin/mlx_lm.server --port 1", True, False), ("python3", "/v/bin/python3 /v/bin/harbor run", True, True),
+                ("python3", "python -I -m evalscope.cli.cli eval", True, True), ("python3", "python -m http.server", False, False),
+                ("vim", "vim llama-server.md", False, False), ("/bin/bash", "/bin/bash -c pgrep -f /x/llama-server -m a", False, False),
+                ("grep", "grep evalscope notes.txt", False, False), ("python3", "python3 -c print('/x/llama-server -m a')", False, False)):
+            with self.subTest(line), mock.patch.object(lane, "_output", side_effect=lambda *c: program if c[-1] == "comm" else line):
+                self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
+
+
+@unittest.skipIf(os.name == "nt", "the lane supports macOS and Linux")
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.home, self.out = self.work / "home", self.work / "out"
+        python = self.home / "venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text(FAKE_HARNESS % sys.executable)
+        python.chmod(0o755)
+        rows = [{"key": str(n), "prompt": "question %d" % n} for n in range(6)]
+        data = self.home / "scorers/ifbench/data.jsonl"
+        data.parent.mkdir(parents=True)
+        data.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.panel = {"panel_id": "ifbench-30-v1", "benchmark": "ifbench", "harness": "evalscope", "dataset": {"file": "data.jsonl", "rows": 6},
+                      "item_ids": ["1", "2", "3", "5"],
+                      "rows_sha256": hashlib.sha256("".join(lane._canonical_row(rows[n]) for n in (1, 2, 3, 5)).encode()).hexdigest()}
+        self.ready = {"package": "evalscope", "version": "x"}
+        for name, value in (("harness_home", self.home), ("load_panel", self.panel), ("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(lane, "verify_prepared", side_effect=lambda *_: dict(self.ready))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_lane(self, request, **options):
+        return lane.run(request, self.out, self.work / "cache", poll_seconds=0.05, **options)
+
+    def assert_nothing_left_running(self):
+        listing = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+        self.assertNotIn(str(self.work), listing)
+
+    def test_a_complete_run_reports_every_item_and_hides_private_text(self):
+        with mock.patch.dict(os.environ, SECRET_TOKEN="s3cret", LLAMA_ARG_CTX_SIZE="1"):
+            report = self.run_lane(make_request(self.work))
+        self.assertEqual((report["state"], report["evidence_tier"], report["publishable"]), ("complete", "managed_local_run", False))
+        self.assertEqual([i["item_id"] for i in report["items"]], self.panel["item_ids"])
+        self.assertEqual(report["summary"]["scores"]["prompt_level_loose"]["passed"], 2)
+        logged = report["attempts"][0]["server_logged"]
+        self.assertEqual((logged["generations"], logged["output_tokens"], logged["samplers"][0]["repeat_penalty"]), (4, 240, 1.0))
+        self.assertEqual(report["thinking"]["verdict"], "none_observed_switch_present")
+        # What one panel needs must not change the reports of the others: the server packets read them strictly.
+        self.assertEqual([sorted(part) for part in (report, report["identity"], report["attempts"][0], report["items"][0])], [
+            ["attempts", "evidence_tier", "experimental", "identity", "identity_sha256", "items", "model_label", "native_logs", "observed", "publishable", "report_version",
+             "reported_server", "requested_server", "state", "summary", "thinking"],
+            ["generation", "harness", "limits", "model", "panel_id", "panel_sha256", "port", "protocol", "request_version", "runner", "sampler", "server"],
+            ["asked", "items_already_answered", "machine_after", "machine_before", "machine_peak", "number", "outcome", "server", "server_logged", "started_unix", "wall_seconds"],
+            ["empty_answer", "finish_reason", "hit_token_cap", "inline_think_tag", "input_tokens", "item_id", "model_reply", "output_tokens", "reasoning_characters",
+             "reply_sha256", "scores", "seconds", "status"]])
+        text = (self.out / "report.json").read_text() + (self.out / "run.json").read_text()
+        for private in ("question", str(self.work), "s3cret"):
+            self.assertNotIn(private, text)
+        self.assertEqual((self.out / "private").stat().st_mode & 0o077, 0)
+        self.assert_nothing_left_running()
+        with self.assertRaisesRegex(lane.HarnessError, "already complete"):
+            self.run_lane(make_request(self.work), resume=True)
+
+    def test_the_server_packets_strict_reader_takes_an_ordinary_report_and_a_diagnostic_one_is_marked(self):
+        """Reports made by the lane's own code, read by the packet's own rules."""
+        from test_server_packet_a import packet, panel_regrade
+        request = make_request(self.work, build="b13368-x", tokens=40)
+        request["server"].update(context_tokens=8192, gpu_layers=0)
+        request["limits"] = packet.panel_limits("cpu")
+        self.ready["lock_sha256"] = lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]
+
+        def verdict(report):
+            again = panel_regrade(report)
+            with mock.patch.dict(packet.MODEL, label=request["model"]["label"], sha256=request["model"]["sha256"]):
+                return packet.stage_problem("panel", {"report": report, "regrade": again}, "cpu", request["server"]["binary_sha256"])
+
+        ordinary = self.run_lane(request)
+        self.assertIsNone(verdict(ordinary))
+        self.assertEqual(set(ordinary), packet.PANEL_FIELDS)
+        self.out = self.work / "marked"
+        with mock.patch.dict(lane.DIAGNOSTIC, ifbench="its checker is in doubt"):
+            marked = self.run_lane(request)
+        self.assertEqual(marked["diagnostic"], {"headline_weight": 0, "why": "its checker is in doubt"})
+        self.assertEqual((set(marked) - {"diagnostic"}, lane._load(self.out / "report.json")), (packet.PANEL_FIELDS, marked))
+        self.assertEqual(verdict(marked), "its report does not have the expected fields")
+
+    def test_interrupt_then_resume_keeps_answers(self):
+        request = make_request(self.work, delay=0.4)
+        first = self.interrupted(request)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"]), ("incomplete", "interrupted"))
+        self.assertIsNone(first["summary"]["scores"])
+        self.assertEqual(first["thinking"]["verdict"], "unknown")
+        self.assert_nothing_left_running()
+        with self.assertRaisesRegex(lane.HarnessError, "--resume"):
+            self.run_lane(request)
+        second = self.run_lane(request, resume=True)
+        self.assertEqual((second["state"], len(second["attempts"])), ("complete", 2))
+        self.assertEqual(second["attempts"][1]["items_already_answered"], first["summary"]["ungraded"])
+
+    def test_resume_refuses_changed_settings_or_files(self):
+        request = make_request(self.work)
+        (self.home / "venv/bin/fail").write_text("")
+        self.assertEqual(self.run_lane(request)["attempts"][0]["outcome"], "harness_failed")
+        changed = copy.deepcopy(request)
+        changed["limits"]["output_tokens_per_item"] = 128
+        with self.assertRaisesRegex(lane.HarnessError, "different generation, limits;"):
+            self.run_lane(changed, resume=True)
+        self.ready["version"] = "y"
+        with self.assertRaisesRegex(lane.HarnessError, "different harness"):
+            self.run_lane(request, resume=True)
+        self.ready["version"] = "x"
+        Path(request["model"]["path"]).write_text("{} ")
+        with self.assertRaisesRegex(lane.HarnessError, "model is missing or is not"):
+            self.run_lane(request, resume=True)
+
+    def test_ignored_server_settings_never_become_a_result(self):
+        for behavior, message in (({"context": 2048}, "context size"), ({"offloaded": 0}, "any layer runs on the GPU"),
+                                  ({"offloaded": 4}, "fewer layers"), ({"crash": True}, "exited while loading")):
+            with self.subTest(message):
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.run_lane(make_request(self.work, **behavior))
+                self.assertFalse((self.out / "report.json").exists())
+                record = json.loads((self.out / "run.json").read_text())
+                self.assertTrue(record["attempts"][0]["outcome"].startswith("refused"))
+                self.assert_nothing_left_running()
+                shutil.rmtree(self.out)
+
+    def test_limits_stop_the_run_without_a_score(self):
+        request = make_request(self.work, delay=0.4)
+        request["limits"]["total_output_tokens"] = 61
+        report = self.run_lane(request)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "output_token_limit"))
+        shutil.rmtree(self.out)
+        request = make_request(self.work, delay=6)
+        request["limits"]["wall_seconds"] = 10
+        with mock.patch.dict(lane.LIMITS, wall_seconds=(1, 10)):
+            request["limits"]["wall_seconds"] = 1
+            report = self.run_lane(request)
+        self.assertEqual(report["attempts"][0]["outcome"], "wall_time_limit")
+
+    def test_a_harness_that_ends_between_checks_cannot_pass_a_limit(self):
+        request = make_request(self.work)
+        request["limits"]["total_output_tokens"] = 239  # four replies of 60 tokens
+        report = lane.run(request, self.out, self.work / "cache", poll_seconds=3)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
+                         ("incomplete", "output_token_limit", 4, None))
+
+    def test_loading_the_model_counts_against_the_wall_limit(self):
+        request = make_request(self.work, load_seconds=30)
+        started = time.monotonic()
+        with mock.patch.dict(lane.LIMITS, wall_seconds=(1, 10)):
+            request["limits"]["wall_seconds"] = 1
+            with self.assertRaisesRegex(lane.HarnessError, "not ready in time"):
+                self.run_lane(request)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assert_nothing_left_running()
+
+    def test_critical_memory_pressure_stops_the_run(self):
+        levels = iter([1] + [4] * 1000)
+        with mock.patch.object(lane, "machine_sample", side_effect=lambda: {"pressure_level": next(levels), "swap_used_mb": None}):
+            report = self.run_lane(make_request(self.work, delay=0.5))
+        self.assertEqual(report["attempts"][0]["outcome"], "memory_pressure_critical")
+
+    def test_visible_thinking_is_called_out(self):
+        self.assertEqual(self.run_lane(make_request(self.work, thinks=True))["thinking"]["verdict"], "thinking_observed")
+        shutil.rmtree(self.out)
+        self.assertEqual(self.run_lane(make_request(self.work, switch=False))["thinking"]["verdict"], "none_observed_no_switch")
+
+    def test_an_attached_server_is_labelled_and_left_running(self):
+        managed, port = make_request(self.work), lane._free_port()
+        with lane.leashed(lane.server_command(managed, port), lane._base_env({}), self.work / "own.log", self.work) as own:
+            time.sleep(0.5)
+            request = dict(managed, model={"label": "mine"}, server={"mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "m"})
+            report = self.run_lane(request)
+            self.assertIsNone(own.poll())
+            lane._http_json("http://127.0.0.1:%d/health" % port)
+        self.assertEqual((report["state"], report["evidence_tier"]), ("complete", "community_observation"))
+        self.assertIsNone(report["attempts"][0]["server_logged"])
+
+    def test_a_killed_runner_takes_its_server_down(self):
+        request = make_request(self.work)
+        code = ("import sys,time;from pathlib import Path;from infergrade import public_harness as l\n"
+                "c=l.leashed(sys.argv[1:],l._base_env({}),Path(%r),Path(%r));c.__enter__();print('up',flush=True);time.sleep(60)"
+                % (str(self.work / "log"), str(self.work)))
+        child = subprocess.Popen([sys.executable, "-c", code, *lane.server_command(request, lane._free_port())], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(child.stdout.readline().strip(), "up")
+        time.sleep(0.5)
+        child.kill()
+        child.wait()
+        child.stdout.close()
+        for _ in range(40):
+            with contextlib.suppress(AssertionError):
+                self.assert_nothing_left_running()
+                return
+            time.sleep(0.1)
+        self.assert_nothing_left_running()
+
+    def test_regrading_refuses_incomplete_or_edited_evidence(self):
+        self.run_lane(make_request(self.work))
+        log = self.out / "private/harness/reviews/stand-in/ifbench_default.jsonl"
+        log.write_text(log.read_text().replace("1.0", "0.0"))
+        with self.assertRaisesRegex(lane.HarnessError, "changed since the run"):
+            lane.rescore(self.out, self.work / "cache")
+        report = json.loads((self.out / "report.json").read_text())
+        (self.out / "report.json").write_text(json.dumps(dict(report, state="incomplete")))
+        with self.assertRaisesRegex(lane.HarnessError, "complete run"):
+            lane.rescore(self.out, self.work / "cache")
+
+    def test_regrading_refuses_lengths_times_and_endings_the_logs_do_not_show(self):
+        """Once approved: every time divided by three, the cut-off marks removed and the summary worked out again."""
+        self.run_lane(make_request(self.work, finish="length", tokens=256))
+        path, metrics = self.out / "report.json", lane.METRICS["ifbench"]
+        honest = json.loads(path.read_text())
+        self.assertEqual((honest["state"], honest["summary"]["hit_token_cap"]), ("complete", 4))
+
+        def edited(resum=True, **facts):
+            report = copy.deepcopy(honest)
+            for item in report["items"]:
+                item.update(facts)
+            if resum:
+                report["summary"] = lane.summarize(report["items"], metrics)
+                report["observed"] = public_harness_evidence.observed(report["items"], metrics, (), 256)
+            return report
+
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] for item in honest["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [item["scores"][name] for item in honest["items"]] for name in metrics}):
+            for report in (edited(seconds=0.1 / 3, hit_token_cap=False), edited(seconds=0.1 / 3), edited(seconds=None), edited(hit_token_cap=False), edited(finish_reason="stop"),
+                           edited(output_tokens=100), edited(input_tokens=1), edited(reasoning_characters=9), edited(inline_think_tag=True), edited(empty_answer=True),
+                           edited(reply_sha256="0" * 64), edited(resum=False, seconds=0.2), {**honest, "summary": {**honest["summary"], "hit_token_cap": 0}},
+                           {**honest, "observed": {**honest["observed"], "cut_off": 0}}, {**honest, "observed": None}, {**honest, "items": honest["items"][:3]}):
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                    lane.rescore(self.out, self.work / "cache")
+            self.assertFalse((self.out / "rescore.json").exists())
+            older = {key: value for key, value in honest.items() if key != "observed"}
+            # Made on another machine: the last digit of an interval can differ. Anything larger is an edit.
+            def nudged(by):
+                report = copy.deepcopy(honest)
+                for score in report["summary"]["scores"].values():
+                    score["wilson_95"] = [end + by for end in score["wilson_95"]]
+                return report
+            path.write_text(json.dumps(nudged(1e-6)))
+            with self.assertRaisesRegex(lane.HarnessError, "does not say what its saved logs say"):
+                lane.rescore(self.out, self.work / "cache")
+            self.assertNotEqual(nudged(2e-16)["summary"], honest["summary"])
+            for report in (honest, older, nudged(2e-16)):  # a report from before that section was added is still regraded
+                path.write_text(json.dumps(report))
+                self.assertTrue(lane.rescore(self.out, self.work / "cache")["harness_regrade_identical"])
+
+    def attached(self, **behavior):
+        """A separately started server plus the request that attaches to it."""
+        managed = make_request(self.work, **behavior)
+        port = getattr(self, "port", None) or lane._free_port()
+        self.port = port
+        context = lane.leashed(lane.server_command(managed, port), lane._base_env({}), self.work / "own.log", self.work)
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                lane._http_json("http://127.0.0.1:%d/health" % port)
+                break
+            time.sleep(0.05)
+        return context, dict(managed, model={"label": "mine"}, server={
+            "mode": "attach", "url": "http://127.0.0.1:%d/v1" % port, "model_name": "/Users/someone/models/m.gguf"})
+
+    def test_server_errors_stored_as_replies_never_score(self):
+        _, request = self.attached(rejects="This model's maximum context length is 2048 tokens.")
+        report = self.run_lane(request)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["summary"]["graded"]), ("incomplete", None, 0))
+
+    def test_unknown_or_excessive_token_counts_never_score(self):
+        for tokens in (0, 5000):
+            with self.subTest(tokens=tokens):
+                report = self.run_lane(make_request(self.work, tokens=tokens))
+                self.assertEqual((report["state"], report["summary"]["scores"]), ("incomplete", None))
+                shutil.rmtree(self.out)
+
+    def interrupted(self, request, answers=1):
+        """Run, and press Ctrl-C once this many answers are saved. The stand-in server must be slow."""
+        saved = self.out / "private/harness/predictions" / request["model"]["label"] / "ifbench_default.jsonl"
+
+        def press():
+            for _ in range(600):
+                if saved.is_file() and saved.read_bytes().count(b"\n") >= answers:
+                    return os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.05)
+
+        threading.Thread(target=press, daemon=True).start()
+        report = self.run_lane(request)
+        self.assertEqual(report["attempts"][-1]["outcome"], "interrupted")
+        self.assertGreaterEqual(report["summary"]["ungraded"], answers)
+        return report
+
+    def test_an_old_gpu_line_does_not_prove_the_gpu_is_used_now(self):
+        request = make_request(self.work, delay=0.4)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.interrupted(request)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), self.assertRaisesRegex(lane.HarnessError, "any layer runs on the GPU"):
+            self.run_lane(request, resume=True)
+        # The refused attempt asked nothing, so it must not block the run for good.
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_a_first_attempt_without_a_gpu_does_not_block_the_folder(self):
+        request = make_request(self.work)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""), self.assertRaises(lane.HarnessError):
+            self.run_lane(request)
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"):
+            self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_the_server_is_on_record_before_the_first_question(self):
+        """A kill can then never leave replies without a known author."""
+        records, real = [], lane.harness_command
+
+        def write(path, payload, **options):
+            if path.endswith("run.json"):
+                records.append(json.loads(json.dumps(payload["attempts"][-1])))
+            return REAL_WRITE(path, payload, **options)
+
+        def command(*args, **options):
+            self.assertEqual((records[-1]["asked"], records[-1]["server"]["build"]), (True, "fake"))
+            # Also what a request without a thinking switch gets, so a run that would only repeat another can be stopped here.
+            self.assertEqual(records[-1]["server"]["prompt_without_switch"], "same_as_off")
+            return real(*args, **options)
+
+        with mock.patch.object(lane, "write_json_atomic", side_effect=write), mock.patch.object(lane, "harness_command", side_effect=command):
+            self.run_lane(make_request(self.work))
+        record = json.loads((self.out / "run.json").read_text())
+        self.assertIsNone(lane.server_change(record["attempts"][0]["server"], record["attempts"], 4))
+        record["attempts"][0].pop("asked")
+        self.assertIn("no record", lane.server_change(record["attempts"][0]["server"], record["attempts"], 4))
+
+    def test_an_attached_server_swapped_during_the_run_never_scores(self):
+        real, calls = lane.observe_server, []
+        _, request = self.attached()
+
+        def observe(*args):
+            calls.append(1)
+            return dict(real(*args), build="first" if len(calls) == 1 else "second")
+
+        with mock.patch.object(lane, "observe_server", side_effect=observe):
+            report = self.run_lane(request)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_changed_during_the_run"))
+        # Putting the first server back does not unmix the replies.
+        with mock.patch.object(lane, "observe_server", side_effect=lambda *args: dict(real(*args), build="first")), \
+                self.assertRaisesRegex(lane.HarnessError, "its replies are mixed"):
+            self.run_lane(request, resume=True)
+
+    def test_a_swap_inside_an_interrupted_attempt_is_remembered_but_silence_is_not_a_swap(self):
+        seen = {"build": "a", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 1, "slots": 1,
+                "gpu_layers_offloaded": None, "gpu_layers_total": None}
+        for after, mixed in ((dict(seen, build="b"), True), (None, False), (seen, False), (dict.fromkeys(seen), False),
+                             (dict(seen, build=None, slots=None), False), (dict(seen, build=None, served_model_sha256="n"), True)):
+            with self.subTest(after):
+                change = lane.server_change(seen, [{"asked": True, "server": seen, "outcome": "interrupted", "server_after": after}], 3)
+                self.assertEqual("mixed" in (change or ""), mixed)
+        _, request = self.attached(delay=0.4)
+        report = self.interrupted(request)
+        self.assertEqual(report["attempts"][0]["server_after"], report["attempts"][0]["server"])
+
+    def test_replies_from_two_servers_are_never_joined(self):
+        for change, message in (({"build": "other"}, r"changed since the earlier attempt \(build\)"),
+                                ({"size": 2}, r"served_model_sha256"), ({"identifies": False}, "does not identify itself")):
+            with self.subTest(change):
+                first, request = self.attached(delay=0.4)
+                self.interrupted(request)
+                first.__exit__(None, None, None)
+                self.attached(**change)
+                with self.assertRaisesRegex(lane.HarnessError, message):
+                    self.run_lane(request, resume=True)
+                self._cleanups.pop()[0](None, None, None)
+                shutil.rmtree(self.out)
+
+    def test_a_private_model_name_stays_out_of_the_report(self):
+        _, request = self.attached()
+        self.assertEqual(self.run_lane(request)["state"], "complete")
+        self.assertNotIn("someone", (self.out / "report.json").read_text() + (self.out / "run.json").read_text())
+
+    def test_time_used_before_a_kill_is_charged(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        record = json.loads((self.out / "run.json").read_text())
+        record["attempts"][0].update(outcome="running", wall_seconds=100.0)  # what a killed Runner leaves behind
+        (self.out / "run.json").write_text(json.dumps(record))
+        report = self.run_lane(request, resume=True)
+        self.assertEqual([(a["outcome"], a["wall_seconds"] >= 100) for a in report["attempts"]], [("killed", True), ("finished", False)])
+        saved = lane._load(self.out / "run.json")["attempts"]
+        for attempt, checkpoint in zip(report["attempts"], saved):
+            self.assertNotIn("server_log_start", attempt)
+            self.assertIn("server_log_start", checkpoint)
+        record["attempts"][0]["wall_seconds"] = 120.0
+        (self.out / "run.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(lane.HarnessError, "already used up"):
+            self.run_lane(request, resume=True)
+
+    def test_spent_time_reaches_the_disk_during_the_run(self):
+        seen = []
+        real = lane.write_json_atomic
+
+        def spy(path, payload, **options):
+            if path.endswith("run.json"):
+                seen.append((payload["attempts"][-1]["outcome"], payload["attempts"][-1]["wall_seconds"]))
+            return real(path, payload, **options)
+
+        with mock.patch.object(lane, "write_json_atomic", side_effect=spy), mock.patch.object(lane, "_HEARTBEAT_SECONDS", 0.2):
+            self.run_lane(make_request(self.work, delay=0.2))
+        self.assertTrue([wall for outcome, wall in seen if outcome == "running" and wall > 0.2])
+
+    def test_a_second_process_cannot_use_a_stale_copy_of_the_run(self):
+        request = make_request(self.work, delay=0.2)
+        errors = []
+
+        def other():
+            time.sleep(0.6)
+            for cache in ("cache", "another-cache"):
+                try:
+                    lane.run(request, self.out, self.work / cache, resume=True)
+                except RuntimeError as error:
+                    errors.append(str(error))
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        report = self.run_lane(request)
+        thread.join()
+        self.assertEqual((report["state"], errors), ("complete", ["Another public benchmark run is active."] * 2))
+
+    def test_unusual_characters_and_a_cut_last_line_do_not_lose_or_block_a_run(self):
+        request = make_request(self.work, delay=0.4, prefix="a\u2028b\u2029c\u0085d ")
+        kept = self.interrupted(request)["summary"]["ungraded"]
+        log = self.out / "private/harness/predictions/stand-in/ifbench_default.jsonl"
+        log.write_bytes(log.read_bytes()[:-20])
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 4))
+        self.assertEqual(report["attempts"][1]["items_already_answered"], kept - 1)
+
+    def test_replies_the_server_log_cannot_account_for_never_score(self):
+        """Not in the attempt that made them, and not by resuming later."""
+        request, unaccounted = make_request(self.work, silent=True), "server_log_does_not_account_for_every_reply"
+        patcher = mock.patch.object(lane, "early_problem", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for resume in (False, True):
+            report = self.run_lane(request, resume=resume)
+            self.assertEqual((report["state"], report["attempts"][-1]["outcome"], report["summary"]["graded"], report["summary"]["scores"]),
+                             ("incomplete", unaccounted, 4, None))
+
+    def test_carried_replies_do_not_trigger_the_early_check(self):
+        """The harness takes seconds to start, and this attempt's log is still empty then."""
+        request = make_request(self.work, delay=0.3)
+        (self.home / "venv/bin/slow").write_text("")
+        self.interrupted(request, answers=2)
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_a_run_that_could_never_score_stops_after_two_replies(self):
+        for behavior, outcome in (({"silent": True}, "server_log_does_not_account_for_every_reply"),
+                                  ({"own_sampler": True}, "server_used_another_sampler"),
+                                  ({"chain": "logits -> top-k -> dist"}, "server_did_not_sample_greedily")):
+            with self.subTest(outcome):
+                report = self.run_lane(make_request(self.work, delay=0.5, **behavior))
+                self.assertEqual(report["attempts"][0]["outcome"], outcome)
+                self.assertLess(report["summary"]["ungraded"], 4)
+                shutil.rmtree(self.out)
+
+    def test_a_sampler_the_model_file_brought_along_never_scores(self):
+        report = self.run_lane(make_request(self.work, own_sampler=True))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "server_used_another_sampler"))
+        self.assertEqual(report["attempts"][0]["server_logged"]["samplers"][0]["repeat_penalty"], 1.1)
+
+    def test_reference_runs_use_and_confirm_the_quoted_sampler(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        request = dict(make_request(self.work, thinks=True), protocol="reference_v1",
+                       sampler={"source": source, "settings": {"temperature": 0.6, "top_p": 0.9, "top_k": 20}})
+        report = self.run_lane(request)
+        used = report["attempts"][0]["server_logged"]["samplers"]
+        self.assertEqual((report["state"], report["thinking"]), ("complete", {"requested": "on", "verdict": "thinking_observed"}))
+        self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in used], [(0.6, 0.9, 20.0, 1.0)])
+
+    def test_a_default_run_sends_no_thinking_switch_and_says_so(self):
+        """The bodies the stand-in server received: the reference run's, minus the switch and nothing else."""
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6, "top_p": 0.9, "top_k": 20}}
+        sent, reports = {}, {}
+        for protocol in ("reference_v1", "default_v1"):
+            # This stand-in thinks only when asked to, and takes a request without the switch as asking.
+            request = dict(make_request(self.work, thinks="if_asked", unswitched="on"), protocol=protocol, sampler=quoted, seed=7)
+            reports[protocol] = self.run_lane(request)
+            log = Path(request["model"]["path"] + ".requests")
+            sent[protocol] = [json.loads(body) for body in log.read_text().splitlines()]
+            log.unlink()
+            shutil.rmtree(self.out)
+        self.assertEqual([len(bodies) for bodies in sent.values()], [4, 4])
+        for body in sent["default_v1"]:
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertNotIn("enable_thinking", json.dumps(body))
+        self.assertEqual([body.pop("chat_template_kwargs") for body in sent["reference_v1"]], [{"enable_thinking": True}] * 4)
+        self.assertEqual(sent["default_v1"], sent["reference_v1"], "the switch is the only difference")
+        report = reports["default_v1"]
+        self.assertEqual((report["state"], report["identity"]["protocol"], report["thinking"]), ("complete", "default_v1", {"requested": "no_switch_sent", "verdict": "thinking_observed"}))
+        self.assertEqual((reports["reference_v1"]["thinking"]["requested"], report["reported_server"]["thinking_switch"], report["reported_server"]["prompt_without_switch"]),
+                         ("on", True, "same_as_on"))
+        self.assertNotIn("chat_template_kwargs", report["identity"]["generation"]["extra_body"])
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+        self.assertEqual([(u["temperature"], u["top_p"], u["top_k"], u["repeat_penalty"]) for u in report["attempts"][0]["server_logged"]["samplers"]], [(0.6, 0.9, 20.0, 1.0)])
+
+    def test_what_the_model_did_without_a_switch_is_read_from_its_replies(self):
+        """The prompt can look like thinking while no reply holds any, and the other way round. Neither is assumed from the other."""
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        for behavior, found in (({"unswitched": "off"}, ("same_as_off", "none_observed_switch_present")), ({"unswitched": "off", "thinks": True}, ("same_as_off", "thinking_observed")),
+                                ({"switch": False, "unswitched": "on"}, ("template_has_no_switch", "none_observed_no_switch"))):
+            with self.subTest(behavior):
+                report = self.run_lane(dict(make_request(self.work, **behavior), protocol="default_v1", sampler=quoted))
+                self.assertEqual((report["state"], report["thinking"]["requested"]), ("complete", "no_switch_sent"))
+                self.assertEqual((report["reported_server"]["prompt_without_switch"], report["thinking"]["verdict"]), found)
+                shutil.rmtree(self.out)
+
+    def test_the_probe_compares_the_prompt_without_a_switch_with_both_settings(self):
+        for behavior, found in (({}, (True, "same_as_off")), ({"unswitched": "on"}, (True, "same_as_on")), ({"unswitched": "other"}, (True, "differs_from_both")),
+                                ({"switch": False}, (False, "template_has_no_switch")), ({"needs_switch": True}, (True, None)), ({"identifies": False}, (None, None))):
+            request, port = make_request(self.work, **behavior), lane._free_port()
+            with self.subTest(behavior), lane.leashed(lane.server_command(request, port), lane._base_env({}), self.work / "own.log", self.work):
+                for _ in range(100):
+                    with contextlib.suppress(OSError):
+                        lane._http_json("http://127.0.0.1:%d/health" % port)
+                        break
+                    time.sleep(0.05)
+                seen = lane.observe_server("http://127.0.0.1:%d/v1" % port, request, None)
+                self.assertEqual((seen["thinking_switch"], seen["prompt_without_switch"]), found)
+
+    def test_a_chosen_seed_is_sent_recorded_and_used_again_for_the_regrade(self):
+        source = "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40)
+        request = dict(make_request(self.work, thinks=True), protocol="reference_v1", seed=7, sampler={"source": source, "settings": {"temperature": 0.6}})
+        report = self.run_lane(request)
+        sent = Path(request["model"]["path"] + ".requests").read_text().splitlines()
+        self.assertEqual((len(sent), {json.loads(body)["seed"] for body in sent}), (4, {7}))
+        self.assertEqual((report["state"], report["identity"]["generation"]["seed"]), ("complete", 7))
+        self.assertEqual(lane.generation_config(lane._asked(report["identity"])), report["identity"]["generation"])
+
+    def test_lengths_and_times_are_reported_for_complete_runs_only(self):
+        (self.home / "venv/bin/fail").write_text("")
+        request = make_request(self.work)
+        self.assertIsNone(self.run_lane(request)["observed"])
+        (self.home / "venv/bin/fail").unlink()
+        found = self.run_lane(request, resume=True)["observed"]
+        self.assertEqual((found["scheduled"], found["output_tokens"]["total"], found["seconds"]["median"], found["output_tokens_per_item_limit"]), (4, 240, 0.1, 256))
+        self.assertEqual((found["metrics"]["prompt_level_loose"]["correct_and_finished"], found["metrics"]["prompt_level_strict"]["correct_and_finished"]), (2, 1))
+
+    def test_sampling_runs_need_every_requested_sampler_in_the_chain(self):
+        request = {"protocol": "reference_v1", "sampler": {"settings": {"temperature": 0.6, "top_k": 20, "top_p": 0.9}}}
+        good = {"samplers": [lane.sampler(request)], "lengths": [5], "sampler_chains": ["logits -> ?penalties -> top-k -> top-p -> ?min-p -> temp-ext -> dist"]}
+        self.assertIsNone(lane.evidence_problem(request, good, []))
+        for chain in ("logits -> temp-ext -> dist", "logits -> top-k -> top-p -> temp-ext -> greedy", "logits -> ?top-k -> top-p -> temp-ext -> dist"):
+            self.assertEqual(lane.evidence_problem(request, dict(good, sampler_chains=[chain]), []), "server_used_another_sampler")
+
+    def test_each_reply_needs_its_own_generation_of_the_same_length(self):
+        request = {"protocol": "paired_v1"}
+        good = {"samplers": [lane.sampler(request)], "lengths": [5, 7, 7, 9], "sampler_chains": ["logits -> temp-ext -> greedy"]}
+        replies = [{"model_reply": True, "output_tokens": n} for n in (7, 5, 7)]
+        self.assertIsNone(lane.evidence_problem(request, good, replies))
+        for lengths in ([5, 7, 9], [], [5, 7, 8]):
+            self.assertIn("account", lane.evidence_problem(request, dict(good, lengths=lengths), replies))
+        for samplers in ([], good["samplers"] + [{"temperature": 0.0}]):
+            self.assertIn("sampler", lane.evidence_problem(request, dict(good, samplers=samplers), replies))
+        for chains in ([], ["logits -> top-k -> dist"], good["sampler_chains"] + ["logits -> dist"]):
+            self.assertIn("greedily", lane.evidence_problem(request, dict(good, sampler_chains=chains), replies))
+
+    def test_reads_the_real_servers_log_lines(self):
+        """Saved from llama-server b13368 running LFM3-1.7B, whose file sets a repetition penalty."""
+        evidence = lane._server_evidence(Path(__file__).with_name("llama_server_b13368_one_reply.txt"))
+        self.assertEqual((evidence["generations"], evidence["lengths"], evidence["samplers"][0]["repeat_penalty"]), (1, [12], 1.1))
+        self.assertTrue(evidence["sampler_chains"][0].endswith("-> greedy"))
+
+    def test_replies_made_before_a_kill_are_accounted_for_after_it(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        record = json.loads((self.out / "run.json").read_text())
+        record["attempts"][0].pop("server_logged")
+        record["attempts"][0]["outcome"] = "running"
+        (self.out / "run.json").write_text(json.dumps(record))
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_command_line_exit_codes(self):
+        path = self.work / "request.json"
+        args = ["public-benchmark", "run", "--request-file", str(path), "--output", str(self.out)]
+        with mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(self.work / "cache")), \
+                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(cli.main(args), 2)
+            path.write_text(json.dumps(dict(make_request(self.work), simulate=True)))
+            self.assertEqual(cli.main(args), 2)
+            self.assertIn("unknown fields: 'simulate'", stderr.getvalue())
+            path.write_text(json.dumps(make_request(self.work)))
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(cli.main(args), 0)
+        self.assertEqual(json.loads(stdout.getvalue())["state"], "complete")
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(cli.main(["public-benchmark", "rescore", "--output", str(self.work / "nothing")]), 2)
+            (self.out / "report.json").write_text("[]")
+            self.assertEqual(cli.main(["public-benchmark", "rescore", "--output", str(self.out)]), 2)
+        self.assertNotIn("Traceback", stderr.getvalue())
+
+
+class CutOffTests(unittest.TestCase):
+    """The server's finish reason says whether a reply ran into its limit. Its length decides only without one."""
+    CAP = 1024
+
+    def item(self, stop, tokens, error=None):
+        return lane._item("q", "The answer is (A).", stop, 200, tokens, 1.5, error, {"correct": 1.0}, ("correct",), self.CAP)
+
+    def shown(self, stop, tokens):
+        item = self.item(stop, tokens)
+        return item["hit_token_cap"], item["model_reply"], item["status"], public_harness_evidence.finished(item)
+
+    def test_a_reply_that_ended_by_itself_at_exactly_the_limit_is_whole(self):
+        self.assertEqual(self.shown("stop", self.CAP), (False, True, "graded", True))
+
+    def test_a_reply_the_server_stopped_at_the_limit_is_cut_off(self):
+        self.assertEqual(self.shown("max_tokens", self.CAP), (True, True, "graded", False))
+        self.assertEqual(self.shown("max_tokens", self.CAP - 1), (True, True, "graded", False), "the reason decides, also below the limit")
+
+    def test_without_a_usable_reason_reaching_the_limit_counts_as_cut_off(self):
+        for stop in (None, "", "unknown", "length", "model_length", "tool_calls", "content_filter"):
+            with self.subTest(stop=stop):
+                self.assertEqual(self.shown(stop, self.CAP), (True, False, "ungraded", False))
+                self.assertEqual(self.shown(stop, self.CAP - 1)[:3], (False, False, "ungraded"))
+
+    def test_a_reply_that_ended_by_itself_below_the_limit_is_whole(self):
+        for tokens in (1, self.CAP - 1):
+            self.assertEqual(self.shown("stop", tokens), (False, True, "graded", True))
+
+    def test_a_reply_longer_than_the_limit_is_still_no_reply_whatever_the_reason(self):
+        for stop in ("stop", "max_tokens", None):
+            with self.subTest(stop=stop):
+                self.assertEqual(self.shown(stop, self.CAP + 1), (True, False, "ungraded", False))
+
+    def test_a_reply_without_a_length_is_not_called_cut_off_by_its_length(self):
+        self.assertEqual(self.shown("stop", None)[:3], (False, False, "ungraded"))
+        self.assertEqual(self.shown("max_tokens", None)[:3], (True, False, "ungraded"))
+
+    def test_the_summary_counts_only_replies_that_were_cut_off(self):
+        items = [self.item("stop", self.CAP), self.item("stop", 5), self.item("max_tokens", self.CAP), self.item(None, self.CAP), self.item("stop", self.CAP + 1),
+                 {"item_id": "never asked", "status": "missing", "scores": None}]
+        summary = lane.summarize(items, ("correct",))
+        self.assertEqual((summary["scheduled"], summary["graded"], summary["ungraded"], summary["missing"], summary["hit_token_cap"]), (6, 3, 2, 1, 3))
+        whole = [self.item("stop", self.CAP), self.item("stop", self.CAP)]
+        self.assertEqual(lane.summarize(whole, ("correct",))["hit_token_cap"], 0)
+        seen = public_harness_evidence.observed(whole, ("correct",), (), self.CAP)
+        self.assertEqual((seen["finished"], seen["cut_off"], seen["metrics"]["correct"]["correct_and_finished"]), (2, 0, 2))
+        # The curve counts replies that finished in fewer tokens, so its last point leaves these two out.
+        self.assertEqual(seen["metrics"]["correct"]["correct_and_finished_within_tokens"][-1], {"tokens": self.CAP, "items": 0, "share": 0.0})
+
+
+class AccountingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.rows = [{"key": "a", "prompt": "qa"}, {"key": "b", "prompt": "qb"}]
+        for kind in ("predictions", "reviews"):
+            (self.work / kind / "m").mkdir(parents=True)
+
+    def messages(self, row, reply):
+        return [{"role": "user", "content": row["prompt"]}, {"role": "assistant", "content": reply}]
+
+    def prediction(self, index, row=None, reply="x", **extra):
+        row = row or self.rows[index]
+        return json.dumps({"index": index, "metadata": row, "messages": self.messages(row, reply), "model_output": dict(
+            {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": reply}, "stop_reason": "stop"}]}, **extra)}) + "\n"
+
+    def review(self, index, row=None, reply="x", status="success", value=1.0):
+        row = row or self.rows[index]
+        return json.dumps({"index": index, "messages": self.messages(row, reply), "sample_score": {
+            "sample_metadata": row, "score": {"status": status, "value": {name: value for name in lane.METRICS["ifbench"]}}}}) + "\n"
+
+    def statuses(self, predictions, reviews):
+        (self.work / "predictions/m/ifbench_default.jsonl").write_text(predictions)
+        (self.work / "reviews/m/ifbench_default.jsonl").write_text(reviews)
+        items = lane.ingest(self.work, "m", {"benchmark": "ifbench", "harness": "evalscope", "item_ids": ["a", "b"]}, self.rows, 10)
+        self.assertTrue(lane.summarize(items, lane.METRICS["ifbench"])["scores"] is None or {i["status"] for i in items} == {"graded"})
+        return [item["status"] for item in items]
+
+    def test_killed_attempt_recovers_only_its_server_generations(self):
+        request, out = make_request(self.work), self.work / "out"
+        out.mkdir()
+        server_log = out / "private/server.log"
+        write = lane.write_json_atomic
+
+        def interrupt(path, value):
+            write(path, value)
+            raise KeyboardInterrupt  # after saving the running attempt, before launching any process
+
+        with contextlib.ExitStack() as stack:
+            for name, value in (("_verified", {}), ("_free_port", 8080), ("read_rows", []), ("machine_sample", {"pressure_level": 1, "swap_used_mb": 0}),
+                                ("competing_benchmark", False), ("readiness_problem", None), ("ingest", [])):
+                stack.enter_context(mock.patch.object(lane, name, return_value=value))
+            stack.enter_context(mock.patch.object(lane, "write_json_atomic", side_effect=interrupt))
+            for n in range(3):
+                with self.assertRaises(KeyboardInterrupt):
+                    lane._run_locked(request, out, self.work, bool(n), print, 1)
+                attempts = lane._load(out / "run.json")["attempts"]
+                for previous in attempts[:-1]:
+                    self.assertEqual(previous["outcome"], "killed")
+                    self.assertEqual(previous["server_logged"]["generations"], 1)
+                    self.assertEqual(previous["server_logged"]["output_tokens"], previous["number"])
+                with server_log.open("ab") as log:
+                    log.write(("print_timing: slot | eval time = 150 ms / %d tokens\n" % (n + 1)).encode())
+
+    def test_anything_but_one_graded_reply_per_item_is_counted_and_never_scores(self):
+        p, r = self.prediction, self.review
+        both = r(0) + r(1)
+        for label, predictions, reviews, expected in (
+            ("complete", p(0) + p(1), both, ["graded", "graded"]),
+            ("any order", p(1) + p(0), r(1) + r(0), ["graded", "graded"]),
+            ("two replies", p(0) * 2 + p(1), both, ["duplicated", "graded"]),
+            ("two grades", p(0) + p(1), both + r(0, value=0.0), ["duplicated", "graded"]),
+            ("partial last line", p(0) + p(1)[:40], r(0), ["graded", "missing"]),
+            ("harness error", p(0, error="timeout") + p(1), both, ["ungraded", "graded"]),
+            ("no choices", p(0, choices=[]) + p(1), both, ["ungraded", "graded"]),
+            ("server error as reply", p(0, usage=None, choices=[{"message": {"content": "x"}, "stop_reason": "model_length"}]) + p(1),
+             both, ["ungraded", "graded"]),
+            ("failed grade", p(0) + p(1), r(0) + r(1, status="failed"), ["graded", "ungraded"]),
+            ("fractional grade", p(0) + p(1), r(0) + r(1, value=0.5), ["graded", "ungraded"]),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.statuses(predictions, reviews), expected)
+
+    def test_a_conversation_is_bound_by_every_message_and_scored_as_a_fraction(self):
+        asked = [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}]
+        row = {"random_string_to_prepend": "x1", "prompt": json.dumps(asked)}
+        panel = {"benchmark": "openai_mrcr", "harness": "evalscope", "item_ids": ["x1"]}
+
+        def ingest(messages=asked, score=0.25, identifier="x1"):
+            entry = {"index": 0, "messages": messages + [{"role": "assistant", "content": "r"}], "metadata": {"random_string_to_prepend": identifier},
+                     "model_output": {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": "r"}, "stop_reason": "stop"}]},
+                     "sample_score": {"sample_metadata": {"random_string_to_prepend": identifier}, "score": {"status": "success", "value": {"mrcr_score": score}}}}
+            for kind in ("predictions", "reviews"):
+                (self.work / kind / "m/openai_mrcr_default.jsonl").write_text(json.dumps(entry) + "\n")
+            return lane.ingest(self.work, "m", panel, [row], 10)
+
+        self.assertEqual(lane.summarize(ingest(), ("mrcr_score",))["scores"], {"mrcr_score": {"mean": 0.25}})
+        self.assertEqual([ingest(score=score)[0]["status"] for score in (0.0, 1.0, 1.5, -0.1, None, float("nan"))], ["graded"] * 2 + ["ungraded"] * 4)
+        for change in ({"identifier": "x2"}, {"messages": asked[2:]}, {"messages": asked[:1] + [{"role": "assistant", "content": "other"}] + asked[2:]},
+                       {"messages": [dict(asked[0], role="system")] + asked[1:]}):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "does not belong"):
+                ingest(**change)
+
+    def test_a_large_dataset_is_fetched_only_when_asked_for(self):
+        spec = {"packages": [], "files": [], "lock_sha256": "x", "name": "evalscope", "scorers": {"big": {
+            "base_url": "https://example.invalid/", "on_request": True, "files": {"a/b.parquet": {"sha256": hashlib.sha256(b"data").hexdigest(), "size_bytes": 4}}}}}
+        panel = {"benchmark": "big", "dataset": {"file": "a/b.parquet"}, "item_ids": ["1"]}
+        target = self.work / "scorers/big/a/b.parquet"
+        with mock.patch.object(lane, "harness_pins", return_value=spec), mock.patch.object(lane, "_install", return_value=self.work), \
+                mock.patch.object(lane, "_site_packages", return_value=self.work), mock.patch.object(lane, "_download", return_value=b"data") as fetch:
+            lane.prepare(self.work, name="evalscope")
+            lane._verify_files(self.work, spec)
+            with self.assertRaisesRegex(lane.HarnessError, "prepare --data big"):
+                lane.read_rows(self.work, panel)
+            self.assertFalse(fetch.called)
+            for _ in range(2):
+                lane.prepare(self.work, name="evalscope", data=("big",))
+            self.assertEqual((fetch.call_count, target.read_bytes()), (1, b"data"))
+            target.write_bytes(b"other")
+            lane._verify_files(self.work, spec)  # other panels are not affected
+            with mock.patch.object(lane, "load_pins", return_value=spec), self.assertRaisesRegex(lane.HarnessError, "is damaged"):
+                lane.read_rows(self.work, panel)
+            lane.prepare(self.work, name="evalscope", data=("big",))
+            self.assertEqual((fetch.call_count, target.read_bytes()), (2, b"data"))
+            with self.assertRaisesRegex(lane.HarnessError, "no separate dataset"):
+                lane.prepare(self.work, name="evalscope", data=("ifbench",))
+
+    def test_a_benchmark_logged_in_one_file_per_subject_keeps_panel_order(self):
+        rows = [{"uuid": u, "field": f, "question": "q" + u, "options": ["x", "y"]} for u, f in (("a", "Law"), ("b", "Art, Music"), ("c", "Law"))]
+        panel = {"benchmark": "super_gpqa", "harness": "evalscope", "item_ids": ["a", "b", "c"]}
+
+        def save(order, last="A) x\nB) y"):
+            for kind in ("predictions", "reviews"):
+                for path in (self.work / kind / "m").glob("*"):
+                    path.unlink()
+            count = {}
+            for row, score in order:
+                index = count[row["field"]] = count.get(row["field"], -1) + 1
+                asked = {"role": "user", "content": "Answer this.\n\n%s\n\n%s" % (row["question"], last)}
+                both = {"index": index, "messages": [asked, {"role": "assistant", "content": "r"}], "metadata": {"uuid": row["uuid"]},
+                        "model_output": {"usage": {"output_tokens": 3}, "choices": [{"message": {"content": "r"}, "stop_reason": "stop"}]},
+                        "sample_score": {"sample_metadata": {"uuid": row["uuid"]}, "score": {"status": "success", "value": {"accuracy": score}}}}
+                for kind in ("predictions", "reviews"):
+                    with (self.work / kind / "m" / ("super_gpqa_%s.jsonl" % row["field"])).open("a") as out:
+                        out.write(json.dumps(both) + "\n")
+            return lane.ingest(self.work, "m", panel, rows, 10)
+
+        items = save([(rows[1], 1.0), (rows[0], 0.0), (rows[2], 1.0)])
+        self.assertEqual([(item["item_id"], item["scores"]["accuracy"]) for item in items], [("a", 0.0), ("b", 1.0), ("c", 1.0)])
+        self.assertEqual(lane.progress(self.work, "m", panel), (3, 9))
+        self.assertEqual(len(lane.native_logs(self.work, "m", panel)), 4)
+        for order, last, message in (([(rows[2], 1.0), (rows[0], 1.0)], "A) x\nB) y", "does not belong"), ([(rows[0], 1.0)], "A) y\nB) x", "does not belong"),
+                                     ([(dict(rows[0], field="History"), 1.0)], "A) x\nB) y", "never scheduled")):
+            with self.subTest(message=message, last=last), self.assertRaisesRegex(lane.HarnessError, message):
+                save(order, last)
+
+    def test_logs_that_belong_to_other_items_or_replies_are_refused(self):
+        a, b = self.rows
+        p, r = self.prediction, self.review
+        both = p(0) + p(1)
+        edited = dict(a, prompt="different question")
+        for label, predictions, reviews, message in (
+            ("replies in another order", p(0, b) + p(1, a), "", "does not belong"),
+            ("grades in another order", both, r(0, b) + r(1, a), "does not belong"),
+            ("same id, other question", p(0, edited) + p(1), "", "does not belong"),
+            ("no item id", p(0).replace('"metadata"', '"other"') + p(1), "", "does not belong"),
+            ("grade without a pinned id", both, r(0).replace('"sample_metadata"', '"other"'), "does not belong"),
+            ("grade of an older reply", both, r(0, reply="old") + r(1), "different reply"),
+            ("unscheduled reply", p(0).replace('"index": 0', '"index": 7'), "", "never scheduled"),
+            ("unscheduled grade", both, r(0).replace('"index": 0', '"index": 7'), "never scheduled"),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
+                self.statuses(predictions, reviews)
+
+    def test_no_replies_means_no_statement_about_thinking(self):
+        seen = {"thinking_switch": True, "chat_template_sha256": "x"}
+        empty = {"items_with_reasoning": 0, "missing": 2, "duplicated": 0}
+        self.assertEqual(lane.reasoning_verdict(seen, empty), "unknown")
+        self.assertEqual(lane.reasoning_verdict(None, dict(empty, missing=0)), "unknown")
+        self.assertEqual(lane.reasoning_verdict(dict(seen, thinking_switch=None), dict(empty, missing=0)), "unknown")
+
+
+class InspectLogTests(unittest.TestCase):
+    """Inspect's native log, read without Inspect."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.logs = Path(temporary.name)
+        self.samples = [self.sample(7, "q7"), self.sample(9, "q9")]
+        self.panel = {"benchmark": "mmlu_pro", "harness": "inspect", "item_ids": [9, 7], "strata": ["math", "law"],
+                      "item_sha256": [lane.inspect_log.item_digest(s) for s in reversed(self.samples)],
+                      "sent_sha256": [hashlib.sha256(s["messages"][0]["content"].encode()).hexdigest() for s in reversed(self.samples)]}
+
+    def sample(self, item, question, grade="C", reply="ANSWER: A", **output):
+        return {"id": item, "input": question, "choices": ["x", "y"], "target": "A",
+                "messages": [{"role": "user", "content": "Question: %s Options: x y" % question}, {"role": "assistant", "content": reply}],
+                "output": dict({"choices": [{"message": {"content": reply}, "stop_reason": "stop"}], "time": 1.0,
+                                "usage": {"input_tokens": 5, "output_tokens": 6}}, **output),
+                "scores": {"choice": {"value": grade, "reason": None}} if grade else {}}
+
+    def ingest(self, samples, name="2026-01-01_a.json"):
+        (self.logs / name).write_text(json.dumps({"samples": samples}))
+        return lane.ingest(self.logs, "m", self.panel, [], 100)
+
+    def test_items_come_back_in_panel_order_with_grades(self):
+        items = self.ingest([self.samples[0], self.sample(9, "q9", grade="I")])
+        self.assertEqual([(i["item_id"], i["status"], i["scores"], i["stratum"]) for i in items],
+                         [(9, "graded", {"correct": 0.0}, "math"), (7, "graded", {"correct": 1.0}, "law")])
+
+    def test_anything_incomplete_is_counted_and_never_scores(self):
+        good = self.samples[1]
+        for label, samples, expected in (
+                ("missing", [good], ["graded", "missing"]), ("duplicated", [good, good, self.samples[0]], ["duplicated", "graded"]),
+                ("no grade", [good, self.sample(7, "q7", grade=None)], ["graded", "ungraded"]),
+                ("partial grade", [good, self.sample(7, "q7", grade="P")], ["graded", "ungraded"]),
+                ("no answer counts as wrong", [good, self.sample(7, "q7", grade="N")], ["graded", "graded"]),
+                ("server error", [good, self.sample(7, "q7", error="timeout")], ["graded", "ungraded"]),
+                ("no usage", [good, self.sample(7, "q7", usage=None)], ["graded", "ungraded"]),
+                ("no reply", [good, self.sample(7, "q7", choices=[])], ["graded", "missing"])):
+            with self.subTest(label):
+                items = self.ingest(samples)
+                self.assertEqual([item["status"] for item in items], expected)
+                scores = lane.summarize(items, ("correct",))["scores"]
+                self.assertEqual(scores and scores["correct"]["passed"], 1 if expected == ["graded", "graded"] else None)
+
+    def test_other_questions_answer_keys_and_replies_are_refused(self):
+        changed = dict(self.samples[0], target="B")
+        swapped = dict(self.samples[0], messages=self.samples[0]["messages"][:1] + [{"role": "assistant", "content": "other"}])
+        extra = dict(self.samples[0], messages=[{"role": "system", "content": "be brief"}] + self.samples[0]["messages"])
+        other = dict(self.samples[0], messages=[{"role": "user", "content": "What is 1+1?"}] + self.samples[0]["messages"][1:])
+        # The question is still in there, but the choices are swapped and an instruction is added.
+        reworded = dict(self.samples[0], messages=[{"role": "user", "content": "Be brief. Question: q7 Options: y x"}] + self.samples[0]["messages"][1:])
+        for samples, message in (([self.sample(8, "q8")], "never scheduled"), ([reworded], "as the benchmark asks"), ([changed], "pinned question"),
+                                 ([self.sample(7, "q8")], "pinned question"), ([swapped], "different reply"), ([extra], "as the benchmark asks"),
+                                 ([other], "as the benchmark asks")):
+            with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
+                self.ingest(samples)
+
+    def test_settings_inspect_picked_up_elsewhere_are_noticed(self):
+        generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        good = {"model": "openai-api/local/m", "model_generate_config": dict(generation, max_connections=1, max_retries=2, stop_seqs=None)}
+        for change, expected in (({}, None), ({"model": "openai-api/local/other"}, "harness_used_other_settings"),
+                                 ({"model_generate_config": dict(good["model_generate_config"], stop_seqs=["Q"])}, "harness_used_other_settings"),
+                                 ({"model_generate_config": dict(good["model_generate_config"], temperature=1.0)}, "harness_used_other_settings")):
+            path = self.logs / "a.json"
+            path.write_text(json.dumps({"eval": dict(good, **change)}))
+            with self.subTest(change):
+                self.assertEqual(lane.inspect_log.settings_problem(path, "m", generation), expected)
+        # A log that sent a thinking switch is not a run of the protocol that sends none.
+        unswitched = dict(generation, extra_body={key: value for key, value in generation["extra_body"].items() if key != "chat_template_kwargs"})
+        path.write_text(json.dumps({"eval": good}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", unswitched), lane.inspect_log.settings_problem(path, "m", generation)), ("harness_used_other_settings", None))
+        path.write_text(json.dumps({"eval": dict(good, model_generate_config=dict(good["model_generate_config"], extra_body=unswitched["extra_body"]))}))
+        self.assertEqual((lane.inspect_log.settings_problem(path, "m", unswitched), lane.inspect_log.settings_problem(path, "m", generation)), (None, "harness_used_other_settings"))
+
+    def test_the_fullest_log_wins_so_an_early_stop_loses_nothing(self):
+        self.ingest(self.samples, "2026-01-01_a.json")
+        self.assertEqual([i["status"] for i in self.ingest(self.samples[:1], "2026-01-02_b.json")], ["graded", "graded"])
+        (self.logs / "2026-01-03_c.json").write_text('{"samples": [')
+        self.assertEqual(lane.inspect_log.latest_log(self.logs).name, "2026-01-01_a.json")
+        self.assertEqual(lane.progress(self.logs, "m", self.panel), (2, 12))
+
+    def test_command_uses_public_options_only_and_resumes_from_a_log(self):
+        panel = dict(self.panel, task="inspect_evals/mmlu_pro", task_args={"shuffle": False})
+        generation = lane.generation_config({"protocol": "paired_v1", "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        command = lane.inspect_log.command(Path("py"), panel, "m", generation, self.logs)
+        self.assertEqual(command[1:8], ["-I", "-m", "inspect_ai", "eval", "inspect_evals/mmlu_pro", "-T", "shuffle=false"])
+        self.assertEqual(command[command.index("--sample-id") + 1], "9,7")
+        self.assertFalse({"--system-message", "--solver", "--prompt", "--cache", "--limit"} & set(command))
+        self.assertEqual(json.loads(command[command.index("--extra-body") + 1])["chat_template_kwargs"], {"enable_thinking": False})
+        quoted = {"source": "https://huggingface.co/org/model/blob/%s/README.md" % ("a" * 40), "settings": {"temperature": 0.6}}
+        default = lane.generation_config({"protocol": "default_v1", "sampler": quoted, "limits": {"output_tokens_per_item": 9, "request_timeout_seconds": 5}})
+        body = lane.inspect_log.command(Path("py"), panel, "m", default, self.logs)
+        self.assertNotIn("enable_thinking", " ".join(body))
+        self.assertNotIn("chat_template_kwargs", json.loads(body[body.index("--extra-body") + 1]))
+        self.ingest(self.samples[:1])
+        self.assertEqual(lane.inspect_log.command(Path("py"), panel, "m", generation, self.logs)[4], "eval-retry")
+
+
+if __name__ == "__main__":
+    unittest.main()

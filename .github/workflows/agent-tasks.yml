@@ -1,0 +1,41 @@
+name: Agent Tasks
+
+# Runs two pinned Terminal-Bench tasks in Docker with Harbor: reference solutions behind the
+# network guard, then the real agent against a stand-in server that gives useless answers.
+# No model, GPU, secret or score is involved.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - ".github/workflows/agent-tasks.yml"
+      - "runtime/public_harness/agent_tasks/**"
+      - "runtime/public_harness/harbor*"
+      - "python/runner-core/src/infergrade/agent_tasks.py"
+      - "python/runner-core/src/infergrade/public_harness.py"
+      - "python/runner-core/tests/test_agent_tasks.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  real-harbor:
+    name: Harbor and Docker on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: python/runner-core/src:python/runner-core/tests
+      INFERGRADE_TEST_AGENT_TASKS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: python3 -m infergrade.cli agent-tasks prepare
+      - run: python3 -B -m unittest -v test_agent_tasks

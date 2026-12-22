@@ -1,5 +1,4 @@
 import {initPrivateBenchmark} from './privateBenchmark.js';
-import { createLatestRead } from './latestRead.js';
 import {initFinishNotifications} from './finishNotifications.js';
 import {initStartupSettings} from './startupSettings.js';
 import {initAdmissionSettings} from './admissionSettings.js';
@@ -14,11 +13,13 @@ import {initHfCredentials} from './hfCredentials.js';
 import { initDesktopActivity, activityRunUrl } from './desktopActivity.js';
 import { activityResultUrl } from './activityResults.js';
 import { initHomeResults, listenerConnectionMatches } from './homeResults.js';
+import { createHubRun } from "./hubRun.js";
 import "./styles.css";
 import {pageState,setPageState} from "./desktopState.js";
 import {devicePairingController} from "./devicePairing.js";
 import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck} from "./desktopNavigation.js";
-import { modelDisplayName } from './desktopViews.js';
+import { canClearDownloads, modelDisplayName, modelSource } from './desktopViews.js';
+import { createLatestRead } from './latestRead.js';
 initDesktopNavigation();
 import packageInfo from "../package.json";
 import {
@@ -26,7 +27,15 @@ import {
   assignmentEventRecovery,
   assignmentFailureRecovery,
   assignmentPreflightPresentation,
-  assignmentProgressStage,
+  assignmentStageStates,
+
+  assignmentStopped,
+
+
+  assignmentWaiting,
+  assignmentUnconfirmed,
+  savedRunPanel,
+  savedRunStanding,
   assignmentTitleFromRunId,
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
@@ -36,7 +45,6 @@ import {
   handoffListenerStartDisposition,
   hubAuthenticationFailure,
   isPairingIntentDeepLink,
-  isTerminalHandoffStatus,
   normalizeDesktopApiUrl,
   observedRuntimeHandoffFromDeepLink,
   observedRuntimeUploadPresentation,
@@ -50,6 +58,7 @@ import {
   userSafeUpdateFailure,
   runtimeUpdateNotice,
   serialTasks,
+  formatBytes,
 } from "./desktopHelpers.js";
 
 const SIDECAR_NAME = "binaries/infergrade-sidecar";
@@ -205,14 +214,22 @@ const runtimeInstallsSettled = () => queueRuntimeInstall(() => null);
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
+const PREFLIGHT_PENDING_CLAIM =
+  "Pending claim: Runner Core will verify exact artifact bytes, bind an immutable runtime, and load the model before scoring.";
+const PREFLIGHT_NOTHING_TO_CLAIM = "Waiting for a claimable Hub assignment. No model compatibility evidence exists yet.";
 let modelPreflightReadiness = "Waiting for a Hub assignment. Exact artifact and model-load checks run before scoring.";
 let llamaRuntimeAvailable = false;
 let runtimeCatalogPayload = null;
 let modelCachePayload = null;
-const modelCacheReads = createLatestRead();
 let modelCachePage = 0;
 let savedTokenAvailable = false;
 let runnerProfileAvailable = false;
+// "pending" until the saved connection has been read, then "known" or "failed". Only a
+// known answer can say that this machine is not connected.
+let pairingRead = "pending";
+let pairingRetrying = false;
+const pairingReads = createLatestRead();
+const modelCacheReads = createLatestRead();
 let desktopActivity = null;
 let homeResults = null;
 let finishNotifications = null;
@@ -237,6 +254,23 @@ let assignmentStartedAt = null;
 let assignmentClockTimer = null;
 let currentAssignmentRemaining = "";
 let currentAssignmentRunId = "";
+// What Hub last said about the run saved here.
+const hubRun = createHubRun({
+  currentRunId: () => currentFirstRunUploadRunId(),
+  ask: async (runId) => {
+    const invoke = await loadTauriInvoke();
+    return invoke ? await invoke("reconcile_hub_run_handoff", { apiUrl: normalizeDesktopApiUrl(form.elements.apiUrl.value), runId }) : undefined;
+  },
+  onTerminal: (runId, status, { preserveTerminalNotice = false } = {}) => {
+    clearFirstRunHandoff({ renderAssignment: !preserveTerminalNotice });
+    if (firstRunHandoffStatus) {
+      firstRunHandoffStatus.textContent = `The previous Hub run is ${status}. Start a new run from Hub to continue.`;
+    }
+    appendLog(`Cleared terminal Hub handoff ${runId} (${status}).`);
+  },
+  // Shows the answer in the panel and the hero, unless this machine is already at work on the run.
+  onChange: () => renderAssignmentFromHandoff(),
+});
 let currentAssignmentResultId = "";
 let currentAssignmentPhase = "idle";
 let recentCompletion = null;
@@ -388,10 +422,11 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
+  updateHome({paired,pairingRead,pairingRetrying,connectedBefore:savedTokenAvailable||runnerProfileAvailable,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
-    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||currentAssignmentPhase==='Needs attention',
-    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&!['Complete','Ready to retry','Needs attention'].includes(currentAssignmentPhase)});
+    hasRun:assignmentPanel&&!assignmentPanel.hidden,
+    savedRun:savedRunStanding({visible:Boolean(assignmentPanel&&!assignmentPanel.hidden),runId:currentAssignmentRunId,phase:currentAssignmentPhase,hubState:hubRun.state(currentAssignmentRunId)}),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
+    running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&currentAssignmentPhase!=='Complete'&&!assignmentWaiting(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }
 
@@ -410,7 +445,8 @@ function renderAssignmentTime() {
     return;
   }
   if (!assignmentStartedAt) {
-    assignmentTime.textContent = "Not started";
+    // "Not started" is a claim about the run. Make it only where that is known.
+    assignmentTime.textContent = assignmentUnconfirmed(currentAssignmentPhase) ? "" : "Not started";
     return;
   }
   assignmentTime.textContent = currentAssignmentRemaining
@@ -438,37 +474,11 @@ function startAssignmentClock() {
   }, 1000);
 }
 
-function formatBytes(value = 0) {
-  const bytes = Number(value) || 0;
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${Math.round(bytes / 1024)} KB`;
-  }
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${Math.round(bytes / 1024 / 1024)} MB`;
-  }
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
-}
-
-const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
-
-function renderAssignmentStages({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
+function renderAssignmentStages({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
   if (!assignmentStages.length) return;
-  const currentId = assignmentProgressStage({ phase, checkName, progress, waitingForListener });
-  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(currentId);
-  const isComplete = String(phase || "").toLowerCase() === "complete";
-  const isBlocked = String(phase || "").toLowerCase() === "needs attention";
+  const states = assignmentStageStates({ phase, checkName, waitingForListener, preflightStage });
   assignmentStages.forEach((item) => {
-    const itemIndex = ASSIGNMENT_STAGE_ORDER.indexOf(item.dataset.assignmentStage || "");
-    const stateName = !currentId
-      ? "pending"
-      : isComplete || itemIndex < currentIndex
-        ? "complete"
-        : itemIndex === currentIndex
-          ? isBlocked ? "blocked" : "current"
-          : "pending";
+    const stateName = states[item.dataset.assignmentStage || ""] || "pending";
     item.dataset.state = stateName;
     item.setAttribute("aria-current", stateName === "current" || stateName === "blocked" ? "step" : "false");
   });
@@ -490,6 +500,7 @@ function renderAssignmentIdle() {
   assignmentStartedAt = null;
   currentAssignmentRemaining = "";
   currentAssignmentRunId = "";
+  hubRun.clear();
   currentAssignmentResultId = "";
   currentAssignmentPhase = "idle";
   stopAssignmentClock();
@@ -515,6 +526,8 @@ function renderAssignmentIdle() {
   if (assignmentOpenHubButton) {
     assignmentOpenHubButton.textContent = "Open in Hub";
   }
+  // The panel is gone, so the hero must not go on pointing at it.
+  renderPrimaryReadiness();
 }
 
 function completionDurationLabel(completion = {}) {
@@ -577,6 +590,7 @@ function renderAssignmentActive({
   remaining = "",
   runId = "",
   waitingForListener = false,
+  preflightStage = "",
 } = {}) {
   if (!assignmentPanel) {
     return;
@@ -612,6 +626,8 @@ function renderAssignmentActive({
   }
   if (assignmentProgressWrap) {
     assignmentProgressWrap.hidden = false;
+    // Six grey steps under a run nobody has confirmed would still suggest one is under way here.
+    for (const part of assignmentProgressWrap.querySelectorAll(".progress-bar, .assignment-stages")) part.hidden = assignmentUnconfirmed(phase);
   }
   if (assignmentPhase) {
     assignmentPhase.textContent = phase;
@@ -623,10 +639,11 @@ function renderAssignmentActive({
     startAssignmentClock();
   }
   if (assignmentProgressBar) {
-    const boundedProgress = Math.max(0, Math.min(100, Number(progress) || 0));
+    // A stopped run reports 100 wherever it stopped, and a waiting one has done nothing yet. An empty bar claims nothing.
+    const boundedProgress = assignmentStopped(phase) || assignmentWaiting(phase) ? 0 : Math.max(0, Math.min(100, Number(progress) || 0));
     assignmentProgressBar.style.width = `${boundedProgress}%`;
   }
-  renderAssignmentStages({ phase, checkName, progress, waitingForListener });
+  renderAssignmentStages({ phase, checkName, waitingForListener, preflightStage });
   setPageState('home',{assignment:{state:waitingForListener?'waiting-for-listener':'active',title,phase,description,progress,checkName,waitingForListener,time:assignmentTime?.textContent||''}});
   renderPrimaryReadiness();
   if (assignmentStartListeningButton) {
@@ -645,7 +662,7 @@ function renderAssignmentActive({
   }
   if (assignmentCheck) {
     assignmentCheck.hidden = !checkName;
-    assignmentCheck.textContent = checkName ? `Current check: ${checkName}` : "";
+    assignmentCheck.textContent = checkName ? `${assignmentStopped(phase) ? "Stopped: " : assignmentWaiting(phase) ? "" : "Current check: "}${checkName}` : "";
   }
 }
 
@@ -656,17 +673,13 @@ function renderAssignmentFromHandoff({ force = false } = {}) {
     return;
   }
   const handoffPhases = new Set(["idle", "Handoff received", "Listening paused", "Ready to claim"]);
-  if (!force && currentAssignmentRunId === runId && !handoffPhases.has(currentAssignmentPhase)) {
+  if (!force && currentAssignmentRunId === runId && !handoffPhases.has(currentAssignmentPhase) && !assignmentUnconfirmed(currentAssignmentPhase)) {
     return;
   }
   renderAssignmentActive({
     title: assignmentTitleFromRunId(runId),
-    phase: childProcess ? "Ready to claim" : "Listening paused",
-    description: childProcess
-      ? "The listener is ready to claim this Hub assignment."
-      : "Start listening to claim this run. The benchmark has not started yet.",
+    ...savedRunPanel({ listening: Boolean(childProcess), state: hubRun.state(runId) }),
     progress: 6,
-    checkName: childProcess ? "Waiting for Hub claim" : "Waiting for you",
     runId,
     waitingForListener: !childProcess,
   });
@@ -692,8 +705,17 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
     setupReady: pairedForUi() && llamaRuntimeAvailable && hubConnectionVerified,
     staleRuntimeCleared,
     observedIdle: lastAssignmentEventType === "assignment_idle",
+    hubState: hubRun.state(runId),
   });
   if (!presentation) {
+    // The panel may still show what an earlier check found: ready to start, paused, or running elsewhere.
+    const standing = savedRunStanding({ visible: true, runId: currentAssignmentRunId, phase: currentAssignmentPhase });
+    if (standing) {
+      if (hubRun.state(currentAssignmentRunId) !== "queued") modelPreflightReadiness = PREFLIGHT_NOTHING_TO_CLAIM;
+      // Paused, or running elsewhere, kept this machine from starting. Neither holds now.
+      if (standing === "hub" && !childProcess) setRunnerButtonsDisabled("start", false);
+      renderAssignmentFromHandoff({ force: true });
+    }
     return null;
   }
   if (presentation.kind === "runtime_repaired") {
@@ -701,12 +723,11 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
   } else if (presentation.kind === "terminal_handoff_cleared") {
     modelPreflightReadiness = "Previous assignment is terminal. Queue a new Hub run before exact model checks can begin.";
   } else if (presentation.kind === "assignment_ready_to_start" || presentation.kind === "assignment_ready_to_claim") {
-    modelPreflightReadiness =
-      "Pending claim: Runner Core will verify exact artifact bytes, bind an immutable runtime, and load the model before scoring.";
+    modelPreflightReadiness = PREFLIGHT_PENDING_CLAIM;
   } else if (presentation.kind === "assignment_already_running" || presentation.kind === "assignment_paused") {
     modelPreflightReadiness = "Not re-run here. Inspect the existing Hub assignment before attempting any model work.";
   } else {
-    modelPreflightReadiness = "Waiting for a claimable Hub assignment. No model compatibility evidence exists yet.";
+    modelPreflightReadiness = PREFLIGHT_NOTHING_TO_CLAIM;
   }
   if (runId) {
     renderAssignmentActive({
@@ -1063,7 +1084,9 @@ function renderLocalReadinessChecklist() {
     modelPathStatus.textContent = modelPathReadiness;
   }
   if (modelPreflightStatus) {
-    modelPreflightStatus.textContent = modelPreflightReadiness;
+    // A claim is pending only while Hub has the saved run waiting, and Hub can change that at any time.
+    const over = modelPreflightReadiness === PREFLIGHT_PENDING_CLAIM && hubRun.state(currentFirstRunUploadRunId()) !== "queued";
+    modelPreflightStatus.textContent = over ? PREFLIGHT_NOTHING_TO_CLAIM : modelPreflightReadiness;
   }
   renderFirstRunChecklist();
   renderPrimaryReadiness();
@@ -1080,8 +1103,8 @@ function renderModelCache(payload = null) {
       ? `${count} cached model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.`
       : "No cached model artifacts.";
   }
-  setPageState('models',{library:{...pageState('models').library,downloads:artifacts},cacheError:false,cacheStatus:count ? `${count} downloaded model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.` : "No downloaded models."});
-  setPageState('home',{downloadedModels:artifacts.map(model=>displayCacheArtifactName(model.name))});
+  setPageState('models',{library:{...pageState('models').library,downloads:artifacts},cacheError:false,cacheStatus:count ? `${count} downloaded model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.` : ""});
+  setPageState('home',{downloadsUnread:false,downloadedModels:artifacts.map(model=>({name:displayCacheArtifactName(model.name),source:modelSource({...model,origin:'download'})}))});
 
 }
 
@@ -1139,7 +1162,7 @@ async function readModelCache(current) {
   }
   let payload;
   try {payload = await invoke("desktop_model_cache_status");}
-  catch(error){if(!current())return modelCacheReads.latest();setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});throw error;}
+  catch(error){if(!current())return modelCacheReads.latest();setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});setPageState('home',{downloadsUnread:true});throw error;}
   if (!current()) return modelCacheReads.latest();
   renderModelCache(payload);
   return payload;
@@ -1162,9 +1185,12 @@ async function clearModelCache() {
   if (!yes) return null;
   const payload = await changeModelCache(clearModelCacheButton, (invoke) => invoke("clear_desktop_model_cache"), {
     failed: (error) => `Could not clear downloads: ${error.message || error}`,
-    applied: (downloads) => !downloads.some((file) => file.managed && !file.keep),
+    applied: (downloads) => !canClearDownloads({ library: { downloads } }),
   });
-  if (payload) appendLog(`Cleared ${payload.removed_count || 0} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
+  if (!payload) return null;
+  const removed = payload.removed_count || 0;
+  setPageState('models',{cacheStatus:removed ? `Cleared ${removed} download${removed === 1 ? "" : "s"}, ${formatBytes(payload.removed_bytes)}.` : "Nothing was cleared."});
+  appendLog(`Cleared ${removed} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
   return payload;
 }
 
@@ -1435,7 +1461,7 @@ async function runReadinessCheck() {
     }
     await verifyHubConnection();
     pairingAuthFailure = null;
-    const handoff = await reconcileCurrentHandoff({ preserveTerminalNotice: true });
+    const handoff = await hubRun.check({ preserveTerminalNotice: true });
     const staleRuntimeCleared = runtimePlan?.runtime_reconciliation?.stale_selection_cleared === true;
     const preflightOutcome = renderAssignmentPreflightOutcome(handoff, { staleRuntimeCleared });
     lastReadinessCheckAt = new Date();
@@ -1693,12 +1719,23 @@ async function clearStoredToken() {
   }
 }
 
-async function updateTokenState() {
+function updateTokenState() {
+  return pairingReads.start(readTokenState);
+}
+
+async function readTokenState(current) {
   let hasToken = false;
+  if (pairingRead === "failed") {
+    pairingRetrying = true;
+    renderPrimaryReadiness();
+  }
   try {
     const invoke = await loadTauriInvoke();
     if (invoke) {
       const status = await invoke("runner_pairing_status");
+      if (!current()) return pairingReads.latest();
+      pairingRead = "known";
+      pairingRetrying = false;
       hasToken = status?.token?.status === "present";
       savedTokenAvailable = hasToken;
       runnerProfileAvailable = status?.profile?.status === "present";
@@ -1724,6 +1761,9 @@ async function updateTokenState() {
     }
     hasToken = false;
   } catch (error) {
+    if (!current()) return pairingReads.latest();
+    pairingRead = "failed";
+    pairingRetrying = false;
     savedTokenAvailable = false;
     runnerProfileAvailable = false;
     setDesktopConnectionKey('');
@@ -1732,8 +1772,12 @@ async function updateTokenState() {
       tokenState.textContent = userSafeTokenFailure(error.message || error);
     }
     appendLog(`Could not read saved token: ${error.message || error}`);
+    renderLocalReadinessChecklist();
     return;
   }
+  if (!current()) return pairingReads.latest();
+  pairingRead = "known";
+  pairingRetrying = false;
   savedTokenAvailable = hasToken;
   runnerProfileAvailable = false;
   setDesktopConnectionKey('');
@@ -1898,6 +1942,8 @@ function assignmentTimingSummary(timing = {}) {
 function renderAssignmentFromListenerEvent(payload = {}) {
   if (payload.type === "assignment_idle") {
     setPageState('home',{lowDisk:false,needsHf:false});
+    // Hub has just told this machine there is nothing for it to claim.
+    hubRun.nothingToClaim();
     currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
     return;
   }
@@ -1914,16 +1960,20 @@ function renderAssignmentFromListenerEvent(payload = {}) {
     pendingRequiredRuntime = recovery.requiredRuntime;
     pendingManagedRuntimeRepair = ["repair_saved_runtime", "install_managed_runtime"].includes(recovery.kind);
   }
+  // A stopped run's check name is the worker's error code. The description already says it in words.
+  const reportedCheck = String(payload.check_name || payload.checkName || payload.stage || "");
   renderAssignmentActive({
     title: redactSecrets(payload.title || assignmentTitleFromRunId(runId)),
     phase,
     description: redactSecrets(recovery?.description || payload.description || "Runner is processing Hub-assigned work."),
     progress: Number.isFinite(payload.progress) ? payload.progress : phase === "Complete" ? 100 : 32,
-    checkName: redactSecrets(recovery?.checkName || payload.check_name || payload.checkName || payload.stage || ""),
+    checkName: redactSecrets(recovery?.checkName || (phase === "Interrupted" ? "Interrupted · check this run in Hub before retrying" : "")
+      || (assignmentStopped(phase) && /^[a-z0-9]+(_[a-z0-9]+)+$/.test(reportedCheck) ? "" : reportedCheck)),
+    preflightStage: String(payload.preflight?.stage || ""),
     remaining: redactSecrets(payload.remaining || assignmentTimingSummary(payload.lifecycle_timing)),
     runId,
   });
-  if (phase === "Needs attention") {
+  if (assignmentStopped(phase)) {
     setStatus("Needs attention", "error");
   } else if (phase === "Complete") {
     const publishedResultIds = Array.isArray(payload.published_result_ids) ? payload.published_result_ids : [];
@@ -2064,6 +2114,7 @@ function renderAssignmentFromListenerLine(line = "") {
     return true;
   }
   if (trimmed === "No matching run jobs are awaiting execution.") {
+    hubRun.nothingToClaim();
     currentFirstRunUploadRunId() ? renderAssignmentFromHandoff() : renderAssignmentIdle();
     return true;
   }
@@ -2453,6 +2504,8 @@ async function installRequiredCatalogRuntime() {
     }
   }
   if (resumed?.resume_requested) {
+    // Hub accepted the request to queue this run again.
+    hubRun.queued(runId);
     renderAssignmentActive({
       title: assignmentTitleFromRunId(runId),
       phase: childProcess ? "Ready to claim" : "Ready to start",
@@ -2521,6 +2574,8 @@ async function resumeRunAfterRuntimeRepair(runtimeResult, checkName) {
     if (resumeError) appendLog(`Runtime repaired, but Hub retry failed: ${resumeError}`);
     return { runtime: runtimeResult, resume: null, resumeError };
   }
+  // Hub accepted the request to queue this run again.
+  hubRun.queued(runId);
   renderAssignmentActive({
     title: assignmentTitleFromRunId(runId),
     phase: childProcess ? "Ready to claim" : "Ready to start",
@@ -2882,7 +2937,7 @@ async function initFirstRunDeepLinkHandoff() {
   if (!isTauriRuntime()) {
     return;
   }
-  await reconcileCurrentHandoff().catch((error) => {
+  await confirmHandoff().catch((error) => {
     appendLog(`Could not confirm saved Hub handoff status: ${error.message || error}`);
   });
   try {
@@ -2896,7 +2951,7 @@ async function initFirstRunDeepLinkHandoff() {
     const startHandoff = firstRunHandoffFromDeepLinks(currentUrls);
     if (startHandoff.runId) {
       applyFirstRunHandoff(startHandoff);
-      await reconcileCurrentHandoff().catch((error) => {
+      await confirmHandoff().catch((error) => {
         appendLog(`Could not confirm Hub handoff status: ${error.message || error}`);
       });
       appendLog(`Received Hub first-run handoff for run ${startHandoff.runId}.`);
@@ -2914,7 +2969,7 @@ async function initFirstRunDeepLinkHandoff() {
       applyFirstRunHandoff(handoff);
       setStatus("Hub run handoff received", "good");
       appendLog(`Received Hub first-run handoff for run ${handoff.runId}.`);
-      reconcileCurrentHandoff().catch((error) => {
+      confirmHandoff().catch((error) => {
         appendLog(`Could not confirm Hub handoff status: ${error.message || error}`);
       });
     });
@@ -2923,29 +2978,15 @@ async function initFirstRunDeepLinkHandoff() {
   }
 }
 
-async function reconcileCurrentHandoff({ preserveTerminalNotice = false } = {}) {
-  const runId = currentFirstRunUploadRunId();
-  if (!runId) {
-    return null;
-  }
-  const invoke = await loadTauriInvoke();
-  if (!invoke) {
-    return null;
-  }
-  const result = await invoke("reconcile_hub_run_handoff", {
-    apiUrl: normalizeDesktopApiUrl(form.elements.apiUrl.value),
-    runId,
+// A run arrived by link. Ask Hub about it, and show what Hub says where that
+// stops this machine from starting it: paused, or already running elsewhere.
+async function confirmHandoff() {
+  const result = await hubRun.check();
+  if (!result || result.stale_handoff_cleared) return;
+  const presentation = assignmentPreflightPresentation({
+    runId: result.run_id, status: result.status, terminal: result.terminal === true, listening: Boolean(childProcess),
   });
-  if (result?.run_id === runId && (result.terminal === true || isTerminalHandoffStatus(result.status))) {
-    const terminalStatus = String(result.status || "finished").toLowerCase();
-    clearFirstRunHandoff({ renderAssignment: !preserveTerminalNotice });
-    if (firstRunHandoffStatus) {
-      firstRunHandoffStatus.textContent = `The previous Hub run is ${terminalStatus}. Start a new run from Hub to continue.`;
-    }
-    appendLog(`Cleared terminal Hub handoff ${runId} (${terminalStatus}).`);
-    return { ...result, stale_handoff_cleared: true };
-  }
-  return result;
+  if (presentation?.blocking) renderAssignmentPreflightOutcome(result);
 }
 
 function readFirstRunUploadRunId() {
@@ -3122,7 +3163,7 @@ async function startRunner({ confirmStarted = false } = {}) {
 
   let handoff = null;
   try {
-    handoff = await reconcileCurrentHandoff({ preserveTerminalNotice: true });
+    handoff = await hubRun.check({ preserveTerminalNotice: true });
   } catch (error) {
     appendLog(`Could not confirm saved Hub handoff before listening: ${error.message || error}`);
     throw error;
@@ -3674,7 +3715,7 @@ runtimeSelectExistingButton?.addEventListener("click", () => {
 
 refreshModelCacheButton?.addEventListener("click", () => {
   modelCachePage = 0;
-  refreshModelCache().catch((error) => {
+  refreshModelCache().then(() => keepFocus(refreshModelCacheButton)).catch((error) => {
     if (modelCacheStatus) {
       modelCacheStatus.textContent = "Could not inspect cached models.";
     }
@@ -3861,6 +3902,7 @@ document.querySelector("[data-install-runtime-update]")?.addEventListener("click
 document.querySelector('[data-home-primary]').onclick=()=>{
  const action=document.querySelector('[data-home-primary]').dataset.action;
  if(action==='connect'){showDesktopPage('settings');document.querySelector('[data-browser-pair-runner]').click();}
+ else if(action==='pairing-retry')updateTokenState().catch(error=>appendLog(error.message));
  else if(action==='pause-retry')document.querySelector('[data-slot="admission"] [data-retry]')?.click();
  else if(action==='resume')document.querySelector('[data-slot="admission"] input')?.click();
  else if(action==='hub')openHub('build').catch(error=>appendLog(error.message));

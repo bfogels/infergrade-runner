@@ -1,0 +1,462 @@
+{
+  "schema_version": "infergrade.public_harnesses.experimental_v1",
+  "harnesses": {
+    "evalscope": {
+      "packages": [
+        {
+          "name": "evalscope",
+          "version": "1.16.0",
+          "files_sha256": "a44e9a759ba7eb6434785659c33ab3b27ea2107d0c2df4e6edc9b0c766742ed2"
+        }
+      ],
+      "lock_file": "evalscope-1.16.0.lock.txt",
+      "lock_sha256": "90ca77c9e3f1d3b228c23bb7d68c8de51c0c4a04c4eeba5cf05721037c1ebeb3",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "nltk_data": [
+        {
+          "path": "tokenizers/punkt_tab",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip",
+          "sha256": "e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106",
+          "max_bytes": 4319076
+        },
+        {
+          "path": "corpora/stopwords",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/stopwords.zip",
+          "sha256": "48c0e52d8b52546e827f53761fb30300c0ab94f70660d28bd65ba0a86270946b",
+          "max_bytes": 37733
+        },
+        {
+          "path": "taggers/averaged_perceptron_tagger_eng",
+          "url": "https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/taggers/averaged_perceptron_tagger_eng.zip",
+          "sha256": "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b",
+          "max_bytes": 1539115
+        }
+      ],
+      "builds_from_source": true,
+      "files": [
+        {
+          "path": "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790",
+          "url": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+          "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+          "max_bytes": 3613922
+        }
+      ]
+    },
+    "inspect": {
+      "packages": [
+        {
+          "name": "inspect_ai",
+          "version": "0.3.298",
+          "files_sha256": "6245dd4de9be5f22c578cb4d6d16cd3eac734ca035eb858214bd12c8525d8a25"
+        },
+        {
+          "name": "inspect_evals",
+          "version": "0.30.0",
+          "files_sha256": "29bff7f7419e8e6875969e01ae6c0d0184bcd2a93a00c6b23e81d6d60967279c"
+        }
+      ],
+      "lock_file": "inspect-0.3.298.lock.txt",
+      "lock_sha256": "39d55a8ae4ab49bd2cf054c8f9518f879efa17bbbb069efa1bd5369e44936a4f",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "datasets": {
+        "TIGER-Lab/MMLU-Pro": {
+          "revision": "527feea0afed1de15a8c115abf7be4c912123315",
+          "license": "MIT",
+          "splits": [
+            "test",
+            "validation"
+          ],
+          "files": {
+            "data/test-00000-of-00001.parquet": "0e24a191921c2f453518a537a8b2117bd137e7714d4ef1565e9ba06c1ecb9ad8",
+            "data/validation-00000-of-00001.parquet": "139423c23722e480c807ac4a191409a710cfce4eba744c1d641cf88e730e2078"
+          }
+        },
+        "BBEH/bbeh": {
+          "revision": "08e07a803851822c04399782ece3c4a07ce419f9",
+          "license": "Apache-2.0",
+          "splits": [
+            "train"
+          ],
+          "files": {
+            "bbeh_data.json": "0ba5d1607221fcbd3a5fc2d6de69c21c43e61bc6867b47f2de2022623566d73d"
+          }
+        }
+      }
+    },
+    "aiperf": {
+      "packages": [
+        {
+          "name": "aiperf",
+          "version": "0.15.0",
+          "files_sha256": "57aaf881a8c1b7fb329d6a25fd86f5824306d4489bfe3f7bcf4bbc22c28c6a71"
+        }
+      ],
+      "lock_file": "aiperf-0.15.0.lock.txt",
+      "lock_sha256": "93374216f563745a4abd2219315793f11b0cd7ff66a8a0d386a9a05d795aefe1",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "files": [
+        {
+          "path": "tiktoken/fb374d419588a4632f3f557e76b4b70aebbca790",
+          "url": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+          "sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+          "max_bytes": 3613922
+        }
+      ]
+    },
+    "harbor": {
+      "packages": [
+        {
+          "name": "harbor",
+          "version": "0.30.0",
+          "files_sha256": "7e905d6e4dd6c1d273bf3bacfdf114c7f584ecacb20cf19a5db11d4bb1746346"
+        }
+      ],
+      "lock_file": "harbor-0.30.0.lock.txt",
+      "lock_sha256": "3e469348b5df0d0ea9ddf00d58dc476011bbc0899cbddf64c6cf0d9583ea1490",
+      "python_min": [
+        3,
+        12
+      ],
+      "python_max": [
+        3,
+        13
+      ]
+    },
+    "helmet": {
+      "packages": [
+        {
+          "name": "transformers",
+          "version": "5.27.1",
+          "files_sha256": "8ab8291a6bc562b70e0a27161fd91152a4a9331fbe58d7516c584044b4c9ee23"
+        },
+        {
+          "name": "openai",
+          "version": "3.74.1",
+          "files_sha256": "58a9f2c065c7becfd626969d3a366232413c0a6bc23d0fc028cf00a8bd9d2ae4"
+        },
+        {
+          "name": "rouge_score",
+          "version": "0.1.2",
+          "files_sha256": "ca3bf32b02ef819e027a76ddab5a87a22242ce15deb48eb332673336ffb4af4f"
+        }
+      ],
+      "lock_file": "helmet-aeadacc.lock.txt",
+      "lock_sha256": "cd5c61c395a71e83aa0577d71e044e0d9b777de3a4e65aa71250dd439c57709d",
+      "python_min": [
+        3,
+        11
+      ],
+      "python_max": [
+        3,
+        13
+      ],
+      "builds_from_source": true
+    }
+  },
+  "scorers": {
+    "ifbench": {
+      "harness": "evalscope",
+      "repository": "https://github.com/allenai/IFBench",
+      "commit": "36e538d6c7fd293a810c662db36f2e359f87855d",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/allenai/IFBench/36e538d6c7fd293a810c662db36f2e359f87855d/",
+      "files": {
+        "run_eval.py": {
+          "sha256": "0842325428829a6fca8698c707d0822035292463894b57169c5056663d21bf75",
+          "size_bytes": 2745
+        },
+        "evaluation_lib.py": {
+          "sha256": "3c37d11cf10718ec90ca14c5873a8ae7d1b666417a39ded498f835699961b533",
+          "size_bytes": 7861
+        },
+        "ifbench/__init__.py": {
+          "sha256": "2a806107f115facaa3e7e6046ca97247237b4b113b514bcdd763b2530141f694",
+          "size_bytes": 591
+        },
+        "ifbench/classic_instructions.py": {
+          "sha256": "d26e642f2e71e4f57218e5e05f098a22e36311485779baac401161d3228c9973",
+          "size_bytes": 35371
+        },
+        "ifbench/instructions.py": {
+          "sha256": "7062894b42a63f326104c20f165dd0359627bcfaf810149e561cab3bdaf94b19",
+          "size_bytes": 80587
+        },
+        "ifbench/instructions_registry.py": {
+          "sha256": "5119f2919261c77566f698f2f367883aff56cf89443bac5a56b6e30ddbd5aef9",
+          "size_bytes": 6740
+        },
+        "ifbench/instructions_util.py": {
+          "sha256": "6996a6efaf6e3c92a2e926881eadc8c0262fb8d06c8cb56394ef7322f69e1930",
+          "size_bytes": 24795
+        },
+        "ifbench/data/IFBench_test.jsonl": {
+          "sha256": "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85",
+          "size_bytes": 421502
+        }
+      }
+    },
+    "super_gpqa": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/m-a-p/SuperGPQA",
+      "commit": "4430d4458112c7d4497fdcf94d7cc223313d6acf",
+      "license": "ODC-BY-1.0",
+      "base_url": "https://huggingface.co/datasets/m-a-p/SuperGPQA/resolve/4430d4458112c7d4497fdcf94d7cc223313d6acf/",
+      "files": {
+        "SuperGPQA-all.jsonl": {
+          "sha256": "28b998e70205ee95e540317b5adc06a06552a3961fb50b153df126b833f7a910",
+          "size_bytes": 23957124
+        }
+      }
+    },
+    "openai_mrcr": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/openai/mrcr",
+      "commit": "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d",
+      "license": "MIT",
+      "base_url": "https://huggingface.co/datasets/openai/mrcr/resolve/f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d/",
+      "on_request": true,
+      "files": {
+        "2needle/2needle_0.parquet": {
+          "sha256": "1c297b254bf64a31856b74918cd7db889a214503e0b67daa834e84f20df6aa93",
+          "size_bytes": 190822058
+        }
+      }
+    },
+    "longbench_v2": {
+      "harness": "evalscope",
+      "repository": "https://huggingface.co/datasets/zai-org/LongBench-v2",
+      "commit": "2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9",
+      "license": "Apache-2.0",
+      "base_url": "https://huggingface.co/datasets/zai-org/LongBench-v2/resolve/2b48e494f2c7a2f0af81aae178e05c7e1dde0fe9/",
+      "on_request": true,
+      "files": {
+        "data.json": {
+          "sha256": "15d61c22d92c96900b3c4948b6aeea218d3214b676a65df48e7b8555604c7fe2",
+          "size_bytes": 465490535
+        }
+      }
+    },
+    "cuad": {
+      "harness": "aiperf",
+      "repository": "https://huggingface.co/datasets/theatticusproject/cuad",
+      "commit": "a3c393f5d103fd0c516374e4fdff676c8176dcb1",
+      "license": "CC-BY-4.0",
+      "base_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/",
+      "on_request": true,
+      "files": {
+        "CUAD_v1.json": {
+          "sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+          "size_bytes": 40128638
+        }
+      }
+    },
+    "mt_rag": {
+      "harness": "aiperf",
+      "repository": "https://github.com/IBM/mt-rag-benchmark",
+      "commit": "e0970de1b1207c2a9506adf238e6e1a22037e38a",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/IBM/mt-rag-benchmark/e0970de1b1207c2a9506adf238e6e1a22037e38a/mtrag-human/generation_tasks/",
+      "files": {
+        "RAG.jsonl": {
+          "sha256": "5d5201da9fabd072fd8f6b8d051bfaafa7ef031e76722a4920c66e94cede1873",
+          "size_bytes": 10195362
+        }
+      }
+    },
+    "bfcl_multi_turn": {
+      "harness": "inspect",
+      "repository": "https://github.com/ShishirPatil/gorilla",
+      "commit": "dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a/berkeley-function-call-leaderboard/bfcl_eval/",
+      "files": {
+        "data/BFCL_v4_simple_python.json": {
+          "sha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+          "size_bytes": 283274
+        },
+        "data/BFCL_v4_multi_turn_base.json": {
+          "sha256": "1a21a995d06fd6f20ba55de7bced30ef953ec35e998f502ec2ecf4d66ef1c43a",
+          "size_bytes": 390425
+        },
+        "data/BFCL_v4_multi_turn_miss_func.json": {
+          "sha256": "87d28ce10e37d864b72de85d5732eef2a867b241d6c1c99b4ae682c9e3ea921c",
+          "size_bytes": 401159
+        },
+        "data/BFCL_v4_multi_turn_miss_param.json": {
+          "sha256": "f0c66dda3795f5f53e3e1c0cc8ba0246b6761c8f58bdba8317203bf451ab8838",
+          "size_bytes": 402974
+        },
+        "data/BFCL_v4_multi_turn_long_context.json": {
+          "sha256": "78c3268c5cc8e97c0f4ec6c811b3b9a2bba14323b1830b7a874b06d822749324",
+          "size_bytes": 392016
+        },
+        "data/possible_answer/BFCL_v4_multi_turn_base.json": {
+          "sha256": "1fee67823b317571649177dd89d63969feaae4e810cc7448ee55ba797fb7c8fc",
+          "size_bytes": 78931
+        },
+        "data/possible_answer/BFCL_v4_multi_turn_miss_func.json": {
+          "sha256": "69e679b806d1c871b05393a4b95583bb973248e5b8d96c2d7f4ca05e29fc32e6",
+          "size_bytes": 80589
+        },
+        "data/possible_answer/BFCL_v4_multi_turn_miss_param.json": {
+          "sha256": "59c442901779e2c31c33abcd566d032e03736e5ad8069de2fe05489873046ecf",
+          "size_bytes": 80816
+        },
+        "data/possible_answer/BFCL_v4_multi_turn_long_context.json": {
+          "sha256": "e82aa0e839c39d23c64a05834f7ae024d7c9738ec21738ecee78dc876e3d0d18",
+          "size_bytes": 114439
+        },
+        "data/multi_turn_func_doc/gorilla_file_system.json": {
+          "sha256": "c4c1b741c71e2a17c97a5dc9c4a91d89978c4eaece56494d14272d5df6c650e9",
+          "size_bytes": 13953
+        },
+        "data/multi_turn_func_doc/math_api.json": {
+          "sha256": "83fa31708c89442bdcf12ac4dfbe3be8663ec9183a1b1524a9fda98164bc7e0b",
+          "size_bytes": 9158
+        },
+        "data/multi_turn_func_doc/message_api.json": {
+          "sha256": "4d58ea933a5d2b280d7a52366617fb47fecd333d7b0e08e724db6fa12fb5f847",
+          "size_bytes": 6027
+        },
+        "data/multi_turn_func_doc/posting_api.json": {
+          "sha256": "87f9fc404a06e4107d7c366f1399c596440e84c16cb119faf374b2f532d86e8b",
+          "size_bytes": 10573
+        },
+        "data/multi_turn_func_doc/ticket_api.json": {
+          "sha256": "31324e0380782664fe82ba05bd23517808ad55692b45a5fe7c3d4d395fe4f0f8",
+          "size_bytes": 6648
+        },
+        "data/multi_turn_func_doc/trading_bot.json": {
+          "sha256": "1a7933fd8f0cb8fbec38aeae05cb8c24132747cad4904fe1c13ac3d01fc22c2d",
+          "size_bytes": 12608
+        },
+        "data/multi_turn_func_doc/travel_booking.json": {
+          "sha256": "f17b950c13adddf41d0848077df58788252e4c2e7cad5cfa71c8c4bf04f57b26",
+          "size_bytes": 16979
+        },
+        "data/multi_turn_func_doc/vehicle_control.json": {
+          "sha256": "0c8a66292844874ef7b168f343bc394d8615d2d9e1f4387999a9ee23011eac78",
+          "size_bytes": 17545
+        },
+        "eval_checker/multi_turn_eval/func_source_code/__init__.py": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "eval_checker/multi_turn_eval/func_source_code/gorilla_file_system.py": {
+          "sha256": "84173750930b09aaa31b90547c9bd79ce75714682608b35e78a9c1ea259faf2b",
+          "size_bytes": 32759
+        },
+        "eval_checker/multi_turn_eval/func_source_code/long_context.py": {
+          "sha256": "5c9a5710115609c779e5b2ccb43f6ad58271ed96f2ea7a797edb0d65c385aa38",
+          "size_bytes": 190330
+        },
+        "eval_checker/multi_turn_eval/func_source_code/math_api.py": {
+          "sha256": "abde32cc25e71b2ff3acf4d028a3c005b98409c174aba4abddbfe1c018afb9a8",
+          "size_bytes": 12252
+        },
+        "eval_checker/multi_turn_eval/func_source_code/memory_api_metaclass.py": {
+          "sha256": "5b924c2482797fa2055c4c606788db517470d0a65d1a64c97f21bceb5f820611",
+          "size_bytes": 3200
+        },
+        "eval_checker/multi_turn_eval/func_source_code/memory_kv.py": {
+          "sha256": "7be11ccae7741e07fcd7a2fc6664cad556357a047453db68db9e11bfec6c0ca7",
+          "size_bytes": 12803
+        },
+        "eval_checker/multi_turn_eval/func_source_code/memory_rec_sum.py": {
+          "sha256": "e5a08f4183ab2c14a330eb3db1aca5e13533e0ffe70ce1c424851944295b898c",
+          "size_bytes": 4824
+        },
+        "eval_checker/multi_turn_eval/func_source_code/memory_vector.py": {
+          "sha256": "489df326a8fc6e19270d6a349c8c3434f4bdcb360050d7ac17596eeb4da03a54",
+          "size_bytes": 12996
+        },
+        "eval_checker/multi_turn_eval/func_source_code/message_api.py": {
+          "sha256": "cf72af1635654147af17df1891a7fb354549e78a61930139f741a31f4be21121",
+          "size_bytes": 12534
+        },
+        "eval_checker/multi_turn_eval/func_source_code/posting_api.py": {
+          "sha256": "32b887aaa37c7167ad9c84ddfa7bbb855c75d3c1edab19ba868aba29acc4cfa1",
+          "size_bytes": 12537
+        },
+        "eval_checker/multi_turn_eval/func_source_code/ticket_api.py": {
+          "sha256": "6a9375aa6425410c07a151aef27f3e44e9ed1023bb5cc5c25f14f4a9b3c99116",
+          "size_bytes": 9677
+        },
+        "eval_checker/multi_turn_eval/func_source_code/trading_bot.py": {
+          "sha256": "cc2e3949035b561e9d07418b081561aa07b211672200e2e511aec074bf79fcb2",
+          "size_bytes": 23795
+        },
+        "eval_checker/multi_turn_eval/func_source_code/travel_booking.py": {
+          "sha256": "e698e22adccf0d6d41b297f2d5e44faebd828cef4752df6a4ffb1570c0c35296",
+          "size_bytes": 36647
+        },
+        "eval_checker/multi_turn_eval/func_source_code/vehicle_control.py": {
+          "sha256": "f5f7a2f28968728927a98ae12ec68a32d70781cfb74c2d7b14801772362b12d1",
+          "size_bytes": 29559
+        },
+        "eval_checker/multi_turn_eval/func_source_code/web_search.py": {
+          "sha256": "d39007b676640c560a65bcc0c4a9cff677a6a8da200a951d6d30bf7cac00037d",
+          "size_bytes": 12578
+        }
+      }
+    },
+    "helmet": {
+      "harness": "helmet",
+      "repository": "https://github.com/princeton-nlp/HELMET",
+      "commit": "aeadacc6593e9a222a84b0660b186a4e23d2efda",
+      "license": "MIT",
+      "base_url": "https://raw.githubusercontent.com/princeton-nlp/HELMET/aeadacc6593e9a222a84b0660b186a4e23d2efda/",
+      "files": {
+        "eval.py": {
+          "sha256": "99eaaebe11efaa4c2d7932e6120cdbc2ad5104e273e352c299f2455285125909",
+          "size_bytes": 10188
+        },
+        "arguments.py": {
+          "sha256": "15534e71bfd4d0053f8d836021883450621f8914ced7f101c9f24f10c1f5fd4e",
+          "size_bytes": 5186
+        },
+        "model_utils.py": {
+          "sha256": "9fd15826773fb7f213ac0629eb0db681419241c6d1773e16f1f51f01483eb848",
+          "size_bytes": 54770
+        },
+        "data.py": {
+          "sha256": "f39e93be56316499793ad186c99790275deddafd87bdd9738ed093c4ec613452",
+          "size_bytes": 36046
+        },
+        "utils.py": {
+          "sha256": "86ceef1f3acbd9865eec8d95a5464a6e2d315e1d82ea6b9ae690582bf0ad1a50",
+          "size_bytes": 9048
+        },
+        "configs/rag_short.yaml": {
+          "sha256": "6a5d7304934b213254126b64587ce780cd4b51bcc02ca5849cb7ae86be5a72a5",
+          "size_bytes": 2112
+        },
+        "LICENSE": {
+          "sha256": "f460854d0318a2e3bdaece7970c6417e2a84e3b2e7c653f0046128af01315f77",
+          "size_bytes": 1094
+        }
+      }
+    }
+  }
+}

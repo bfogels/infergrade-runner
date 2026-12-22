@@ -487,7 +487,8 @@ export function assignmentClockTransition({
   now = new Date(),
 } = {}) {
   const normalizedPhase = String(phase || "").trim().toLowerCase();
-  const hasStarted = !waitingForListener && !["handoff received", "ready to claim"].includes(normalizedPhase);
+  // A run that is waiting to be claimed, retried or queued again has not started: no clock runs for it.
+  const hasStarted = !waitingForListener && !assignmentWaiting(phase);
   const runChanged = Boolean(runId && previousRunId && runId !== previousRunId);
   const nextStartedAt = hasStarted ? startedAt || (runChanged ? now : previousStartedAt) || now : null;
   return {
@@ -504,6 +505,74 @@ export function isTerminalHandoffStatus(status = "") {
   return ["completed", "failed", "cancelled"].includes(String(status || "").trim().toLowerCase());
 }
 
+// What Hub itself said about a saved run. Receiving a link for a run is not an
+// answer. "queued" is the only one that means this run is waiting to be claimed.
+export function hubRunState(runId = "", result = null) {
+  if (!runId || result?.run_id !== runId || result.terminal === true) return "unknown";
+  const status = String(result.status || "").trim().toLowerCase();
+  return { awaiting_execution: "queued", running: "running", paused: "held" }[status] || "unknown";
+}
+
+// The run panel for a run that arrived from Hub and that this machine has not
+// begun. It promises a claim only when Hub has said the run is waiting.
+// `state` is Hub's answer, "failed" when it could not be asked, "none" when Hub
+// had nothing for this machine to claim, or "" while the question is open.
+export function savedRunPanel({ listening = false, state = "" } = {}) {
+  if (!listening) {
+    return {
+      phase: "Listening paused",
+      description: state === "queued"
+        ? "Hub has this run waiting. Start listening to claim it; the benchmark has not started."
+        : "Start listening, and this machine will claim this run if Hub still has it waiting.",
+      checkName: "Waiting for you",
+    };
+  }
+  if (state === "queued") {
+    return {
+      phase: "Ready to claim",
+      description: "Hub has this run waiting, and this machine is listening for it.",
+      checkName: "Waiting for Hub claim",
+    };
+  }
+  if (state === "running") {
+    return {
+      phase: "Running in Hub",
+      description: "Hub reports this run as running. No progress from it has reached this app.",
+      checkName: "",
+    };
+  }
+  if (state === "") {
+    return { phase: "Checking with Hub", description: "Asking Hub about this run.", checkName: "" };
+  }
+  return {
+    phase: "Not confirmed",
+    description: {
+      failed: "Couldn’t check this run in Hub. Open it there to see where it stands.",
+      none: "Hub has nothing for this machine to claim right now. Open this run in Hub to see where it stands.",
+    }[state] || "Hub did not say this run is waiting. Open it there to see where it stands.",
+    checkName: "",
+  };
+}
+
+// Phases that say where a saved run stands with Hub, and nothing about work on
+// this machine. They have no steps, no progress and no clock to show.
+const UNCONFIRMED_PHASES = new Set(["checking with hub", "running in hub", "not confirmed"]);
+export function assignmentUnconfirmed(phase = "") {
+  return UNCONFIRMED_PHASES.has(String(phase || "").trim().toLowerCase());
+}
+
+// What the ready hero may say about the run on screen: "queued" only when Hub
+// confirmed that very run, "hub" when Hub holds it for a decision there, and
+// "unconfirmed" for any other run that is saved here and has not begun.
+export function savedRunStanding({ visible = false, runId = "", phase = "", hubState = "" } = {}) {
+  if (!visible || !runId) return "";
+  const normalized = String(phase || "").trim().toLowerCase();
+  if (["hub action needed", "check in hub"].includes(normalized)) return "hub";
+  if (assignmentUnconfirmed(phase)) return "unconfirmed";
+  if (!["ready to claim", "ready to start", "handoff received", "listening paused"].includes(normalized)) return "";
+  return hubState === "queued" ? "queued" : "unconfirmed";
+}
+
 export function assignmentPreflightPresentation({
   runId = "",
   status = "",
@@ -512,6 +581,7 @@ export function assignmentPreflightPresentation({
   setupReady = false,
   staleRuntimeCleared = false,
   observedIdle = false,
+  hubState = "",
 } = {}) {
   const normalizedStatus = String(status || "").trim().toLowerCase();
   if (staleRuntimeCleared) {
@@ -576,7 +646,8 @@ export function assignmentPreflightPresentation({
       waitingForListener: true,
     };
   }
-  if (normalizedStatus === "awaiting_execution") {
+  // "none": while Hub was looking the run up, it told the listener there was nothing to claim.
+  if (normalizedStatus === "awaiting_execution" && hubState !== "none") {
     return {
       kind: listening ? "assignment_ready_to_claim" : "assignment_ready_to_start",
       phase: listening ? "Ready to claim" : "Ready to start",
@@ -588,15 +659,9 @@ export function assignmentPreflightPresentation({
       waitingForListener: !listening,
     };
   }
-  return {
-    kind: "assignment_observed",
-    phase: normalizedStatus === "running" ? "Preparing" : "Hub assignment found",
-    description:
-      "Hub assignment state is available. Runner Core remains authoritative for exact artifact, immutable runtime, and model-load preflight before scoring.",
-    checkName: normalizedStatus ? `Hub status: ${normalizedStatus.replaceAll("_", " ")}` : "Hub assignment checked",
-    progress: normalizedStatus === "running" ? 16 : 8,
-    waitingForListener: false,
-  };
+  // Anything else is Hub's news, and the saved run's panel tells it. Passing setup adds nothing:
+  // it does not make a run claimable, and it is not progress on one that Hub reports as running.
+  return null;
 }
 
 export function handoffListenerStartDisposition({ runId = "", status = "", terminal = false } = {}) {
@@ -749,21 +814,106 @@ export function userSafeStartFailure(message = "") {
   return "Pairing is saved. Runner could not start automatically; inspect Logs, then start listening again.";
 }
 
-export function assignmentProgressStage({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
-  if (waitingForListener) return "";
+// A run that stopped without completing: the worker reports "Needs attention"
+// for a failure and "Interrupted" when it was cut off. Either way it is no
+// longer running, and it reports progress 100 whatever stage it stopped at.
+export function assignmentStopped(phase = "") {
+  return ["needs attention", "interrupted"].includes(String(phase || "").toLowerCase());
+}
+
+// A run that is waiting for something outside it before any work can happen:
+// to be claimed or started, retried from Hub, given a runtime, or queued again.
+// It is not running and it has not stopped part-way, so it has no stage, no
+// progress and no elapsed time to show.
+export function assignmentWaiting(phase = "") {
+  const normalized = String(phase || "").trim().toLowerCase();
+  return assignmentUnconfirmed(phase) || /^ready to |^handoff received$| needed$|^check in hub$|^no assignment$|^listening paused$/.test(normalized);
+}
+
+// The worker names its own pre-execution stage. Its word outranks any guess
+// from the wording of a check.
+// "non_executing" is the readiness check before any bytes are fetched. It is
+// not a stage of the strip, so it names none.
+const PREFLIGHT_STAGES = {
+  artifact: "download",
+  runtime_lock: "verify",
+  model_load: "load",
+  complete: "benchmark",
+};
+
+// The stage a run is at, or "" when nothing says. In order: what the phase
+// itself states, the worker's structured stage, then the wording of the phase
+// and the check. The progress figure is never read as a stage. A stopped run
+// reports 100 wherever it stopped, and a benchmark at 93% of its iterations has
+// not started to upload.
+export function assignmentProgressStage({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
+  if (waitingForListener || assignmentWaiting(phase)) return "";
   const normalizedPhase = String(phase || "").toLowerCase();
   const normalizedCheck = String(checkName || "").toLowerCase();
+  const stopped = assignmentStopped(phase);
   if (normalizedPhase === "complete") return "complete";
+  // The phase says a run is uploading. Only a stopped run is placed there by its
+  // check, which then names the failure: a running task may be called anything.
   if (
-    normalizedPhase.includes("retry")
-    || normalizedCheck.includes("runtime")
+    normalizedPhase.includes("upload")
+    || normalizedPhase.includes("publish")
+    || (stopped && (normalizedCheck.includes("upload") || normalizedCheck.includes("completion unconfirmed")))
+  ) return "publish";
+  // A stopped run is placed by what its failure names, not by the last stage it reported.
+  const structured = stopped ? "" : PREFLIGHT_STAGES[String(preflightStage || "")] || "";
+  if (structured) return structured;
+  if (
+    normalizedCheck.includes("runtime")
     || normalizedCheck.includes("llama.cpp")
     || normalizedCheck.includes("sha")
     || normalizedCheck.includes("verify")
     || normalizedCheck.includes("artifact identity")
   ) return "verify";
-  if (normalizedPhase.includes("upload") || normalizedPhase.includes("publish") || Number(progress) >= 90) return "publish";
+  // "Downloading" contains "loading": ask about the download first.
+  if (normalizedCheck.includes("download") || normalizedPhase.includes("download")) return "download";
   if (normalizedCheck.includes("model load") || normalizedCheck.includes("loading") || normalizedPhase.includes("load")) return "load";
-  if (normalizedPhase.includes("running") || normalizedCheck.includes("benchmark") || normalizedCheck.includes("suite")) return "benchmark";
-  return "download";
+  if (
+    normalizedPhase.includes("running")
+    || normalizedPhase.includes("finaliz")
+    || normalizedCheck.includes("benchmark")
+    || normalizedCheck.includes("suite")
+  ) return "benchmark";
+  // Preparing is not downloading: readiness checks come first. Nothing names a stage yet.
+  return "";
+}
+
+export const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
+
+// The state of every stage in the strip: complete, current, blocked or pending.
+// Stages before the current one are complete when the run's order proves it.
+// It does not for a run blocked at Check: a runtime check can fail in the
+// readiness pass, before anything is downloaded, so Download stays unconfirmed.
+export function assignmentStageStates({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
+  const current = assignmentProgressStage({ phase, checkName, waitingForListener, preflightStage });
+  const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(current);
+  const complete = String(phase || "").toLowerCase() === "complete";
+  const blocked = assignmentStopped(phase);
+  const earlier = blocked && current === "verify" ? "pending" : "complete";
+  return Object.fromEntries(ASSIGNMENT_STAGE_ORDER.map((stage, index) => [stage,
+    !current ? "pending"
+      : complete ? "complete"
+        : index < currentIndex ? earlier
+          : index === currentIndex ? (blocked ? "blocked" : "current")
+            : "pending",
+  ]));
+}
+
+// Sizes are counted in 1024s, as the download cap is, and the units say so.
+export function formatBytes(value = 0) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 ** 2) {
+    return `${Math.round(bytes / 1024)} KiB`;
+  }
+  if (bytes < 1024 ** 3) {
+    return `${Math.round(bytes / 1024 ** 2)} MiB`;
+  }
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }

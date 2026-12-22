@@ -1,0 +1,257 @@
+{
+ "schema_version": "infergrade.performance_workload.experimental_v1",
+ "workload_id": "contract-chat-30-4k-v1",
+ "source": "cuad",
+ "file": "CUAD_v1.json",
+ "file_sha256": "ed0b77d85bdf4014d7495800e8e4a70565b48ee6f8a2e5dca9cf8655dbf10eae",
+ "selection_rule": "From each contract, the 3 annotated categories with at least one answer whose sha256 of 'contract-chat-v1:<question id>' is smallest, in that order: the first question, its follow-up, and the question asked when the contract is opened as a new document. Of the contracts whose follow-up request has 2000 to 3000 o200k_base tokens, without the mark and chat template, the 30 whose sha256 of 'contract-chat-30-4k-v1:<title>' is smallest, in that order. The new document of each conversation is the contract of the next one. Fixed before any model was run on this workload.",
+ "window_tokens": 4096,
+ "tokenizer": "o200k_base",
+ "request_tokens": {
+  "shortest": 1931,
+  "longest": 2995,
+  "all": 221178
+ },
+ "contracts": [
+  {
+   "title": "HOLIDAYRVSUPERSTORESINC_04_15_2002-EX-10.13-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Affiliate License-Licensee",
+    "Parties",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "CANOPETROLEUM,INC_12_13_2007-EX-10.1-Sponsorship Agreement",
+   "categories": [
+    "Anti-Assignment",
+    "Governing Law",
+    "Parties"
+   ]
+  },
+  {
+   "title": "Cerus Corporation - FIRST AMEND TO SUPPLY AND MANUFACTURING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Agreement Date",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "CENTRACKINTERNATIONALINC_10_29_1999-EX-10.3-WEB SITE HOSTING AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Agreement Date",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "XACCT Technologies, Inc.SUPPORT AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Notice Period To Terminate Renewal",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "DOMINIADVISORTRUST_02_18_2005-EX-99.(H)(2)-SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Parties",
+    "Termination For Convenience",
+    "Cap On Liability"
+   ]
+  },
+  {
+   "title": "ZtoExpressCaymanInc_20160930_F-1_EX-10.10_9752871_EX-10.10_Transportation Agreement",
+   "categories": [
+    "Expiration Date",
+    "Parties",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT(1)",
+   "categories": [
+    "Effective Date",
+    "No-Solicit Of Employees",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "SPORTHALEYINC_09_29_1997-EX-10.2-10-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Expiration Date",
+    "Governing Law",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Document Name",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "FEDERATEDGOVERNMENTINCOMESECURITIESINC_04_28_2020-EX-99.SERV AGREE-SERVICES AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Audit Rights",
+    "Parties"
+   ]
+  },
+  {
+   "title": "PrudentialBancorpInc_20170606_8-K_EX-10.4_10474434_EX-10.4_Endorsement Agreement",
+   "categories": [
+    "Document Name",
+    "Third Party Beneficiary",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "HUBEIMINKANGPHARMACEUTICALLTD_09_19_2006-EX-10.1-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Effective Date",
+    "Audit Rights",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "TURNKEYCAPITAL,INC_07_20_2017-EX-1.1-Strategic Alliance Agreement",
+   "categories": [
+    "Expiration Date",
+    "Agreement Date",
+    "Covenant Not To Sue"
+   ]
+  },
+  {
+   "title": "ScansourceInc_20190822_10-K_EX-10.39_11793959_EX-10.39_Distributor Agreement",
+   "categories": [
+    "Expiration Date",
+    "Document Name",
+    "Parties"
+   ]
+  },
+  {
+   "title": "GluMobileInc_20070319_S-1A_EX-10.09_436630_EX-10.09_Content License Agreement2",
+   "categories": [
+    "Non-Transferable License",
+    "Minimum Commitment",
+    "Parties"
+   ]
+  },
+  {
+   "title": "OPTIMIZEDTRANSPORTATIONMANAGEMENT,INC_07_26_2000-EX-6.6-DISTRIBUTOR AGREEMENT",
+   "categories": [
+    "Minimum Commitment",
+    "Effective Date",
+    "Termination For Convenience"
+   ]
+  },
+  {
+   "title": "VEONEER,INC_02_21_2020-EX-10.11-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Effective Date",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "SYKESHEALTHPLANSERVICESINC_04_24_1998-EX-10.14-OUTSOURCING AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Agreement Date",
+    "Governing Law"
+   ]
+  },
+  {
+   "title": "HerImports_20161018_8-KA_EX-10.14_9765707_EX-10.14_Maintenance Agreement",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Parties"
+   ]
+  },
+  {
+   "title": "CURAEGISTECHNOLOGIES,INC_05_26_2010-EX-1-CORPORATE SPONSORSHIP AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Parties",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "CHIPMOSTECHNOLOGIESBERMUDALTD_04_18_2016-EX-4.72-Strategic Alliance Agreement",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Parties"
+   ]
+  },
+  {
+   "title": "MARSHALLHOLDINGSINTERNATIONAL,INC_04_14_2004-EX-10.15-ENDORSEMENT AGREEMENT",
+   "categories": [
+    "Document Name",
+    "Governing Law",
+    "Agreement Date"
+   ]
+  },
+  {
+   "title": "ZONDWINDSYSTEMPARTNERSLTDSERIES85-B_04_03_2006-EX-10-MANAGEMENT AND MAINTENANCE AGREEMENT",
+   "categories": [
+    "Agreement Date",
+    "Document Name",
+    "Parties"
+   ]
+  },
+  {
+   "title": "LifewayFoodsInc_20160316_10-K_EX-10.24_9489766_EX-10.24_Endorsement Agreement",
+   "categories": [
+    "Irrevocable Or Perpetual License",
+    "Unlimited/All-You-Can-Eat-License",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "ImperialGardenResortInc_20161028_DRS (on F-1)_EX-10.13_9963189_EX-10.13_Outsourcing Agreement",
+   "categories": [
+    "Governing Law",
+    "Agreement Date",
+    "Parties"
+   ]
+  },
+  {
+   "title": "ACCELERATEDTECHNOLOGIESHOLDINGCORP_04_24_2003-EX-10.13-JOINT VENTURE AGREEMENT",
+   "categories": [
+    "Parties",
+    "Document Name",
+    "Anti-Assignment"
+   ]
+  },
+  {
+   "title": "ALCOSTORESINC_12_14_2005-EX-10.26-AGENCY AGREEMENT",
+   "categories": [
+    "Parties",
+    "Termination For Convenience",
+    "Document Name"
+   ]
+  },
+  {
+   "title": "VnueInc_20150914_8-K_EX-10.1_9259571_EX-10.1_Promotion Agreement",
+   "categories": [
+    "Governing Law",
+    "Document Name",
+    "Effective Date"
+   ]
+  },
+  {
+   "title": "MSCIINC_02_28_2008-EX-10.10-",
+   "categories": [
+    "Governing Law",
+    "Cap On Liability",
+    "Effective Date"
+   ]
+  }
+ ]
+}

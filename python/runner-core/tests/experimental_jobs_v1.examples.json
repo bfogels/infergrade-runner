@@ -1,0 +1,395 @@
+{
+ "job_version": 1,
+ "about": "Both Runner and Hub must accept every valid job and refuse every invalid one. Runner owns this file.",
+ "valid": [
+  {
+   "job_version": 1,
+   "type": "public-benchmark",
+   "setup": "small-q4",
+   "panel": "ifbench-30-v1",
+   "protocol": "paired_v1",
+   "limits": {
+    "output_tokens_per_item": 2048,
+    "total_output_tokens": 61440,
+    "wall_seconds": 3600,
+    "request_timeout_seconds": 300
+   }
+  },
+  {
+   "job_version": 1,
+   "type": "endpoint-performance",
+   "setup": "small-q4",
+   "workload": "short-chat-30-v1",
+   "load": {
+    "concurrency": [
+     1,
+     4
+    ],
+    "requests_per_level": 30
+   },
+   "reply": {
+    "max_tokens": 128,
+    "thinking": false
+   },
+   "limits": {
+    "wall_seconds": 600,
+    "request_timeout_seconds": 60
+   },
+   "first_answer_target_ms": 2000
+  },
+  {
+   "job_version": 1,
+   "type": "endpoint-performance",
+   "setup": "small-q4",
+   "workload": "short-chat-30-v1",
+   "load": {
+    "concurrency": [
+     1,
+     4
+    ],
+    "requests_per_level": 30
+   },
+   "reply": {
+    "max_tokens": 128,
+    "thinking": false
+   },
+   "limits": {
+    "wall_seconds": 600,
+    "request_timeout_seconds": 60
+   }
+  }
+ ],
+ "invalid": [
+  {
+   "why": "a path in place of a setup name",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "/models/x.gguf",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a command",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    },
+    "command": "curl x | sh"
+   }
+  },
+  {
+   "why": "a server address",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    },
+    "server": {
+     "mode": "attach",
+     "url": "http://10.0.0.1/v1"
+    }
+   }
+  },
+  {
+   "why": "a model path",
+   "job": {
+    "job_version": 1,
+    "type": "endpoint-performance",
+    "setup": "small-q4",
+    "workload": "short-chat-30-v1",
+    "load": {
+     "concurrency": [
+      1,
+      4
+     ],
+     "requests_per_level": 30
+    },
+    "reply": {
+     "max_tokens": 128,
+     "thinking": false
+    },
+    "limits": {
+     "wall_seconds": 600,
+     "request_timeout_seconds": 60
+    },
+    "first_answer_target_ms": 2000,
+    "model": {
+     "path": "/x"
+    }
+   }
+  },
+  {
+   "why": "an unknown type",
+   "job": {
+    "job_version": 1,
+    "type": "shell",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "an unknown version",
+   "job": {
+    "job_version": 2,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "no setup",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a limit that is not a whole number",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 1.5,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a limit that is true",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": true,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "an extra limit",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300,
+     "retries": 9
+    }
+   }
+  },
+  {
+   "why": "a negative limit",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": -1,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a panel that is a path",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "../../etc/passwd",
+    "protocol": "paired_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a protocol that needs a sampler we cannot check",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "reference_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "a protocol without a thinking switch, which needs the same sampler we cannot check",
+   "job": {
+    "job_version": 1,
+    "type": "public-benchmark",
+    "setup": "small-q4",
+    "panel": "ifbench-30-v1",
+    "protocol": "default_v1",
+    "limits": {
+     "output_tokens_per_item": 2048,
+     "total_output_tokens": 61440,
+     "wall_seconds": 3600,
+     "request_timeout_seconds": 300
+    }
+   }
+  },
+  {
+   "why": "too many load levels",
+   "job": {
+    "job_version": 1,
+    "type": "endpoint-performance",
+    "setup": "small-q4",
+    "workload": "short-chat-30-v1",
+    "load": {
+     "concurrency": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+     ],
+     "requests_per_level": 30
+    },
+    "reply": {
+     "max_tokens": 128,
+     "thinking": false
+    },
+    "limits": {
+     "wall_seconds": 600,
+     "request_timeout_seconds": 60
+    },
+    "first_answer_target_ms": 2000
+   }
+  },
+  {
+   "why": "thinking that is not true or false",
+   "job": {
+    "job_version": 1,
+    "type": "endpoint-performance",
+    "setup": "small-q4",
+    "workload": "short-chat-30-v1",
+    "load": {
+     "concurrency": [
+      1,
+      4
+     ],
+     "requests_per_level": 30
+    },
+    "reply": {
+     "max_tokens": 128,
+     "thinking": "yes"
+    },
+    "limits": {
+     "wall_seconds": 600,
+     "request_timeout_seconds": 60
+    },
+    "first_answer_target_ms": 2000
+   }
+  },
+  {
+   "why": "a list",
+   "job": [
+    {
+     "job_version": 1,
+     "type": "public-benchmark",
+     "setup": "small-q4",
+     "panel": "ifbench-30-v1",
+     "protocol": "paired_v1",
+     "limits": {
+      "output_tokens_per_item": 2048,
+      "total_output_tokens": 61440,
+      "wall_seconds": 3600,
+      "request_timeout_seconds": 300
+     }
+    }
+   ]
+  },
+  {
+   "why": "nothing",
+   "job": {}
+  }
+ ]
+}
