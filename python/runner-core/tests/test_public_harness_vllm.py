@@ -485,6 +485,9 @@ class RealHarnessTests(machine.Host):
             public_harness_compare.load(self.work / "out")
         with self.assertRaisesRegex(lane.HarnessError, "cannot compare runs on its vLLM container"):
             public_harness_compare.compare([report], [report], 0.05)
+        for kept in ({"engine": None}, {"identity": {**report["identity"], "server": None}}):  # either sign is enough
+            self.assertIn("cannot compare runs on its vLLM container", public_harness_compare.unfair({**report, **kept}, report))
+            self.assertIn("cannot compare runs on its vLLM container", public_harness_compare.unfair({"identity": {}}, {**report, **kept}))
         self.assertEqual(report["cards"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "driver_version": "595.71.05"}])
 
     def test_both_harnesses_keep_the_ids_that_tie_a_reply_to_its_server(self):
