@@ -21,6 +21,21 @@ Register is the direction chosen in the December design review and is shared wit
 | The native storage meter was the browser's default green | It takes the accent. The markup sets no thresholds, so it is one colour at any fill |
 | Two late `--faint` overrides patched contrast for the old palette | Removed; the new value passes on every ground |
 
+## Second pass: small things on each screen
+
+Styles only. No markup, copy or behaviour changed.
+
+| Before | After |
+| --- | --- |
+| Tertiary actions ("Check a model offline", "View model library", "Clear unkept downloads") were grey text, like a caption, and sat one button-padding in from the text above them | They take the accent, underline on hover, and their labels start on the same edge as the text around them |
+| In Settings, rows labelled with `<strong>` (Theme, Local endpoint, Logs & support) were bold beside rows labelled with a heading | Every row label has one weight |
+| The elapsed time, result figures and storage figures shifted sideways as digits changed | They use equal-width digits |
+| The stylesheet carried rules for classes no markup uses: `.spin`, `.mark.amber`, `.mark.red`, `.pill.amber`, `.button-primary`, `.button-row`, `.desktop-sub`, `.cache-ownership`, `.discovered-model` | Removed. The `spin` animation stays; the hero mark uses it |
+
+Checked the same way as the first pass, on the same nine Home states and four pages in both themes: 131 tests and the build, the capability test, the acceptance script, 0 axe violations, no console errors, no horizontal overflow. The screens and `browser-receipts.json` in this folder are from this pass.
+
+Cards stay boxed here too. The Hub's Register pages kept boxed cards with the same radius, so the two now match.
+
 ## What it keeps
 
 Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).

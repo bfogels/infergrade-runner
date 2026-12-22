@@ -217,20 +217,9 @@ a {
   background: var(--tint);
   color: var(--accent);
 }
-.mark.amber {
-  background: var(--amberbg);
-  color: var(--amber);
-}
-.mark.red {
-  background: var(--redbg);
-  color: var(--red);
-}
 .mark svg {
   width: 22px;
   height: 22px;
-}
-.spin {
-  animation: spin 1.4s linear infinite;
 }
 @keyframes spin {
   to {
@@ -289,10 +278,6 @@ a {
 .pill.grey {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--muted);
-}
-.pill.amber {
-  background: var(--amberbg);
-  color: var(--amber);
 }
 .pill.red {
   background: var(--redbg);
@@ -506,16 +491,14 @@ p {
 }
 .sub,
 .meta,
-.hint,
-.desktop-sub {
+.hint {
   color: var(--muted);
 }
 .sub {
   margin: 6px 0 20px;
 }
 .meta,
-.hint,
-.desktop-sub {
+.hint {
   font-size: 12px;
 }
 .hero .sub {
@@ -546,19 +529,30 @@ button {
 button:hover:not(:disabled) {
   border-color: var(--faint);
 }
-button.primary,
-.button-primary {
+button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--win);
 }
+/* A tertiary action is still an action: it takes the accent, not the grey of
+   a caption. Its label lines up with the text above it instead of sitting one
+   button-padding in. */
 button.ghost {
   border-color: transparent;
   background: transparent;
-  color: var(--muted);
+  color: var(--accent);
+  padding-inline: 4px;
+  margin-inline: -4px 0;
 }
-.actions,
-.button-row {
+button.ghost:hover:not(:disabled) {
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.actions > button:not(.ghost):not([hidden]) + button.ghost {
+  margin-inline-start: 4px;
+}
+.actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
@@ -586,6 +580,8 @@ button.ghost {
   color: var(--muted);
   font-size: 12px;
   margin: 14px 0 8px;
+  /* The elapsed time ticks every second. Equal-width digits keep it still. */
+  font-variant-numeric: tabular-nums;
 }
 .progress-bar {
   height: 5px;
@@ -660,6 +656,10 @@ button.ghost {
 }
 .setting-row:first-child {
   border-top: 0;
+}
+/* Rows built from a heading and rows built from <strong> read as one list. */
+.setting-row > strong {
+  font-weight: 500;
 }
 .setting-row h2 {
   margin: 0;
@@ -792,6 +792,7 @@ details details {
   justify-content: space-between;
   gap: 12px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 meter {
   width: 100%;
@@ -807,8 +808,7 @@ meter {
   padding: 0;
   margin: 0;
 }
-.cache-list li,
-.discovered-model {
+.cache-list li {
   border-top: 1px solid var(--line);
   padding: 12px 0;
 }
@@ -828,20 +828,8 @@ meter {
   font-size: 12px;
   color: var(--muted);
 }
-.cache-ownership {
-  font-size: 12px;
-  color: var(--muted);
-}
 .cache-list label {
   font-size: 12px;
-}
-.discovered-model summary {
-  font-size: 13px;
-}
-.discovered-model p {
-  font-size: 12px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
 }
 .discovered-folder {
   display: flex;
@@ -1006,6 +994,7 @@ pre {
 .home-result p {
   margin: 0;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .status-dot[data-state="Needs attention"] {
