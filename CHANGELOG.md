@@ -7,6 +7,9 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Fixes Stop for a private benchmark in the desktop app on macOS and Linux. It ended only a
+  small program in front of the benchmark, so the benchmark and its model server went on
+  in the background while the app said that it had ended.
 - Adds the experimental `endpoint-tune` command. It plans `endpoint-performance` runs that
   find a setup for a stated document length, number of users and time limit, within a budget
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
