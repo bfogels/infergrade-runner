@@ -573,6 +573,8 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
             "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None, "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.
             "kv_cache_tokens": cache_tokens, "full_contexts_that_fit": full_contexts,
+            # Reports without this field did not check which length the log meant.
+            "full_context_tokens_per_request": asked["context_tokens"] if full_contexts is not None else None,
             # A property of the cards. Without it two cards exchange data through main memory.
             "cards_reach_each_other": None if len(asked["cards"]) == 1 else False if "Custom allreduce is disabled" in text else None}
 

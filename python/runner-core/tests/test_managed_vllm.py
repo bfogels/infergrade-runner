@@ -272,6 +272,7 @@ class ServerTests(Host):
         self.assertEqual(self.left(), [])
         self.assertEqual((seen["build"], seen["context_tokens_per_slot"], seen["slots"], seen["thinking_switch"], seen["architecture"]), ("0.35.0", 16384, 4, True, "Qwen3ForCausalLM"))
         self.assertEqual((seen["kv_cache_tokens"], seen["full_contexts_that_fit"], seen["weights_gib_per_worker"], seen["cards_reach_each_other"]), (89632, 5.47, [7.64], None))
+        self.assertEqual(seen["full_context_tokens_per_request"], 16384)
         self.assertEqual(seen["placement"], [{"card": 0, "name": "NVIDIA GeForce RTX 4090", "memory_mib": 21800}])
         self.assertEqual(seen["tokens_per_batch"], 2048)
         with mock.patch.object(vllm, "_text", return_value="Chunked prefill is enabled with max_num_batched_tokens=2048.\nChunked prefill is enabled with max_num_batched_tokens=512.\n"):
@@ -296,7 +297,7 @@ class ServerTests(Host):
         real = vllm._text
         with mock.patch.object(vllm, "_text", lambda path: real(path).replace("for 16,384 tokens per request: 5.47x", "for 8,192 tokens per request: 10.94x")):
             with self.server(vllm_request(self.work / "model")) as (_server, seen):
-                self.assertEqual((seen["settings"]["context_tokens"]["effective"], seen["kv_cache_tokens"], seen["full_contexts_that_fit"]), (16384, None, None))
+                self.assertEqual((seen["settings"]["context_tokens"]["effective"], seen["kv_cache_tokens"], seen["full_contexts_that_fit"], seen["full_context_tokens_per_request"]), (16384, None, None, None))
 
     def test_the_running_image_must_be_the_pinned_one(self):
         self.world(running_image="sha256:" + "0" * 64)
