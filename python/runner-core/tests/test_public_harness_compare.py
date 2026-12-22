@@ -538,6 +538,7 @@ class CompareTests(unittest.TestCase):
         self.assertLess(real["items_for_equivalence"], 0.7)
         self.assertEqual((check["nominal_error_per_statement"], check["questions"], check["worst_error"]), (0.025, 350, paired.worst_errors(350, 0.03)))
         self.assertIn("exact enumeration for 350 questions", check["worst_error_from"])
+        self.assertIn("drawn at random from one population. A fixed set of unequal questions can do worse", check["worst_error_from"])
         seeds = [[self.drawn("%s%d" % (model, seed), range(seed + (model == "d") * 30), seed, model) for seed in (1, 2)] for model in "cd"]
         check = self.found(*seeds)["metrics"]["correct"]["method_check"]
         self.assertEqual((check["worst_error"], check["plans"]), (None, None))

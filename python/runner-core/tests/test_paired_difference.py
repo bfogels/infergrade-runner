@@ -83,6 +83,24 @@ class PairedDifferenceTests(unittest.TestCase):
             self.assertAlmostEqual(loss["equivalent"], gain["equivalent"], places=9)
             self.assertAlmostEqual(loss["loss"], gain["gain"], places=9)
 
+    def test_a_fixed_set_of_unequal_questions_can_do_worse_than_the_output_says(self):
+        """Independent, but not drawn from one population: some questions always change, the rest never do."""
+        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| `(\w+)` \| ([\d.]+)% \| (\d+) items, (\d) points, (\d+) change \|$", text, re.MULTILINE)
+        self.assertEqual({name for name, *_ in rows}, set(paired.worst_errors(28, 0.03)))
+        for name, shown, items, margin, changing in rows:
+            items, margin, changing = int(items), int(margin) / 100, int(changing)
+            loss = 0.5 if name == "loss_detected" else (1 + items * margin / changing) / 2
+            wrong = 0.0
+            for losses in range(changing + 1):
+                low, high = paired.score_interval(changing - losses, losses, items)
+                said = {"loss_detected": high < 0, "no_damage_beyond_margin": low > -margin, "damage_beyond_margin": high < -margin,
+                        "equivalent_within_margin": -margin < low and high < margin}[name]
+                wrong += said * math.comb(changing, losses) * loss ** losses * (1 - loss) ** (changing - losses)
+            with self.subTest(name):
+                self.assertAlmostEqual(float(shown), 100 * wrong, delta=0.0051)
+                self.assertGreater(wrong, paired.worst_errors(items, margin)[name], "so the figure in the output does not cover this")
+
     def test_the_exact_chance_of_a_planned_size(self):
         for items, margin, flips in ((351, 0.03, 0.03), (314, 0.05, 0.1), (30, 0.03, 0.1), (125, 0.03, 0.0)):
             full = chances(items, margin, flips, 0.0)

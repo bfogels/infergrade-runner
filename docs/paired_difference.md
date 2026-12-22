@@ -65,7 +65,8 @@ The comparison's output holds the figures for its own number of questions, margi
 `method_check`, or null and the reason if they were not computed. That is so above 1,000 questions and for
 resampled scores. It steps through the share of changed answers in 0.1 points up to 10%, then in 2 points up to 50%.
 
-**Pass/fail, by exact enumeration.** No simulation error. The worst cell found on this grid, which
+**Pass/fail, by exact enumeration.** No simulation error. For questions drawn at random from one population. For other
+sets see [below](#a-fixed-set-of-questions). The worst cell found on this grid, which
 is not a proven maximum: every panel size from 10 to 400 and every tenth from 410 to 1,000, margins
 of 3 and 5 points, `alpha` 0.05, and 0.1% (or the margin) to 50% of the answers changed.
 
@@ -86,6 +87,28 @@ of 3 and 5 points, `alpha` 0.05, and 0.1% (or the margin) to 50% of the answers 
 - "No damage" from 100 items on reached 2.60%. For 300 items and flips in one direction only it is
   1.99%. The labels in [paired analysis](paired_analysis.md) reach 5.24% in that case, which is
   why they stay out of recommendations.
+
+### A fixed set of questions
+
+The figures above treat every question as a random draw from one large pool. Then all questions have the same chance to change, and the
+answer is about that pool. A panel that holds every question of its kind is not such a draw, and its questions can
+have very different chances. Then the errors can be larger, even if all questions are independent.
+
+Here some questions always change, each with one chance of a loss, and the rest never do. The expected difference is exactly the
+margin, or zero for `loss_detected`. This is the worst case of this one kind, with at most 100 questions that change. Other mixtures can be worse.
+
+| Statement | Fixed set, worst found | Where |
+|---|---|---|
+| `no_damage_beyond_margin` | 6.01% | 13 items, 5 points, 3 change |
+| `damage_beyond_margin` | 10.15% | 134 items, 3 points, 8 change |
+| `equivalent_within_margin` | 2.60% | 510 items, 5 points, 96 change |
+| `loss_detected` | 6.25% | 1000 items, 5 points, 4 change |
+
+- With 350 items and 3 points it is 2.98% for "no damage" and 3.29% for "damage".
+- `loss_detected` reaches 6.25% at every size from 10 to 1,000. Four changed answers that are all losses are enough for it, and four fair coins do that once in 16 times.
+- The MMLU-Pro comparison panels are the first questions by a hash, out of a larger pool, so they are close to a random draw. The
+  LongBench v2 panel of 88 holds every question that met its limits. It is a fixed set.
+- `method_check` in the output does not cover fixed sets. No verdict takes this into account.
 
 **Groups, by simulation.** 4,000 runs a case with 4,000 resamples each, a true loss of 3 points and a 3-point
 margin. Ranges are over the group counts shown. The largest standard error is 0.25 points for the two verdicts and 0.8 for
@@ -117,6 +140,7 @@ It prints the number of draws, the standard error and an exact 95% interval besi
 
 ```bash
 python3 scripts/study_paired_difference.py exact
+python3 scripts/study_paired_difference.py fixed
 python3 scripts/study_paired_difference.py misuse
 python3 scripts/study_paired_difference.py grouped --runs 4000
 ```
