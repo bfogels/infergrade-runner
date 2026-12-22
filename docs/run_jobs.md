@@ -1,42 +1,9 @@
-# Run Jobs
+# Run jobs
 
-## Why This Exists
-
-InferGrade already had strong `discover` and `plan` surfaces:
-
-- search
-- compare
-- recommend
-- estimate
-- generate run configs
-- plan cloud launches
-
-What it still lacked was a durable object for `act` and `observe`.
-
-Run jobs are that missing object.
-
-They are the API-backed record that connects:
-
-- a run config
-- an execution mode
-- a lifecycle state
-- execution commands or launch plans
-- chronological events
-
-## Current Goal
-
-The current implementation is intentionally a thin orchestration layer, not a full cloud scheduler.
-
-It lets InferGrade:
-
-- create a durable run record
-- attach local execution commands or cloud launch planning
-- expose status and events
-- support safe retries through idempotency
-- support lifecycle actions like resume and cancel
-- let workers claim jobs, report progress, and finalize outcomes
-
-It still does not pretend to be a full provider-managed control plane.
+A Hub job connects a run configuration with its lifecycle, execution mode,
+worker progress and event history. Runner polls for eligible jobs and sends
+results back to Hub. See [Follow a queued job](../ARCHITECTURE.md#follow-a-queued-job)
+for the implementation.
 
 ## Core Endpoints
 
@@ -108,7 +75,6 @@ This creates one shared lifecycle for:
 
 - self-hosted local runners
 - long-lived workers on benchmark boxes
-- future provider-backed cloud workers
 
 The runner CLI now exposes this through `infergrade worker`.
 
@@ -117,7 +83,7 @@ Run-job records now emit worker-scoped launch commands by default:
 - local runs emit a one-shot local worker command scoped to `run_id`
 - cloud runs emit a one-shot cloud worker bootstrap command scoped to `run_id`
 
-That makes the execution contract much closer to the eventual one-click model. The UI or API can create the run first, then hand the operator or provider a single worker command that performs claim, execute, and upload in one flow.
+The worker command claims the job, runs it and uploads the result.
 
 ## Events
 
@@ -157,21 +123,3 @@ That means:
 - Local and self-hosted workers are real, but InferGrade still does not provision cloud hardware directly.
 - Cloud jobs attach provider-ready launch plans and can be claimed by compatible workers, but InferGrade is not yet creating those workers on demand.
 - Resume/cancel update the durable lifecycle state, but they do not yet send a hard control signal into an external provider runtime.
-
-## Why This Is Still Valuable
-
-Even with this thin worker model, run jobs are important because they give us:
-
-- a stable API contract for agents
-- a stable object for the web app to display
-- a place to accumulate events and future state
-- one execution contract that works across local-hosted and cloud environments
-
-## Next Step After This
-
-The next major milestone should be:
-
-1. one provider-backed execution worker deployment path
-2. event streaming
-3. stronger remote control semantics for resume/cancel
-4. agent-facing run-status and control flows built on top of that
