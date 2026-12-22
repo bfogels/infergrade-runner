@@ -346,6 +346,66 @@ class StandInTests(Cases, Setup):
         with self.assertRaisesRegex(lane.HarnessError, "changed since the run: requests.jsonl"):
             helmet.rescore(self.work / "out", self.cache, request)
 
+    def test_every_field_of_the_report_is_checked(self):
+        request, out = self.request(self.server(), GOOD), self.work / "out"
+        report = self.run_it(request)
+        path, record_path = out / "report.json", out / "run.json"
+        record = lane._load(record_path)
+        other = {"evidence_class": "community_observation", "publishable": True, "identity_sha256": "0" * 64, "plan_sha256": "1" * 64, "configuration": {}, "private_files": {}}
+        for field in [*report, "added"]:
+            if field in ("report_version", "state"):
+                continue  # any other value is refused before this
+            with self.subTest(field):
+                path.write_text(json.dumps({**report, field: other.get(field, "changed")}))
+                with self.assertRaisesRegex(lane.HarnessError, "saved files say: %s$" % field if field != "private_files" else "private_files"):
+                    helmet.rescore(out, self.cache, request)
+                if field in report:
+                    path.write_text(json.dumps({key: value for key, value in report.items() if key != field}))
+                    with self.assertRaisesRegex(lane.HarnessError, "saved files say: %s$" % field):
+                        helmet.rescore(out, self.cache, request)
+        path.write_text(json.dumps(report))
+        for field, value in (("state", "incomplete"), ("plan_sha256", "0" * 64), ("identity_sha256", "0" * 64)):
+            with self.subTest("run.json " + field):
+                record_path.write_text(json.dumps({**record, field: value}))
+                with self.assertRaisesRegex(lane.HarnessError, "run.json"):
+                    helmet.rescore(out, self.cache, request)
+        record_path.write_text(json.dumps(record))
+        result = helmet.rescore(out, self.cache, request)
+        self.assertEqual((result["identical"], result["identity_sha256"], result["evidence_class"], result["publishable"]),
+                         (True, lane._digest(record["identity"]), "plumbing_check", False))
+
+    def test_files_changed_together_with_the_report_do_not_grade_again(self):
+        request, out = self.request(self.server(), GOOD), self.work / "out"
+        report, private = self.run_it(request), out / "private"
+        record, plan = lane._load(out / "run.json"), lane._load(private / "plan.json")
+
+        def rebuild():
+            new = lane._load(private / "plan.json")
+            lane.write_json_atomic(str(out / "run.json"), {**record, "plan_sha256": lane._digest(new)})
+            lane.write_json_atomic(str(out / "report.json"), helmet.build_report(request, record["identity"], new, record["attempts"], private))
+        # Another reply in the journal, with every digest and total made to fit. Only grading again shows it.
+        journal = private / "requests.jsonl"
+        original = journal.read_bytes()
+        entries = helmet.read_journal(journal)
+        body = json.loads(entries[0]["response"])
+        body["choices"][0]["message"]["content"] = "nothing of the kind"
+        entries[0]["response"] = json.dumps(body)
+        journal.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        rebuild()
+        with self.assertRaisesRegex(lane.HarnessError, "saved files say: requests.jsonl"):  # its digest and token counts are of the old one
+            helmet.rescore(out, self.cache, request)
+        entries[0]["reply"] = helmet._read_reply(entries[0]["response"].encode())
+        journal.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        rebuild()
+        self.assertFalse(helmet.rescore(out, self.cache, request)["identical"])
+        # A plan that hides that an item passes with any reply. Only planning again shows it.
+        journal.write_bytes(original)
+        plan[0]["passes_with_any_reply"] = True
+        lane.write_json_atomic(str(private / "plan.json"), plan)
+        rebuild()
+        with self.assertRaisesRegex(lane.HarnessError, "plans other items"):
+            helmet.rescore(out, self.cache, request)
+
     def test_old_output_and_foreign_files_are_never_used(self):
         request = self.request(self.server(), GOOD)
         self.run_it(request)
