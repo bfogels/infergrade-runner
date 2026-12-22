@@ -991,8 +991,9 @@ def _binding_problem(benchmark: str, row: Mapping[str, Any], asked: Any, recorde
         return len(asked) != len(wanted) + 1 or [(message.get("role"), _split(message.get("content") or "")[0]) for message in asked[:-1]] != wanted
     if benchmark == documents.BENCHMARK:
         return not documents.asked_whole(row, _split(question)[0])
-    if _answer_key(recorded) is None or _answer_key(recorded) != _answer_key(row):
-        return True
+    if any(name in one for one in (row, recorded) for name in ("instruction_id_list", "kwargs")):  # else neither has a key
+        if _answer_key(recorded) is None or _answer_key(recorded) != _answer_key(row):
+            return True
     return recorded.get("prompt", row["prompt"]) != row["prompt"] or _split(question)[0] != row["prompt"]
 
 
