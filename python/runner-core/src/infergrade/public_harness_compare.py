@@ -89,6 +89,8 @@ def check_parity(report: Report, again: Mapping[str, Any], vllm: bool = False) -
         problem = on_vllm.report_problem(report, lane.load_panel(report["identity"]["panel_id"]))
         if problem:
             raise lane.HarnessError("the report of a run on Runner's vLLM container contradicts itself: " + problem)
+        if "compute_dtype" not in report["reported_server"]:
+            raise lane.HarnessError("an older Runner made this run and did not record which number type vLLM computed in. `rescore` still takes it, a comparison needs a new run")
     elif report["evidence_tier"] == "managed_local_run":
         if not isinstance(server, dict) or server.get("mode") != "managed":
             raise lane.HarnessError("a managed run requires a managed server in the recorded settings")

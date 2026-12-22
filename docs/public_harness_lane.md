@@ -332,6 +332,7 @@ one it was made from. `compare` takes them if **only the model folder and `serve
 names and driver, context, sessions, memory share, prefix caching, limits, harness and Runner's code, and what the servers reported about their build, chat
 template, context, sessions and tokens per batch. Each report must also agree with its request, with the pinned container and with itself: every setting that Runner
 asks for has to be there with its value, and the server after the last question has to be the one from before the first.
+A run from before Runner recorded the number type (`computes_in`) can still be regraded, but not compared.
 
 A model folder is more than its weights. So the output has a `vllm` section:
 

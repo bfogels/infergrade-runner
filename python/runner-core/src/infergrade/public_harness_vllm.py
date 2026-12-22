@@ -196,6 +196,9 @@ def saved_problem(report: Mapping[str, Any], panel: Mapping[str, Any], text: str
     identity, attempt = report["identity"], report["attempts"][0]
     if vllm._arguments(text).get("max_num_seqs") != identity["server"]["max_sessions"]:
         return "vLLM's log names another session limit"
+    other = [name for name, value in vllm.from_log(text).items() if name in attempt["server"] and lane._digest(attempt["server"][name]) != lane._digest(value)]
+    if other:
+        return "vLLM's log says something else about: " + ", ".join(other)
     written = report_fields(identity, attempt["server"], "finished", True, text, report["items"], attempt["server_logged"], saved, _cards(report))
     differs = [name for name, value in written.items() if lane._digest(report[name]) != lane._digest(value)]
     if differs:

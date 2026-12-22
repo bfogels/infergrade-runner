@@ -448,6 +448,15 @@ def _configuration(text: str) -> Dict[str, str]:
     return {**found, "version": lines[0][0]} if len(lines) == 1 else {}
 
 
+def from_log(text: str) -> Dict[str, Any]:
+    """What an observation takes from single lines of the start-up log, so that a saved one can be held against the same lines. Null is unknown."""
+    used, batch = _configuration(text), set(re.findall(r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)", text))
+    architecture = re.findall(r"Resolved architecture: (\w+)", text)
+    return {"architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
+            "compute_dtype": (re.findall(r"^(?:torch\.)?(\w{1,20})$", used.get("dtype", "")) or [None])[0],  # for a quantized model the model's own files choose it
+            "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None}
+
+
 def _arguments(text: str) -> Dict[str, Any]:
     """The options as the server understood them."""
     found = re.findall(r"non-default args: (\{[^\r\n]*\})", text)
@@ -554,7 +563,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
                                                          "chat_template_kwargs": {"enable_thinking": on}})["tokens"] for on in (False, True)]
         switch = rendered[0] != rendered[1]
     worlds = set(re.findall(r"rank \d+ in world size (\d+) is assigned as", text))  # only the first worker writes this line
-    architecture = re.findall(r"Resolved architecture: (\w+)", text)
+    logged = from_log(text)
     start, options, point = "start-up configuration", "options as the server read them", "/v1/models"
     running = _docker("inspect", "--format", "{{.Image}}", server.name).stdout.strip()
     found = {
@@ -570,22 +579,20 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
         "prefix_caching": (_agreed(_BOOLEAN.get(used.get("enable_prefix_caching", "")), _BOOLEAN.get(info.get("enable_prefix_caching", ""))), start + " and /metrics"),
         "reports_reuse": (given.get("enable_prompt_tokens_details"), options),
         "sampler_defaults": (given.get("generation_config"), options),
-        "implementation": (given.get("model_impl") if architecture and not architecture[-1].startswith("Transformers") else None, options + " and the resolved architecture"),
+        "implementation": (given.get("model_impl") if logged["architecture"] and not logged["architecture"].startswith("Transformers") else None, options + " and the resolved architecture"),
         "remote_code": (_BOOLEAN.get(used.get("trust_remote_code", "")), start),
         "speculative_decoding": (used.get("speculative_config"), start),
         "online_quantization": (used.get("quantization_config"), start),
         "reasoning_parser": (given.get("reasoning_parser"), options),
         "image": (pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")}
-    batch = set(re.findall(r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)", text))
     cache_tokens, full_contexts = _capacity(text, asked["context_tokens"])
     return {"engine": "vllm", "build": version, "served_model_sha256": lane._digest([listed.get("id"), listed.get("root")]) if listed else None,
             "context_tokens_per_slot": listed.get("max_model_len"), "slots": given.get("max_num_seqs"), "chat_template_sha256": template,
             "gpu_layers_offloaded": None, "gpu_layers_total": None, "thinking_switch": switch,
             "settings": {name: {"requested": wanted, "effective": found[name][0], "source": found[name][1]} for name, wanted in asked_for(asked).items()},
-            "placement": placement(server), "architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
-            "compute_dtype": (re.findall(r"^(?:torch\.)?(\w{1,20})$", used.get("dtype", "")) or [None])[0],  # for a quantized model the model's own files choose it
+            "placement": placement(server), **logged,
             "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
-            "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None, "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
+            "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.
             "kv_cache_tokens": cache_tokens, "full_contexts_that_fit": full_contexts,
             # Reports without this field did not check which length the log meant.
@@ -623,7 +630,9 @@ def record_problem(request: Mapping[str, Any], first: Mapping[str, Any], last: M
         told = [seen["engine"], seen["build"], seen["context_tokens_per_slot"], seen["slots"]]
         if lane._digest(told) != lane._digest(["vllm", wanted["engine_version"], wanted["context_tokens"], wanted["max_sessions"]]):
             return "its engine, build, context or sessions are not the confirmed ones"
-        if (None if seen["quantization_method"] == "None" else seen["quantization_method"]) not in made["quantization"] or made["dtype"] not in ("auto", seen["compute_dtype"]):
+        # A Runner before this check did not record the number type. That is unknown, not wrong. If only one of the two states lacks it, they differ below.
+        if (None if seen["quantization_method"] == "None" else seen["quantization_method"]) not in made["quantization"] \
+                or "compute_dtype" in seen and made["dtype"] not in ("auto", seen["compute_dtype"]):
             return "what it says about the weights does not fit the confirmed format"
     # All of it comes from the start-up log or cannot change while the server runs, except the memory in use. Only the probe for the thinking switch may fail at the end.
     states = [{**seen, "placement": [[card["card"], card["name"]] for card in seen["placement"]]} for seen in (first, last)]

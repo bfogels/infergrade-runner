@@ -650,6 +650,58 @@ class CompareTests(Lane):
             with self.assertRaisesRegex(lane.HarnessError, "does not take runs on Runner's vLLM container yet"):
                 call()
 
+    def rewritten(self, name, *changes):
+        """The same change in the report and in the record that `rescore` holds it against, as if a run had left both."""
+        folder, documents = self.work / name, []
+        for file in ("report.json", "run.json"):
+            document = lane._load(folder / file)
+            for change in changes:
+                change(document)
+            if document.get("operating_point"):
+                document["operating_point"] = on_vllm.operating_point(document["identity"], document["reported_server"])
+            documents.append(document)
+        for file, document in zip(("report.json", "run.json"), documents):
+            lane.write_json_atomic(str(folder / file), document)
+
+    def test_a_run_from_before_the_number_type_was_recorded_is_regraded_and_not_compared(self):
+        """WD-251. Such reports were complete when they were written. What nobody recorded is unknown, not wrong."""
+        gone = both("compute_dtype", drop=True)
+        self.finished("other", weights=b"other")
+        self.finished("old")
+        self.rewritten("old", gone)
+        self.assertTrue(self.regrade("old"))
+        for pair in (("old", "other"), ("other", "old")):
+            with self.assertRaisesRegex(lane.HarnessError, "older Runner made this run and did not record which number type"):
+                self.compare(*pair)
+        kept = [(self.work / "old" / file).read_bytes() for file in ("report.json", "run.json")]
+        half = {"only before": lambda document: document["attempts"][0]["server"].pop("compute_dtype"), "only after": lambda document: document["attempts"][0]["server_after"].pop("compute_dtype"),
+                "not in the report": lambda document: document.get("reported_server", {}).pop("compute_dtype", None)}
+        self.finished("half")
+        whole = [(self.work / "half" / file).read_bytes() for file in ("report.json", "run.json")]
+        for name, change in half.items():
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                for file, content in zip(("report.json", "run.json"), whole):
+                    (self.work / "half" / file).write_bytes(content)
+                self.rewritten("half", change)
+                self.regrade("half")
+        for name in ("device changed everywhere", "engine changed everywhere", "no remote_code", "build other at the end"):  # being old excuses nothing else
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "not what this run left behind"):
+                for file, content in zip(("report.json", "run.json"), kept):
+                    (self.work / "old" / file).write_bytes(content)
+                self.rewritten("old", NOT_THAT_SERVER[name])
+                self.regrade("old")
+
+    def test_what_came_from_the_log_is_held_against_the_log(self):
+        """The same wrong value in every state, for a format whose number type the model chooses. Only the log can tell."""
+        self.finished("awq", AWQ, quantized=True, **AWQ_CONFIG)
+        whole = [(self.work / "awq" / file).read_bytes() for file in ("report.json", "run.json")]
+        for name, value in (("compute_dtype", "bfloat16"), ("compute_dtype", None), ("kv_cache_dtype", "fp8"), ("tokens_per_batch", 512), ("architecture", "Other")):
+            with self.subTest(name, value=value), self.assertRaisesRegex(lane.HarnessError, "log says something else about: " + name):
+                for file, content in zip(("report.json", "run.json"), whole):
+                    (self.work / "awq" / file).write_bytes(content)
+                self.rewritten("awq", both(name, value=value))
+                self.regrade("awq")
+
     def test_what_may_change_while_a_server_runs(self):
         """More memory in use, and a probe that failed at the end, are no other server."""
         self.finished("full")
