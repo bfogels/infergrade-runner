@@ -158,6 +158,16 @@ class UnitMarginTests(unittest.TestCase):
         said = sum(chance for (won, lost), chance in counts([(.05, .05)] * n).items() if unit.p_values(singles(won, lost, n), .1, .15)["no_damage_beyond_margin"] <= .2)
         self.assertAlmostEqual(said, unit.chance_to_clear(n, .1, .1, .15, .2), places=8)
         self.assertIsNone(unit.questions_needed(.03, .3, most=4000))
+        # The largest allowed size is tried too, also if doubling would step over it (WD-240).
+        for margin, changed, most in ((.03, .1, 2000), (.1, .1, 200), (.2, .05, 60)):
+            size = unit.questions_needed(margin, changed, most=most)
+            self.assertGreater(size, most / 2 if most > 60 else 0)
+            self.assertLessEqual(size, most)
+            self.assertGreaterEqual(unit.chance_to_clear(size, margin, changed, changed, .025), .8)
+        self.assertIsNone(unit.questions_needed(.2, .05, most=15))
+        self.assertEqual(unit.questions_needed(.2, .001, level=.2, most=10), unit.questions_needed(.2, .001, level=.2, most=16))
+        for most in (0, True, 10.0):
+            self.assertRaises(ValueError, unit.questions_needed, .1, .1, most=most)
 
     def test_what_it_refuses(self):
         fine = [(1, .5)]

@@ -16,6 +16,11 @@ Because the units are independent, the expected product is the product of the ex
 weights are fixed too. By Markov's inequality it reaches 1 / p in at most a share p of all cases. So 1 / average is a p-value, whatever
 the chances of the single questions are.
 
+**Drawn from a pool without replacement.** The same bound holds, for a pool of any size and without independence between the questions. Let the
+pool's units have the factors v_1 .. v_N, with a mean of at most 1. For n units drawn at random the expected product is the average over all sets of n
+units, and that is at most the mean to the power n (Maclaurin's inequality). With several pools it holds in each, and the means combine as above. The groups in
+a pool have to be of one size, because `largest` is fixed before the draw.
+
 **The stakes.** The best stake depends on how many answers change, which nobody knows before the run. Half of the weight is on the stake
 for the plan's guess. The other half is spread over four fixed stakes, so a wrong guess costs questions but not the whole panel.
 
@@ -112,13 +117,16 @@ def chance_to_clear(questions: int, margin: float, changed: float, spread: float
 
 
 def questions_needed(margin: float, changed: float, spread: Optional[float] = None, level: float = 0.025, power: float = 0.8, most: int = 20_000) -> Optional[int]:
-    """The first size found with that chance, by doubling and halving. The chance does not rise evenly, so compute the size you plan. Null above `most`."""
+    """A size up to `most` with that chance, found by doubling and halving. It need not be the smallest, and null does not prove that there is none:
+    the chance does not rise evenly. So compute the size you plan."""
+    if type(most) is not int or most < 1:
+        raise ValueError("most must be a whole number from 1")
     guess = changed if spread is None else spread
-    low, high = 0, 16
+    low, high = 0, min(16, most)
     while chance_to_clear(high, margin, changed, guess, level) < power:
-        low, high = high, high * 2
-        if high > most:
+        if high == most:
             return None
+        low, high = high, min(2 * high, most)
     while high - low > 1:
         middle = (low + high) // 2
         low, high = (low, middle) if chance_to_clear(middle, margin, changed, guess, level) >= power else (middle, high)
