@@ -48,7 +48,7 @@ class UnitMarginTests(unittest.TestCase):
         """Every outcome in fractions, at every level that can occur, for questions with chances of their own whose mean lies on the margin."""
         draw, tried = random.Random(3), 0
         while tried < 60:
-            at, stake = draw.choice((Fraction(-1, 10), Fraction(1, 10))), draw.choice((.2, .6, .9))
+            at, placed = draw.choice((Fraction(-1, 10), Fraction(1, 10))), draw.choice(([(1, .2)], [(1, .9)], *unit.bets(.1, .3)))
             kinds = draw.sample([(0, 0), (1, 0), (0, 1), (1, 1), (3, 1), (1, 9), (0, 5), (5, 0), (9, 11)], draw.randint(1, 4))
             shares = [Fraction(draw.randint(1, 20), 20) for _ in kinds]
             panel = [[Fraction(part, sum(kind) or 1) * share for part in kind] for kind, share in (draw.choice(list(zip(kinds, shares))) for _ in range(5))]
@@ -61,8 +61,8 @@ class UnitMarginTests(unittest.TestCase):
             tried += 1
             seen = sums([{1: gain, -1: loss, 0: 1 - gain - loss} for gain, loss in panel])
             self.assertEqual(sum(chance * sum(result) for result, chance in seen.items()), 5 * at)
-            p = {result: unit.p_above([(change, 1) for change in result], float(at), stake) for result in seen}
-            self.assertEqual(broken_levels(seen, p), [], (at, stake, panel))
+            p = {result: unit.p_above([(change, 1) for change in result], float(at), placed) for result in seen}
+            self.assertEqual(broken_levels(seen, p), [], (at, placed, panel))
 
     def test_groups_may_depend_on_each_other_inside_in_any_way(self):
         """Every outcome of four groups of one to three questions, with any chances for their sums."""
@@ -76,8 +76,8 @@ class UnitMarginTests(unittest.TestCase):
             if sum(total * chance for group in groups for total, chance in group.items()) > at * sum(sizes):
                 continue
             tried += 1
-            seen = sums(groups)
-            p = {result: unit.p_above(list(zip(result, sizes)), float(at), .8, 3) for result in seen}
+            seen, placed = sums(groups), draw.choice(([(1, .8)], unit.bets(.1, .4)[1]))
+            p = {result: unit.p_above(list(zip(result, sizes)), float(at), placed, 3) for result in seen}
             self.assertEqual(broken_levels(seen, p), [], groups)
         self.assertGreater(tried, 20)
 
@@ -89,7 +89,7 @@ class UnitMarginTests(unittest.TestCase):
             grouped += chance * (unit.p_values(groups, .1, .3, 5)["no_damage_beyond_margin"] <= .025)
             single += chance * (unit.p_values(singles(5 * won, 5 * lost, 200), .1, .3)["no_damage_beyond_margin"] <= .025)
         self.assertLess(grouped, .025)
-        self.assertGreater(single, .11)
+        self.assertGreater(single, 3 * .025)  # far more often wrong than the 2.5% it promises
 
     def test_the_fixed_set_that_breaks_the_check_for_random_draws(self):
         """10 of 134 questions always change, the expected gain is exactly the margin. Written out in exact_margin."""
@@ -106,17 +106,20 @@ class UnitMarginTests(unittest.TestCase):
 
     def test_the_formula_by_hand(self):
         # stake 0.5 against "at most 0.1": each gain multiplies by 1.5 / 1.05, each loss by 0.5 / 1.05 and each other answer by 1 / 1.05
-        product = 1.5 ** 6 * .5 / 1.05 ** 10
-        self.assertAlmostEqual(unit.p_above(singles(6, 1, 10), .1, .5), 1 / product, places=8)
-        self.assertEqual(unit.p_above(singles(1, 6, 10), .1, .5), 1.0)
+        half, fifth = 1.5 ** 6 * .5 / 1.05 ** 10, 1.2 ** 6 * .8 / 1.02 ** 10
+        self.assertAlmostEqual(unit.p_above(singles(6, 1, 10), .1, [(1, .5)]), 1 / half, places=8)
+        self.assertAlmostEqual(unit.p_above(singles(6, 1, 10), .1, [(.75, .5), (.25, .2)]), 1 / (.75 * half + .25 * fifth), places=8)
+        self.assertEqual(unit.p_above(singles(1, 6, 10), .1, [(1, .5)]), 1.0)
         # Two draws of a question that agree, in one group: as one question with a stake of the same size.
-        self.assertAlmostEqual(unit.p_above([(2, 2)] * 6 + [(-2, 2)] + [(0, 2)] * 3, .1, .5, 2), 1 / product, places=8)
+        self.assertAlmostEqual(unit.p_above([(2, 2)] * 6 + [(-2, 2)] + [(0, 2)] * 3, .1, [(1, .5)], 2), 1 / half, places=8)
+        self.assertEqual(unit.p_above(singles(0, 3000, 3000), .1, unit.bets(.1, .3)[1]), 1.0)
+        self.assertLess(unit.p_above(singles(3000, 0, 3000), .1, unit.bets(.1, .3)[1]), 1e-300)
 
     def test_statements_mirror_each_other_and_stay_in_order(self):
         draw = random.Random(9)
         drawn = [[(draw.uniform(-size, size), size) for size in (draw.randint(1, 4) for _ in range(draw.randint(1, 80)))] for _ in range(200)]
-        for units, spread, largest in ((singles(0, 95, 100), .05, 1), (singles(95, 0, 100), .05, 1), *((units, .2, 4) for units in drawn)):  # the first two need the rule about their order
-            here, there = (unit.p_values([(sign * total, size) for total, size in units], .05, spread, largest) for sign in (1, -1))
+        for units, margin, spread, largest in ((singles(0, 30, 30), .03, .05, 1), (singles(30, 0, 30), .03, .05, 1), *((units, .05, .2, 4) for units in drawn)):  # the first two need the rule about their order
+            here, there = (unit.p_values([(sign * total, size) for total, size in units], margin, spread, largest) for sign in (1, -1))
             for one, other in (("no_damage_beyond_margin", "no_gain_beyond_margin"), ("damage_beyond_margin", "gain_beyond_margin")):
                 self.assertEqual((here[one], here[other]), (there[other], there[one]))
             self.assertGreaterEqual(here["gain_beyond_margin"], here["no_damage_beyond_margin"])
@@ -143,23 +146,26 @@ class UnitMarginTests(unittest.TestCase):
             self.assertLess(best, unit.MOST)
             self.assertGreaterEqual(growth(best), max(growth(stake / 1000) for stake in range(1, 1000)) - 1e-9)
         self.assertEqual(unit.stake_for(.05, .1, .1), unit.MOST)
-        self.assertEqual(unit.stakes(.05, .12), (unit.stake_for(-.05, 0.0, .12), unit.stake_for(.05, .1, .12)))
-        self.assertEqual(unit.stakes(.05, .02)[1], unit.MOST)  # fewer changes than a change of twice the margin needs
+        ladder = [(.125, .08), (.125, .2), (.125, .45), (.125, .85)]
+        self.assertEqual(unit.bets(.05, .12), ([(.5, unit.stake_for(-.05, 0.0, .12)), *ladder], [(.5, unit.stake_for(.05, .1, .12)), *ladder]))
+        self.assertEqual(unit.bets(.05, .02)[1][0], (.5, unit.MOST))  # fewer changes than a change of twice the margin needs
 
     def test_planned_sizes(self):
         """These come from separate code with scipy. A size is where the chance first passed 80% in the search."""
-        for margin, changed, spread, size in ((.05, .12, None, 677), (.05, .12, .24, 688), (.03, .08, None, 1249)):
+        for margin, changed, spread, size in ((.05, .1, None, 613), (.05, .1, .2, 627), (.05, .1, .05, 781), (.03, .05, None, 871), (.1, .2, .8, 362)):
             self.assertEqual(unit.questions_needed(margin, changed, spread), size)
         n = 40
         said = sum(chance for (won, lost), chance in counts([(.05, .05)] * n).items() if unit.p_values(singles(won, lost, n), .1, .15)["no_damage_beyond_margin"] <= .2)
         self.assertAlmostEqual(said, unit.chance_to_clear(n, .1, .1, .15, .2), places=8)
-        self.assertIsNone(unit.questions_needed(.03, .3, .1))
+        self.assertIsNone(unit.questions_needed(.03, .3, most=4000))
 
     def test_what_it_refuses(self):
-        for units, at, stake, largest in (([], .1, .5, 1), ([(1.5, 1)], .1, .5, 1), ([(math.nan, 1)], .1, .5, 1), ([(1, 2)], .1, .5, 1), ([(1, 0)], .1, .5, 1), ([(1, True)], .1, .5, 1),
-                                          ([(1, 1)], 1.0, .5, 1), ([(1, 1)], .1, 1.0, 1), ([(1, 1)], .1, 0.0, 1), ([(1, 1)], .1, math.nan, 1), ([(1, 1)], .1, .5, 0), ([(1, 1)], .1, .5, 1.0)):
-            with self.subTest(units=units, at=at, stake=stake, largest=largest), self.assertRaises(ValueError):
-                unit.p_above(units, at, stake, largest)
+        fine = [(1, .5)]
+        for units, at, placed, largest in (([], .1, fine, 1), ([(1.5, 1)], .1, fine, 1), ([(math.nan, 1)], .1, fine, 1), ([(1, 2)], .1, fine, 1), ([(1, 0)], .1, fine, 1), ([(1, True)], .1, fine, 1),
+                                           ([(1, 1)], 1.0, fine, 1), ([(1, 1)], .1, [(1, 1.0)], 1), ([(1, 1)], .1, [(1, 0.0)], 1), ([(1, 1)], .1, [(1, math.nan)], 1), ([(1, 1)], .1, [], 1),
+                                           ([(1, 1)], .1, [(.6, .5), (.6, .4)], 1), ([(1, 1)], .1, [(-.5, .5), (1, .4)], 1), ([(1, 1)], .1, [(math.nan, .5)], 1), ([(1, 1)], .1, fine, 0), ([(1, 1)], .1, fine, 1.0)):
+            with self.subTest(units=units, at=at, placed=placed, largest=largest), self.assertRaises(ValueError):
+                unit.p_above(units, at, placed, largest)
         for at, hoped, spread in ((0.0, 0.0, .1), (-.1, 0.0, 0.0), (-.1, 0.0, 1.1), (-.1, 0.0, math.nan)):
             with self.assertRaises(ValueError):
                 unit.stake_for(at, hoped, spread)

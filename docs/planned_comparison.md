@@ -49,18 +49,18 @@ the same answers, its difference on the set is simply what you see. The set says
 | Used for | Right or wrong answers to single questions, drawn at random from a pool of at least ten times as many | Everything else |
 | Needs | All questions drawn from one pool | Only that questions, or groups, are independent of each other |
 | Several questions on one document, several seeds, partial grades | No | Yes, with the group as the unit |
-| Cost | About the same as today's interval | About 1.7 to 2 times as many questions |
+| Cost | About the same as today's interval | About 1.9 to 2.2 times as many questions |
 
 The pool must be ten times as large because a sample that takes most of its pool behaves like a fixed set. In a search with panels of
 64, 134 and 350 questions and pools in which some questions always change and the rest never, `exact_margin` was wrong in up to 3.5% of
 cases when the panel was the whole pool, and in at most 2.5% from twice the panel on.
 
-`unit_margin` multiplies one factor for each unit. The size of the bet behind the factors comes from `--expected-spread`, so it is fixed in
-the plan. The proof is short and stands in the module. It is on the safe side: in a search over many fixed panels and groups the worst error found was
-1.3%, where 2.5% is allowed. A search cannot prove that, the proof does.
+`unit_margin` multiplies one factor for each unit. Half of the weight is on the size of bet that `--expected-spread` suggests, the other half on
+four fixed sizes. All of them are fixed in the plan. The proof is short and stands in the module. It is on the safe side: in a search over many fixed panels and groups the worst error found was
+1.0%, where 2.5% is allowed. A search cannot prove that, the proof does.
 
 **`--expected-spread` is the share of answers that you expect to change.** A wrong guess costs questions and never makes an answer less safe.
-Guess high: twice too large costs at most 3% more questions in the table below, half as large as it is can cost several times as many.
+Guess high: twice too large costs at most 3% more questions in the table below, half as large as it is costs about a quarter more.
 
 ## How many questions
 
@@ -68,13 +68,13 @@ For an 80% chance of "no damage" when nothing really changed:
 
 | Margin | Answers that change | Random sample, one setup | Fixed set or groups, one setup | The same, five setups | Ten setups |
 |---|---|---:|---:|---:|---:|
-| 3 points | 5% | 437 | 819 | 1,031 | 1,143 |
-| 3 points | 10% | 873 | 1,542 | 1,944 | 2,150 |
-| 5 points | 5% | 157 | 319 | 410 | 452 |
-| 5 points | 10% | 314 | 574 | 720 | 799 |
-| 5 points | 20% | 628 | 1,098 | 1,385 | 1,533 |
-| 10 points | 10% | 79 | 158 | 200 | 223 |
-| 10 points | 20% | 157 | 282 | 355 | 393 |
+| 3 points | 5% | 437 | 871 | 1,098 | 1,213 |
+| 3 points | 10% | 873 | 1,646 | 2,076 | 2,283 |
+| 5 points | 5% | 157 | 347 | 440 | 486 |
+| 5 points | 10% | 314 | 613 | 774 | 852 |
+| 5 points | 20% | 628 | 1,169 | 1,473 | 1,620 |
+| 10 points | 10% | 79 | 172 | 215 | 236 |
+| 10 points | 20% | 157 | 303 | 380 | 419 |
 
 The first column of numbers is today's planning formula, which falls short of 80% when few answers change
 (see [paired difference](paired_difference.md)). The others are exact for single questions, with the spread guessed right for one setup and 1.5 times too large for the lists.
@@ -84,12 +84,12 @@ What the panels we have can say about their own questions, if 5% of the answers 
 
 | Questions | 3 points, one setup / five | 5 points | 10 points |
 |---:|---:|---:|---:|
-| 59 | 0% / 0% | 0% / 0% | 39% / 11% |
-| 88 | 0% / 0% | 3% / 0% | 76% / 44% |
-| 350 | 24% / 4% | 86% / 69% | 100% / 100% |
-| 1,000 | 91% / 78% | 100% / 100% | 100% / 100% |
+| 59 | 0% / 0% | 0% / 0% | 38% / 5% |
+| 88 | 0% / 0% | 6% / 0% | 67% / 38% |
+| 350 | 20% / 6% | 82% / 60% | 100% / 100% |
+| 1,000 | 88% / 73% | 100% / 100% | 100% / 100% |
 
-**So the 88 LongBench v2 documents cannot clear a setup at 3 or 5 points.** They can at 10, and they can show large damage.
+**So the 88 LongBench v2 documents have almost no chance to clear a setup at 3 or 5 points.** At 10 points the chance is fair, and they can show large damage.
 
 ## The correction
 
