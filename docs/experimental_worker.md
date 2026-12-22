@@ -45,6 +45,18 @@ The setup file stays here. When the worker asks for work, the Hub learns only th
 yet: write a setup, prepare a benchmark, run the worker. The setup file is `experimental-setups.json` in
 Runner's settings folder. Only one step runs at a time, and the app stays open until it has ended. Stop ends
 the worker in order on macOS and Linux. On Windows it ends it by force, as in the second row below.
+The app shows fixed sentences of its own and never the text that a process printed.
+
+**`--only-ready`**, which the app always uses, keeps the worker to work that can really run. Before each
+claim, also after a restart, it offers the Hub only:
+- setups whose server Runner starts itself and whose two files are there. A server that somebody else runs is
+  not offered.
+- speed jobs if aiperf and evalscope are prepared, and questions if evalscope is prepared.
+
+With nothing to offer it does not start. A job that was claimed before and is not possible any more goes back
+to the queue and does not fail. A finished result is still sent. Questions that need another benchmark, such
+as Inspect, fail with that reason before a server starts, because the Hub's queue does not say which
+questions a machine can ask.
 
 ## What the Hub can ask for
 

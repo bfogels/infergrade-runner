@@ -1,8 +1,8 @@
 //! Private experiments: write one setup, prepare one benchmark, or run the jobs that the paired Hub queued.
 //!
 //! Python owns every rule and every file. This module starts one fixed command at a time, gives the pairing
-//! token to the worker alone, and keeps the process under supervision until it has really ended. No path,
-//! token or model text goes to the window.
+//! token to the worker alone, and keeps the process under supervision until it has really ended. The window
+//! gets sentences from the list below and numbers, never the text that a process printed.
 use crate::{
     background::WorkGuard,
     load_runner_profile, load_runner_token_value,
@@ -13,7 +13,10 @@ use infergrade_runner_engine::build_listener_start_plan;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::Duration;
 use tauri::{async_runtime::Receiver, AppHandle, Manager, State};
 use tauri_plugin_shell::{
@@ -23,10 +26,201 @@ use tauri_plugin_shell::{
 
 const UNAVAILABLE: &str = "The state of private experiments is unavailable.";
 const CHECK_BYTES: usize = 64 * 1024;
+const NOT_USABLE: &str = "This cannot be used now.";
+
+/// How a sentence of Runner starts, and what the window shows for it. A test in Python looks each start up.
+const SENTENCES: &[(&str, &str)] = &[
+    (
+        "Reading the model file to record",
+        "Reading the model file. This can take a minute.",
+    ),
+    (
+        "the model file is not a GGUF file",
+        "The model file is missing or is not a GGUF file.",
+    ),
+    (
+        "the llama-server path is not a program",
+        "The llama.cpp server is missing.",
+    ),
+    (
+        "the %s changed while it was read",
+        "A file changed while it was read. Try again when the download has finished.",
+    ),
+    (
+        "this file already has a setup named",
+        "This name is in use. Choose another name, or replace the setup.",
+    ),
+    (
+        "another command is changing this setup file",
+        "Another step is changing the setups. Try again.",
+    ),
+    (
+        "the setup file is not a regular file",
+        "The setup file cannot be read.",
+    ),
+    (
+        "split GGUF files are not supported",
+        "This model consists of several files. Choose a model in one file.",
+    ),
+    (
+        "server.context_tokens or server.gpu_layers is out of range",
+        "The context size or the number of GPU layers is out of range.",
+    ),
+    (
+        "Runner does not start this server",
+        "Runner does not start this server itself, so this app does not use it.",
+    ),
+    (
+        "this copy of Runner does not carry",
+        "This app does not carry this benchmark.",
+    ),
+    (
+        "the harness is not prepared",
+        "This benchmark is not prepared yet.",
+    ),
+    (
+        "incomplete harness environment",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "the harness environment is incomplete",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "invalid harness preparation record",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "the package environment",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "a prepared file is missing",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "the installed harness",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "the pinned harness version is not installed",
+        "This benchmark has to be prepared again.",
+    ),
+    (
+        "the harness needs Python",
+        "This benchmark needs Python 3.11, 3.12 or 3.13 on this machine.",
+    ),
+    (
+        "Another harness preparation is running",
+        "Another preparation is running. Try again later.",
+    ),
+    (
+        "Cannot replace a harness during a benchmark",
+        "A benchmark is running. Prepare again when it has ended.",
+    ),
+    (
+        "could not download",
+        "A download failed. Check the connection and try again.",
+    ),
+    (
+        "could not fetch",
+        "A download failed. Check the connection and try again.",
+    ),
+    (
+        "installing the locked harness failed",
+        "The benchmark could not be installed.",
+    ),
+    (
+        "preparing %s",
+        "Preparing the benchmark. This downloads files.",
+    ),
+    (
+        "the Hub cannot be reached",
+        "The Hub cannot be reached. Trying again.",
+    ),
+    ("the Hub is busy", "The Hub is busy. Trying again."),
+    (
+        "the Hub refused the claim",
+        "The Hub did not accept this machine's request.",
+    ),
+    (
+        "the Hub did not confirm the result",
+        "The result is saved here and will be sent again.",
+    ),
+    ("already finished here", "Sending a saved result."),
+    (
+        "another experimental worker uses this folder",
+        "The worker is already running on this machine.",
+    ),
+    (
+        "another local model server or benchmark is running",
+        "Waiting: another model server or benchmark is running.",
+    ),
+    (
+        "another benchmark is running",
+        "Waiting: another benchmark is running.",
+    ),
+    (
+        "memory pressure is elevated or unknown",
+        "Waiting: this machine is short of memory.",
+    ),
+    (
+        "the port of the earlier attempt is in use",
+        "Waiting: the port of the earlier attempt is in use.",
+    ),
+    (
+        "this machine is not ready for this job",
+        "A job went back to the queue: this machine is not ready for it.",
+    ),
+    (
+        "this Runner has no setup with that name",
+        "A job failed: this machine has no such setup.",
+    ),
+    (
+        "unknown panel",
+        "A job failed: this app does not carry these questions.",
+    ),
+    (
+        "the %s is missing or is not the requested file",
+        "A file is missing or has changed since the setup was written.",
+    ),
+    (
+        "the server exited while loading the model",
+        "The model server ended while it loaded the model.",
+    ),
+    (
+        "the server was not ready in time",
+        "The model server was not ready in time.",
+    ),
+    (
+        "the setup file is missing or has an unexpected shape",
+        "There is no setup yet, or the setup file cannot be read.",
+    ),
+    ("loading the model", "Loading the model"),
+];
 
 #[derive(Default)]
 pub(crate) struct Experiments {
     process: Mutex<Process>,
+    checking: Arc<AtomicBool>,
+}
+
+/// One check at a time, also while a check that took too long is still ending.
+struct Checking(Arc<AtomicBool>);
+
+impl Checking {
+    fn begin(checking: &Arc<AtomicBool>) -> Result<Self, String> {
+        if checking.swap(true, Ordering::AcqRel) {
+            return Err("A check is already running.".into());
+        }
+        Ok(Self(checking.clone()))
+    }
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
@@ -130,6 +324,7 @@ fn arguments(
         }
         Action::Work {} => vec![
             "experimental-worker",
+            "--only-ready",
             "--setups",
             setups,
             "--api-url",
@@ -139,19 +334,63 @@ fn arguments(
     Ok(words.into_iter().map(String::from).collect())
 }
 
-/// One of Runner's own short lines. Anything with a path, an address or unusual characters stays out.
+fn known(sentence: &str) -> Option<&'static str> {
+    SENTENCES
+        .iter()
+        .find(|(start, _)| match start.split_once("%s") {
+            None => sentence.starts_with(start),
+            Some((before, after)) => sentence
+                .strip_prefix(before)
+                .is_some_and(|rest| after.is_empty() || rest.contains(after)),
+        })
+        .map(|(_, shown)| *shown)
+}
+
+/// What the window shows for a line of Runner, or nothing if the line is not on the list.
 fn shown_line(line: &str) -> Option<String> {
-    let line = line.trim();
+    let mut line = line.trim();
     if line.starts_with("job xjob-") {
         return Some("Running a job from the queue".into());
     }
-    let line = line.strip_prefix("error: ").unwrap_or(line);
-    (!line.is_empty()
-        && line.len() <= 200
-        && line
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b" .,:;'()_%-`".contains(&byte)))
-    .then(|| line.to_string())
+    for start in ["error: ", "waiting: ", "not started: "] {
+        line = line.strip_prefix(start).unwrap_or(line);
+    }
+    let words: Vec<&str> = line.split(' ').collect();
+    let number = |word: &str| word.parse::<u32>().ok();
+    match words[..] {
+        [done, "of", all, "items", "answered"] => Some(format!(
+            "{} of {} questions answered",
+            number(done)?,
+            number(all)?
+        )),
+        [many, "at", "a", "time"] => Some(format!(
+            "Measuring with {} requests at a time",
+            number(many)?
+        )),
+        _ => known(line).map(String::from),
+    }
+}
+
+/// The answer of `experimental-setup --check` with names and sentences of our own, or nothing if it has another shape.
+fn checked(output: &[u8]) -> Option<Value> {
+    let found: Value = serde_json::from_slice(output).ok()?;
+    let mut shown = serde_json::Map::new();
+    for part in ["setups", "benchmarks", "jobs"] {
+        let mut names = serde_json::Map::new();
+        for (name, reason) in found.get(part)?.as_object()? {
+            if !plain_name(name) {
+                return None;
+            }
+            let reason = match reason {
+                Value::Null => Value::Null,
+                Value::String(reason) => json!(known(reason).unwrap_or(NOT_USABLE)),
+                _ => return None,
+            };
+            names.insert(name.clone(), reason);
+        }
+        shown.insert(part.into(), names.into());
+    }
+    Some(shown.into())
 }
 
 /// A stopped worker ends with 130, or with 0 if it had just finished.
@@ -222,13 +461,16 @@ pub(crate) fn desktop_experiment_status(state: State<'_, Experiments>) -> Result
     })
 }
 
-/// Names of the setups and benchmarks with null, or the reason why one cannot be used now. No network.
+/// Names of the setups, benchmarks and job types with null, or the reason why one cannot be used now. No network.
 #[tauri::command]
-pub(crate) async fn check_desktop_experiments(app: AppHandle) -> Result<Value, String> {
-    let guard = WorkGuard::begin()?;
+pub(crate) async fn check_desktop_experiments(
+    app: AppHandle,
+    state: State<'_, Experiments>,
+) -> Result<Value, String> {
+    let guard = (Checking::begin(&state.checking)?, WorkGuard::begin()?);
     let words = ["experimental-setup", "--check", "--setups", &setups_file()?].map(String::from);
     let (mut events, child) = spawn(&app, words.to_vec(), None)?;
-    let checked = tokio::time::timeout(Duration::from_secs(120), async {
+    let answer = tokio::time::timeout(Duration::from_secs(120), async {
         let mut output = Vec::new();
         while let Some(event) = events.recv().await {
             match event {
@@ -242,14 +484,14 @@ pub(crate) async fn check_desktop_experiments(app: AppHandle) -> Result<Value, S
         None
     })
     .await;
-    let Ok(Some((code, output))) = checked else {
+    let Ok(Some((code, output))) = answer else {
         let _ = child.kill();
         tauri::async_runtime::spawn(crate::hold_admission_until_terminated(events, guard));
         return Err("The check did not finish. Try again.".into());
     };
-    serde_json::from_slice::<Value>(&output)
-        .ok()
-        .filter(|found| matches!(code, Some(0) | Some(3)) && found["setups"].is_object())
+    matches!(code, Some(0) | Some(3))
+        .then(|| checked(&output))
+        .flatten()
         .ok_or_else(|| "The setup file cannot be read.".into())
 }
 
@@ -405,6 +647,7 @@ mod tests {
             words(&work),
             [
                 "experimental-worker",
+                "--only-ready",
                 "--setups",
                 "S",
                 "--api-url",
@@ -437,30 +680,76 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_lines_of_runner_reach_the_window() {
+    fn only_sentences_from_the_list_reach_the_window() {
         for (line, shown) in [
             (
                 "job xjob-0123456789abcdef",
                 Some("Running a job from the queue"),
             ),
-            ("loading the model", Some("loading the model")),
+            ("loading the model\n", Some("Loading the model")),
+            ("12 of 30 items answered", Some("12 of 30 questions answered")),
+            ("8 at a time", Some("Measuring with 8 requests at a time")),
             (
-                "waiting: another local model server is running\n",
-                Some("waiting: another local model server is running"),
+                "waiting: another local model server or benchmark is running",
+                Some("Waiting: another model server or benchmark is running."),
             ),
             (
-                "error: the model file is not a GGUF file that can be read",
-                Some("the model file is not a GGUF file that can be read"),
+                "waiting: not started: this machine is not ready for this job",
+                Some("A job went back to the queue: this machine is not ready for it."),
             ),
-            ("could not download https://example.invalid/x", None),
-            ("error: could not read /home/me/model.gguf", None),
-            (r"error: could not read C:\Users\me\model.gguf", None),
+            (
+                "error: the model file changed while it was read; try again when nothing writes to it",
+                Some("A file changed while it was read. Try again when the download has finished."),
+            ),
+            (
+                "error: could not download https://example.invalid/x: secret",
+                Some("A download failed. Check the connection and try again."),
+            ),
+            // Harmless characters are not enough.
+            ("My name is Ada and my key is 12345", None),
+            ("secret of 30 items answered", None),
+            ("error: could not read model.gguf in the folder of Ada", None),
             ("{\"answer\": \"text of a model\"}", None),
             ("", None),
         ] {
             assert_eq!(shown_line(line).as_deref(), shown, "{line}");
         }
-        assert!(shown_line(&"a".repeat(201)).is_none());
+    }
+
+    #[test]
+    fn a_check_shows_names_and_known_reasons_only() {
+        let look = |value: Value| checked(value.to_string().as_bytes());
+        let found = look(json!({
+            "setups": {"small-q4": null, "gone": "the model file is not a GGUF file that can be read"},
+            "benchmarks": {"aiperf": "the harness is not prepared; run `x` first", "evalscope": "/home/ada/secret"},
+            "jobs": {"public-benchmark": null}, "more": "/home/ada"
+        }));
+        assert_eq!(
+            found,
+            Some(json!({
+                "setups": {"small-q4": null, "gone": "The model file is missing or is not a GGUF file."},
+                "benchmarks": {"aiperf": "This benchmark is not prepared yet.", "evalscope": NOT_USABLE},
+                "jobs": {"public-benchmark": null}
+            }))
+        );
+        for wrong in [
+            json!({"setups": {}, "benchmarks": {}}),
+            json!({"setups": {"/home/ada": null}, "benchmarks": {}, "jobs": {}}),
+            json!({"setups": {"a": 1}, "benchmarks": {}, "jobs": {}}),
+            json!([]),
+        ] {
+            assert_eq!(look(wrong), None);
+        }
+        assert_eq!(checked(b"not json"), None);
+    }
+
+    #[test]
+    fn one_check_at_a_time() {
+        let checking = Arc::default();
+        let first = Checking::begin(&checking).expect("the first check");
+        assert!(Checking::begin(&checking).is_err());
+        drop(first);
+        assert!(Checking::begin(&checking).is_ok());
     }
 
     #[test]

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import sys
@@ -15,7 +16,7 @@ from unittest import mock
 from infergrade import cli, experimental_jobs as jobs, experimental_setup as setup
 
 
-class ExperimentalSetupTests(unittest.TestCase):
+class Files(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -35,6 +36,12 @@ class ExperimentalSetupTests(unittest.TestCase):
             self.write(**changed)
         self.assertEqual(self.file.read_bytes() if self.file.exists() else None, before)
 
+    def attach(self, name="somebody-elses"):
+        setups = jobs.load_setups(self.file) if self.file.exists() else {}
+        self.file.write_text(json.dumps({"setups": {**setups, name: {"model": {"label": "m"}, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}}}}))
+
+
+class ExperimentalSetupTests(Files):
     def test_the_worker_reads_what_was_written(self):
         self.write()
         self.write("larger-q8", context_tokens=32768, gpu_layers=0, label="Larger_Q8")
@@ -203,12 +210,20 @@ class ExperimentalSetupTests(unittest.TestCase):
         return code, json.loads(out.getvalue() or "null"), err.getvalue()
 
     def test_the_check_says_what_is_usable_now(self):
-        self.assertEqual(self.look(), (3, {"setups": {}, "benchmarks": {"aiperf": None, "evalscope": None, "inspect": None}}, ""))
+        every = {"aiperf": None, "evalscope": None, "inspect": None}
+        offered = {"endpoint-performance": None, "public-benchmark": None}
+        self.assertEqual(self.look(), (3, {"setups": {}, "benchmarks": every, "jobs": offered}, ""))
         self.write()
-        self.write("second", server=self.server)
-        self.assertEqual(self.look()[:2], (0, {"setups": {"second": None, "small-q4": None}, "benchmarks": {"aiperf": None, "evalscope": None, "inspect": None}}))
+        self.write("second")
+        self.assertEqual(self.look()[:2], (0, {"setups": {"second": None, "small-q4": None}, "benchmarks": every, "jobs": offered}))
+        # The questions that every copy of Runner carries do not need Inspect, so only the other two decide.
+        missing = "the harness is not prepared"
+        self.assertEqual(self.look(prepared=("aiperf", "evalscope"))[:2],
+                         (0, {"setups": {"second": None, "small-q4": None}, "benchmarks": {**every, "inspect": missing}, "jobs": offered}))
         code, found, _ = self.look(prepared=("evalscope",))
-        self.assertEqual((code, found["benchmarks"]), (3, {"aiperf": "the harness is not prepared", "evalscope": None, "inspect": "the harness is not prepared"}))
+        self.assertEqual((code, found["jobs"]), (3, {"endpoint-performance": missing, "public-benchmark": None}))
+        code, found, _ = self.look(prepared=("aiperf",))
+        self.assertEqual((code, found["jobs"]), (3, {"endpoint-performance": missing, "public-benchmark": missing}))
         self.model.unlink()
         self.server.chmod(0o644)
         self.assertEqual(self.look()[1]["setups"]["second"], "the model file is not a GGUF file that can be read")
@@ -227,10 +242,22 @@ class ExperimentalSetupTests(unittest.TestCase):
             lock = pins["harnesses"][name]["lock_file"]
             (resources / lock).write_bytes((real / lock).read_bytes())
         with mock.patch.object(setup.lane, "_resources", return_value=resources), mock.patch.object(setup.lane, "load_pins", return_value=pins):
-            self.assertEqual(self.look()[:2], (0, {"setups": {"small-q4": None}, "benchmarks": {"aiperf": None, "evalscope": None}}))
+            self.assertEqual(self.look()[:2], (0, {"setups": {"small-q4": None}, "benchmarks": {"aiperf": None, "evalscope": None},
+                                                   "jobs": {"endpoint-performance": None, "public-benchmark": None}}))
+            for name in ("evalscope", "aiperf"):
+                (resources / pins["harnesses"][name]["lock_file"]).unlink()
+            missing = "this copy of Runner does not carry evalscope"
+            self.assertEqual(self.look()[:2], (3, {"setups": {"small-q4": None}, "benchmarks": {},
+                                                   "jobs": {"endpoint-performance": "this copy of Runner does not carry aiperf", "public-benchmark": missing}}))
+
+    def test_a_server_that_somebody_else_runs_is_never_called_ready(self):
+        self.attach()
+        code, found, _ = self.look()
+        self.assertEqual((code, found["setups"]), (3, {"somebody-elses": "Runner does not start this server, so it was not checked"}))
 
     def test_a_name_or_the_check_but_not_both(self):
-        for words in ([], ["small-q4", "--check"], ["small-q4"], ["--check", "--replace"], ["--check", "--model-file", str(self.model)]):
+        for words in ([], ["small-q4", "--check"], ["small-q4"], ["--check", "--replace"], ["--check", "--model-file", str(self.model)],
+                      ["--check", "--gpu-layers", "-1"], ["--check", "--gpu-layers", "99"], ["--check", "--label", "a"]):
             with self.subTest(words=words), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(cli.main(["experimental-setup", "--setups", str(self.file), *words]), 2)
                 self.assertIn("error: ", err.getvalue())
@@ -254,6 +281,16 @@ class ExperimentalSetupTests(unittest.TestCase):
                 self.assertEqual(asked, ["python3.13", "python3.12", "python3.11"])
                 self.assertEqual(setup.lane._python_for(spec, sys.executable), sys.executable)  # when named by the user
 
+    def test_the_desktop_app_knows_the_sentences_that_runner_really_prints(self):
+        package = Path(setup.__file__).parent
+        printed = "".join((package / name).read_text(encoding="utf-8") for name in
+                          ("experimental_setup.py", "experimental_jobs.py", "public_harness.py", "endpoint_performance.py"))
+        app = (package.parents[3] / "apps/desktop-runner/src-tauri/src/experiments.rs").read_text(encoding="utf-8")
+        table = app[app.index("const SENTENCES"):app.index("];", app.index("const SENTENCES"))]
+        starts = re.findall(r'\(\s*"([^"]+)",\s*"[^"]+",?\s*\)', table)
+        self.assertGreater(len(starts), 30)
+        self.assertEqual([start for start in starts if '"' + start not in printed and "not started: " + start not in printed], [])
+
     def test_the_command(self):
         def run(*more):
             out, err = io.StringIO(), io.StringIO()
@@ -269,6 +306,141 @@ class ExperimentalSetupTests(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--replace", err)
         self.assertEqual(run("--replace")[0], 0)
+
+
+class OnlyReadyTests(Files):
+    """`experimental-worker --only-ready`: what is offered to the Hub, before every claim."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepared, self.checks, self.offers, self.settled = {"aiperf", "evalscope"}, [], [], []
+        self.answer = None
+        self.state, self.cache = self.work / "state", self.work / "cache"
+
+        def verify(home, spec):
+            self.checks.append(spec["name"])
+            if spec["name"] not in self.prepared:
+                raise setup.lane.HarnessError("the harness is not prepared; run prepare")
+        for target, name, value in ((setup.lane, "verify_prepared", verify), (setup.lane, "machine_sample", lambda: {"system": "Linux"}),
+                                    (setup.lane, "competing_benchmark", lambda servers=True: False)):
+            patched = mock.patch.object(target, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def claim(self, claim_id, offer):
+        self.offers.append(offer)
+        return self.answer
+
+    def settle(self, _job_id, _claim_id, action, reason, started=True):
+        self.settled.append((action, reason, started))
+        return True
+
+    def once(self, usable=None):
+        setups = jobs.load_setups(self.file)
+        return jobs.work_once(self, setups, self.state, self.cache, lambda line: None, usable or setup.Usable(setups, self.cache))
+
+    def prepare(self, *names):
+        """What a finished preparation leaves, as far as the worker looks for changes."""
+        self.prepared = set(names)
+        for name in ("aiperf", "evalscope"):
+            home = setup.lane.harness_home(setup.lane.harness_pins(setup.lane.load_pins(), name), self.cache)
+            if name in names:
+                home.mkdir(parents=True, exist_ok=True)
+                (home / "ready.json").write_text("{}")
+            elif home.exists():
+                (home / "ready.json").unlink()
+
+    def test_only_usable_work_is_offered(self):
+        both, answers = ["endpoint-performance", "public-benchmark"], ["public-benchmark"]
+        self.write()
+        self.attach()
+        self.assertEqual(self.once(), {"claimed": False})
+        self.assertEqual(self.offers.pop(), {"types": both, "setups": ["small-q4"], "ready": ["small-q4"]})
+        self.prepare("evalscope")
+        self.assertEqual(self.once(), {"claimed": False})
+        self.assertEqual(self.offers.pop(), {"types": answers, "setups": ["small-q4"], "ready": ["small-q4"]})
+        self.prepare()
+        self.assertEqual(self.once(), {"claimed": False, "status": "busy", "reason": "the harness is not prepared; run prepare"})
+        self.assertEqual(self.offers.pop(), {"types": [], "setups": ["small-q4"], "ready": ["small-q4"]})
+        self.prepare("aiperf", "evalscope")
+        self.model.unlink()
+        self.assertEqual(self.once(), {"claimed": False, "status": "busy", "reason": "the model file is not a GGUF file that can be read"})
+        self.assertEqual(self.offers.pop(), {"types": both, "setups": [], "ready": []})
+
+    def test_an_unknown_earlier_claim_gets_no_work_that_cannot_run(self):
+        # The Hub answers a claim that it never saw with a fresh job.
+        self.write()
+        self.attach()
+        self.prepare("evalscope")
+        self.state.mkdir()
+        (self.state / "claim.json").write_text(json.dumps({"claim_id": "a" * 32}))
+        self.assertEqual(self.once(), {"claimed": False})  # nothing is ready for a claim from before
+        self.assertEqual(self.once(), {"claimed": False})  # the next claim is a new one
+        offer = {"types": ["public-benchmark"], "setups": ["small-q4"]}
+        self.assertEqual(self.offers, [{**offer, "ready": []}, {**offer, "ready": ["small-q4"]}])
+
+    def test_a_claimed_job_that_is_not_possible_now_goes_back_and_does_not_fail(self):
+        self.write()
+        examples = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text(encoding="utf-8"))["valid"]
+        speed = next(job for job in examples if job["type"] == "endpoint-performance")
+        self.prepare("evalscope")
+        why = "not started: this machine is not ready for this job"
+        for job in ({**speed, "setup": "small-q4"}, {**examples[0], "setup": "gone"}):
+            self.answer = {"job_id": "xjob-1234567", "job": job}
+            with mock.patch.object(jobs, "run_job", side_effect=AssertionError("started")):
+                self.assertEqual({key: value for key, value in self.once().items() if key in ("status", "reason")}, {"status": "released", "reason": why})
+            self.assertEqual(self.settled.pop(), ("release", why, False))
+            self.assertFalse((self.state / "claim.json").exists() or (self.state / "xjob-1234567/failed.json").exists())
+            (self.state / "xjob-1234567/job.json").unlink()
+
+    def test_a_finished_result_is_sent_even_if_nothing_could_run_now(self):
+        self.write()
+        self.prepare()
+        examples = json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text(encoding="utf-8"))["valid"]
+        self.answer = {"job_id": "xjob-1234567", "job": {**examples[0], "setup": "small-q4"}}
+        (self.state / "xjob-1234567").mkdir(parents=True)
+        (self.state / "xjob-1234567/result.json").write_text('{"state": "complete"}')
+        sent = []
+        self.complete = lambda job_id, claim_id, report: sent.append(report) or True
+        with mock.patch.object(jobs, "_kept_alive", lambda *_unused: contextlib.nullcontext()):
+            self.assertEqual(self.once()["status"], "completed")
+        self.assertEqual(sent, [{"state": "complete"}])
+
+    def test_an_idle_worker_does_not_read_every_file_again(self):
+        self.write()
+        self.prepare("aiperf", "evalscope")
+        usable = setup.Usable(jobs.load_setups(self.file), self.cache)
+        for _ in range(3):
+            self.once(usable)
+        self.assertEqual(sorted(self.checks), ["aiperf", "evalscope"])
+        self.prepare("evalscope")  # changed under the running worker
+        self.once(usable)
+        self.assertEqual(self.offers[-1]["types"], ["public-benchmark"])
+        self.prepare("aiperf", "evalscope")
+        self.prepared.remove("aiperf")  # its record is there, but its files are damaged
+        for _ in range(2):
+            self.once(usable)
+            self.assertEqual(self.offers[-1]["types"], ["public-benchmark"])
+
+    def test_the_command_starts_only_if_something_can_run(self):
+        self.write()
+
+        def start():
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.cache)}), mock.patch.object(jobs, "Queue", return_value=self), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = cli.main(["experimental-worker", "--only-ready", "--once", "--setups", str(self.file), "--state", str(self.state), "--api-url", "https://hub.invalid"])
+            return code, err.getvalue()
+        self.prepare()
+        code, err = start()
+        self.assertEqual((code, self.offers), (2, []))
+        self.assertIn("the harness is not prepared", err)
+        self.state.mkdir(exist_ok=True)  # an earlier claim may have a result to send
+        (self.state / "claim.json").write_text(json.dumps({"claim_id": "b" * 32}))
+        self.assertEqual(start()[0], 3)
+        self.assertEqual(self.offers.pop()["types"], [])
+        self.prepare("aiperf", "evalscope")
+        self.assertEqual((start()[0], self.offers.pop()["ready"]), (0, ["small-q4"]))
 
 
 if __name__ == "__main__":

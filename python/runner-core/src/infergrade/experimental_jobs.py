@@ -288,8 +288,11 @@ def _kept_alive(queue: Queue, job_id: str, claim_id: str, stop: Stop):
             signal.signal(number, handler)
 
 
-def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
-    """Claim and finish at most one job. Returns what happened to it."""
+def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path, cache: Path, say: Callable[[str], None], usable: Any = None) -> Dict[str, Any]:
+    """Claim and finish at most one job. Returns what happened to it.
+
+    With `usable` (--only-ready) the Hub hears only of work that could really run here now.
+    """
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     if threading.current_thread() is not threading.main_thread():
         raise JobError("the worker must run in the main thread, or it could not be stopped")
@@ -298,27 +301,31 @@ def work_once(queue: Queue, setups: Mapping[str, Mapping[str, Any]], state: Path
         claim_id = None
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             claim_id = lane._load(pending)["claim_id"]
+        types, offered, missing = usable.now() if usable else (list(TYPES), setups, None)
         ready, problem = sorted(setups), None  # an earlier claim has to be finished first
         if not re.fullmatch(r"[0-9a-f]{32}", str(claim_id)):
-            ready, problem = ready_now(setups)
+            ready, problem = ready_now(offered)
             claim_id = uuid.uuid4().hex
             write_json_atomic(str(pending), {"claim_id": claim_id}, durable=True)  # kept until this claim is settled
-        claimed = queue.claim(claim_id, {"types": list(TYPES), "setups": sorted(setups), "ready": ready})
+        elif usable:
+            ready = []  # the Hub continues an earlier claim anyway, and gives nothing new to one that it does not know
+        claimed = queue.claim(claim_id, {"types": types, "setups": sorted(offered), "ready": ready})
         if claimed is None:
             pending.unlink()
-            return {"claimed": False} if ready else {"claimed": False, "status": "busy", "reason": problem}
+            problem = missing or (None if ready else problem)
+            return {"claimed": False, "status": "busy", "reason": problem} if problem else {"claimed": False}
         job_id, stop = claimed["job_id"], Stop()
         if not re.fullmatch(r"[a-z0-9-]{8,64}", str(job_id)):
             raise JobError("the Hub sent an unexpected job id")
         say("job %s" % job_id)
-        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say)
+        status, reason = _finish(queue, claimed, claim_id, state / job_id, setups, cache, stop, say, usable)
         if status != "unconfirmed":
             pending.unlink()
         return {"claimed": True, "job_id": job_id, "status": status, **({"reason": reason} if reason else {}), "stop": stop.halt}
 
 
 def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, stop: Stop,
-            say: Callable[[str], None]) -> Tuple[str, Optional[str]]:
+            say: Callable[[str], None], usable: Any = None) -> Tuple[str, Optional[str]]:
     """Run the job, or finish what an earlier attempt left, and tell the Hub. Returns (status, reason)."""
     job_id, failed = claimed["job_id"], folder / "failed.json"
     try:
@@ -329,6 +336,10 @@ def _finish(queue: Queue, claimed: Mapping[str, Any], claim_id: str, folder: Pat
         if (folder / "job.json").is_file() and lane._load(folder / "job.json") != job:
             raise JobError("the Hub changed a job this Runner already started")
         write_json_atomic(str(folder / "job.json"), job, durable=True)
+        if usable and not (folder / "result.json").is_file():  # a claim from before, and something is gone since
+            types, offered, _missing = usable.now()
+            if job["type"] not in types or job["setup"] not in offered:
+                raise lane.HarnessError("not started: this machine is not ready for this job")
         with _kept_alive(queue, job_id, claim_id, stop):
             report = run_job(job, folder, setups, cache, say)
         if stop.reason == "denied":
@@ -364,6 +375,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--setups", required=True, help="JSON file that says which model and server each setup name means. It stays on this machine.")
     parser.add_argument("--state", help="Folder for jobs and results. Default: ~/.infergrade/experimental-jobs")
     parser.add_argument("--api-url", help="Defaults to the paired Hub.")
+    parser.add_argument("--only-ready", action="store_true", help="Offer the Hub only setups that Runner starts itself and benchmarks that are prepared. Looked up again before each job.")
     parser.add_argument("--once", action="store_true", help="Run at most one job, then stop.")
     parser.add_argument("--poll-seconds", type=float, default=15.0)
 
@@ -379,9 +391,17 @@ def command(args: argparse.Namespace, api_url: str) -> int:
         api_token = os.environ.pop("INFERGRADE_API_TOKEN", "")
         queue = Queue(api_url, run_token or hub_token or api_token)
         setups = load_setups(Path(args.setups))
+        usable = None
+        if getattr(args, "only_ready", False):
+            from .experimental_setup import Usable  # it imports this module
+
+            usable = Usable(setups, lane.default_cache())
+            problem = usable.now()[2]
+            if problem and not (state / "claim.json").is_file():  # an earlier claim may have a result to send
+                raise JobError(problem)
         while True:
             try:
-                outcome = work_once(queue, setups, state, lane.default_cache(), say)
+                outcome = work_once(queue, setups, state, lane.default_cache(), say, usable)
             except Unreachable as error:
                 if args.once:
                     raise

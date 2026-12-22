@@ -15,7 +15,8 @@ incremental changes only — see the git history.
   of GPU-hours. It starts no engine, and so far it has only been tested on simulated servers.
 - Adds the experimental `experimental-setup` command. It writes the setup file that
   `experimental-worker` reads, with the SHA-256 of the model and the server, so nobody
-  has to type it by hand. With `--check` it says what is ready.
+  has to type it by hand. With `--check` it says what is ready, and `experimental-worker
+  --only-ready` offers the Hub nothing else.
 - Adds two public instruction benchmarks, scored by their authors' unmodified code:
   IFBench (Ai2) and IFStruct (Liquid AI, which also makes the LFM models). Both are
   diagnostic, need the `model_chat_template_v1` preset and native llama.cpp, and have
