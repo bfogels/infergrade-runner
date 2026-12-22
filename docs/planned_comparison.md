@@ -65,27 +65,38 @@ Guess high: twice too large costs at most 3% more questions in the example below
 
 ## How many questions
 
-These tables are **examples, not promises**. They assume single right-or-wrong questions that each change with the same chance, independently, and gain
-as often as they lose. For an 80% chance of "no damage" they need:
+These tables are **examples, not promises**. In all of them as many answers gain as lose. The columns for five setups assume the strictest step of the
+correction, so the real chance for a list is higher.
 
-| Margin | Answers that change | Random sample, one setup | Fixed set or groups, one setup | The same, five setups | Ten setups |
-|---|---|---:|---:|---:|---:|
-| 3 points | 5% | 437 | 871 | 1,098 | 1,213 |
-| 3 points | 10% | 873 | 1,646 | 2,076 | 2,283 |
-| 5 points | 5% | 157 | 347 | 440 | 486 |
-| 5 points | 10% | 314 | 613 | 774 | 852 |
-| 5 points | 20% | 628 | 1,169 | 1,473 | 1,620 |
-| 10 points | 10% | 79 | 172 | 215 | 236 |
-| 10 points | 20% | 157 | 303 | 380 | 419 |
+**A random sample from a pool** (`pool_margin`). Only the numbers of gains and losses in the whole pool matter, not which questions they are. This is the exact chance of "no
+damage" for a pool of 12,004 questions, like MMLU-Pro's:
+
+| Questions drawn | Answers in the pool that change | 3 points, one setup / five | 5 points | 10 points |
+|---:|---:|---:|---:|---:|
+| 350 | 5% | 66% / 39% | 97% / 89% | 100% / 100% |
+| 350 | 10% | 41% / 19% | 82% / 61% | 100% / 100% |
+| 1,000 | 5% | 99% / 95% | 100% / 100% | 100% / 100% |
+| 1,000 | 10% | 87% / 69% | 100% / 99% | 100% / 100% |
+
+**A fixed set, or groups** (`unit_margin`). Here it matters which questions change. The example assumes single right-or-wrong questions that each change with the same chance,
+independently. For an 80% chance of "no damage" they need:
+
+| Margin | Answers that change | One setup | Five setups | Ten setups |
+|---|---|---:|---:|---:|
+| 3 points | 5% | 871 | 1,098 | 1,213 |
+| 3 points | 10% | 1,646 | 2,076 | 2,283 |
+| 5 points | 5% | 347 | 440 | 486 |
+| 5 points | 10% | 613 | 774 | 852 |
+| 5 points | 20% | 1,169 | 1,473 | 1,620 |
+| 10 points | 10% | 172 | 215 | 236 |
+| 10 points | 20% | 303 | 380 | 419 |
+
+The spread is guessed right for one setup and 1.5 times too large for the lists. The chance does not rise evenly with the size.
 
 **Real questions differ, and then the chance can be far lower.** With 700 questions, 3 points and 10% changed the example gives 33%. If always the same 35 questions gain and
 the same 35 lose, there is no loss either, and the answer is never "no damage". Groups and partial grades are not covered by any figure here.
 
-The first column of numbers is today's planning formula, which falls short of 80% when few answers change
-(see [paired difference](paired_difference.md)). The others are exact for single questions, with the spread guessed right for one setup and 1.5 times too large for the lists.
-For lists they assume the strictest step of the correction, so the real chance is higher. The chance does not rise evenly with the size.
-
-What panels of these sizes can say about their own questions in the same example, if 5% of the answers change:
+What sets of these sizes can say about their own questions in the same example, if 5% of the answers change:
 
 | Questions | 3 points, one setup / five | 5 points | 10 points |
 |---:|---:|---:|---:|
