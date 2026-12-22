@@ -74,6 +74,13 @@ class SupportExportTests(unittest.TestCase):
                 json.dump(
                     {
                         "safe_id": "manifest-1",
+                        "progress": "loading",
+                        "prompt_tokens": 42,
+                        "authorization_present": "PRIVATE EXTRA",
+                        "pairingCode": "PRIVATE EXTRA",
+                        "rawOutputs": ["PRIVATE EXTRA"],
+                        "messages": [{"content": "PRIVATE EXTRA"}],
+                        "unexpected": "PRIVATE EXTRA",
                         "artifacts": [
                             {
                                 "raw_outputs": ["PRIVATE MODEL OUTPUT"],
@@ -97,6 +104,9 @@ class SupportExportTests(unittest.TestCase):
             ):
                 payload = build_support_export(run_dir=tempdir, execution_mode="local_native")
 
+        self.assertEqual(payload["manifest"]["progress"], "loading")
+        self.assertEqual(payload["manifest"]["prompt_tokens"], 42)
+        self.assertNotIn("PRIVATE EXTRA", json.dumps(payload))
         artifact = payload["manifest"]["artifacts"][0]
         self.assertEqual(payload["manifest"]["safe_id"], "manifest-1")
         self.assertEqual(artifact["raw_outputs"], "[redacted]")

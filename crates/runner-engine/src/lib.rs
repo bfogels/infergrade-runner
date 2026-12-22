@@ -473,7 +473,7 @@ pub fn redact_worker_response(value: Value, sensitive_values: &[String]) -> Valu
             entries
                 .into_iter()
                 .map(|(key, value)| {
-                    let normalized_key = key.to_lowercase().replace('-', "_");
+                    let normalized_key = key.to_lowercase();
                     let redacted_value = if normalized_key.contains("authorization")
                         || (normalized_key.contains("token") && value.is_string())
                     {
@@ -1261,18 +1261,11 @@ pub fn build_support_summary(
     let selected_selection = selected_runtime.get("selection").unwrap_or(&Value::Null);
     let first_run_status = support_first_run_status(first_run_artifact.as_ref());
     let pairing = redact_support_value(pairing_status);
-    let errors = recent_errors
+    // Log lines can contain arbitrary model traffic. Only report their count.
+    let error_count = recent_errors
         .iter()
-        .filter_map(|error| {
-            let sanitized = redact_support_text(error).trim().to_string();
-            if sanitized.is_empty() {
-                None
-            } else {
-                Some(Value::String(sanitized))
-            }
-        })
-        .take(8)
-        .collect::<Vec<_>>();
+        .filter(|line| !line.trim().is_empty())
+        .count();
     json!({
         "export_kind": "infergrade_runner_support_summary_v1",
         "secrets_excluded": true,
@@ -1281,18 +1274,14 @@ pub fn build_support_summary(
         "runtime": {
             "family": "llama.cpp",
             "native_runtime_status": runtime_status.get("native_runtime_status").cloned().unwrap_or(Value::Null),
-            "message": runtime_status.get("message").cloned().unwrap_or(Value::Null),
             "selected_runtime_status": selected_runtime.get("status").cloned().unwrap_or(Value::Null),
             "selected_runtime_id": selected_selection.get("runtime_id").cloned().unwrap_or(Value::Null),
-            "selected_channel": selected_channel,
-            "runtime_path": selected_selection.pointer("/binaries/cli").cloned().unwrap_or(Value::Null),
-            "provenance": selected_selection.get("provenance").cloned().unwrap_or_else(|| selected_selection.get("source").cloned().unwrap_or(Value::Null)),
-            "recovery": runtime_status.get("recovery").cloned().unwrap_or(Value::Null),
-            "update_policy": runtime_status.get("update_policy").cloned().unwrap_or(Value::Null),
+            "selected_channel": {"channel": selected_channel.get("channel")},
+            "runtime_path_present": selected_selection.pointer("/binaries/cli").is_some(),
         },
         "pairing": pairing,
         "first_run": first_run_status,
-        "recent_errors": errors,
+        "recent_error_count": error_count,
         "next_actions": support_next_actions(&runtime_status, first_run_artifact.as_ref()),
         "privacy": {
             "browser_visible_tokens": false,
@@ -1315,15 +1304,6 @@ fn support_first_run_status(first_run_artifact: Option<&Value>) -> Value {
             "message": "No first-run artifact was provided for this support summary.",
         });
     };
-    let artifact_path = payload
-        .pointer("/artifact/path")
-        .or_else(|| payload.pointer("/bundle_artifact/path"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let bundle_artifact_path = payload
-        .pointer("/bundle_artifact/path")
-        .cloned()
-        .unwrap_or(Value::Null);
     let uploaded = payload
         .pointer("/upload/uploaded")
         .and_then(Value::as_bool)
@@ -1338,8 +1318,8 @@ fn support_first_run_status(first_run_artifact: Option<&Value>) -> Value {
     json!({
         "status": redact_support_value(payload.pointer("/result/status").cloned().unwrap_or_else(|| Value::String("completed_or_unknown".to_string()))),
         "evidence_kind": redact_support_value(payload.pointer("/result/evidence_kind").cloned().unwrap_or(Value::Null)),
-        "artifact_path": redact_support_value(artifact_path),
-        "bundle_artifact_path": redact_support_value(bundle_artifact_path),
+        "artifact_path": "[redacted]",
+        "bundle_artifact_path": "[redacted]",
         "upload_status": upload_status,
         "upload_reason": redact_support_value(payload.pointer("/upload/reason").cloned().unwrap_or(Value::Null)),
         "run_id": redact_support_value(payload.pointer("/upload/run_id").cloned().unwrap_or(Value::Null)),
@@ -1398,50 +1378,49 @@ fn support_next_actions(runtime_status: &Value, first_run_artifact: Option<&Valu
 
 pub fn redact_support_value(value: Value) -> Value {
     match value {
-        Value::String(text) => Value::String(redact_support_text(&text)),
-        Value::Array(items) => Value::Array(items.into_iter().map(redact_support_value).collect()),
-        Value::Object(entries) => Value::Object(
-            entries
-                .into_iter()
-                .map(|(key, item)| {
-                    let normalized_key = key.to_lowercase().replace('-', "_");
-                    let redacted_value = if normalized_key.contains("authorization")
-                        || normalized_key == "access_token"
-                        || normalized_key == "runner_token"
-                        || normalized_key == "upload_token"
-                        || normalized_key == "bearer_token"
-                        || normalized_key == "pairing_code"
-                        || matches!(
-                            normalized_key.as_str(),
-                            "cookie"
-                                | "cookies"
-                                | "set_cookie"
-                                | "pair_code"
-                                | "prompt"
-                                | "raw_output"
-                                | "raw_outputs"
-                                | "model_output"
-                                | "completion_text"
-                                | "output_text"
-                                | "signed_url"
-                        ) {
-                        Value::String("[redacted]".to_string())
-                    } else {
-                        redact_support_value(item)
-                    };
-                    (key, redacted_value)
-                })
-                .collect(),
-        ),
-        other => other,
+        Value::Object(entries) => {
+            let mut result = serde_json::Map::new();
+            for (key, item) in entries {
+                let safe = match key.as_str() {
+                    "profile" | "token" if item.is_object() => redact_support_value(item),
+                    "status" | "progress" if item.is_string() => redact_support_value(item),
+                    "prompt_tokens" | "completion_tokens" if item.is_u64() => item,
+                    "access_token" => json!("[redacted]"),
+                    _ => continue,
+                };
+                result.insert(key, safe);
+            }
+            Value::Object(result)
+        }
+        Value::String(text) => {
+            if text.len() > 256 {
+                return json!("[redacted]");
+            }
+            let safe = redact_support_text(&text);
+            let label = safe.len() <= 96
+                && safe
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b));
+            if label || safe.split_whitespace().all(|part| part == "[redacted]") {
+                Value::String(safe)
+            } else {
+                json!("[redacted]")
+            }
+        }
+        Value::Null => Value::Null,
+        _ => json!("[redacted]"),
     }
 }
 
 pub fn redact_support_text(text: &str) -> String {
     // A header or signed URL can contain several tokens. Drop the whole diagnostic.
     let lower = text.to_ascii_lowercase();
-    if lower.contains("cookie:")
-        || lower.contains("authorization:")
+    let has_header = lower.match_indices(':').any(|(index, _)| {
+        let part = &lower[..index];
+        let name = part.trim_end();
+        name.ends_with("cookie") || name.ends_with("authorization")
+    });
+    if has_header
         || ((lower.contains("https://") || lower.contains("http://"))
             && ["signature=", "credential=", "signed=", "token="]
                 .iter()
@@ -4735,6 +4714,14 @@ mod tests {
 
     #[test]
     fn support_redacts_private_fields_and_entire_headers() {
+        assert_eq!(
+            redact_support_text("HTTP Set-Cookie  : session=FIXTURE_PRIVATE"),
+            "[redacted]"
+        );
+        assert_eq!(
+            redact_support_text("Authorization \t: Basic FIXTURE_PRIVATE"),
+            "[redacted]"
+        );
         let result = redact_support_value(json!({
             "Cookie": "session=FIXTURE_PRIVATE",
             "Set-Cookie": "session=FIXTURE_PRIVATE",
@@ -4743,9 +4730,16 @@ mod tests {
             "message": "HTTP Cookie: session=FIXTURE_PRIVATE; other=FIXTURE_PRIVATE",
             "error": "Authorization: Basic FIXTURE_PRIVATE",
             "download": "fetch https://example.test/file?X-Amz-Signature=FIXTURE_PRIVATE",
+            "pairingCode": "FIXTURE_PRIVATE",
+            "rawOutputs": ["FIXTURE_PRIVATE"],
+            "messages": [{"content": "FIXTURE_PRIVATE"}],
+            "authorization_present": "FIXTURE_PRIVATE",
+            "unexpected": "FIXTURE_PRIVATE",
+            "prompt_tokens": 42,
             "progress": "loading"
         }));
         assert_eq!(result["progress"], "loading");
+        assert_eq!(result["prompt_tokens"], 42);
         assert!(!result.to_string().contains("FIXTURE_PRIVATE"));
     }
 
@@ -4792,6 +4786,7 @@ mod tests {
             &[
                 "Authorization: Bearer qbhr_secret_token".to_string(),
                 "pairing failed for code IGRP-8421".to_string(),
+                "PRIVATE MODEL TRAFFIC".to_string(),
             ],
         );
 
@@ -4831,6 +4826,7 @@ mod tests {
             .any(|action| action["action"] == "retry_upload"));
         let rendered = serde_json::to_string(&summary).expect("summary JSON");
         assert!(!rendered.contains("qbhr_secret_token"));
+        assert!(!rendered.contains("PRIVATE MODEL TRAFFIC"));
         assert!(!rendered.contains("qbhr_reason_secret"));
         assert!(!rendered.contains("qbhr_run_secret"));
         assert!(!rendered.contains("igrp_bundle_secret"));
