@@ -16,6 +16,7 @@ import "./styles.css";
 import {pageState,setPageState} from "./desktopState.js";
 import {devicePairingController} from "./devicePairing.js";
 import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck} from "./desktopNavigation.js";
+import { modelSource } from './desktopViews.js';
 initDesktopNavigation();
 import packageInfo from "../package.json";
 import {
@@ -220,6 +221,8 @@ let modelCachePayload = null;
 let modelCachePage = 0;
 let savedTokenAvailable = false;
 let runnerProfileAvailable = false;
+// Until the saved connection has been read once, "not connected" is only a default.
+let pairingRead = false;
 let desktopActivity = null;
 let homeResults = null;
 let finishNotifications = null;
@@ -412,7 +415,7 @@ function renderPrimaryReadiness() {
   document.documentElement.dataset.paired = paired ? "true" : "false";
   document.documentElement.dataset.listening = listening ? "true" : "false";
   renderHubDisplay();
-  updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
+  updateHome({paired,pairingRead,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,
     savedRun:savedRunStanding({visible:Boolean(assignmentPanel&&!assignmentPanel.hidden),runId:currentAssignmentRunId,phase:currentAssignmentPhase,hubState:hubRun.state(currentAssignmentRunId)}),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
@@ -1093,8 +1096,8 @@ function renderModelCache(payload = null) {
       ? `${count} cached model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.`
       : "No cached model artifacts.";
   }
-  setPageState('models',{library:{...pageState('models').library,downloads:artifacts},cacheError:false,cacheStatus:count ? `${count} downloaded model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.` : "No downloaded models."});
-  setPageState('home',{downloadedModels:artifacts.map(model=>displayCacheArtifactName(model.name))});
+  setPageState('models',{library:{...pageState('models').library,downloads:artifacts},cacheError:false,cacheStatus:count ? `${count} downloaded model${count === 1 ? "" : "s"} using ${formatBytes(bytes)}.` : ""});
+  setPageState('home',{downloadsUnread:false,downloadedModels:artifacts.map(model=>({name:displayCacheArtifactName(model.name),source:modelSource({...model,origin:'download'})}))});
 
 }
 
@@ -1113,7 +1116,7 @@ async function refreshModelCache() {
   }
   let payload;
   try {payload = await invoke("desktop_model_cache_status");}
-  catch(error){setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});throw error;}
+  catch(error){setPageState('models',{cacheError:true,cacheStatus:"Could not read downloads. Try again."});setPageState('home',{downloadsUnread:true});throw error;}
   renderModelCache(payload);
   return payload;
 }
@@ -1135,11 +1138,15 @@ async function clearModelCache() {
     }
     const payload = await invoke("clear_desktop_model_cache");
     renderModelCache(payload.status);
+    const removed = payload.removed_count || 0;
+    setPageState('models',{cacheStatus:removed ? `Cleared ${removed} download${removed === 1 ? "" : "s"}, ${formatBytes(payload.removed_bytes)}.` : "Nothing was cleared."});
     appendLog(`Cleared ${payload.removed_count || 0} cached model artifact(s), ${formatBytes(payload.removed_bytes)}.`);
     return payload;
   } finally {
     if (clearModelCacheButton) {
       clearModelCacheButton.disabled = false;
+      // With nothing left to clear the button is gone. Focus stays on the page it was on.
+      if (clearModelCacheButton.hidden) clearModelCacheButton.closest("[data-desktop-view]")?.querySelector("h1")?.focus({ preventScroll: true });
     }
   }
 }
@@ -1675,6 +1682,7 @@ async function updateTokenState() {
     const invoke = await loadTauriInvoke();
     if (invoke) {
       const status = await invoke("runner_pairing_status");
+      pairingRead = true;
       hasToken = status?.token?.status === "present";
       savedTokenAvailable = hasToken;
       runnerProfileAvailable = status?.profile?.status === "present";
@@ -1700,6 +1708,7 @@ async function updateTokenState() {
     }
     hasToken = false;
   } catch (error) {
+    pairingRead = true;
     savedTokenAvailable = false;
     runnerProfileAvailable = false;
     setDesktopConnectionKey('');
@@ -1710,6 +1719,7 @@ async function updateTokenState() {
     appendLog(`Could not read saved token: ${error.message || error}`);
     return;
   }
+  pairingRead = true;
   savedTokenAvailable = hasToken;
   runnerProfileAvailable = false;
   setDesktopConnectionKey('');

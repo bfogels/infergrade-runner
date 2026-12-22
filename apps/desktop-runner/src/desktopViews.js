@@ -58,7 +58,8 @@ export function homePresentation(state = {}) {
       action: "Check pause setting",
       target: "pause-retry",
     };
-  if (state.paused)
+  // Before connecting, pausing is a choice about later. Connecting is still the next step.
+  if (state.paused && state.paired)
     return {
       title: "Paused",
       sentence: "Current work can finish; new benchmarks will wait.",
@@ -85,8 +86,9 @@ export function homePresentation(state = {}) {
   if (!state.paired)
     return {
       title: "Connect this machine",
-      sentence:
-        "Approve this machine in your browser to receive benchmarks from Hub.",
+      sentence: state.paused
+        ? "Approve this machine in your browser. New jobs stay paused until you resume them."
+        : "Approve this machine in your browser to receive benchmarks from Hub.",
       action: "Connect in browser",
       target: "connect",
     };
@@ -138,6 +140,21 @@ export function homePresentation(state = {}) {
     target: state.listening ? "hub" : "listen",
   };
 }
+// Files Runner downloaded and files other apps keep are both here, so each says where it is from.
+export function homeModels({ downloadedModels, localModels, downloadsUnread, localUnread } = {}) {
+  const models = [...(downloadedModels || []), ...(localModels || [])];
+  const more = models.length - 3;
+  const unread = downloadsUnread || localUnread;
+  return `${models.slice(0, 3)
+    .map((model) => `<p class="home-model"><span>${escapeHtml(model.name)}</span> <span class="meta">${escapeHtml(model.source)}</span></p>`)
+    .join("")}${more > 0 ? `<p class="meta">and ${more} more</p>` : ""}${
+    unread ? '<p class="meta">Some model files could not be read. Open the library to try again.</p>'
+      : models.length ? "" : `<p class="meta">${downloadedModels && localModels ? "No model files found." : "Checking for model files…"}</p>`}`;
+}
+// Known not to be connected, as opposed to not having looked yet.
+export const isUnpaired = (state = {}) => state.paired === false && state.pairingRead !== false;
+// A machine that was connected before needs to reconnect, not an introduction.
+export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailure;
 export function renderHome(state = {}) {
   const hero = homePresentation(state);
   return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"')}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
@@ -157,25 +174,18 @@ export function renderHome(state = {}) {
    )
    .join("")}</ol><p class="hint" data-assignment-check hidden></p></div>
  <p class="destination">Results go to your paired Hub; local checks stay on this machine.</p><div class="actions">${button("data-assignment-start-listening", "Start listening", "hidden")}${button("data-assignment-install-runtime", "Install runtime and retry", "hidden")}${button('data-open-hub data-hub-target="assignment"', "View in Hub")}${button("data-view-logs", "View logs", 'class="ghost"')}${button("data-retry-first-run-upload", "Retry upload", "hidden")}${button("data-copy-artifact-path", "Copy artifact path", "hidden")}${button("data-first-run-again", "Check again", "hidden")}${button("data-first-run-another-model", "Choose another model", "hidden")}</div></section>
- <div data-slot="private-running">${slot(state, "private-running")}</div><section class="card" data-home-recent><h2>Recent results</h2><div data-slot="home-results"><p class="meta">Your accepted results appear here after a benchmark.</p></div></section>
- <div class="duo"><section class="card"><h2>This machine</h2><strong data-machine-hardware>${escapeHtml(state.hardware || "Checking hardware…")}</strong><p class="meta" data-machine-fit>Model fit is checked before each benchmark.</p><div class="examples" data-home-models>${(
-   state.downloadedModels || []
- )
-   .slice(0, 3)
-   .map((name) => `<span>${escapeHtml(name)}</span>`)
-   .join(
-     "",
-   )}</div></section><section class="card"><h2>Already on this machine</h2><div data-home-local-models>${
-   state.localModels?.length
-     ? state.localModels
-         .slice(0, 3)
-         .map((name) => `<p class="meta">${escapeHtml(name)}</p>`)
-         .join("")
-     : '<p class="meta">No local model files found.</p>'
- }</div>${button("data-go-models", "View model library", 'class="ghost"')}</section></div>`;
+ <div data-slot="private-running">${slot(state, "private-running")}</div><section class="card" data-home-recent><div data-home-steps ${showsSteps(state) ? "" : "hidden"}><h2>How benchmarks work</h2><ol class="steps"><li>Approve this machine in your browser.</li><li>Choose a model and a task in Hub.</li><li>Runner downloads the model if needed, runs it here and sends the result to Hub.</li></ol></div><div data-home-results ${showsSteps(state) ? "hidden" : ""}><h2>Recent results</h2><div data-slot="home-results"><p class="meta">Your accepted results appear here after a benchmark.</p></div></div></section>
+ <div class="duo"><section class="card"><h2>This machine</h2><strong data-machine-hardware>${escapeHtml(state.hardware || "Checking hardware…")}</strong><p class="meta" data-machine-fit>Model fit is checked before each benchmark.</p></section><section class="card"><h2>Models on this machine</h2><div data-home-models>${homeModels(state)}</div>${button("data-go-models", "View model library", 'class="ghost"')}</section></div>`;
+}
+// Clear removes InferGrade's own downloads that are not kept. Offer it only when a
+// successful read shows one, and never call the cache clean from an empty list.
+export function canClearDownloads({ library, cacheError } = {}) {
+  return !cacheError && Boolean(library?.downloads?.some(
+    (file) => file.managed === true && file.keep === false && file.artifact_id,
+  ));
 }
 export function renderModels(state = {}) {
-  return `<h1 tabindex="-1">Models</h1><p class="sub">Your local model library.</p><div class="library card"><h2>Model library</h2><div data-library>${renderLibrary(state.library || {})}</div><div data-slot="discovery"></div><p class="meta" data-model-cache-status role="status">${escapeHtml(state.cacheStatus || "Checking downloads…")}</p><div class="actions">${button("data-refresh-model-cache", "Retry downloads", state.cacheError ? "" : "hidden")}${button("data-clear-model-cache", "Clear unkept downloads", 'class="ghost"')}</div></div><div data-slot="storage">${slot(state, "storage")}</div>
+  return `<h1 tabindex="-1">Models</h1><p class="sub">Your local model library.</p><div class="library card"><h2>Model library</h2><div data-library>${renderLibrary(state.library || {})}</div><div data-slot="discovery"></div><p class="meta" data-model-cache-status role="status">${escapeHtml(state.cacheStatus ?? "Checking downloads…")}</p><div class="actions">${button("data-refresh-model-cache", "Retry downloads", state.cacheError ? "" : "hidden")}${button("data-clear-model-cache", "Clear unkept downloads", canClearDownloads(state) ? 'class="ghost"' : 'class="ghost" hidden')}</div></div><div data-slot="storage">${slot(state, "storage")}</div>
  <details class="card check-panel" data-check-panel><summary>Check a model offline</summary><p class="meta">Local reports stay on this machine; endpoint checks follow the Hub handoff.</p><div class="seg" role="group" aria-label="Use case">${[
    ["general_assistant", "Assistant"],
    ["agentic_coding", "Coding"],
@@ -208,7 +218,8 @@ export function renderSettings(state = {}) {
  <details><summary>Checks & connection details</summary><p data-native-suite-status></p><p data-runtime-runner-version></p><p data-runner-cli-version></p><p data-hub-connection-status></p><p data-pairing-readiness-status></p><p data-container-runtime-status></p><p data-model-preflight-status></p><p data-last-check-label></p>${button("data-repair-pairing", "Reconnect")}</details></div></details>`;
 }
 
-export function renderLibrary({ found = [], downloads = [], page = 0 } = {}) {
+export function renderLibrary({ found: foundFiles, downloads: downloadedFiles, page = 0 } = {}) {
+  const found = foundFiles || [], downloads = downloadedFiles || [];
   const rows = [
     ...found.map((file) => ({ ...file, origin: "external" })),
     ...downloads.map((file) => ({ ...file, origin: "download" })),
@@ -224,12 +235,14 @@ export function renderLibrary({ found = [], downloads = [], page = 0 } = {}) {
         .slice(page * 5, page * 5 + 5)
         .map(
           (file) =>
-            `<div class="model-row" data-model-id="${eModel(file.artifact_id || file.path || file.name)}"><div class="grow"><strong title="${eModel(file.name)}">${eModel(modelDisplayName(file.name))}</strong><p class="meta">${eModel(file.quantization || file.quant || "Quant unverified")} · ${bytes(file.size_bytes)} · ${eModel(file.origin === "download" ? "InferGrade" : file.source || "Local folder")} · ${libraryLastUsed(file.last_used_at)}</p></div>${file.origin === "download" && file.managed ? `<label>Keep <input type="checkbox" data-library-keep="${eModel(file.artifact_id)}" aria-label="Keep ${eModel(file.name)}" ${file.keep ? "checked" : ""}></label><button type="button" data-library-delete="${eModel(file.artifact_id)}" ${file.keep ? "disabled" : ""}>Delete</button>` : `<button type="button" data-library-check="${eModel(file.path)}" ${file.format === "safetensors" ? "disabled" : ""}>Check</button><span class="meta" title="Runner preserves files owned by other apps.">External file</span>`}<details><summary aria-label="Details for ${eModel(file.name)}">Details</summary><p>${eModel(file.name)}</p><p>${eModel(file.path || file.name)}</p><p class="meta">${eModel(file.reason || "File names do not verify publisher, quantization or memory fit.")}</p>${file.format === "safetensors" ? '<p class="meta">Use infergrade models convert with a compatible llama.cpp converter to create a GGUF; source files stay unchanged.</p>' : ""}</details></div>`,
+            `<div class="model-row" data-model-id="${eModel(file.artifact_id || file.path || file.name)}"><div class="grow"><strong title="${eModel(file.name)}">${eModel(modelDisplayName(file.name))}</strong><p class="meta">${eModel(file.quantization || file.quant || "Quant unverified")} · ${bytes(file.size_bytes)} · ${eModel(modelSource(file))}${file.origin === "download" || file.last_used_at != null ? " · " + libraryLastUsed(file.last_used_at) : ""}</p></div>${file.origin === "download" && file.managed ? `<label>Keep <input type="checkbox" data-library-keep="${eModel(file.artifact_id)}" aria-label="Keep ${eModel(file.name)}" ${file.keep ? "checked" : ""}></label><button type="button" data-library-delete="${eModel(file.artifact_id)}" ${file.keep ? "disabled" : ""}>Delete</button>` : `<button type="button" data-library-check="${eModel(file.path)}" ${file.format === "safetensors" ? "disabled" : ""}>Check</button><span class="meta" title="Runner preserves files owned by other apps.">External file</span>`}<details><summary aria-label="Details for ${eModel(file.name)}">Details</summary><p>${eModel(file.name)}</p><p>${eModel(file.path || file.name)}</p><p class="meta">${eModel(file.reason || "File names do not verify publisher, quantization or memory fit.")}</p>${file.format === "safetensors" ? '<p class="meta">Use infergrade models convert with a compatible llama.cpp converter to create a GGUF; source files stay unchanged.</p>' : ""}</details></div>`,
         )
         .join(
           "",
         )}</div>${pages > 1 ? `<div class="actions"><button type="button" data-library-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button><span>Page ${page + 1} of ${pages}</span><button type="button" data-library-page="${page + 1}" ${page + 1 === pages ? "disabled" : ""}>Next</button></div>` : ""}`
-    : '<p class="meta">No models found yet.</p>';
+    : foundFiles && downloadedFiles
+      ? '<p class="meta">No models found. A benchmark downloads the model it needs. You can also add a folder you already use.</p>'
+      : "";
 }
 // This is filename formatting only, never verified model identity or quantization.
 export function modelDisplayName(name) {
@@ -239,6 +252,7 @@ export function modelDisplayName(name) {
     .replaceAll("-", " ");
 }
 const eModel = escapeHtml;
+export const modelSource = (file) => file.origin === "download" ? "InferGrade" : file.source || "Local folder";
 
 function stageState(id, assignment) {
   if (!assignment) return "pending";

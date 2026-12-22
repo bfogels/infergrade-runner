@@ -283,18 +283,27 @@ a {
   background: var(--redbg);
   color: var(--red);
 }
-.examples {
-  display: flex;
-  flex-wrap: wrap;
+.steps {
+  margin: 8px 0 2px;
+  padding-left: 20px;
+  display: grid;
   gap: 6px;
-  margin-top: 8px;
 }
-.examples span {
-  font-size: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--rc);
-  padding: 3px 8px;
-  background: var(--card);
+.home-model {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 0;
+}
+.home-model > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.home-model > .meta {
+  flex: none;
+}
+.pause-help {
+  margin: 8px 0 0;
 }
 .switch {
   position: relative;
@@ -983,6 +992,9 @@ pre {
 .desktop-admission {
   padding: 0;
   border: 0;
+}
+.desktop-admission > .pause-label {
+  flex: 1 1 100%;
 }
 .desktop-storage > p:not([data-storage-status]):last-of-type {
   font-size: 12px;
