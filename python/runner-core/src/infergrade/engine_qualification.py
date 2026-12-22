@@ -729,7 +729,7 @@ def compare_graded(folders: Mapping[str, Path], builds: Mapping[str, Mapping[str
     answer = next(iter(found["metrics"].values()))
     return {"panel": found["panel_id"], "margin": found["margin"], "weak_spots": found["weak_spots"], "replies_that_differ": found["replies_that_differ"],
             **{key: answer[key] for key in ("items", "passed", "gains", "losses", "interval", "verdict", "change_detected", "items_to_clear",
-                                              "budget_specific", "budget_label", "cut_off_check")}}
+                                              "items_for_equivalence", "method_check", "budget_specific", "budget_label", "cut_off_check")}}
 
 
 def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[str, Any]:

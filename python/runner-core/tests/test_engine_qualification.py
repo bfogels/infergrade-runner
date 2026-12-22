@@ -716,6 +716,16 @@ class GradedTests(unittest.TestCase):
                 self.assertEqual(self.settled({"problem": None, **self.compare(wrong, in_use)}), status)
         self.assertEqual([self.settled(graded) for graded in (None, {"problem": "client failed"})], ["unproven", "unproven"])
 
+    def test_the_record_keeps_how_often_the_method_is_wrong(self):
+        for wrong, status in ((100, "pass"), (126, "fail")):
+            graded = self.compare(range(wrong))
+            self.assertEqual(self.settled(graded), status)
+            whole = gate.paired.compare(graded["gains"], graded["losses"], graded["items"], gate.RULES["graded_margin"])
+            self.assertEqual(graded["items_for_equivalence"], whole["items_for_equivalence"])
+            self.assertEqual(graded["method_check"]["worst_error"], gate.paired.worst_errors(350, 0.05))
+            # A record from before these fields existed settles in the same way.
+            self.assertEqual(self.settled({key: value for key, value in graded.items() if key not in ("method_check", "items_for_equivalence")}), status)
+
     def test_only_the_build_may_differ(self):
         with self.assertRaisesRegex(lane.HarnessError, "another build"):
             self.compare(range(100), identity={"server": {"binary_sha256": "9" * 64, "beside_binary_sha256": "4" * 64, "context_tokens": 8192}})
