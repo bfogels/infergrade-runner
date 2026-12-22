@@ -1,8 +1,9 @@
-"""A regrade reads llama-server's own log again: a report that this log does not support is not regraded.
+"""A regrade reads llama-server's own log again, and takes the answers from the pinned dataset.
 
 Synthetic run. No server, no harness and no model: only what a finished run leaves in its folder.
 """
 import copy
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -148,6 +149,34 @@ class SavedLogTests(unittest.TestCase):
         self.refused("server_used_another_sampler")
         self.finished(log_of(self.lengths, chain="logits -> temp-ext -> dist"))
         self.refused("server_did_not_sample_greedily")
+
+
+class PinnedAnswerTests(unittest.TestCase):
+    def test_the_harness_grades_against_the_pinned_answers_and_not_the_copy_in_the_run(self):
+        """A key changed together with its grade once passed as an identical regrade, on panels without a second scorer."""
+        pinned = [{"prompt": "[]", "answer": "right"}, {"prompt": "[]", "answer": "also right"}]
+        given = []
+
+        def harness(command, *_rest):
+            options = json.loads(command[command.index("--dataset-args") + 1])
+            given.extend(lane._jsonl(Path(options["openai_mrcr"]["local_path"]) / "default_train.jsonl"))
+
+        for own in ('{"answer":"what the model said","prompt":"[]"}\n', None):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as temporary:
+                private, scratch = Path(temporary) / "private", Path(temporary) / "scratch"
+                for folder in (private / "harness", private / "dataset", scratch):
+                    folder.mkdir(parents=True)
+                if own:
+                    (private / "dataset/default_train.jsonl").write_text(own)
+                identity = {"protocol": "paired_v1", "sampler": None, "limits": {"output_tokens_per_item": 256, "request_timeout_seconds": 30}, "model": {"label": "a"},
+                            "server": {"mode": "managed"}, "generation": {"seed": 1}}
+                given.clear()
+                with mock.patch.object(lane, "read_rows", return_value=pinned), mock.patch.object(lane, "_offline", side_effect=harness), \
+                        mock.patch.object(lane, "harness_env", return_value={}), mock.patch.object(lane, "_closed_base", return_value="http://127.0.0.1:9/v1"), \
+                        mock.patch.object(lane, "ingest", return_value=[{"scores": {"mrcr_score": 0.5}}]):
+                    scores = lane._regrade_evalscope(Path(temporary), private, scratch, lane.load_panel("mrcr-2needle-12-v1"), "a", identity)
+                self.assertEqual((given, scores), (pinned, [{"mrcr_score": 0.5}]))
+                self.assertEqual((private / "dataset/default_train.jsonl").read_text() if own else None, own, "the run itself stays as it was")
 
 
 if __name__ == "__main__":

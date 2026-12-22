@@ -263,6 +263,11 @@ def _canonical_row(row: Any) -> str:
     return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
+def _write_rows(folder: Path, rows: List[Any]) -> None:
+    """The pinned rows, where EvalScope reads them."""
+    (folder / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+
+
 def load_pins() -> Dict[str, Any]:
     return _load(_resources() / "harnesses.json")
 
@@ -1347,7 +1352,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         folder.mkdir(exist_ok=True, mode=0o700)
     (private / ".env").write_text("")  # Inspect loads the nearest .env above it, which could change the prompts
     if panel["harness"] == "evalscope":
-        (private / "dataset" / "default_train.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+        _write_rows(private / "dataset", rows)
     work, label = private / "harness", request["model"]["label"]
     for kind in ("predictions", "reviews"):
         for path in _native_files(work, kind, label, panel["benchmark"]):
@@ -1735,16 +1740,18 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
                        identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    work = scratch / "harness"
+    work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
     shutil.copytree(private / "harness", work)
+    # The answers to grade against come from the pinned dataset, never from the copy in the run's own folder.
+    dataset.mkdir(mode=0o700)
+    _write_rows(dataset, rows)
     request = _asked(identity)
-    _offline(harness_command(home, request, panel, _closed_base(), private / "dataset", work, reuse=True, rescore=True),
+    _offline(harness_command(home, request, panel, _closed_base(), dataset, work, reuse=True, rescore=True),
              harness_env(home, scratch), scratch, "the harness could not regrade the saved replies")
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
         raise HarnessError("regrading changed the saved replies")
-    rows = read_rows(home, panel)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 
