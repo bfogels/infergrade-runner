@@ -5,6 +5,7 @@ import {initAdmissionSettings} from './admissionSettings.js';
 import {initGpuSettings} from './gpuSettings.js';
 import {initStorageControls} from './storageControls.js';
 import { askFirst } from './askFirst.js';
+import { inTurn } from './ownChecks.js';
 import {initMachineSettings} from './machineSettings.js';
 import {initBackgroundSettings,listenerEventMatches} from './backgroundSettings.js';
 import { initModelDiscovery, selectableLocalModel } from './modelDiscovery.js';
@@ -1587,7 +1588,7 @@ async function loadTauriInvoke() {
   }
   if (!tauriInvoke) {
     const core = await import("@tauri-apps/api/core");
-    tauriInvoke = core.invoke;
+    tauriInvoke = inTurn(core.invoke);
   }
   return tauriInvoke;
 }
