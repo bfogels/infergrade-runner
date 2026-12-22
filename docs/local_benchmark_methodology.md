@@ -130,7 +130,3 @@ They do not support claims like:
 - cross-family quant or model-quality ranking from perplexity alone
 - decision-grade evidence without implemented thresholds and gates
 - public gold evidence without gold controls and maintainer review
-
-## Future Backlog
-
-Adaptive model-vs-model testing, local dollar-cost estimation, broad SWE-bench, LiveCodeBench, runnable GPQA, public leaderboard mechanics, and cloud benchmark execution remain future work. They should not be mixed into the v0.2.7 contract slice.
