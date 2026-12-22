@@ -35,6 +35,14 @@ Styles only. No markup, copy or behaviour changed.
 
 Checked the same way as the first pass, on the same nine Home states and four pages in both themes: 131 tests and the build, the capability test, the acceptance script, 0 axe violations, no console errors, no horizontal overflow. The screens and `browser-receipts.json` in this folder are from this pass.
 
+## Third pass: a stopped run says where it stopped
+
+Behaviour, not style, found while reviewing the screens above. The worker sends progress 100 with every failure and interruption, and the app read any progress of 90 or more as the Upload stage. A failed download showed Download to Benchmark as done and Upload blocked; an interrupted run showed Upload under a "Running" heading; a benchmark at 93% showed Upload before any upload began.
+
+A run is now placed by, in order, what its phase states, the worker's own structured stage (`preflight.stage`), then the wording of the phase and check. Progress is never read as a stage. A stopped run ("Needs attention" or "Interrupted") is placed only by what its failure names, with an empty bar, and no stage is claimed when nothing names one. The two "needs attention" screens in this folder are from this pass: the fixture's failure carries only the text "The model could not load", so no stage is marked.
+
+Checked with the fixture's event bridge in Chromium at 1000×700, replaying five events as the worker serializes them plus two failures; 133 tests, the build, the capability test and the acceptance script pass; axe reports no violations on the nine Home states and four pages in both themes.
+
 ## What it keeps
 
 Everything in the [redesign record](../runner-redesign/README.md): four pages, pause in the sidebar, every capability within two clicks of Home, recovery buttons only in the matching state, the copy rules, and the theme choices (system, light, dark).
