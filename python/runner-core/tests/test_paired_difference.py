@@ -1,12 +1,14 @@
 """Calibration is computed exactly for pass/fail items, and simulated for grouped ones."""
 import math
+from pathlib import Path
 import random
+import re
 import unittest
 
 from infergrade import paired_difference as paired
 
 _LOG_FACTORIAL = [0.0]
-for _n in range(1, 1001):
+for _n in range(1, 2501):
     _LOG_FACTORIAL.append(_LOG_FACTORIAL[-1] + math.log(_n))
 
 
@@ -34,7 +36,91 @@ def false_all_clear(items, margin, flip_rate):
     return total
 
 
+def chances(items, margin, flip_rate, difference):
+    """Exact chance of each statement for a true difference, over every table that is not absurdly rare."""
+    p_gain, p_loss, z = (flip_rate + difference) / 2, (flip_rate - difference) / 2, 1.959964
+    found = dict.fromkeys(("no_damage", "damage", "equivalent", "loss", "gain"), 0.0)
+
+    def likely(p):
+        spread = 7 * math.sqrt(items * p * (1 - p))
+        return range(max(0, int(items * p - spread - 3)), min(items, int(items * p + spread + 12)) + 1) if p > 1e-12 else (0,)
+
+    for losses in likely(p_loss):
+        for gains in likely(p_gain):
+            if gains + losses <= items:
+                low, middle, high = (paired._score(gains, losses, items, at) for at in (-margin, 0.0, margin))
+                weight = chance(items, gains, losses, p_gain, p_loss)
+                for name, true in (("no_damage", low > z), ("damage", low < -z), ("equivalent", low > z and high < -z), ("loss", middle < -z), ("gain", middle > z)):
+                    found[name] += weight * true
+    return found
+
+
 class PairedDifferenceTests(unittest.TestCase):
+    def test_the_documented_error_rates_on_every_side(self):
+        """At a true loss of exactly the margin, "damage beyond it" is as wrong as "no damage"."""
+        text = " ".join((Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8").split())
+        worst = chances(134, 0.03, 0.038, -0.03)["damage"]  # the worst cell of a scan over 10 to 1,000 items
+        self.assertIn("| The loss exceeds the margin | It equals the margin | %.1f%% |" % (100 * worst), text)
+        self.assertLess(worst, 0.0531)
+        self.assertLess(chances(48, 0.03, 0.5, 0.0)["loss"], 0.0269)
+        for items, flips in ((125, 0.03), (300, 0.03), (300, 0.1)):
+            loss, gain = chances(items, 0.03, flips, -0.03), chances(items, 0.03, flips, 0.03)
+            self.assertLessEqual(loss["equivalent"], 0.0255)
+            self.assertAlmostEqual(loss["equivalent"], gain["equivalent"], places=9)
+            self.assertAlmostEqual(loss["loss"], gain["gain"], places=9)
+
+    def test_equivalence_needs_more_items_than_no_damage(self):
+        for flips, margin, clear, equal in ((0.07, 0.03, 611, 818), (0.10, 0.03, 873, 1168), (0.20, 0.03, 1745, 2335), (0.10, 0.05, 314, 421)):
+            self.assertEqual((paired.items_to_clear(flips, margin), paired.items_for_equivalence(flips, margin)), (clear, equal))
+        # What the two sizes really give. At the smaller one, "equivalent" is hardly better than a coin toss.
+        small, large = chances(314, 0.05, 0.1, 0.0), chances(421, 0.05, 0.1, 0.0)
+        self.assertTrue(0.75 < small["no_damage"] < 0.80 and small["equivalent"] < 0.55 and 0.75 < large["equivalent"] < 0.80)
+        # A gain never hurts "no damage". It makes "equivalent" exactly as hard as a loss of that size does.
+        self.assertEqual(paired.items_to_clear(0.1, 0.03, 0.01), 873)
+        self.assertEqual(paired.items_for_equivalence(0.1, 0.03, 0.01), paired.items_for_equivalence(0.1, 0.03, -0.01))
+        self.assertGreater(paired.items_for_equivalence(0.1, 0.03, 0.01), 1168)
+        self.assertIsNone(paired.items_for_equivalence(0.1, 0.03, 0.03))
+        self.assertEqual(paired.items_for_equivalence(0.0, 0.03), 125)
+
+    def test_the_documented_chances_of_the_planned_sizes(self):
+        text = (Path(__file__).resolve().parents[3] / "docs/paired_difference.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| (\d) points \| (\d+)% \| ([\d,]+) \| (\d+)% \| (\d+)% \| ([\d,]+) \| (\d+)% \|$", text, re.MULTILINE)
+        self.assertEqual(len(rows), 7)
+        for row in rows:
+            margin, flips, clear, no_damage, by_luck, equal, equivalent = (int(cell.replace(",", "")) for cell in row)
+            with self.subTest(margin=margin, flips=flips):
+                self.assertEqual((paired.items_to_clear(flips / 100, margin / 100), paired.items_for_equivalence(flips / 100, margin / 100)), (clear, equal))
+                small, large = (chances(size, margin / 100, flips / 100, 0.0) for size in (clear, equal))
+                for shown, exact in ((no_damage, small["no_damage"]), (by_luck, small["equivalent"]), (equivalent, large["equivalent"])):
+                    self.assertAlmostEqual(shown, 100 * exact, delta=0.51)
+
+    def test_ruling_out_damage_does_not_settle_equivalence(self):
+        def plans(gains, losses, items):
+            answer = paired.compare(gains, losses, items, 0.03)
+            return answer["verdict"], answer["items_to_clear"], answer["items_for_equivalence"]
+
+        nothing = {"if_nothing_really_changed": None, "if_this_difference_is_real": None}
+        verdict, clear, equal = plans(60, 40, 1000)
+        self.assertEqual((verdict, clear), ("no_damage_beyond_margin", nothing))
+        self.assertEqual(equal, {"if_nothing_really_changed": 1168, "if_this_difference_is_real": 7849})
+        self.assertEqual(plans(40, 60, 1000)[2], equal, "a loss of the same size needs the same panel")
+        for settled in ((20, 22, 1000), (5, 60, 460), (60, 5, 460)):  # equivalent, a large loss, a large gain
+            self.assertEqual(plans(*settled)[2], nothing)
+
+    def test_missing_grades_and_other_scales_are_refused(self):
+        for wrong in (None, 1, 0.5):
+            with self.assertRaises(ValueError):
+                paired.flips({"a": True, "b": False}, {"a": True, "b": wrong})
+        with self.assertRaises(ValueError):  # percentages
+            paired.compare_groups({str(n): [n % 7 - 3.0] for n in range(200)}, 0.03)
+
+    def test_repeats_of_a_question_do_not_make_a_larger_panel(self):
+        """28 questions asked three times. As 84 items the same changes would read as a certain loss."""
+        self.assertEqual(paired.compare(0, 12, 84, 0.03)["change_detected"], "loss")
+        for repeats in (1, 3):
+            answer = paired.compare_groups({str(n): [-1 if n < 4 else 0] * repeats for n in range(28)}, 0.03)
+            self.assertEqual((answer["groups"], answer["change_detected"], answer["verdict"]), (28, None, "unresolved"))
+
     def test_a_true_loss_at_the_margin_is_rarely_called_safe(self):
         worst = max(false_all_clear(items, margin, flips) for items in (100, 300, 460, 1000) for margin in (0.03, 0.05)
                     for flips in (margin, margin + 0.01, 0.1, 0.2, 0.24, 0.3))
