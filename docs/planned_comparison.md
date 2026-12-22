@@ -25,7 +25,7 @@ out is refused, because dropping a setup after seeing results breaks the promise
 
 **The plan ties each name to one setup**: model file, server build and settings, limits, harness, Runner code and panel, all from the
 request. A run of any other setup under that name is refused, so results cannot change places. So are runs that began before the plan, other seeds than the
-planned ones, one setup under two names, and everything that the comparison of two runs refuses. If you update Runner after planning, make a new plan before the runs.
+planned ones, one setup under two names, and everything that the comparison of two runs refuses. Servers have to be llama.cpp servers that Runner starts; plans for its vLLM container are not built yet. If you update Runner after planning, make a new plan before the runs.
 
 **What the plan cannot show:** that it came first. The time in it is its author's word. Without `--recorded-sha256` the answer says so. It also cannot
 show how often a setup was run before the runs you hand in.

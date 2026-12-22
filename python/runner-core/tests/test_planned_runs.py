@@ -271,6 +271,10 @@ class RequestTests(cache_tests.Lane, unittest.TestCase):
         attached = {**request, "server": {"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, "model": {"label": "m"}}
         with self.assertRaisesRegex(plans.PlanError, "servers that Runner starts"):
             planned.setup_of(attached, self.work / "cache")
+        container = {**request, "server": {"mode": "managed_vllm", "cards": [0], "format": "bfloat16", "context_tokens": 4096, "max_sessions": 2, "memory_share": 0.9, "prefix_caching": False},
+                     "model": {"label": "m", "repository": "org/m", "revision": "a" * 40, "folder": str(self.work), "files": {"config.json": "0" * 64, "model.safetensors": "1" * 64}}}
+        with self.assertRaisesRegex(plans.PlanError, "vLLM container cannot be planned yet"):
+            planned.setup_of(container, self.work / "cache")
 
 
 if __name__ == "__main__":

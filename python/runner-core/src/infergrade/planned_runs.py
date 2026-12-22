@@ -43,8 +43,8 @@ def _setup(identity: Mapping[str, Any]) -> Dict[str, Any]:
 
 def setup_of(request: Any, cache: Path) -> Dict[str, Any]:
     """The setup that this run request will give, with the harness as it is installed now. The run checks the model and server files itself."""
-    checked = lane.validate_request(request, cache_types=True)
-    plans._need(checked["server"]["mode"] == "managed", "a plan needs servers that Runner starts. Nothing proves what an attached one runs")
+    checked = lane.validate_request(request, vllm=True, cache_types=True)  # vLLM only to say below why not
+    plans._need(checked["server"]["mode"] == "managed", "a plan needs llama.cpp servers that Runner starts. Nothing proves what an attached server runs, and runs on Runner's vLLM container cannot be planned yet")
     panel = lane.load_panel(checked["panel"])
     checked, problem = lane.documents.with_load(checked, panel)
     plans._need(not problem, problem or "")
