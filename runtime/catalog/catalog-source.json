@@ -1,15 +1,15 @@
 {
   "versions": {
     "root": 1,
-    "timestamp": 8,
-    "snapshot": 8,
+    "timestamp": 10,
+    "snapshot": 9,
     "targets": 8
   },
-  "activation_status": "active",
+  "activation_status": "staged_candidate",
   "expires_unix": {
     "root": 1942272000,
-    "timestamp": 1787184000,
-    "snapshot": 1792454400,
+    "timestamp": 1800230400,
+    "snapshot": 1805414400,
     "targets": 1816041600
   },
   "signing_environment": "production",
