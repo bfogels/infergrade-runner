@@ -451,9 +451,9 @@ function formatBytes(value = 0) {
 
 const ASSIGNMENT_STAGE_ORDER = ["download", "verify", "load", "benchmark", "publish", "complete"];
 
-function renderAssignmentStages({ phase = "", checkName = "", progress = 0, waitingForListener = false } = {}) {
+function renderAssignmentStages({ phase = "", checkName = "", waitingForListener = false, preflightStage = "" } = {}) {
   if (!assignmentStages.length) return;
-  const currentId = assignmentProgressStage({ phase, checkName, progress, waitingForListener });
+  const currentId = assignmentProgressStage({ phase, checkName, waitingForListener, preflightStage });
   const currentIndex = ASSIGNMENT_STAGE_ORDER.indexOf(currentId);
   const isComplete = String(phase || "").toLowerCase() === "complete";
   const isBlocked = assignmentStopped(phase);
@@ -574,6 +574,7 @@ function renderAssignmentActive({
   remaining = "",
   runId = "",
   waitingForListener = false,
+  preflightStage = "",
 } = {}) {
   if (!assignmentPanel) {
     return;
@@ -620,12 +621,11 @@ function renderAssignmentActive({
     startAssignmentClock();
   }
   if (assignmentProgressBar) {
-    const boundedProgress = Math.max(0, Math.min(100, Number(progress) || 0));
+    // A stopped run reports 100 wherever it stopped. An empty bar claims nothing.
+    const boundedProgress = assignmentStopped(phase) ? 0 : Math.max(0, Math.min(100, Number(progress) || 0));
     assignmentProgressBar.style.width = `${boundedProgress}%`;
-    // A stopped run reports 100. Its bar says "stopped", not "nearly done".
-    assignmentProgressBar.dataset.stopped = String(assignmentStopped(phase));
   }
-  renderAssignmentStages({ phase, checkName, progress, waitingForListener });
+  renderAssignmentStages({ phase, checkName, waitingForListener, preflightStage });
   setPageState('home',{assignment:{state:waitingForListener?'waiting-for-listener':'active',title,phase,description,progress,checkName,waitingForListener,time:assignmentTime?.textContent||''}});
   renderPrimaryReadiness();
   if (assignmentStartListeningButton) {
@@ -1876,12 +1876,16 @@ function renderAssignmentFromListenerEvent(payload = {}) {
     pendingRequiredRuntime = recovery.requiredRuntime;
     pendingManagedRuntimeRepair = ["repair_saved_runtime", "install_managed_runtime"].includes(recovery.kind);
   }
+  // A stopped run's check name is the worker's error code. The description already says it in words.
+  const reportedCheck = String(payload.check_name || payload.checkName || payload.stage || "");
   renderAssignmentActive({
     title: redactSecrets(payload.title || assignmentTitleFromRunId(runId)),
     phase,
     description: redactSecrets(recovery?.description || payload.description || "Runner is processing Hub-assigned work."),
     progress: Number.isFinite(payload.progress) ? payload.progress : phase === "Complete" ? 100 : 32,
-    checkName: redactSecrets(recovery?.checkName || (phase === "Interrupted" ? "Interrupted · check this run in Hub before retrying" : "") || payload.check_name || payload.checkName || payload.stage || ""),
+    checkName: redactSecrets(recovery?.checkName || (phase === "Interrupted" ? "Interrupted · check this run in Hub before retrying" : "")
+      || (assignmentStopped(phase) && /^[a-z0-9]+(_[a-z0-9]+)+$/.test(reportedCheck) ? "" : reportedCheck)),
+    preflightStage: String(payload.preflight?.stage || ""),
     remaining: redactSecrets(payload.remaining || assignmentTimingSummary(payload.lifecycle_timing)),
     runId,
   });

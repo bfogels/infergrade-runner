@@ -42,8 +42,29 @@ test("maps assignment progress to stable user-facing stages", () => {
   assert.equal(assignmentProgressStage({ phase: "Running", checkName: "assistant suite" }), "benchmark");
   assert.equal(assignmentProgressStage({ phase: "Uploading", progress: 94 }), "publish");
   assert.equal(assignmentProgressStage({ phase: "Complete", progress: 100 }), "complete");
-  // A running job near its end is uploading.
-  assert.equal(assignmentProgressStage({ phase: "Running", progress: 95 }), "publish");
+});
+
+test("the worker's own stage outranks the wording of a check, and progress is never a stage", () => {
+  // Events as the worker sends them.
+  const event = (phase, checkName, stage, progress) => assignmentProgressStage({ phase, checkName, preflightStage: stage, progress });
+  assert.equal(event("Preparing", "Claim-bound checks pending", "non_executing", 16), "download");
+  assert.equal(event("Preparing", "Resolve exact artifact", "artifact", 24), "download");
+  assert.equal(event("Preparing", "Bind immutable runtime", "runtime_lock", 30), "verify");
+  // "runtime" in the check's name does not make loading the model a runtime check.
+  assert.equal(event("Preparing", "Load model with locked runtime", "model_load", 36), "load");
+  // 93% of the iterations and a finished benchmark are not an upload.
+  assert.equal(event("Running", "deployment", "complete", 93), "benchmark");
+  assert.equal(event("Finalizing", "finalization", "complete", 96), "benchmark");
+  assert.equal(event("Uploading", "", "complete", 97), "publish");
+  // Without a structured stage the phase still places a run.
+  assert.equal(event("Running", "deployment", "", 93), "benchmark");
+  assert.equal(event("Finalizing", "finalization", "", 96), "benchmark");
+  assert.equal(event("Preparing", "Resolve configured backend", "", 30), "download");
+  assert.equal(event("", "", "", 0), "download");
+  // A state that is not a stage of the run names none, whatever its progress.
+  for (const phase of ["New run needed", "Hub action needed", "Check in Hub"]) assert.equal(event(phase, "Terminal Hub handoff cleared", "", 100), "", phase);
+  // An unknown structured stage is ignored, not trusted.
+  assert.equal(event("Running", "assistant suite", "something_new", 50), "benchmark");
 });
 
 test("a stopped run is placed by what its failure names, never by its progress", () => {
@@ -52,6 +73,9 @@ test("a stopped run is placed by what its failure names, never by its progress",
   // A failed download did not finish Download, let alone the stages after it.
   assert.equal(stopped("Needs attention", "Model download failed"), "download");
   assert.equal(stopped("Needs attention", "artifact_download_failed"), "download");
+  // The last stage the worker reported does not place a run that has stopped.
+  assert.equal(assignmentProgressStage({ phase: "Needs attention", checkName: "Model download failed", preflightStage: "complete", progress: 100 }), "download");
+  assert.equal(assignmentProgressStage({ phase: "Interrupted", checkName: "runner_interrupted", preflightStage: "model_load", progress: 100 }), "");
   // Failures the stage list can place keep their place.
   assert.equal(stopped("Needs attention", "Model load"), "load");
   assert.equal(stopped("Needs attention", "Runtime installation required"), "verify");
