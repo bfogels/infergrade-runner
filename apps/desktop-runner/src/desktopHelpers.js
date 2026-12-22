@@ -581,6 +581,7 @@ export function assignmentPreflightPresentation({
   setupReady = false,
   staleRuntimeCleared = false,
   observedIdle = false,
+  hubState = "",
 } = {}) {
   const normalizedStatus = String(status || "").trim().toLowerCase();
   if (staleRuntimeCleared) {
@@ -646,6 +647,9 @@ export function assignmentPreflightPresentation({
     };
   }
   if (normalizedStatus === "awaiting_execution") {
+    // While Hub was looking the run up, it told the listener there was nothing to claim.
+    // The panel already says so. Setup passing does not make the run claimable.
+    if (hubState === "none") return null;
     return {
       kind: listening ? "assignment_ready_to_claim" : "assignment_ready_to_start",
       phase: listening ? "Ready to claim" : "Ready to start",

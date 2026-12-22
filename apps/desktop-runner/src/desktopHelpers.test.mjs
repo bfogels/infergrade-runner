@@ -889,3 +889,13 @@ test("what the hero may say of a saved run follows the run, its phase and Hub's 
   assert.equal(savedRunStanding({ ...run, visible: false }), "");
   assert.equal(savedRunStanding({ ...run, runId: "" }), "");
 });
+
+test("setup passing never calls a run claimable after Hub said there is nothing to claim", () => {
+  const waiting = { runId: "run_1", status: "awaiting_execution", listening: true, setupReady: true };
+  assert.equal(assignmentPreflightPresentation({ ...waiting, hubState: "queued" }).phase, "Ready to claim");
+  assert.equal(assignmentPreflightPresentation({ ...waiting, hubState: "none" }), null);
+  // Other answers are news in their own right, whatever the listener heard.
+  for (const [status, kind] of [["paused", "assignment_paused"], ["completed", "terminal_handoff_cleared"], ["running", "assignment_observed"]]) {
+    assert.equal(assignmentPreflightPresentation({ ...waiting, status, hubState: "none" }).kind, kind);
+  }
+});

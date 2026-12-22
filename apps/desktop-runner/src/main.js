@@ -705,6 +705,7 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
     setupReady: pairedForUi() && llamaRuntimeAvailable && hubConnectionVerified,
     staleRuntimeCleared,
     observedIdle: lastAssignmentEventType === "assignment_idle",
+    hubState: hubRun.state(runId),
   });
   if (!presentation) {
     return null;
