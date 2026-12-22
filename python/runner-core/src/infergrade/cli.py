@@ -21,6 +21,7 @@ from infergrade.artifacts import artifact_cache_status, default_artifact_cache_d
 from infergrade.benchmark_catalog import load_capability_catalog
 from infergrade.doctor import run_doctor
 from infergrade.environment import capture_environment
+from infergrade import experimental_setup
 from infergrade.images import install_known_images
 from infergrade.adapters.openai_compatible import OpenAICompatibleAdapter
 from infergrade.observed_runtime import (
@@ -68,6 +69,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 ADVANCED_COMMANDS = {
     "agent-tasks",
+    "experimental-setup",
     "experimental-worker",
     "endpoint-performance",
     "engine-qualification",
@@ -528,6 +530,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     experimental_jobs.add_arguments(jobs_parser)
 
+    setup_parser = subparsers.add_parser(
+        "experimental-setup",
+        help=_command_help("experimental-setup", "Experimental: name one model and server for the experimental worker.", show_advanced),
+    )
+    experimental_setup.add_arguments(setup_parser)
+
     return parser
 
 
@@ -812,6 +820,8 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "index-components":
         return index_components.command(args)
+    if args.command == "experimental-setup":
+        return experimental_setup.command(args)
     if args.command == "experimental-worker":
         return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":
