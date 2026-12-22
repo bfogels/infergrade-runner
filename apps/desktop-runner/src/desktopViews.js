@@ -104,6 +104,16 @@ export function homePresentation(state = {}) {
       action: "Check connection",
       target: "ready",
     };
+  // A run is already queued for this machine. Sending the reader to Hub to choose one would be wrong.
+  if (state.queued)
+    return {
+      title: "Ready",
+      sentence: state.listening
+        ? "A benchmark is queued for this machine. It starts when this machine claims it."
+        : "A benchmark is queued for this machine. Start listening to run it.",
+      action: state.listening ? "View queued run" : "Start listening",
+      target: state.listening ? "run" : "listen",
+    };
   return {
     title: "Ready",
     sentence: state.listening

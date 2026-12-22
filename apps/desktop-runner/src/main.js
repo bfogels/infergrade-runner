@@ -390,7 +390,8 @@ function renderPrimaryReadiness() {
   renderHubDisplay();
   updateHome({paired,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
-    hasRun:assignmentPanel&&!assignmentPanel.hidden,failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
+    hasRun:assignmentPanel&&!assignmentPanel.hidden,
+    queued:Boolean(assignmentPanel&&!assignmentPanel.hidden&&currentAssignmentRunId&&["Ready to claim","Ready to start","Handoff received"].includes(currentAssignmentPhase)),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
     running:nativeFirstRunBusy||observedRuntimeCheckRunning||assignmentPanel?.dataset.state==='active'&&currentAssignmentPhase!=='Complete'&&!assignmentWaiting(currentAssignmentPhase)&&!assignmentStopped(currentAssignmentPhase)});
   renderLastCheckLabel();
 }

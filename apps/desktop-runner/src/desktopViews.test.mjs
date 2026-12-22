@@ -292,3 +292,23 @@ test("Home offers a llama.cpp update beside the main action, not instead of it",
   for (const busy of [{ running: true }, { privateRunning: true }, { runtimeInstalling: true }])
     assert.match(renderHome({ ...ready, ...busy, runtimeUpdate: "x" }), /data-install-runtime-update[^>]*disabled/);
 });
+
+test("a queued run changes what the ready machine says and offers", () => {
+  const ready = { paired: true, verified: true, runtimeAvailable: true, listening: true };
+  // Nothing queued: the next step is in Hub.
+  assert.equal(homePresentation(ready).action, "Choose a benchmark in Hub");
+  // A run is queued and the machine is listening: point at that run, not at Hub.
+  const queued = homePresentation({ ...ready, queued: true });
+  assert.equal(queued.title, "Ready");
+  assert.equal(queued.action, "View queued run");
+  assert.equal(queued.target, "run");
+  assert.match(queued.sentence, /is queued for this machine/);
+  assert.doesNotMatch(queued.sentence, /Choose a benchmark/);
+  // Queued but not listening: the run cannot start until it is.
+  const idle = homePresentation({ ...ready, listening: false, queued: true });
+  assert.equal(idle.action, "Start listening");
+  assert.equal(idle.target, "listen");
+  // States that need attention first still come first.
+  assert.equal(homePresentation({ ...ready, queued: true, running: true }).title, "Running");
+  assert.equal(homePresentation({ ...ready, queued: true, authFailure: true }).title === "Ready", false);
+});
