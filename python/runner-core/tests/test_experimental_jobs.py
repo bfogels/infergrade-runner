@@ -267,12 +267,64 @@ class ExperimentalJobTests(unittest.TestCase):
         outcome = self.once(hub)
         self.assertEqual((outcome["status"], outcome["stop"]), ("lost", True))
 
+    def test_heartbeat_refusal_during_ctrl_c_prevents_result_and_release(self):
+        for status in (401, 403, 409):
+            for ends in ("finished", "interrupted"):
+                with self.subTest(status=status, ends=ends), tempfile.TemporaryDirectory() as folder:
+                    self.work, self.ends = Path(folder), ends
+                    hub = FakeHub(PANEL_JOB)
+                    original = hub.act
+                    pending, reply = threading.Event(), threading.Event()
+
+                    def act(action, claim, payload):
+                        if action == "heartbeat":
+                            pending.set()
+                            if not reply.wait(3):
+                                return 503, {}
+                            return status, {}
+                        return original(action, claim, payload)
+
+                    def interrupt():
+                        self.assertTrue(pending.wait(3))
+                        os.kill(os.getpid(), signal.SIGINT)
+                        reply.set()
+
+                    hub.act, self.during = act, interrupt
+                    outcome = self.once(hub)
+                    self.assertTrue(outcome["stop"])
+                    self.assertEqual(outcome["status"], "lost" if status == 409 else "unconfirmed")
+                    self.assertEqual(hub.calls, ["claim", "heartbeat"])
+                    self.assertEqual((self.work / "state/claim.json").exists(), status != 409)
+
+    def test_explicit_heartbeat_refusal_stops_work_and_retains_the_claim(self):
+        def during():
+            with lane._Stop() as stop:
+                for _ in range(100):
+                    if stop.reason:
+                        return
+                    threading.Event().wait(0.01)
+                self.fail("the lane kept running after access ended")
+
+        for status in (401, 403):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                self.work, self.during, hub = Path(folder), during, FakeHub(PANEL_JOB)
+                self.ends = "interrupted" if status == 401 else "finished"
+                original = hub.act
+                hub.act = lambda action, claim, payload: (status, {}) if action == "heartbeat" else original(action, claim, payload)
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["stop"]), ("unconfirmed", True))
+                self.assertEqual(hub.calls, ["claim", "heartbeat"])
+                self.assertTrue((self.work / "state/claim.json").is_file())
+                hub.act, self.during = original, lambda: None
+                self.assertEqual(self.once(hub)["status"], "completed")
+
     def test_a_pairing_that_ends_during_a_run_keeps_the_result(self):
         hub = FakeHub(PANEL_JOB)
         queue = jobs.Queue("http://127.0.0.1:1")
         with mock.patch.object(jobs.transport, "_json_request", side_effect=jobs.transport.RunnerTokenInvalidError("revoked")):
             with self.assertRaises(jobs.transport.RunnerTokenInvalidError):
                 queue.claim("a" * 32, {})
+            self.assertEqual(queue.call("/job-00000001/heartbeat", {})[0], 401)
             self.assertFalse(queue.complete("job-00000001", "a" * 32, {"x": 1}))
         original = hub.act
         hub.act = lambda action, claim, payload: (_ for _ in ()).throw(jobs.Unreachable("x")) if action == "result" else original(action, claim, payload)
