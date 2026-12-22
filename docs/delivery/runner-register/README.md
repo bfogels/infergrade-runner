@@ -6,8 +6,8 @@ Register is the direction chosen in the December design review and is shared wit
 
 ## What changed
 
-- **Colour.** Cream ground, ink text, ultramarine for actions, progress and the current page. Token names are unchanged; values are new. Amber stays the warning colour and red the error colour. `--own` and `--focus` are added.
-- **Type.** Bricolage Grotesque for the page heading and brand, Inter Tight for the interface, JetBrains Mono for logs. Six WOFF2 files (Latin and Latin Extended) are bundled by Vite from `src/fonts/` with their OFL licences and a `sources.json` of upstream URLs and SHA-256 digests. Nothing loads from the network.
+- **Colour.** Cream ground, ink text, ultramarine for actions, progress and the current page. Token names are unchanged; values are new. Amber stays the warning colour. Errors are a crimson red, moved away from the old orange-red so it cannot be confused with the orange Hub uses for "yours". `--own` and `--focus` are added.
+- **Type.** Bricolage Grotesque for the page heading and brand, Inter Tight for the interface, JetBrains Mono for logs. Six WOFF2 files (Latin and Latin Extended) are bundled by Vite from `src/fonts/`, with a `sources.json` of upstream URLs and SHA-256 digests. Their OFL licence texts are in `public/font-licenses/` and are copied into the packaged app. Nothing loads from the network.
 - **Shell.** A 3px ink rule divides the sidebar from the page. Controls are 4px, panels 6px. The focus ring is 3px. `color-scheme` is declared in both themes, so native selects and scrollbars follow dark mode.
 
 ## Defects fixed in passing
@@ -18,7 +18,7 @@ Register is the direction chosen in the December design review and is shared wit
 | "Needs attention" drew an amber icon on the accent tint | The mark takes the amber ground |
 | A blocked stage and a run waiting for the listener had no style | Blocked is amber; a waiting run's bar is neutral |
 | The sidebar status dot was accent-coloured before the machine was connected | It is neutral for "Connect this machine" |
-| The native storage meter was the browser's default green | It takes the accent, with amber and red past the markup's thresholds |
+| The native storage meter was the browser's default green | It takes the accent. The markup sets no thresholds, so it is one colour at any fill |
 | Two late `--faint` overrides patched contrast for the old palette | Removed; the new value passes on every ground |
 
 ## What it keeps
@@ -27,18 +27,20 @@ Everything in the [redesign record](../runner-redesign/README.md): four pages, p
 
 ## Evidence
 
-Run at 1000×700 against the Vite dev server with the redesign's own fixture (`../runner-redesign/capture-after.cjs`), its output folder, port and theme swapped by a wrapper so the earlier evidence was not overwritten.
+Run at 1000×700 against the Vite dev server with the redesign's own fixture (`../runner-redesign/capture-after.cjs`). [`capture-register.cjs`](capture-register.cjs) wraps it, swapping its output folder, port, axe path and theme in memory so the earlier evidence is not overwritten. Its output is [`browser-receipts.json`](browser-receipts.json).
 
 - `npm run check`: 131 tests pass and the production build emits the six font files.
 - `test_desktop_runner_capabilities.py`: 7 pass. `scripts/run_product_acceptance.py --skip-commands`: pass.
 - axe-core 4.14.1, WCAG 2 A and AA and 2.1 AA: **0 violations** in each of the nine Home states (first launch, ready, running, finished, failed, offline, low disk, needs Hugging Face token, paired idle) and on all four pages, in light and in dark. No console errors. No horizontal overflow.
 - Token contrast by script: every text colour on every ground it sits on is at least 4.5:1 in both themes.
+- The storage meter draws a full-height fill in Chromium and in WebKit (Playwright builds), measured from screenshots. Chromium drew it at half height until the meter's inner element became a flex box.
+- The production build copies the three font licence texts to `dist/font-licenses/`.
 
 Screens: [light, first launch](light-first-launch.png), [ready](light-ready.png), [running](light-running.png), [needs attention](light-failed.png), [Models](light-page-models.png), [Settings](light-page-settings.png); and the same six in dark ([first launch](dark-first-launch.png), [ready](dark-ready.png), [running](dark-running.png), [needs attention](dark-failed.png), [Models](dark-page-models.png), [Settings](dark-page-settings.png)).
 
 ## Not checked
 
-- The packaged Tauri app on macOS, Windows or Linux. The checks above ran in Chromium against the dev server.
+- The packaged Tauri app on macOS, Windows or Linux. The checks above ran in Chromium against the dev server; only the meter was also checked in WebKit. WebKitGTK (Linux) was not checked.
 - VoiceOver or any other screen reader.
 - App icons in `src-tauri/icons`. They are unchanged and still use the earlier mark.
 

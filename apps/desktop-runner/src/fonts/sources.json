@@ -1,5 +1,5 @@
 {
-  "note": "Unmodified WOFF2 subsets from Google Fonts, bundled by Vite. SIL Open Font License 1.1; licence texts are beside this file.",
+  "note": "Unmodified WOFF2 subsets from Google Fonts, bundled by Vite. SIL Open Font License 1.1; the three licence texts are in public/font-licenses and ship inside the app.",
   "fonts": [
     {
       "family": "Bricolage Grotesque",

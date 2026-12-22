@@ -1,10 +1,10 @@
 /* Register, the design language shared with Hub. Blue is the product's ink: actions, progress, the
-   current page. Amber is a warning and red an error. Orange (--own) marks a comparison or the user's
+   current page. Amber is a warning. Errors are a crimson red, chosen to stay clearly apart from the orange. Orange (--own) marks a comparison or the user's
    own setup and is never a warning. Token names are unchanged from the previous theme. */
 @font-face {
   font-family: "Bricolage Grotesque";
   font-style: normal;
-  font-weight: 400 800;
+  font-weight: 200 800;
   font-display: swap;
   src: url("./fonts/bricolage-grotesque-9e9260d98367.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
@@ -12,7 +12,7 @@
 @font-face {
   font-family: "Bricolage Grotesque";
   font-style: normal;
-  font-weight: 400 800;
+  font-weight: 200 800;
   font-display: swap;
   src: url("./fonts/bricolage-grotesque-27bc082766ae.woff2") format("woff2");
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
@@ -65,8 +65,8 @@
   --tint: #e8ecfc;
   --amber: #8a5200;
   --amberbg: #fbefd2;
-  --red: #b0352d;
-  --redbg: #fbe9e3;
+  --red: #a8194f;
+  --redbg: #fbe5ec;
   --own: #a03911;
   --focus: #a03911;
   --shadow:
@@ -96,8 +96,8 @@
     --tint: #1f2547;
     --amber: #efbf68;
     --amberbg: #33290f;
-    --red: #ff8b81;
-    --redbg: #3b1c1f;
+    --red: #ff86a8;
+    --redbg: #3a1a26;
     --own: #ffa686;
     --focus: #ffa686;
     --shadow:
@@ -120,8 +120,8 @@
   --tint: #1f2547;
   --amber: #efbf68;
   --amberbg: #33290f;
-  --red: #ff8b81;
-  --redbg: #3b1c1f;
+  --red: #ff86a8;
+  --redbg: #3a1a26;
   --own: #ffa686;
   --focus: #ffa686;
   --shadow:
@@ -1017,12 +1017,8 @@ pre {
 .status-dot[data-state="Connect this machine"] {
   background: var(--faint);
 }
-/* The Settings row for the machine name is a plain row, not the sidebar's machine card. */
-.machine-name-setting > strong {
-  display: block;
-}
-/* A native meter is green by default. Storage use is information, so it takes the product's ink;
-   the browser's own low and high colours still apply past the thresholds the markup sets. */
+/* A native meter is green by default. Storage use is information, so it takes the product's ink.
+   The markup sets no low or high threshold, so there is one fill colour. */
 meter {
   appearance: none;
   border: 0;
@@ -1030,7 +1026,13 @@ meter {
   border-radius: var(--rc);
   overflow: hidden;
 }
+/* Chromium (WebView2 on Windows) draws the fill at half height unless the inner element is a flex box. */
+meter::-webkit-meter-inner-element {
+  display: flex;
+  height: 100%;
+}
 meter::-webkit-meter-bar {
+  flex: 1;
   border: 0;
   background: var(--line);
   border-radius: var(--rc);
@@ -1038,12 +1040,6 @@ meter::-webkit-meter-bar {
 }
 meter::-webkit-meter-optimum-value {
   background: var(--accent);
-}
-meter::-webkit-meter-suboptimum-value {
-  background: var(--amber);
-}
-meter::-webkit-meter-even-less-good-value {
-  background: var(--red);
 }
 meter::-moz-meter-bar {
   background: var(--accent);
