@@ -622,6 +622,7 @@ class CliTests(unittest.TestCase):
         cases = [
             ({"claimed": False}, "No benchmark is queued for this runner."),
             ({"claimed": False, "admission_paused": True}, "New benchmarks are paused; queued jobs keep their place."),
+            ({"claimed": False, "held_back_by": "Another benchmark is running."}, "Another benchmark is running. Queued jobs keep their place."),
             ({"claimed": True, "completed": True}, "Benchmark completed."),
             (
                 {"claimed": True, "completed": False, "run_id": "run-test", "error": "internal details"},
