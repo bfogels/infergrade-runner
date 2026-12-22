@@ -749,7 +749,7 @@ def settle(check: Dict[str, Any], graded: Optional[Mapping[str, Any]]) -> Dict[s
         return {**check, "status": "unproven", "why": "%s, and this model answers too few graded questions to show a loss" % check["why"]}
     if graded["verdict"] != "no_damage_beyond_margin" or graded["change_detected"] == "loss":
         return {**check, "status": "unproven", "why": "%s, and the graded panel does not rule out a loss (%s)" % (check["why"], graded["verdict"])}
-    return {**check, "status": "pass", "why": "%s, but the graded panel shows no loss" % check["why"]}
+    return {**check, "status": "pass", "why": "%s, but the graded panel rules out a loss beyond the margin" % check["why"]}
 
 
 def _look(steps: Mapping[str, Any], platform: str, requests: Mapping[str, Any], baseline: bool = False) -> Dict[str, Dict[str, Any]]:
