@@ -13,6 +13,9 @@ incremental changes only — see the git history.
   for rollback. The CLI reports availability in `runtime_update`.
 - Queues runtime installs one at a time and waits for pending installs
   before checking readiness.
+- Shows verified downloads even when their filenames look temporary.
+  Desktop refreshes the list after each change and disables Clear until
+  it can confirm which downloads you chose to keep.
 - Preserves host access to atomically written result bundles. Warns about
   expired catalog metadata without blocking verified local speed benchmarks.
 - Adds daily monitoring for the hosted runtime catalog and checks for
