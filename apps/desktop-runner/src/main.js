@@ -209,6 +209,9 @@ const runtimeInstallsSettled = () => queueRuntimeInstall(() => null);
 let nativeSuiteReadiness = "Run a readiness check to verify local execution for Hub-assigned work.";
 let containerRuntimeReadiness = "Docker and Podman only unlock advanced sandboxed benchmarks.";
 let modelPathReadiness = "Download the public starter model above, or paste a local GGUF path.";
+const PREFLIGHT_PENDING_CLAIM =
+  "Pending claim: Runner Core will verify exact artifact bytes, bind an immutable runtime, and load the model before scoring.";
+const PREFLIGHT_NOTHING_TO_CLAIM = "Waiting for a claimable Hub assignment. No model compatibility evidence exists yet.";
 let modelPreflightReadiness = "Waiting for a Hub assignment. Exact artifact and model-load checks run before scoring.";
 let llamaRuntimeAvailable = false;
 let runtimeCatalogPayload = null;
@@ -705,8 +708,17 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
     setupReady: pairedForUi() && llamaRuntimeAvailable && hubConnectionVerified,
     staleRuntimeCleared,
     observedIdle: lastAssignmentEventType === "assignment_idle",
+    hubState: hubRun.state(runId),
   });
   if (!presentation) {
+    // The panel may still show what an earlier check found: ready to start, paused, or running elsewhere.
+    const standing = savedRunStanding({ visible: true, runId: currentAssignmentRunId, phase: currentAssignmentPhase });
+    if (standing) {
+      if (hubRun.state(currentAssignmentRunId) !== "queued") modelPreflightReadiness = PREFLIGHT_NOTHING_TO_CLAIM;
+      // Paused, or running elsewhere, kept this machine from starting. Neither holds now.
+      if (standing === "hub" && !childProcess) setRunnerButtonsDisabled("start", false);
+      renderAssignmentFromHandoff({ force: true });
+    }
     return null;
   }
   if (presentation.kind === "runtime_repaired") {
@@ -714,12 +726,11 @@ function renderAssignmentPreflightOutcome(result = null, { staleRuntimeCleared =
   } else if (presentation.kind === "terminal_handoff_cleared") {
     modelPreflightReadiness = "Previous assignment is terminal. Queue a new Hub run before exact model checks can begin.";
   } else if (presentation.kind === "assignment_ready_to_start" || presentation.kind === "assignment_ready_to_claim") {
-    modelPreflightReadiness =
-      "Pending claim: Runner Core will verify exact artifact bytes, bind an immutable runtime, and load the model before scoring.";
+    modelPreflightReadiness = PREFLIGHT_PENDING_CLAIM;
   } else if (presentation.kind === "assignment_already_running" || presentation.kind === "assignment_paused") {
     modelPreflightReadiness = "Not re-run here. Inspect the existing Hub assignment before attempting any model work.";
   } else {
-    modelPreflightReadiness = "Waiting for a claimable Hub assignment. No model compatibility evidence exists yet.";
+    modelPreflightReadiness = PREFLIGHT_NOTHING_TO_CLAIM;
   }
   if (runId) {
     renderAssignmentActive({
@@ -1076,7 +1087,9 @@ function renderLocalReadinessChecklist() {
     modelPathStatus.textContent = modelPathReadiness;
   }
   if (modelPreflightStatus) {
-    modelPreflightStatus.textContent = modelPreflightReadiness;
+    // A claim is pending only while Hub has the saved run waiting, and Hub can change that at any time.
+    const over = modelPreflightReadiness === PREFLIGHT_PENDING_CLAIM && hubRun.state(currentFirstRunUploadRunId()) !== "queued";
+    modelPreflightStatus.textContent = over ? PREFLIGHT_NOTHING_TO_CLAIM : modelPreflightReadiness;
   }
   renderFirstRunChecklist();
   renderPrimaryReadiness();

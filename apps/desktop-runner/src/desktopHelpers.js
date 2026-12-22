@@ -581,6 +581,7 @@ export function assignmentPreflightPresentation({
   setupReady = false,
   staleRuntimeCleared = false,
   observedIdle = false,
+  hubState = "",
 } = {}) {
   const normalizedStatus = String(status || "").trim().toLowerCase();
   if (staleRuntimeCleared) {
@@ -645,7 +646,8 @@ export function assignmentPreflightPresentation({
       waitingForListener: true,
     };
   }
-  if (normalizedStatus === "awaiting_execution") {
+  // "none": while Hub was looking the run up, it told the listener there was nothing to claim.
+  if (normalizedStatus === "awaiting_execution" && hubState !== "none") {
     return {
       kind: listening ? "assignment_ready_to_claim" : "assignment_ready_to_start",
       phase: listening ? "Ready to claim" : "Ready to start",
@@ -657,15 +659,9 @@ export function assignmentPreflightPresentation({
       waitingForListener: !listening,
     };
   }
-  return {
-    kind: "assignment_observed",
-    phase: normalizedStatus === "running" ? "Preparing" : "Hub assignment found",
-    description:
-      "Hub assignment state is available. Runner Core remains authoritative for exact artifact, immutable runtime, and model-load preflight before scoring.",
-    checkName: normalizedStatus ? `Hub status: ${normalizedStatus.replaceAll("_", " ")}` : "Hub assignment checked",
-    progress: normalizedStatus === "running" ? 16 : 8,
-    waitingForListener: false,
-  };
+  // Anything else is Hub's news, and the saved run's panel tells it. Passing setup adds nothing:
+  // it does not make a run claimable, and it is not progress on one that Hub reports as running.
+  return null;
 }
 
 export function handoffListenerStartDisposition({ runId = "", status = "", terminal = false } = {}) {
