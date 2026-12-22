@@ -1,4 +1,4 @@
-"""Experimental: start, inspect and stop the one pinned vLLM container for an endpoint run.
+"""Experimental: start, inspect and stop the one pinned vLLM container for a speed or quality run.
 
 Linux with NVIDIA cards only. The request names typed options, never a command. The container
 sees the model folder read-only, the chosen cards and one loopback port. What the server then
@@ -84,9 +84,19 @@ NOT_USED_BY_VLLM = {
     "dry_multiplier": "vLLM has no DRY sampler", "xtc_probability": "vLLM has no XTC sampler", "mirostat": "vLLM has no mirostat sampler",
     "samplers": "vLLM has no sampler order; at temperature 0 it takes the likeliest token",
     "cache_prompt": "reuse is a setting of the server, see prefix_caching"}
-# What vLLM's log has to show for each request. Sending temperature 0 makes it fix top_p, top_k and min_p itself.
-_GREEDY = {"temperature": 0.0, "repetition_penalty": 1.0, "frequency_penalty": 0.0, "presence_penalty": 0.0, "top_p": 1.0, "top_k": 0.0, "min_p": 0.0,
-           "seed": float(lane.SEED), "min_tokens": 0.0}
+# What vLLM's log has to show for each request: every field that SamplingParams prints in the pinned release, in its order.
+# Any other value, field or order is another sampler. Sending temperature 0 makes it fix top_p, top_k and min_p itself.
+_GREEDY: Dict[str, Any] = {
+    "n": 1, "presence_penalty": 0.0, "frequency_penalty": 0.0, "repetition_penalty": 1.0, "temperature": 0.0, "watermarking": None, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
+    "seed": lane.SEED, "stop": [], "stop_token_ids": [], "bad_words": [], "thinking_token_budget": None, "include_stop_str_in_output": False, "ignore_eos": False,
+    "max_tokens": None,  # the reply limit of the run
+    "min_tokens": 0, "logprobs": None, "prompt_logprobs": None, "skip_special_tokens": True, "spaces_between_special_tokens": True, "structured_outputs": None, "extra_args": None}
+# What that line leaves out although it can change a reply, and what neither the log nor the counters say.
+NOT_IN_THE_LOG = {
+    "logit_bias, allowed_token_ids, repetition_detection and trace_decode_token_ids": "vLLM does not print them. Runner asks for none of them",
+    "end tokens": "vLLM adds those the model's own files name after it has written the line",
+    "tokens of one request": "only the total of all requests is counted",
+    "which request belongs to which reply": "the line holds neither the question nor the answer"}
 
 # The keeper owns the container. It ends it when Runner closes the pipe or dies, also before the
 # container exists, and it is in its own session, so Ctrl-C in the terminal never reaches it.
@@ -346,6 +356,7 @@ def run_command(request: Mapping[str, Any], cards: Sequence[Mapping[str, Any]], 
     The network hands out no way back from outside this machine, and the name server does not exist.
     """
     offline = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "VLLM_NO_USAGE_STATS": "1", "DO_NOT_TRACK": "1", "NO_COLOR": "1", "VLLM_LOGGING_LEVEL": "INFO",
+               "VLLM_LOG_STATS_INTERVAL": "1",  # seconds. Its log then shows how many requests really ran at once; every 10 would miss short ones
                # Docker copies proxies from the user's settings into every container, and those can hold passwords.
                **{key: "" for proxy in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy") for key in (proxy, proxy.upper())}}
     # Wide limits, so that a runaway server is stopped, and named by Docker, before it takes the machine down.
@@ -396,8 +407,9 @@ def still_as_requested(request: Mapping[str, Any], seen: Mapping[str, Any]) -> b
     return True
 
 
-def wait_ready(base: str, server: Any, stop: Any, deadline: float, log: Path) -> None:
+def wait_ready(base: str, server: Any, stop: Any, deadline: float, log: Path, tick: Callable[[], None] = lambda: None) -> None:
     while True:
+        tick()
         if stop.reason:
             raise lane.HarnessError("interrupted while the server was starting")
         if server.poll() is not None:
@@ -539,6 +551,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
         settings["reasoning_parser"] = (asked["reasoning_parser"], given.get("reasoning_parser"), options)
     running = _docker("inspect", "--format", "{{.Image}}", server.name).stdout.strip()
     settings["image"] = (pin["digest"], pin["digest"] if running in image_ids(pin) else running or None, "docker inspect of the container")
+    batch = set(re.findall(r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)", text))
     capacity = re.findall(r"GPU KV cache size: ([\d,]+) tokens(?:, Maximum concurrency for [\d,]+ tokens per request: ([\d.]+)x)?", text)
     return {"engine": "vllm", "build": version, "served_model_sha256": lane._digest([listed.get("id"), listed.get("root")]) if listed else None,
             "context_tokens_per_slot": listed.get("max_model_len"), "slots": given.get("max_num_seqs"), "chat_template_sha256": template,
@@ -546,7 +559,7 @@ def observe(base: str, request: Mapping[str, Any], server: Any, log: Path) -> Di
             "settings": {name: {"requested": wanted, "effective": found, "source": source} for name, (wanted, found, source) in settings.items()},
             "placement": placement(server), "architecture": architecture[-1] if architecture else None, "quantization_method": used.get("quantization"),
             "weight_format": weight_format(request["model"]),  # from the verified config.json, because the server only names the method
-            "kv_cache_dtype": used.get("kv_cache_dtype"), "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
+            "kv_cache_dtype": used.get("kv_cache_dtype"), "tokens_per_batch": int(batch.pop()) if len(batch) == 1 else None, "weights_gib_per_worker": [float(size) for size in re.findall(r"Model loading took ([\d.]+) GiB", text)],
             # max_sessions reserves nothing. This is how many full contexts really fit at once.
             "kv_cache_tokens": int(capacity[-1][0].replace(",", "")) if capacity else None,
             "full_contexts_that_fit": float(capacity[-1][1]) if capacity and capacity[-1][1] else None,
@@ -583,22 +596,72 @@ def alive(root: str) -> bool:
     return False
 
 
-def evidence_problem(request: Mapping[str, Any], text: str, before: str, after: str, replies: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Every reply needs a logged request with the plain greedy sampler, and vLLM must have counted its tokens."""
-    logged = re.findall(r"Received request \S+: params: SamplingParams\(([^\r\n]*)", text)
-    counts = [counter(state, "generation_tokens") for state in (before, after)]
-    if len(logged) < len(replies) or None in counts or counts[1] - counts[0] < sum(row["tokens"] or 0 for row in replies):  # type: ignore[operator]
+def logged_requests(text: str) -> List[Optional[str]]:
+    """The sampler of every request that vLLM logged for generation. None is a request no client of this run sends."""
+    found: List[Optional[str]] = []
+    for line in text.split("\n"):
+        if "Received request " not in line:
+            continue
+        # Two requests on one line are a torn line. It counts as unexplained and is not read as the harmless half.
+        parts = re.search(r"Received request (\S+): params: (.*), lora_request: None\.\s*$", line) if line.count("Received request ") == 1 else None
+        if parts and parts.group(1).startswith("tokenize-") and parts.group(2) == "None":
+            continue  # Runner's own look at the chat template. It generates nothing
+        sampler = re.fullmatch(r"SamplingParams\((.*)\)", parts.group(2)) if parts and parts.group(1).startswith("chatcmpl-") else None
+        found.append(sampler.group(1) if sampler else None)
+    return found
+
+
+def _sampler(printed: str) -> Optional[Dict[str, Any]]:
+    """The printed fields, in order. None if they are not plain values, as with a constraint on the output."""
+    with contextlib.suppress(SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        call = ast.parse("f(%s)" % printed, mode="eval").body
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and not call.args:
+            fields = [(word.arg, ast.literal_eval(word.value)) for word in call.keywords]
+            if None not in dict(fields) and len(dict(fields)) == len(fields):
+                return dict(fields)  # type: ignore[arg-type]
+    return None
+
+
+def sampler_problem(request: Mapping[str, Any], text: str) -> Optional[str]:
+    """Whether every request logged so far used the plain greedy sampler and no other setting. It says nothing about completeness."""
+    logged, limit = logged_requests(text), request["reply"]["max_tokens"]
+    if not logged:
         return "server_log_does_not_account_for_every_reply"
     for line in logged:
-        found = {key: value for key, value in re.findall(r"(?:^|, )(\w+)=(\[[^\]]*\]|[^,)]*)", line)}
-        if any(_number(found.get(name), float) != wanted for name, wanted in _GREEDY.items()) or found.get("stop") != "[]" or found.get("ignore_eos") != "False":
+        if line is None:
+            return "server_logged_more_than_this_run"
+        found = _sampler(line)
+        if found is None or list(found) != list(_GREEDY):
             return "server_used_another_sampler"
-        room = _number(found.get("max_tokens"))
-        if room is None or room > request["reply"]["max_tokens"]:
+        room = found.pop("max_tokens")
+        if any(isinstance(value, bool) != isinstance(_GREEDY[name], bool) or value != _GREEDY[name] for name, value in found.items()) \
+                or type(room) is not int or room > limit:
             return "server_used_another_sampler"
-        if room < request["reply"]["max_tokens"]:
+        if room < limit:
             return "context_too_small"  # vLLM shortens the reply limit without telling the client
     return None
+
+
+def accounting_problem(request: Mapping[str, Any], text: str, before: str, after: str, replies: Sequence[Mapping[str, Any]], unanswered: int = 0) -> Optional[str]:
+    """The server belongs to this run, so its requests and tokens must be those of the replies: no fewer, and no more.
+
+    `unanswered` counts questions that were or may have been sent and brought no usable reply. Each of them can explain
+    one more request and up to one full reply of tokens. Without any, both numbers must match exactly.
+    """
+    logged, counts = logged_requests(text), [counter(state, "generation_tokens") for state in (before, after)]
+    if None in counts:
+        return "server_log_does_not_account_for_every_reply"
+    made, held = counts[1] - counts[0], sum(row["tokens"] or 0 for row in replies)  # type: ignore[operator]
+    if len(logged) < len(replies) or made < held:
+        return "server_log_does_not_account_for_every_reply"
+    if None in logged or len(logged) > len(replies) + unanswered or made > held + unanswered * request["reply"]["max_tokens"]:
+        return "server_logged_more_than_this_run"
+    return None
+
+
+def evidence_problem(request: Mapping[str, Any], text: str, before: str, after: str, replies: Sequence[Mapping[str, Any]], unanswered: int = 0) -> Optional[str]:
+    """The final check, over everything the server did. NOT_IN_THE_LOG says what it cannot show."""
+    return accounting_problem(request, text, before, after, replies, unanswered) or sampler_problem(request, text)
 
 
 def preemptions(before: str, after: str) -> Optional[int]:
