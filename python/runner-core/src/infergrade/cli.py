@@ -1,6 +1,7 @@
 """Command-line entrypoints for running and inspecting InferGrade bundles."""
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -13,13 +14,14 @@ from pathlib import Path
 from typing import Dict, Optional
 from urllib.error import URLError
 
-from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, public_harness, public_harness_helmet
+from infergrade import __version__, agent_tasks, endpoint_performance, endpoint_tuner, engine_qualification, experimental_jobs, index_components, one_benchmark, public_harness, public_harness_helmet
 from infergrade.analysis import recommend, summarize_bundle
 from infergrade.autopilot import run_agent_work_loop
 from infergrade.artifacts import artifact_cache_status, default_artifact_cache_dir, prune_partial_artifacts
 from infergrade.benchmark_catalog import load_capability_catalog
 from infergrade.doctor import run_doctor
 from infergrade.environment import capture_environment
+from infergrade import experimental_setup
 from infergrade.images import install_known_images
 from infergrade.adapters.openai_compatible import OpenAICompatibleAdapter
 from infergrade.observed_runtime import (
@@ -42,7 +44,7 @@ from infergrade.pairing import (
 from infergrade.profiles import DEPLOYMENT_PROFILES
 from infergrade.request import request_from_cli, request_from_file
 from infergrade.run_configs import request_from_run_config_document
-from infergrade.measurement_readiness import MeasurementDeferred
+from infergrade.measurement_readiness import EXIT_DEFERRED, MeasurementDeferred
 from infergrade.runner import run_infergrade
 from infergrade.runtimes import NativeRuntimeCommandError, install_llama_cpp_runtime, prepare_native_listener_runtime, runtime_manifest, select_llama_cpp_runtime, selected_llama_cpp_runtime
 from infergrade.support import build_support_export, write_support_export
@@ -67,6 +69,7 @@ from infergrade.worker import run_worker_loop, run_worker_once
 
 ADVANCED_COMMANDS = {
     "agent-tasks",
+    "experimental-setup",
     "experimental-worker",
     "endpoint-performance",
     "engine-qualification",
@@ -527,6 +530,12 @@ def build_parser(show_advanced: bool = False) -> argparse.ArgumentParser:
     )
     experimental_jobs.add_arguments(jobs_parser)
 
+    setup_parser = subparsers.add_parser(
+        "experimental-setup",
+        help=_command_help("experimental-setup", "Experimental: name one model and server for the experimental worker.", show_advanced),
+    )
+    experimental_setup.add_arguments(setup_parser)
+
     return parser
 
 
@@ -811,6 +820,8 @@ def main(argv: Optional[list] = None) -> int:
 
     if args.command == "index-components":
         return index_components.command(args)
+    if args.command == "experimental-setup":
+        return experimental_setup.command(args)
     if args.command == "experimental-worker":
         return experimental_jobs.command(args, _require_runner_api_url(args.api_url))
     if args.command == "endpoint-performance":
@@ -823,12 +834,15 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "benchmark-local":
         from infergrade.private_benchmark import run_private_benchmark
         try:
-            result = run_private_benchmark(
-                args.model_file, args.use_case, args.tier,
-                args.llama_cpp_cli_path, args.llama_cpp_server_path,
-                emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
-                **({"cuda_device_uuids": args.cuda_device_uuids} if args.cuda_device_uuids else {}),
-            )
+            with one_benchmark.by_hand():
+                result = run_private_benchmark(
+                    args.model_file, args.use_case, args.tier,
+                    args.llama_cpp_cli_path, args.llama_cpp_server_path,
+                    emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                    **({"cuda_device_uuids": args.cuda_device_uuids} if args.cuda_device_uuids else {}),
+                )
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit("Private benchmark could not finish: %s" % exc) from exc
         print(json.dumps(result, sort_keys=True) if args.json else
@@ -838,7 +852,11 @@ def main(argv: Optional[list] = None) -> int:
     if args.command == "bench":
         from infergrade.speed_bench import cli_main as bench_main
 
-        return bench_main(args)
+        try:
+            with one_benchmark.by_hand():
+                return bench_main(args)
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
 
     if args.command == "gpu-choice":
         from infergrade.cuda_device_policy import policy_status, set_policy
@@ -959,11 +977,14 @@ def main(argv: Optional[list] = None) -> int:
                 timeout_seconds=args.probe_timeout_seconds,
                 generation_timeout_seconds=args.generation_timeout_seconds,
             )
-            payload = run_observed_quick_suite(
-                adapter,
-                tier=args.tier,
-                max_tokens=args.max_tokens,
-            )
+            with one_benchmark.by_hand():
+                payload = run_observed_quick_suite(
+                    adapter,
+                    tier=args.tier,
+                    max_tokens=args.max_tokens,
+                )
+        except one_benchmark.Busy as exc:
+            return _not_now(exc)
         except ObservedRuntimeError as exc:
             raise SystemExit("Observed runtime could not be used: %s" % exc.code)
         except ValueError as exc:
@@ -1509,6 +1530,12 @@ def main(argv: Optional[list] = None) -> int:
     return _run_local_request(request)
 
 
+def _not_now(reason: Exception) -> int:
+    """Say why a run did not start. The exit status is the one of a deferral, because it can be tried again later."""
+    print(str(reason), file=sys.stderr, flush=True)
+    return EXIT_DEFERRED
+
+
 def _run_local_request(request) -> int:
     """Run one direct `run` or `run-config` request with host readiness checkpoints.
 
@@ -1516,11 +1543,14 @@ def _run_local_request(request) -> int:
     prints its reason and the resume command, then exits 75 (EX_TEMPFAIL). Other failures are unchanged.
     """
     try:
-        result = run_infergrade(
-            request,
-            emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
-            measurement_readiness=True,
-        )
+        with contextlib.nullcontext() if request.simulate else one_benchmark.by_hand():
+            result = run_infergrade(
+                request,
+                emit_progress=lambda message: print(message, file=sys.stderr, flush=True),
+                measurement_readiness=True,
+            )
+    except one_benchmark.Busy as exc:
+        return _not_now(exc)
     except MeasurementDeferred as exc:
         print(str(exc), file=sys.stderr, flush=True)
         if request.output_dir:

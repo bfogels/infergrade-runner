@@ -12,8 +12,13 @@ operator switches a job type on.
 
 ```bash
 infergrade public-benchmark prepare
+infergrade experimental-setup small-q4 --setups setups.json \
+  --model-file /models/m.gguf --llama-server-path /path/llama-server --context-tokens 8192
 infergrade experimental-worker --setups setups.json
 ```
+
+`experimental-setup` gives one model and server a name. It reads both files, records their
+SHA-256 and adds the setup to the file, which looks like this:
 
 ```json
 {"setups": {"small-q4": {
@@ -21,6 +26,12 @@ infergrade experimental-worker --setups setups.json
   "server": {"mode": "managed", "binary": "/path/llama-server", "binary_sha256": "<sha256>",
              "context_tokens": 8192, "gpu_layers": 99}}}}
 ```
+
+It starts nothing and sends nothing. It refuses what the worker would refuse, and it changes a setup
+that is already there only with `--replace`. Wait until a download has finished: the command notices a
+file that changes while it is read, but not a download that has paused. If you replace the model file or update the server, run
+it again: a job fails if the SHA-256 of either no longer matches. The worker reads the setup file only
+when it starts, so start the worker again after a change.
 
 The setup file stays here. When the worker asks for work, the Hub learns only the setup
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
@@ -59,9 +70,8 @@ confirms the job, the claim and the digest of the exact report.
 on at the same time. Only one of them runs a benchmark at once. While a measurement runs, the listener takes no
 job. While a normal job runs, from download to upload, this worker gives its job back and tries again
 every minute. They see each other through one lock file, so both must run as the same user with the same
-`INFERGRADE_HARNESS_CACHE_DIR`. A Hub job started by hand with `infergrade run-job` takes the lock like the
-listener. `run`, `run-config`, `benchmark-local`, `bench` and `observe-runtime` do not take it, so do not
-start them during a measurement. A Runner in a container has its own lock file and is not seen either.
+`INFERGRADE_HARNESS_CACHE_DIR`. Benchmarks started by hand take part too, see [machine admission](machine_admission.md).
+A Runner in a container has its own lock file and is not seen.
 
 Only the machine a job was made for can ever claim it. Jobs, replies and logs are kept
 in `~/.infergrade/experimental-jobs`, or the folder given with `--state`. That folder is

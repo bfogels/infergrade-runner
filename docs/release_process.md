@@ -255,15 +255,12 @@ The release bundle includes:
 
 ## Import The Pinned Release Into The Hub
 
-From the Hub repo, import that exact release:
+The Runner release ends with a verified bundle. Hub maintainers import that
+exact bundle separately. Before changing a pin, compare the signed catalog
+files with the versions already served by Hub. Stop if the import would
+remove a role or roll back a renewal.
 
-```bash
-cd /Users/brianfogelson/Desktop/Code/infergrade/infergrade-hub
-PYTHONPATH=services/api/src python3 ./scripts/import_runner_release.py \
-  --release-dir /Users/brianfogelson/Desktop/Code/infergrade/infergrade-runner/dist/releases/$(cat /Users/brianfogelson/Desktop/Code/infergrade/infergrade-runner/VERSION)
-```
-
-That updates the Hub snapshot to include:
+The Hub snapshot records the import in these files:
 
 - `schemas/contract_manifest.json`
 - `schemas/contract_source.json`
