@@ -250,6 +250,9 @@ class ExperimentalJobTests(unittest.TestCase):
                 mock.patch.object(lane, "readiness_problem", side_effect=lambda _sample, other: "another local model server is running" if other else None):
             self.assertEqual(jobs.ready_now(self.setups), (["small-q4"], "another local model server is running"))
             hub = FakeHub(PANEL_JOB)
+            hub.status = "cancelled"
+            self.assertEqual(self.once(hub), {"claimed": False})  # one setup was ready, so nothing was in the way
+            hub = FakeHub(PANEL_JOB)
             self.assertEqual((self.once(hub)["status"], hub.offer["setups"]), ("completed", ["managed-q4", "small-q4"]))
 
     def test_ctrl_c_after_the_hub_took_the_job_back_still_ends_the_worker(self):

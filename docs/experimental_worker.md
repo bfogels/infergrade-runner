@@ -33,9 +33,48 @@ file that changes while it is read, but not a download that has paused. If you r
 it again: a job fails if the SHA-256 of either no longer matches. The worker reads the setup file only
 when it starts, so start the worker again after a change.
 
+`infergrade experimental-setup --check --setups setups.json` writes nothing and uses no network. It says
+for each setup and each benchmark why it cannot be used now, or `null` if it can, and ends with 0 only if
+everything can. It does not compare the SHA-256 of the model and the server. Each job does that.
+
+The Hub takes at most 64 setups from one machine. The command adds no more than that to a file, and
+`--replace` still changes one. If a file has more, for example because it was written by hand, the worker
+offers none of them and says so, because it does not choose which ones to leave out. It still finishes a
+job that it claimed before and sends the result. Remove some setups from the file and start the worker again.
+
 The setup file stays here. When the worker asks for work, the Hub learns only the setup
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.
+
+**In the desktop app** the same three steps exist as commands for its window, which does not show them
+yet: write a setup, prepare a benchmark, run the worker. The setup file is `experimental-setups.json` in
+Runner's settings folder. Only one step runs at a time, and the app stays open until it has ended. Stop ends
+the worker in order on macOS and Linux. On Windows it ends it by force, as in the second row below.
+The app shows fixed sentences of its own and never the text that a process printed.
+
+**`--only-ready`**, which the app always uses, keeps the worker to work that can really run. Before each
+claim, also after a restart, it offers the Hub only:
+- setups whose server Runner starts itself and whose two files are there. A server that somebody else runs is
+  not offered.
+- speed jobs if aiperf and evalscope are prepared, and questions if evalscope is prepared.
+
+With nothing to offer it does not start. A job that was claimed before and is not possible any more goes back
+to the queue and does not fail. A finished result is still sent. Questions that need another benchmark, such
+as Inspect, fail with that reason before a server starts, because the Hub's queue does not say which
+questions a machine can ask.
+
+## Which GPUs the worker uses
+
+For a managed llama.cpp server, the worker uses the cards saved on this machine
+in their saved order. An explicit `CUDA_VISIBLE_DEVICES` takes precedence,
+including an empty value. Without either, CUDA keeps its usual visibility.
+A missing or replaced selected card blocks new work. If the selection changes
+during a claim or between attempts, queue a new job. Finished results can still
+be sent. The worker cannot change the placement of an already attached server.
+
+The worker keeps a digest of the requested visibility with local job state.
+It does not send the card UUIDs to Hub. Visibility alone cannot establish
+whether a server actually ran on each selected card.
 
 ## What the Hub can ask for
 

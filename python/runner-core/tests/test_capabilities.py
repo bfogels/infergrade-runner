@@ -34,6 +34,8 @@ from infergrade.selection_identity import (
 from infergrade.capabilities import (
     CapabilityCheckpointError,
     CAPABILITY_BENCHMARKS,
+    _append_case_checkpoint,
+    _case_checkpoint_path,
     _attach_primary_metric_uncertainty,
     _capability_container_command,
     _capability_container_policy,
@@ -1070,6 +1072,44 @@ class CapabilityTests(unittest.TestCase):
         self.assertTrue(os.path.exists(checkpoint_path))
         self.assertEqual(remove_capability_case_checkpoints(self.tempdir), 1)
         self.assertFalse(os.path.exists(checkpoint_path))
+
+    def test_resume_keeps_scored_model_failures_but_retries_runtime_errors(self):
+        for check, first, retry in (
+            ("ifeval", {"text": ""}, False),
+            ("evalplus_humaneval", {"text": "```python\ndef f(): pass"}, False),
+            ("ifeval", RuntimeError("interrupted engine"), True),
+            ("ifeval", {"status": "failed", "error": "not generated"}, True),
+        ):
+            with self.subTest(check=check, first=first), tempfile.TemporaryDirectory() as folder:
+                request = RunRequest(
+                    model="fixture", backend="llama.cpp", tier="canary", use_case="general_assistant",
+                    benchmark_check_ids=[check], output_dir=folder, simulate=False,
+                )
+                spec = CAPABILITY_BENCHMARKS[check]
+                cases = [
+                    {"case_id": str(i), "task_id": str(i), "prompt": "def f():\n", "entry_point": "f"}
+                    for i in range(2)
+                ]
+                adapter = mock.Mock(spec=["generate_text"])
+                adapter.generate_text.side_effect = [first, KeyboardInterrupt()]
+                with self.assertRaises(KeyboardInterrupt):
+                    _generate_predictions(adapter, request, spec, cases)
+
+                request.resume = True
+                adapter.generate_text.reset_mock()
+                adapter.generate_text.side_effect = [{"text": "```python\ndef f():\n    return 1\n```"}] * 2
+                rows = _generate_predictions(adapter, request, spec, cases)
+                self.assertEqual(adapter.generate_text.call_count, 2 if retry else 1)
+                self.assertEqual(rows[0]["generation_status"], "completed" if retry else "failed")
+                if not retry:
+                    self.assertEqual(rows[0]["generation_failure_kind"], "model_output")
+                self.assertEqual(rows[1]["generation_status"], "completed")
+                if not retry:
+                    # An older Runner could have appended a replacement for the wrong answer.
+                    replacement = dict(rows[1], case_id=rows[0]["case_id"])
+                    _append_case_checkpoint(_case_checkpoint_path(request, check), replacement)
+                self.assertEqual(_generate_predictions(adapter, request, spec, cases), rows)
+                self.assertEqual(adapter.generate_text.call_count, 2 if retry else 1)
 
     def test_repeated_resume_keeps_checkpoint_records_separate_after_torn_append(self):
         check = "assistant_compositional_instruction_v2"
