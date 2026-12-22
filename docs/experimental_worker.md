@@ -33,6 +33,10 @@ file that changes while it is read, but not a download that has paused. If you r
 it again: a job fails if the SHA-256 of either no longer matches. The worker reads the setup file only
 when it starts, so start the worker again after a change.
 
+`infergrade experimental-setup --check --setups setups.json` writes nothing and uses no network. It says
+for each setup and each benchmark why it cannot be used now, or `null` if it can, and ends with 0 only if
+everything can. It does not compare the SHA-256 of the model and the server. Each job does that.
+
 The setup file stays here. When the worker asks for work, the Hub learns only the setup
 **names**. A finished report says more; see [What is sent back](#what-is-sent-back).
 `--once` runs at most one job and then stops.

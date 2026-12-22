@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -189,6 +190,69 @@ class ExperimentalSetupTests(unittest.TestCase):
             return digest
         with mock.patch.object(setup.lane, "_sha256_file", still_downloading):
             self.refused("changed while it was read")
+
+    def look(self, prepared=("aiperf", "evalscope", "inspect")):
+        """`--check` where only these benchmarks are prepared."""
+        def verify(home, spec):
+            if spec["name"] not in prepared:
+                raise setup.lane.HarnessError("the harness is not prepared")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(setup.lane, "verify_prepared", verify), mock.patch.object(setup.lane, "_download", side_effect=AssertionError("network")), \
+                mock.patch.dict(os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": str(self.work / "cache")}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["experimental-setup", "--check", "--setups", str(self.file)])
+        return code, json.loads(out.getvalue() or "null"), err.getvalue()
+
+    def test_the_check_says_what_is_usable_now(self):
+        self.assertEqual(self.look(), (3, {"setups": {}, "benchmarks": {"aiperf": None, "evalscope": None, "inspect": None}}, ""))
+        self.write()
+        self.write("second", server=self.server)
+        self.assertEqual(self.look()[:2], (0, {"setups": {"second": None, "small-q4": None}, "benchmarks": {"aiperf": None, "evalscope": None, "inspect": None}}))
+        code, found, _ = self.look(prepared=("evalscope",))
+        self.assertEqual((code, found["benchmarks"]), (3, {"aiperf": "the harness is not prepared", "evalscope": None, "inspect": "the harness is not prepared"}))
+        self.model.unlink()
+        self.server.chmod(0o644)
+        self.assertEqual(self.look()[1]["setups"]["second"], "the model file is not a GGUF file that can be read")
+        self.assertNotIn(str(self.work), json.dumps(self.look()))  # a window may show it
+        self.file.write_text("{")
+        code, found, err = self.look()
+        self.assertEqual((code, found), (2, None))
+        self.assertIn("setup file", err)
+
+    def test_the_check_leaves_out_a_benchmark_that_this_copy_does_not_carry(self):
+        self.write()
+        resources = self.work / "resources"
+        resources.mkdir()
+        real, pins = setup.lane._resources(), setup.lane.load_pins()
+        for name in ("evalscope", "aiperf"):
+            lock = pins["harnesses"][name]["lock_file"]
+            (resources / lock).write_bytes((real / lock).read_bytes())
+        with mock.patch.object(setup.lane, "_resources", return_value=resources), mock.patch.object(setup.lane, "load_pins", return_value=pins):
+            self.assertEqual(self.look()[:2], (0, {"setups": {"small-q4": None}, "benchmarks": {"aiperf": None, "evalscope": None}}))
+
+    def test_a_name_or_the_check_but_not_both(self):
+        for words in ([], ["small-q4", "--check"], ["small-q4"], ["--check", "--replace"], ["--check", "--model-file", str(self.model)]):
+            with self.subTest(words=words), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["experimental-setup", "--setups", str(self.file), *words]), 2)
+                self.assertIn("error: ", err.getvalue())
+        self.assertFalse(self.file.exists())
+
+    def test_an_appimage_does_not_build_a_lasting_environment_from_its_own_python(self):
+        # Its Python lies at another path after every start, so the environment would stop working.
+        spec, asked = {"python_min": [3, 11], "python_max": [3, 13]}, []
+
+        def which(name):
+            asked.append(name)
+            return name if name == sys.executable else None
+        with mock.patch.object(setup.lane.shutil, "which", which), mock.patch.object(setup.lane.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="3 12\n")):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("APPIMAGE", None)
+                self.assertEqual(setup.lane._python_for(spec, None), sys.executable)
+                os.environ["APPIMAGE"] = "/home/me/Runner.AppImage"
+                asked.clear()
+                with self.assertRaisesRegex(RuntimeError, "needs Python 3.11 to 3.13"):
+                    setup.lane._python_for(spec, None)
+                self.assertEqual(asked, ["python3.13", "python3.12", "python3.11"])
+                self.assertEqual(setup.lane._python_for(spec, sys.executable), sys.executable)  # when named by the user
 
     def test_the_command(self):
         def run(*more):
