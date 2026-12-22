@@ -118,31 +118,6 @@ def operating_point(request: Mapping[str, Any], seen: Mapping[str, Any]) -> Dict
         "prefix_caching": setting("prefix_caching")}
 
 
-def saved_problem(identity: Mapping[str, Any], report: Mapping[str, Any], panel: Mapping[str, Any], text: str) -> Optional[str]:
-    """Why a finished report does not show the server that its settings ask for. The same rules as during the run, on what was saved."""
-    server, attempts = identity["server"], report["attempts"]
-    asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
-    asked["cards"] = len(server["cards"])
-    problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
-    if problem:
-        return problem
-    if not lane.public_harness_evidence.same([[entry.get("number"), entry.get("items_already_answered")] for entry in attempts], [[1, 0]]):  # true is not 1
-        return "a run on managed vLLM has one attempt and carries nothing over"
-    options = report["requested_server"]["arguments"]
-    if ("--max-num-seqs", str(server["max_sessions"])) not in zip(options, options[1:]) or vllm._arguments(text).get("max_num_seqs") not in (None, server["max_sessions"]):
-        return "vLLM was started with another session limit"
-    seen = report["reported_server"]
-    try:
-        for state in (seen, attempts[0]["server"], attempts[0]["server_after"]):
-            if any(state["settings"][name]["requested"] != value for name, value in asked.items()) or not vllm.still_as_requested(identity, state):
-                return "the server did not confirm the settings"
-        if attempts[0]["server"] != seen or not lane.public_harness_evidence.same(operating_point(identity, seen), report["operating_point"]):
-            return "the report shows another server than its attempt"
-    except (KeyError, TypeError, AttributeError):
-        return "the report does not show the server"
-    return None
-
-
 def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]], outcome: str, removed: Optional[bool], text: str,
                   items: Sequence[Mapping[str, Any]], recorded: Mapping[str, Any], saved: Sequence[Tuple[Any, Any]],
                   cards: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -161,3 +136,41 @@ def report_fields(request: Mapping[str, Any], seen: Optional[Mapping[str, Any]],
             "cards": [{"card": int(card["index"]), "name": card["name"], "driver_version": card["driver_version"]} for card in cards],
             "server_failure": vllm.diagnose(text, loading=False) if outcome == "server_exited" else None,
             "settings_not_used_by_the_engine": vllm.NOT_USED_BY_VLLM}
+
+
+def saved_problem(report: Mapping[str, Any], panel: Mapping[str, Any], text: str, saved: Sequence[Tuple[Any, Any]]) -> Optional[str]:
+    """Why a finished report does not show the server that its settings ask for.
+
+    The rules are those of the run, applied to what it saved. What the report says about vLLM is worked out again from the log, the
+    replies and the attempt, by the code that wrote it. The counters before and after the questions are not saved, only their difference.
+    """
+    identity, (attempt, *others) = report["identity"], report["attempts"]
+    problem = request_problem(identity, panel) or lane.documents.with_load(identity, panel)[1]
+    if problem:
+        return problem
+    if others or lane._digest([attempt.get("number"), attempt.get("items_already_answered"), attempt.get("asked"), attempt.get("server_removed")]) != lane._digest([1, 0, True, True]):
+        return "a run on managed vLLM has one attempt, carries nothing over and removes its container"
+    server = identity["server"]
+    asked = {name: server[name] for name in ("format", "context_tokens", "max_sessions", "memory_share", "prefix_caching", "reasoning_parser") if name in server}
+    try:
+        for state in (attempt["server"], attempt["server_after"]):
+            wanted = {name: state["settings"][name]["requested"] for name in (*asked, "cards")}
+            if lane._digest(wanted) != lane._digest({**asked, "cards": len(server["cards"])}) or not vllm.still_as_requested(identity, state):
+                return "the server did not confirm the settings"
+        if vllm._arguments(text).get("max_num_seqs") != server["max_sessions"]:
+            return "vLLM's log names another session limit"
+        recorded, cards = attempt["server_logged"], [{**card, "index": card["card"]} for card in report["cards"]]
+        if [[card["card"], card["name"]] for card in cards] != [[card["card"], card["name"]] for card in attempt["server"]["placement"]]:
+            return "the report names other cards than the server used"
+        written = report_fields(identity, attempt["server"], "finished", True, text, report["items"], recorded, saved, cards)
+        differs = [name for name, value in written.items() if name not in report or lane._digest(report[name]) != lane._digest(value)]
+        if differs:
+            return "its log and its attempt do not show this %s" % ", ".join(differs)
+        accounted = written["accounting"]
+        if len(vllm.logged_requests(text)) != recorded["requests"] or recorded["requests"] != accounted["replies"] or recorded["output_tokens"] != accounted["reply_tokens"]:
+            return "requests or tokens are not accounted for"
+        return vllm.sampler_problem(_sent(identity), text) or binding_problem(identity, text, saved)
+    except KeyError as error:
+        return "it does not hold %s, which every run on managed vLLM writes" % error
+    except (TypeError, AttributeError):
+        return "it does not show the server"

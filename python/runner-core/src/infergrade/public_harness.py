@@ -1526,22 +1526,26 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
 
 # Offline regrading -------------------------------------------------------------------------
 
-def _settings_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
-    """Whether the settings in the report are one run's settings, and those that the run saved before its first question.
+def _record_problem(output: Path, report: Mapping[str, Any], panel: Mapping[str, Any]) -> Optional[str]:
+    """Whether the report is what this run left behind: its settings, its attempts and the server that it names.
 
-    Every version of this lane wrote all of these fields. This finds a report that contradicts itself or its own folder. It cannot
-    find a folder in which every file was changed to fit.
+    In every version of this lane the attempts of a complete report are those of run.json, except that a report can leave the log
+    offsets out. This finds a report that contradicts itself or its own folder. It cannot find a folder in which every file was
+    changed to fit.
     """
-    identity, server, record = report["identity"], report["identity"]["server"], output / "run.json"
+    identity, server, attempts, record = report["identity"], report["identity"]["server"], report["attempts"], output / "run.json"
     if report["identity_sha256"] != _digest(identity):
         return "the digest of the settings is not theirs"
     saved = _load(record) if record.is_file() else {}
-    if saved.get("identity") != identity or saved.get("identity_sha256") != report["identity_sha256"]:
+    if _digest(saved.get("identity")) != _digest(identity) or saved.get("identity_sha256") != report["identity_sha256"]:
         return "run.json holds other settings"
-    # Reports leave the log offset out where nothing needs it. Number and start time are always there.
-    if [(entry.get("number"), entry.get("started_unix")) for entry in report["attempts"]] != [(entry["number"], entry["started_unix"]) for entry in saved["attempts"]] \
-            or any("server_log_start" in entry and entry["server_log_start"] != earlier.get("server_log_start") for entry, earlier in zip(report["attempts"], saved["attempts"])):
+    if saved["state"] != "complete":  # the report is written first, so a stop between the two leaves this
+        return "run.json does not say that the run was completed"
+    if len(saved["attempts"]) != len(attempts) or any(_digest({name: value for name, value in earlier.items() if name != "server_log_start" or name in entry}) != _digest(entry)
+                                                      for entry, earlier in zip(attempts, saved["attempts"])):
         return "run.json holds other attempts"
+    if not attempts or attempts[-1]["outcome"] != "finished" or _digest(attempts[-1]["server"]) != _digest(report["reported_server"]):
+        return "its last attempt did not finish, or on another server"
     attached = server["mode"] == "attach"
     if server["mode"] not in ("managed", _VLLM, "attach") or report["evidence_tier"] != ("community_observation" if attached else "managed_local_run") or any(
             attached != sign for sign in (identity["port"] is None, report["requested_server"] is None, not (output / "private/server.log").is_file())):
@@ -1549,8 +1553,8 @@ def _settings_problem(output: Path, report: Mapping[str, Any], panel: Mapping[st
     if (server["mode"] == _VLLM) != (report.get("engine") == "vllm"):
         return "it is not clear which engine ran"
     if server["mode"] == _VLLM:
-        from infergrade import managed_vllm, public_harness_vllm
-        return public_harness_vllm.saved_problem(identity, report, panel, managed_vllm._text(output / "private/server.log"))
+        from infergrade import managed_vllm, public_harness_vllm as on_vllm
+        return on_vllm.saved_problem(report, panel, managed_vllm._text(output / "private/server.log"), on_vllm.origins(output / "private/harness", report["model_label"], panel))
     return None
 
 
@@ -1579,9 +1583,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
     logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
-    if logged != report["items"] or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
+    if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
-            or report.get("load") != (documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
+            or _digest(report.get("load")) != _digest(documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
                                       if benchmark == documents.BENCHMARK else None):
         raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
     if benchmark == documents.BENCHMARK:
@@ -1592,9 +1596,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
             raise HarnessError(problem)
-    problem = _settings_problem(output, report, panel)
+    problem = _record_problem(output, report, panel)
     if problem:
-        raise HarnessError("the report's settings are not those of this run: %s" % problem)
+        raise HarnessError("the report is not what this run left behind: %s" % problem)
     original = [item["scores"] for item in report["items"]]
     with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
         scratch = Path(temporary)

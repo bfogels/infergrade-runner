@@ -359,7 +359,7 @@ class RegradeTests(Lane):
                 ("no server that is known", case(server(mode="other")), "whether Runner started the server"),
                 ("said to be llama.cpp", case(server(mode="managed")), "which engine ran"),
                 ("no engine", case(lambda report: report.pop("engine")), "which engine ran"),
-                ("another session limit", case(server(max_sessions=8)), "another session limit"),
+                ("another session limit", case(server(max_sessions=8)), "did not confirm the settings"),
                 ("reuse that was not asked for", case(server(prefix_caching=True)), "must be the same as prompt_cache"),
                 ("no room", case(server(context_tokens=512)), "server.context_tokens must be at least")):
             with self.subTest(name):
@@ -368,49 +368,76 @@ class RegradeTests(Lane):
                     self.regrade()
                 self.assertFalse((self.out / "rescore.json").exists())
 
-        def limit(where, key, value):
-            def change(report):
-                attempt = report["attempts"][0]
-                for state in {"reported": [report["reported_server"]], "at the start": [attempt["server"]], "at the end": [attempt["server_after"]],
-                              "everywhere": [report["reported_server"], attempt["server"], attempt["server_after"]]}[where]:
-                    state["settings"]["max_sessions"][key] = value
-            return change
+        # What the server said, what was started and what became of it. Each change is made in the report and in run.json, as far as
+        # that holds it, unless only one is named.
+        def edit(path, value, only=None):
+            report, saved = copy.deepcopy(honest), copy.deepcopy(record)
+            for name, document in (("report", report), ("run.json", saved)):
+                if only in (None, name) and (name == "report" or path[0] == "attempts"):
+                    *way, last = path
+                    for key in way:
+                        document = document[key]
+                    if value is DROP:
+                        del document[last]
+                    else:
+                        document[last] = value(document[last]) if callable(value) else value
+            return report, saved
 
-        def carried(value):
-            return lambda report: report["attempts"][0].update(items_already_answered=value)
+        def option(name, value):
+            return lambda options: [value if before == name else one for before, one in zip([None, *options], options)]
 
-        def raised(report):  # what was asked for says 8 in every place, what the server said stays 2
-            server(max_sessions=8)(report)
-            options = report["requested_server"]["arguments"]
-            options[options.index("--max-num-seqs") + 1] = "8"
-
-        def raised_twice(report):
-            raised(report)
-            limit("everywhere", "requested", 8)(report)
-
-        # What the server itself said about the session limit, in every place that keeps it.
-        for name, change, message in (
-                *(("%s, %s: %s" % (where, key, value), limit(where, key, value), "did not confirm the settings")
-                  for where in ("reported", "at the start", "at the end", "everywhere") for key in ("effective", "requested") for value in (1, None)),
-                ("only the overview", lambda report: report["operating_point"]["sessions"].update(observed=1), "another server than its attempt"),
-                ("another model file", lambda report: report["operating_point"]["model"].update(weights_sha256_read_by_runner="0" * 64), "another server than its attempt"),
-                ("nothing reported", lambda report: report.update(reported_server=None), "does not show the server"),
-                ("no look at the end", lambda report: report["attempts"][0].pop("server_after"), "does not show the server"),
-                ("raised", raised, "another session limit"), ("raised twice", raised_twice, "another session limit"),
-                *(("carried over: %r" % value, carried(value), "carries nothing over") for value in (1, False, None))):
-            with self.subTest(name):
-                self.saved_as(*case(change))
+        DROP, attempt = object(), ("attempts", 0)
+        limit = ("settings", "max_sessions")
+        for path, value, message in (
+                *(((*attempt, state, *limit, key), value, "another server" if state == "server" else "did not confirm") for state in ("server", "server_after") for key in ("effective", "requested") for value in (1, None)),
+                (("reported_server", *limit, "effective"), 1, "on another server"), (("reported_server",), None, "on another server"),
+                ((*attempt, "server_after"), DROP, "does not hold 'server_after'"), (("cards",), DROP, "does not hold 'cards'"), (("cards",), None, "does not show the server"),
+                (("operating_point", "sessions", "observed"), 1, "operating_point"), (("operating_point", "model", "weights_sha256_read_by_runner"), "0" * 64, "operating_point"),
+                (("requested_server", "image"), "other", "requested_server"), (("requested_server", "arguments"), option("--max-model-len", "2048"), "requested_server"),
+                (("requested_server", "arguments"), lambda options: [*options, "--max-num-seqs", "2"], "requested_server"),
+                (("requested_server", "arguments"), lambda options: ["--enable-prefix-caching" if one == "--disable-prefix-caching" else one for one in options], "requested_server"),
+                (("engine_image", "digest"), "other", "engine_image"), (("server_removed",), False, "server_removed"), (("server_failure",), "server_failed", "server_failure"),
+                (("accounting",), None, "accounting"), (("accounting", "requests_logged"), 5, "accounting"), (("cards",), [], "names other cards"), (("cards", 0, "card"), 1, "names other cards"),
+                ((*attempt, "outcome"), "replies_are_not_from_this_server", "did not finish"), ((*attempt, "outcome"), "cancelled", "did not finish"),
+                ((*attempt, "number"), True, "one attempt"), ((*attempt, "number"), 3, "one attempt"), ((*attempt, "items_already_answered"), False, "one attempt"), ((*attempt, "items_already_answered"), 1, "one attempt"),
+                ((*attempt, "asked"), False, "one attempt"), ((*attempt, "server_removed"), False, "one attempt"), ((*attempt, "server_logged", "output_tokens"), 1, "accounting"), ((*attempt, "server_logged", "requests"), 5, "accounting")):
+            with self.subTest(path=path, value=value):
+                self.saved_as(*edit(path, value))
                 with self.assertRaisesRegex(lane.HarnessError, message):
                     self.regrade()
-        # The server's own log names the limit too. Where it does not, its saved answers still decide.
+                for only in ("report", "run.json") if path[0] == "attempts" else ():
+                    self.saved_as(*edit(path, value, only))
+                    with self.assertRaisesRegex(lane.HarnessError, "run.json holds other attempts"):
+                        self.regrade()
+        self.saved_as(honest, {**record, "state": "incomplete"})
+        with self.assertRaisesRegex(lane.HarnessError, "was completed"):
+            self.regrade()
+
+        # Here everything that was asked for, and everything that the server was said to answer, is raised together. Only its log is left.
+        report, saved = case(server(max_sessions=8))
+        for document in (report, saved):
+            for state in (document["attempts"][0]["server"], document["attempts"][0]["server_after"]):
+                state["settings"]["max_sessions"].update(requested=8, effective=8)
+        report["reported_server"] = report["attempts"][0]["server"]
+        report["requested_server"]["arguments"] = option("--max-num-seqs", "8")(report["requested_server"]["arguments"])
+        report["operating_point"] = on_vllm.operating_point(report["identity"], report["reported_server"])
+        self.saved_as(report, saved)
+        with self.assertRaisesRegex(lane.HarnessError, "log names another session limit"):
+            self.regrade()
+
+        # The log itself: a request more, another sampler, another reply.
+        self.saved_as(honest, record)
         log = self.out / "private/server.log"
         text = log.read_text()
-        self.assertEqual(vllm._arguments(text)["max_num_seqs"], 2)
-        with mock.patch.object(vllm, "_arguments", return_value={}):
-            for change in (raised, raised_twice):
-                self.saved_as(*case(change))
-                with self.assertRaisesRegex(lane.HarnessError, "did not confirm the settings"):
+        first = next(line for line in text.splitlines(True) if "Received request chatcmpl-" in line)
+        for name, changed, message in (("one more", text + first, "accounted for|not from this server|replies_are_not"), ("one less", text.replace(first, "", 1), "accounting"),
+                                       ("a warmer sampler", text.replace("temperature=0.0", "temperature=0.7", 1), "another_sampler"), ("another reply", text.replace(first, first.replace("chatcmpl-", "chatcmpl-x"), 1), "accounting")):
+            with self.subTest(name):
+                self.assertNotEqual(changed, text)
+                log.write_text(changed)
+                with self.assertRaisesRegex(lane.HarnessError, message):
                     self.regrade()
+        log.write_text(text)
         self.saved_as(honest, record)
         (self.out / "run.json").unlink()
         with self.assertRaisesRegex(lane.HarnessError, "run.json holds other settings"):
@@ -674,7 +701,7 @@ class RealHarnessTests(machine.Host):
         log = out / "private/server.log"
         log.write_bytes(log.read_bytes().replace(b"Running: 4 reqs", b"Running: 6 reqs"))
         honest, record = (lane._load(out / name) for name in ("report.json", "run.json"))
-        for name, asked, limit, together, message in (("report only", 6, 8, False, "run.json holds other settings"), ("more than fit", 6, 4, True, "another session limit|max_sessions must be at least concurrency"),
+        for name, asked, limit, together, message in (("report only", 6, 8, False, "run.json holds other settings"), ("more than fit", 6, 4, True, "max_sessions must be at least concurrency"),
                                                       ("as it was", 4, 8, True, "no score: server_did_more_at_once_than_asked")):
             with self.subTest(name):
                 report, saved = copy.deepcopy(honest), copy.deepcopy(record)
