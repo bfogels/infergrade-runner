@@ -275,6 +275,33 @@ class Cases:
         report = self.run_it(request, resume=True)
         self.assertEqual((report["outcome"], report["summary"]["scores"]), ("server_named_more_than_one_model", None))
 
+    def test_no_request_is_passed_on_once_the_tokens_are_spent(self):
+        rows = [row("find g%d" % n, ["g%d" % n]) for n in range(70)]
+        for limit, outcome, most in ((1, "output_token_limit", 32), (96, "output_token_limit", 63), (210, "finished", 70)):  # 3 tokens each
+            with self.subTest(limit):
+                server = self.server(delay=0.3)
+                request = self.request(server, rows)
+                request["limits"]["total_output_tokens"] = limit
+                report = self.run_it(request, str(limit))
+                self.assertEqual((report["outcome"], report["summary"]["scores"] is None), (outcome, limit < 210))
+                self.assertLessEqual(len(server.bodies), most)  # 32 are asked at once, so that many replies can still arrive
+                if limit < 210:
+                    before = len(server.bodies)
+                    with self.assertRaisesRegex(lane.HarnessError, "limit of this run is used up"):
+                        self.run_it(request, str(limit), resume=True)
+                    self.assertEqual(len(server.bodies), before)
+
+    def test_reply_that_arrives_while_helmet_is_ended_is_stopped_and_not_failed(self):
+        for ended, problem in ((True, "stopped"), (False, "client_left")):
+            journal = self.work / ("journal-%s" % ended)
+            endpoint = helmet.Endpoint(constant=helmet._completion("x"), journal=journal)
+            gone = mock.Mock()
+            gone.wfile.write.side_effect = BrokenPipeError
+            if ended:
+                endpoint.stopping.set()
+            endpoint._answer(gone, b"{}")
+            self.assertEqual(helmet.read_journal(journal)[0]["problem"], problem)
+
     def test_endless_retry_is_stopped(self):
         self.patch(helmet, "REQUESTS_PER_ITEM", 6)  # what an ordinary refusal takes, so only the endless kind goes over it
         ordinary = self.run_it(self.request(self.server(), GOOD + [row("find g8 [refused]", ["g8"])]), "ordinary")

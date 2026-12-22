@@ -75,6 +75,7 @@ questions or a stand-in server the report says `plumbing_check`, otherwise `comm
 - HELMET shortens a long prompt with the tokenizer you name and cuts passages from the end, without a warning. `items_with_passages_cut` counts them. A tokenizer that adds marks such as `[CLS]` can leave them in the prompt: `items_with_tokenizer_marks`.
 - HELMET names neither the row in a request nor the request in a result. For rows with the same prompt, nothing shows which reply got which grade, so those items have no reply or time. The totals still count them. `identical_rows` marks them.
 - A reply whose token counts are not whole numbers from 0 up gives no score.
+- `total_output_tokens` is not a hard limit. Once the replies that arrived reach it, no further request is passed on, and the run stops without a score. HELMET asks 32 at a time, so up to 32 more replies can arrive: 640 tokens, or about 1.05 million with thinking on. A used-up limit cannot be resumed.
 - Replies cut at 20 tokens are graded as they are. `replies_cut_at_token_limit` counts them.
 - `thinking: true` passes HELMET's `--thinking` and `--stop_new_line False`. Without the second, HELMET still stops at the first new line. Runner does not switch thinking on or off in the server.
 - HELMET sends the tokenizer's path as the model name. llama-server ignores it. Servers that check the name, such as vLLM, have to serve the model under that path.

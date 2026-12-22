@@ -171,12 +171,13 @@ class Endpoint:
     """One pass's loopback server. Never changes a request or a reply; `asked` holds what arrived."""
 
     def __init__(self, forward: Optional[str] = None, journal: Optional[Path] = None, saved: Optional[Mapping[str, List[str]]] = None,
-                 constant: Optional[bytes] = None, attempt: int = 0) -> None:
+                 constant: Optional[bytes] = None, attempt: int = 0, tokens_left: Optional[int] = None) -> None:
         self.forward = urllib.parse.urlsplit(forward) if forward else None
         self.journal, self.constant, self.attempt = journal, constant, attempt
         self.saved: Dict[str, Deque[str]] = {key: deque(bodies) for key, bodies in (saved or {}).items()}
         self.asked: List[Dict[str, Any]] = []
         self.unknown = 0
+        self.tokens_left, self.out_of_tokens = tokens_left, False
         self.in_flight = self.most_in_flight = self.output_tokens = 0
         self.lock, self.stopping, self.started = threading.Lock(), threading.Event(), time.monotonic()
 
@@ -250,7 +251,7 @@ class Endpoint:
             handler.end_headers()
             handler.wfile.write(reply[2])
         except OSError:
-            entry["problem"] = "client_left"
+            entry["problem"] = "stopped" if self.stopping.is_set() else "client_left"  # Runner ended HELMET, or HELMET gave up
         finally:
             entry["seconds"] = round(time.monotonic() - begun, 3)
             with self.lock:
@@ -265,7 +266,9 @@ class Endpoint:
         assert self.forward is not None
         connection = http.client.HTTPConnection(self.forward.hostname or "127.0.0.1", self.forward.port, timeout=30)
         try:
-            if self.stopping.is_set():
+            with self.lock:  # requests already with the server cannot be counted yet, so up to 32 replies can still come on top
+                self.out_of_tokens |= self.tokens_left is not None and self.output_tokens >= self.tokens_left
+            if self.stopping.is_set() or self.out_of_tokens:
                 entry["problem"] = "stopped"
                 return None
             connection.request("POST", handler.path, body, {"Content-Type": handler.headers.get("Content-Type", "application/json"),
@@ -297,6 +300,11 @@ def read_journal(path: Path) -> List[Dict[str, Any]]:
 def usable(entry: Mapping[str, Any]) -> bool:
     """HELMET received this reply whole, and its content and token counts can be read."""
     return entry.get("status") == 200 and entry.get("reply") is not None and not entry.get("problem")
+
+
+def tokens_spent(entries: List[Mapping[str, Any]]) -> int:
+    """What the server wrote for this run in all attempts, also in replies that HELMET no longer waited for."""
+    return sum(entry["reply"]["output_tokens"] for entry in entries if entry["source"] == "server" and entry.get("reply"))
 
 
 def saved_replies(entries: List[Mapping[str, Any]]) -> Dict[str, List[str]]:
@@ -517,9 +525,10 @@ def _last(entries: List[Dict[str, Any]], number: int) -> List[Dict[str, Any]]:
 
 
 def _verdict(request: Mapping[str, Any], identity: Mapping[str, Any], plan: List[Mapping[str, Any]], result: Optional[Mapping[str, Any]],
-             entries: List[Mapping[str, Any]]) -> str:
+             everything: List[Dict[str, Any]], number: int) -> str:
     """HELMET ended by itself. Whether every planned item was answered, graded and accounted for is a separate question."""
-    if sum(entry["reply"]["output_tokens"] for entry in entries if usable(entry)) > request["limits"]["total_output_tokens"]:
+    entries = _last(everything, number)
+    if tokens_spent(everything) > request["limits"]["total_output_tokens"]:
         return "output_token_limit"
     if any(item["status"] != "graded" for item in match(plan, result, entries)):
         return "finished_without_every_item"
@@ -576,6 +585,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if previous and plan and lane._digest(plan) != previous["plan_sha256"]:
         raise lane.HarnessError("the saved plan changed since the earlier attempt; start a new folder")
     carried = _carried(private, plan, {"identity": identity, "attempts": attempts}) if previous and plan else {}
+    tokens_left = request["limits"]["total_output_tokens"] - tokens_spent(read_journal(private / "requests.jsonl"))
+    if plan and tokens_left <= 0 and sum(map(len, carried.values())) < len(plan):
+        raise lane.HarnessError("the output token limit of this run is used up, and items are still open; start a new folder")
     started, reason, seen, result = time.monotonic(), None, None, None
     deadline = started + request["limits"]["wall_seconds"] - spent
     attempt = {"number": len(attempts) + 1, "started_unix": int(time.time()), "wall_seconds": 0.0, "outcome": "running", "replies_carried": sum(map(len, carried.values()))}
@@ -600,7 +612,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             write_json_atomic(str(record_path), record)
             wanted, name = Counter(item["key"] for item in plan), "output-%d" % attempt["number"]
             with Endpoint(forward=base, journal=private / "requests.jsonl", saved=carried,
-                          attempt=attempt["number"]) as endpoint:
+                          attempt=attempt["number"], tokens_left=tokens_left) as endpoint:
                 with _pass(home, spec, request, endpoint, private / name, private / (name + ".log")) as child:
                     shown = -1
                     while child.poll() is None and reason is None:
@@ -614,7 +626,6 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                         if time.monotonic() - last >= 2:
                             last = time.monotonic()
                             write_json_atomic(str(record_path), record)
-                        tokens = sum(attempt.get("output_tokens", 0) for attempt in attempts) + endpoint.output_tokens
                         if stop.reason:
                             reason = stop.reason
                         elif any(key not in wanted for key in counts):
@@ -623,7 +634,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                             reason = "helmet_repeats_a_request_without_end"
                         elif time.monotonic() > deadline:
                             reason = "wall_time_limit"
-                        elif tokens > request["limits"]["total_output_tokens"]:
+                        elif endpoint.out_of_tokens or endpoint.output_tokens > tokens_left:
                             reason = "output_token_limit"
                         elif lane.machine_sample()["pressure_level"] == 4:
                             reason = "memory_pressure_critical"
@@ -645,7 +656,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         write_json_atomic(str(record_path), record)
     result = read_output(private / name)
     if reason == "finished":
-        reason = _verdict(request, identity, plan, result, _last(read_journal(private / "requests.jsonl"), attempt["number"]))
+        reason = _verdict(request, identity, plan, result, read_journal(private / "requests.jsonl"), attempt["number"])
     attempt["outcome"], record["state"] = reason, "complete" if reason == "finished" else "incomplete"
     report = build_report(request, identity, plan, record["attempts"], private)
     write_json_atomic(str(output / "report.json"), report)
@@ -688,7 +699,7 @@ def rescore(output: Path, cache: Path, request_payload: Any) -> Dict[str, Any]:
     if any(entry["key"] != hashlib.sha256(entry["request"].encode()).hexdigest() or
            entry.get("reply") != (_read_reply(entry["response"].encode()) if entry.get("status") == 200 else None) for entry in entries):
         wrong.append("requests.jsonl")
-    if _verdict(request, identity, plan, first, _last(entries, attempt["number"])) != "finished" or lane._replaced(attempt["server"], attempt["server_after"]):
+    if _verdict(request, identity, plan, first, entries, attempt["number"]) != "finished" or lane._replaced(attempt["server"], attempt["server_after"]):
         wrong.append("outcome")
     if wrong:
         raise lane.HarnessError("the report does not say what its saved files say: %s" % ", ".join(wrong))
