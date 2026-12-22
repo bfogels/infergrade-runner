@@ -115,12 +115,20 @@ class Stop:
     """An interruption, a lost claim or an explicit refusal of worker access."""
 
     def __init__(self) -> None:
-        self.reason: Optional[str] = None
-        self.halt = False  # someone wants this worker to end, whatever happens to the job
+        self._claim_end: Optional[str] = None
+        self.halt = False
+
+    @property
+    def reason(self) -> Optional[str]:
+        # A heartbeat can return after Ctrl-C. Only the Hub decides whether
+        # we can still report or release this claim, even while stopping.
+        return self._claim_end or ("interrupted" if self.halt else None)
 
     def request(self, reason: str) -> None:
-        self.reason = self.reason or reason
-        self.halt = self.halt or reason in ("interrupted", "denied")
+        if reason in ("denied", "lost"):
+            self._claim_end = reason
+        if reason in ("interrupted", "denied"):
+            self.halt = True
 
 
 def run_job(job: Mapping[str, Any], folder: Path, setups: Mapping[str, Mapping[str, Any]], cache: Path, say: Callable[[str], None]) -> Dict[str, Any]:
