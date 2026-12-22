@@ -5,6 +5,7 @@ import {
   patchView,
 } from "./desktopState.js";
 import {
+  clearIsOff,
   renderHome,
   renderModels,
   renderActivity,
@@ -128,6 +129,7 @@ export function initDesktopNavigation() {
       const page = pages.get(id);
       page.querySelector('[data-model-cache-status]').textContent = template.content.querySelector('[data-model-cache-status]').textContent;
       page.querySelector('[data-refresh-model-cache]').hidden = !state.cacheError;
+      page.querySelector('[data-clear-model-cache]').disabled = clearIsOff(state);
     }
     if (id === "home") {
       patchView(
