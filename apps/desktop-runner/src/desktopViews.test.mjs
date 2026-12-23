@@ -469,3 +469,49 @@ test("a token saved while listening says when it counts", async () => {
   assert.doesNotMatch(renderHf({ state: { saved: true } }), /stop listening/);
   assert.match(renderHf({ state: { saved: true }, notYet: true, error: "Read failed" }), /Read failed/);
 });
+
+test("Home says what is under way before what was wrong when it began", () => {
+  const paired = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  const trouble = { lowDisk: true, needsHf: true, offline: "unreachable", engineFailure: "x", listenerEnded: "later", runStopped: true };
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true }).title, "Starting");
+  assert.equal(homePresentation({ ...paired, ...trouble, checking: true }).title, "Checking");
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true }).target, "wait");
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true, runtimeAvailable: false, runtimeInstalling: true }).title, "Setting up");
+  // A machine that is not connected cannot be starting, and a refused connection is news at any time.
+  assert.equal(homePresentation({ starting: true, pairingRead: "known" }).title, "Connect this machine");
+  assert.equal(homePresentation({ ...paired, starting: true, authFailure: true }).target, "connect");
+});
+
+test("Home tells apart listening that ended, listening that could not start, and a pause", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  const later = homePresentation({ ...state, listenerEnded: "later" }), start = homePresentation({ ...state, listenerEnded: "start" });
+  assert.match(later.sentence, /^Listening stopped by itself\./);
+  assert.match(start.sentence, /^Listening could not start\./);
+  for (const home of [later, start]) {
+    assert.equal(home.target, "listen");
+    assert.match(home.sentence, /Activity, under Live Runner logs\.$/);
+  }
+  assert.doesNotMatch(homePresentation(state).sentence, /by itself|could not/);
+  // Why a benchmark stopped comes first: it says more than that listening ended.
+  assert.equal(homePresentation({ ...state, listenerEnded: "later", runStopped: true }).target, homePresentation({ ...state, runStopped: true }).target);
+});
+
+test("Home blames neither the machine nor its network for an answer that says Hub is in trouble", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true };
+  assert.match(homePresentation({ ...state, offline: "unanswered" }).sentence, /nothing is wrong on this machine/);
+  assert.match(homePresentation({ ...state, offline: "unreachable" }).sentence, /Check your internet connection/);
+  assert.match(homePresentation({ ...state, offline: "unanswered", listening: true }).sentence, /Runner keeps trying/);
+});
+
+test("Home does not say that a benchmark failed when its result may have arrived", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  assert.match(homePresentation({ ...state, runStopped: true }).sentence, /did not finish/);
+  assert.doesNotMatch(homePresentation({ ...state, runStopped: "unconfirmed" }).sentence, /did not finish|failed/);
+});
+
+test("half of a saved connection asks to reconnect, and a new machine to connect", () => {
+  const half = homePresentation({ paired: false, connectedBefore: true, pairingRead: "known" });
+  assert.equal(half.title, "Needs attention");
+  assert.equal(half.target, "connect");
+  assert.equal(homePresentation({ paired: false, connectedBefore: false, pairingRead: "known" }).title, "Connect this machine");
+});

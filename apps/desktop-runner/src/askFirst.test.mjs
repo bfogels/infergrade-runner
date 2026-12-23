@@ -65,7 +65,7 @@ test("every question goes through askFirst and is waited for", () => {
       assert.match(before, /await $|=> ?$/, name + " uses askFirst without waiting");
     }
   }
-  assert.equal(asked, 5);
+  assert.equal(asked, 7);
 });
 
 test("the main window may show the question", () => {

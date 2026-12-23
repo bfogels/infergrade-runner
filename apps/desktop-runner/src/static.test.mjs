@@ -146,7 +146,8 @@ test("desktop pairing keeps successful pairing when automatic start fails", () =
   const js = readFileSync(new URL("./main.js", import.meta.url), "utf8");
 
   assert.ok(js.includes("userSafeStartFailure"));
-  assert.ok(js.includes("Paired. Runner could not start automatically."));
+  // The connection is saved by then, and the words say so before they say what went wrong.
+  assert.ok(js.includes("sayPairing(`Connected. ${engineFailure || userSafeStartFailure(error.message || error)}`);"));
   assert.ok(js.includes("await startRunner({ confirmStarted: true });"));
   assert.ok(js.includes("Runner exited with code"));
   assert.ok(js.includes("before listening"));
@@ -176,7 +177,16 @@ test("desktop details drawer keeps runtime, logs, and support progressive", () =
   assert.equal(js.includes("form.elements.runtimeId"), false);
   assert.ok(js.includes("Paired through the OS credential store. Tokens stay out of this browser UI."));
   // Disconnect asks its own question, waits for the stop, and goes no further after a no.
-  assert.match(js, /const stopped = await stopRunner\(\{\s*title: "Disconnect this machine\?"[\s\S]{0,400}?\}\);\s*if \(stopped === false\) return;/);
+  // Nothing saved is removed before a yes, whether this machine listens or not.
+  const reset = js.slice(js.indexOf("async function resetPairing("), js.indexOf("async function runDesktopSelfTest("));
+  assert.match(reset, /title: "Disconnect this machine\?"/);
+  assert.match(reset, /const stopped = await stopRunner\(\{[\s\S]{0,300}?\}\);\s*if \(stopped === false\) return false;/);
+  assert.match(reset, /else if \(savedTokenAvailable \|\| runnerProfileAvailable\) \{\s*if \(!await askFirst\([^\n]+\)\) return false;/);
+  assert.ok(reset.indexOf("await askFirst(") < reset.indexOf('invoke("reset_runner_pairing")'));
+  // The two places that remove it, and each asks first.
+  assert.equal(js.split('invoke("reset_runner_pairing")').length - 1, 2);
+  const connect = js.slice(js.indexOf("async function connectRunnerInBrowser("), js.indexOf("async function listenAfterConnecting("));
+  assert.match(connect, /if \(!await askFirst\([^\n]+\)\) return;\s*if \(connecting\(\) \|\| !savedConnectionIsDead\(\)\) return;\s*await invoke\("reset_runner_pairing"\);/);
   assert.ok(js.includes('invoke("llama_cpp_runtime_plan"'));
   assert.ok(js.includes('invoke("install_managed_llama_cpp_runtime"'));
   assert.ok(js.includes('invoke("remove_selected_llama_cpp_runtime"'));

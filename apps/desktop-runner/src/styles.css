@@ -150,8 +150,7 @@ select {
 button {
   cursor: pointer;
 }
-button:disabled,
-button[aria-disabled="true"] {
+button:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
@@ -536,6 +535,7 @@ p {
 }
 .mark[data-state="running"],
 .mark[data-state="setting-up"],
+.mark[data-state="starting"],
 .mark[data-state="checking"] {
   animation: pulse 1.6s ease-in-out infinite;
 }
@@ -555,6 +555,14 @@ button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--win);
+}
+/* Waiting, not off: it keeps the keyboard focus, so its label and its ring stay readable. */
+button[aria-disabled="true"],
+button[aria-disabled="true"]:hover {
+  cursor: default;
+  background: var(--tint);
+  border-color: var(--line2);
+  color: var(--text);
 }
 /* A tertiary action is still an action: it takes the accent, not the grey of
    a caption. Its label lines up with the text above it instead of sitting one
@@ -997,6 +1005,7 @@ pre {
 }
 .mark[data-state="running"] svg,
 .mark[data-state="setting-up"] svg,
+.mark[data-state="starting"] svg,
 .mark[data-state="checking"] svg {
   animation: spin 1.4s linear infinite;
 }

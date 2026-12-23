@@ -434,6 +434,16 @@ export function catalogRuntimeRepairRequirement(plan = {}) {
 // Both the app and the worker say "could not reach Hub" when no answer came at all.
 export const hubNotReached = (message = "") => /could not reach Hub\b/i.test(String(message || ""));
 
+// Why something that needs Hub did not work: "unreachable" when nothing answered, "unanswered" when Hub
+// itself could not do it, "" when it was something else.
+export function hubTrouble(message = "") {
+  if (hubNotReached(message)) return "unreachable";
+  return /(?:^Hub worker request failed: HTTP|^Hub request failed with HTTP|^Runner pairing failed: HTTP|rejected by Hub: HTTP) 5\d\d\b/m.test(String(message || "")) ? "unanswered" : "";
+}
+
+// Hub does not have the saved run for this machine, for example because the machine was connected anew.
+export const hubLacksRun = (message = "") => /^Hub request failed with HTTP 40[34]\b/.test(String(message || ""));
+
 // What the worker says while it listens: true when it lost Hub, false when it has it again,
 // undefined when the line is about something else.
 export function hubContactFromLine(line = "") {
@@ -454,7 +464,11 @@ export function pairingFailureMessage(message = "") {
   if ([400, 404, 422].includes(status)) return "InferGrade does not know this code. Check it, or get a new one in Hub.";
   if (status === 429) return "Too many tries. Wait a minute, then try again.";
   if (status >= 500) return "InferGrade could not check this code. Try again in a moment.";
-  return "This machine was not connected. Get a new code in Hub and try again.";
+  // These never reached Hub, so the code is still good.
+  if (/^(?:Hub URL|Hosted Hub URLs) /.test(text)) return "This Hub URL cannot be used. Check it, then try the same code again.";
+  // Hub has used up the code by the time the connection is saved.
+  if (/credential stor(?:e|age)|could not replace runner token/i.test(text)) return "This computer did not let Runner save the connection. Allow access to its credential store, then get a new code in Hub.";
+  return "This machine was not connected. The reason is in Activity, under Live Runner logs.";
 }
 
 // Why llama.cpp could not be set up, for somebody who never chose it.
@@ -471,13 +485,28 @@ export function engineFailureMessage(message = "") {
 
 // A run is still shown as under way when its listener ends without a last word about it.
 export function endedWithListener({ phase = "", runId = "", asked = false } = {}) {
-  if (!runId || !["preparing", "downloading", "running", "uploading"].includes(String(phase).toLowerCase())) return null;
+  if (!runId || !assignmentUnderWay(phase)) return null;
+  // Hub may have the result already: the worker says nothing between sending it and Hub's answer.
+  if (String(phase).toLowerCase() === "uploading") return {
+    phase: "Interrupted",
+    description: `${asked ? "Listening was stopped" : "Runner stopped"} while the result was being sent. InferGrade may have it already. Check this benchmark in Hub before you start it again.`,
+    checkName: "Upload unconfirmed",
+  };
   return {
     phase: "Interrupted",
     description: asked
       ? "Listening was stopped before this benchmark finished. Check it in Hub before you start it again."
       : "Runner stopped before this benchmark finished. Check it in Hub before you start it again.",
   };
+}
+
+// Python's own words for a connection that failed. They do not say to what, except while a result is
+// being sent: then only Hub is asked.
+export function connectionFailure(message = "", { sending = false } = {}) {
+  if (!/^<urlopen error /.test(String(message || "").trim())) return null;
+  return sending
+    ? { ...hubRecovery(false), description: "InferGrade could not be reached while the result was being sent. Keep any local files, and check this benchmark in Hub before you start it again." }
+    : { kind: "unknown", description: "A connection failed, and this benchmark stopped. The details are in Activity, under Live Runner logs.", checkName: "", requiredRuntime: null };
 }
 
 // The worker's own last line when Hub refuses its token. Other output can mention tokens too,
@@ -547,6 +576,7 @@ const TERMINAL_ASSIGNMENT_PHASES = new Set(["complete", "needs attention", "inte
 export function assignmentClockTransition({
   previousStartedAt = null,
   previousRunId = "",
+  previousPhase = "",
   runId = "",
   phase = "",
   waitingForListener = false,
@@ -557,7 +587,9 @@ export function assignmentClockTransition({
   // A run that is waiting to be claimed, retried or queued again has not started: no clock runs for it.
   const hasStarted = !waitingForListener && !assignmentWaiting(phase);
   const runChanged = Boolean(runId && previousRunId && runId !== previousRunId);
-  const nextStartedAt = hasStarted ? startedAt || (runChanged ? now : previousStartedAt) || now : null;
+  // A run that ended and is at work again is a new attempt.
+  const again = TERMINAL_ASSIGNMENT_PHASES.has(String(previousPhase || "").trim().toLowerCase()) && !TERMINAL_ASSIGNMENT_PHASES.has(normalizedPhase);
+  const nextStartedAt = hasStarted ? startedAt || (runChanged || again ? now : previousStartedAt) || now : null;
   return {
     startedAt: nextStartedAt,
     shouldRun: Boolean(nextStartedAt) && !TERMINAL_ASSIGNMENT_PHASES.has(normalizedPhase),
@@ -751,7 +783,7 @@ export function shouldPreserveActiveAssignment({ listening = false, runId = "", 
   return Boolean(
     listening
       && String(runId || "").trim()
-      && ["preparing", "downloading", "running", "uploading"].includes(String(phase || "").trim().toLowerCase())
+      && assignmentUnderWay(phase)
   );
 }
 
@@ -870,15 +902,14 @@ export function userSafeTokenFailure(message = "") {
   return "Credential storage is unavailable. You can retry, reset pairing, or paste a fresh code.";
 }
 
+// Follows "Connected. ", so it says what is left to do and where.
 export function userSafeStartFailure(message = "") {
   const text = String(message || "");
+  if (hubTrouble(text)) return "InferGrade did not answer, so listening could not start. Home offers to try again.";
   if (/runner core|runner-core|packaged runner|infergrade.*not found|not found on PATH/i.test(text)) {
-    return "Pairing is saved. Runner core is not available yet; run the startup self-test or runtime check, then start listening again.";
+    return "Listening could not start, because the Runner core is not available. Run the self-test in Settings, under Advanced.";
   }
-  if (/runtime|llama|docker|container|metal|backend/i.test(text)) {
-    return "Pairing is saved. A local runtime is missing; inspect the Runtime panel, then start listening again.";
-  }
-  return "Pairing is saved. Runner could not start automatically; inspect Logs, then start listening again.";
+  return "Listening could not start. Home shows the next step, and the reason is in Activity, under Live Runner logs.";
 }
 
 // A run that stopped without completing: the worker reports "Needs attention"
@@ -909,6 +940,16 @@ export function huggingFaceRefused(lines = []) {
   if (last < 0) return false;
   return /https:\/\/(?:[\w-]+\.)*(?:huggingface\.co|hf\.co)\//.test(lines.slice(last).join("\n"))
     && /returned error: 40[13]\b/.test(lines[lines.length - 1]);
+}
+
+// Whether Hub has the result of a stopped run is open when it stopped while the result was being sent.
+export const resultUnconfirmed = ({ phase = "", checkName = "" } = {}) =>
+  assignmentStopped(phase) && ["Upload unconfirmed", "Completion unconfirmed"].includes(checkName);
+
+// At work on this machine. The worker can add phases, so this names the ones that are not.
+export function assignmentUnderWay(phase = "") {
+  const normalized = String(phase || "").trim().toLowerCase();
+  return Boolean(normalized) && !["idle", "complete"].includes(normalized) && !assignmentStopped(phase) && !assignmentWaiting(phase);
 }
 
 // A run that is waiting for something outside it before any work can happen:

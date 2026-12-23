@@ -48,6 +48,11 @@ import {
   userSafeTokenFailure,
   runtimeUpdateNotice,
   serialTasks,
+  assignmentUnderWay,
+  connectionFailure,
+  hubLacksRun,
+  hubTrouble,
+  resultUnconfirmed,
 } from "./desktopHelpers.js";
 
 test("maps assignment progress to stable user-facing stages", () => {
@@ -255,6 +260,19 @@ test("assignment clocks begin on claim, reset for a new run, and freeze on termi
   assert.deepEqual(
     assignmentClockTransition({ previousStartedAt: firstStart, previousRunId: "run_1", runId: "run_1", phase: "Needs attention", now: secondClaimTime }),
     { startedAt: firstStart, shouldRun: false }
+  );
+  // The same run, claimed again after it stopped, starts its clock again. A second word about the end does not.
+  assert.deepEqual(
+    assignmentClockTransition({ previousStartedAt: firstStart, previousRunId: "run_1", previousPhase: "Interrupted", runId: "run_1", phase: "Preparing", now: secondClaimTime }),
+    { startedAt: secondClaimTime, shouldRun: true }
+  );
+  assert.deepEqual(
+    assignmentClockTransition({ previousStartedAt: firstStart, previousRunId: "run_1", previousPhase: "Interrupted", runId: "run_1", phase: "Needs attention", now: secondClaimTime }),
+    { startedAt: firstStart, shouldRun: false }
+  );
+  assert.deepEqual(
+    assignmentClockTransition({ previousStartedAt: firstStart, previousRunId: "run_1", previousPhase: "Running", runId: "run_1", phase: "Finalizing", now: secondClaimTime }),
+    { startedAt: firstStart, shouldRun: true }
   );
 });
 
@@ -725,19 +743,63 @@ test("maps noisy update and token storage failures to recoverable UI copy", () =
   );
 });
 
-test("maps auto-start failures to paired-but-recoverable UI copy", () => {
-  assert.equal(
-    userSafeStartFailure("Packaged Runner core is unavailable"),
-    "Pairing is saved. Runner core is not available yet; run the startup self-test or runtime check, then start listening again."
-  );
-  assert.equal(
-    userSafeStartFailure("llama.cpp runtime missing"),
-    "Pairing is saved. A local runtime is missing; inspect the Runtime panel, then start listening again."
-  );
-  assert.equal(
-    userSafeStartFailure("something else"),
-    "Pairing is saved. Runner could not start automatically; inspect Logs, then start listening again."
-  );
+test("a start that fails after connecting says what is left to do, without asking for a new code", () => {
+  assert.match(userSafeStartFailure("Packaged Runner core is unavailable"), /the Runner core is not available\. Run the self-test in Settings, under Advanced\.$/);
+  assert.match(userSafeStartFailure("Could not reach Hub endpoint: timed out"), /^InferGrade did not answer/);
+  assert.match(userSafeStartFailure("Hub request failed with HTTP 503: busy"), /^InferGrade did not answer/);
+  assert.match(userSafeStartFailure("something else"), /Home shows the next step, and the reason is in Activity, under Live Runner logs\.$/);
+  for (const reason of ["Packaged Runner core is unavailable", "Hub request failed with HTTP 503: busy", "something else"])
+    assert.doesNotMatch(userSafeStartFailure(reason), /code|pair/i);
+});
+
+test("trouble with Hub is told apart from everything else that can go wrong", () => {
+  for (const line of ["Could not reach Hub worker endpoint: timed out", "Could not reach Hub endpoint: refused", "Could not reach Hub pairing endpoint: dns"])
+    assert.equal(hubTrouble(line), "unreachable", line);
+  for (const line of ["Hub worker request failed: HTTP 502: bad gateway", "Hub request failed with HTTP 503: busy", "Runner pairing failed: HTTP 500: oops", "Runner registration rejected by Hub: HTTP 503: busy"])
+    assert.equal(hubTrouble(line), "unanswered", line);
+  // A refusal is an answer, and a number in another sentence is no answer from Hub.
+  for (const line of ["", undefined, "Hub request failed with HTTP 404: gone", "Hub worker request failed: HTTP 401: no", "Download failed: HTTP 503", "llama-server said: Hub request failed with HTTP 503: x"])
+    assert.equal(hubTrouble(line), "", String(line));
+  assert.equal(hubLacksRun("Hub request failed with HTTP 404: Run not found"), true);
+  assert.equal(hubLacksRun("Hub request failed with HTTP 403: other machine"), true);
+  for (const line of ["Hub request failed with HTTP 401: x", "Hub request failed with HTTP 503: x", "Runner pairing failed: HTTP 404: x", ""]) assert.equal(hubLacksRun(line), false, line);
+});
+
+test("a code that was not used up is not blamed, and one that was is", () => {
+  for (const line of ["Hub URL is invalid. Use https://api.infergrade.com or a local http://localhost URL.", "Hub URL must include a host.", "Hosted Hub URLs must use HTTPS. HTTP is allowed only for localhost or loopback addresses."])
+    assert.equal(pairingFailureMessage(line), "This Hub URL cannot be used. Check it, then try the same code again.", line);
+  for (const line of ["could not open OS credential store: locked", "credential storage was canceled: user", "could not replace runner token after a: b"])
+    assert.match(pairingFailureMessage(line), /did not let Runner save the connection.+get a new code in Hub\.$/, line);
+  assert.doesNotMatch(pairingFailureMessage("something nobody expected"), /new code/);
+});
+
+test("a listener that ends mid-run leaves a reason for every phase the worker can be in", () => {
+  for (const phase of ["Preparing", "Downloading", "Running", "Finalizing", "A phase added later"]) {
+    const ended = endedWithListener({ phase, runId: "run-1" });
+    assert.equal(ended.phase, "Interrupted", phase);
+    assert.equal(resultUnconfirmed(ended), false, phase);
+    assert.equal(assignmentUnderWay(phase), true, phase);
+  }
+  for (const phase of ["", "idle", "Complete", "Needs attention", "Interrupted", "Handoff received", "Listening paused", "Ready to claim"]) {
+    assert.equal(assignmentUnderWay(phase), false, phase);
+    assert.equal(endedWithListener({ phase, runId: "run-1" }), null, phase);
+  }
+  // Hub may have the result, so starting again is not the first advice.
+  for (const asked of [true, false]) {
+    const ended = endedWithListener({ phase: "Uploading", runId: "run-1", asked });
+    assert.match(ended.description, /while the result was being sent\. InferGrade may have it already\. Check this benchmark in Hub/);
+    assert.equal(resultUnconfirmed(ended), true);
+  }
+  assert.equal(resultUnconfirmed({ phase: "Running", checkName: "Upload unconfirmed" }), false);
+});
+
+test("a connection that failed is only said to be Hub's while a result is being sent", () => {
+  const line = "<urlopen error [Errno 8] nodename nor servname provided, or not known>";
+  assert.match(connectionFailure(line, { sending: true }).description, /^InferGrade could not be reached while the result was being sent/);
+  assert.equal(resultUnconfirmed({ phase: "Needs attention", checkName: connectionFailure(line, { sending: true }).checkName }), true);
+  assert.match(connectionFailure(line).description, /^A connection failed, and this benchmark stopped\. The details are in Activity/);
+  assert.doesNotMatch(connectionFailure(line).description, /InferGrade|Errno|urlopen/);
+  for (const other of ["", undefined, "The model file is damaged", "Failed: <urlopen error x>"]) assert.equal(connectionFailure(other), null);
 });
 
 
