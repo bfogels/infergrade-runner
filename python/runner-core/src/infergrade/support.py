@@ -71,8 +71,9 @@ def _cuda_support_payload(execution_mode: str, environment: Dict[str, Any]) -> D
         "reason": cuda_signal_reason,
         "execution_mode": execution_mode,
         "claim_boundary": WINDOWS_CUDA_CLAIM_BOUNDARY,
+        # Raw probes repeat local paths, version output and exception text.
+        # Keep them in the operator preflight only.
         "summary": _cuda_support_summary(preflight),
-        "preflight": preflight,
     }
 
 
@@ -112,7 +113,7 @@ def _cuda_support_summary(preflight: Dict[str, Any]) -> Dict[str, Any]:
             "source": delivery.get("source"),
             "binary_set": delivery.get("binary_set"),
             "binary_path_present": bool(binary.get("path")),
-            "version_output": binary.get("version_output"),
+            "version_output_present": bool(binary.get("version_output")),
             "fingerprint_status": fingerprint.get("status"),
             "sha256": fingerprint.get("sha256"),
             "size_bytes": fingerprint.get("size_bytes"),
@@ -122,7 +123,10 @@ def _cuda_support_summary(preflight: Dict[str, Any]) -> Dict[str, Any]:
                 "managed_download_available": delivery_gate.get("managed_download_available"),
                 "pinned_manifest_available": delivery_gate.get("pinned_manifest_available"),
                 "checksum_verification_available": delivery_gate.get("checksum_verification_available"),
-                "candidate_release": dict(delivery_gate.get("candidate_release") or {}),
+                "candidate_release": {
+                    key: value for key, value in (delivery_gate.get("candidate_release") or {}).items()
+                    if key in ("project", "tag", "selected_at")
+                },
                 "candidate_artifacts": [
                     {
                         "name": item.get("name"),
