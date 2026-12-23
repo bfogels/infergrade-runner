@@ -332,7 +332,7 @@ class Cell(unittest.TestCase):
                 with reviews.open("w") as stream:
                     for i, row in enumerate(pilot.lane._jsonl(pred)):
                         score = dict(status="success", value=self.grades[i])
-                        metadata = dict(ROWS[i], kwargs=[]) if corrupt else ROWS[i]
+                        metadata = dict(ROWS[i], kwargs=[]) if corrupt == "kwargs" else ROWS[i]
                         record = dict(index=i, messages=row["messages"],
                                       sample_score=dict(sample_metadata=metadata, score=score))
                         stream.write(json.dumps(record) + "\n")
@@ -349,16 +349,31 @@ class Cell(unittest.TestCase):
                         follow_instruction_list=[bool(i % 2)], follow_all_instructions=bool(i % 2)))
                         + "\n" for i, row in enumerate(ROWS)))
 
+                    if corrupt == "malformed" and name == "strict":
+                        path.write_bytes(b"bad JSON\n" + path.read_bytes())
+                    elif corrupt == "duplicate" and name == "loose":
+                        path.write_bytes(path.read_bytes().replace(b'{"prompt":', b'{"response":"other","prompt":', 1))
+                    elif corrupt == "scalar" and name == "strict":
+                        path.write_bytes(b"null\n" + path.read_bytes())
+
         with patch.object(pilot.lane, "_offline", side_effect=offline), \
                 patch.object(pilot.lane, "read_rows", return_value=ROWS), \
                 patch.object(pilot.lane, "_closed_base", return_value="http://127.0.0.1:9/v1"):
-            corrupt = False
-            result = pilot._advance(self.root, self.req, {}, self.root, self.panel, ROWS, synthetic)
-            corrupt = True
-            refused = pilot._advance(self.root / "bad", self.req, {}, self.root, self.panel, ROWS, synthetic)
-            self.assertEqual(refused["state"], "refused")
-        self.assertEqual(stages, ["evalscope", "authors", "evalscope"])
-        self.assertEqual(result["strict_passed"], 150)
+            for corrupt in ("clean", "kwargs", "malformed", "duplicate", "scalar"):
+                with self.subTest(corrupt=corrupt):
+                    stages.clear()
+                    folder = self.root / corrupt
+                    result = pilot._advance(folder, self.req, {}, self.root, self.panel, ROWS, synthetic)
+                    self.assertEqual(stages, ["evalscope"] if corrupt == "kwargs" else ["evalscope", "authors"])
+                    if corrupt == "clean":
+                        self.assertEqual(result["strict_passed"], 150)
+                    else:
+                        self.assertEqual(result["state"], "refused")
+                        self.assertIsNone(result["strict_passed"])
+                        stages.clear()
+                        self.assertEqual(pilot._advance(folder, self.req, {}, self.root, self.panel, ROWS,
+                                                        self.fail)["state"], "refused")
+                        self.assertFalse(stages)
 
     def test_retry_budget_after_49_replies(self):
         parent = self.root
@@ -411,3 +426,15 @@ class Cell(unittest.TestCase):
                        dict(follow_all_instructions=0), dict(follow_all_instructions=True)):
             with self.subTest(change=change), self.assertRaises(pilot.lane.HarnessError):
                 pilot.lane._check_author_output(dict(output, **change), ROWS[0], SECRET)
+
+    def test_official_jsonl_is_strict_without_changing_interrupted_logs(self):
+        path = self.root / "grades.jsonl"
+        good = '{"response":"a\u2028b"}\r\n'.encode()
+        path.write_bytes(good)
+        self.assertEqual(pilot.lane._pilot_author_rows(path), [{"response": "a\u2028b"}])
+        for invalid in (b"\n", b'{"a":1,"a":2}', b'{"v":{"x":0,"x":1}}', b'{"x":NaN}',
+                        b'{"x":Infinity}', b'{"x":"\xff"}', b'[]', b'{"partial":'):
+            path.write_bytes(good + invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(pilot.lane.HarnessError):
+                pilot.lane._pilot_author_rows(path)
+        self.assertEqual(pilot.lane._jsonl(path), [{"response": "a\u2028b"}])

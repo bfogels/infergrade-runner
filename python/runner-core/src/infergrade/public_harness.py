@@ -1776,6 +1776,30 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 
+def _pilot_author_rows(path: Path) -> List[Dict[str, Any]]:
+    """A completed official grade file must decode in full, unlike interrupted logs."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError
+
+    rows = []
+    try:
+        with path.open("r", encoding="utf-8", newline="\n") as stream:
+            for line in stream:
+                row = json.loads(line, object_pairs_hook=unique, parse_constant=invalid_constant)
+                if not isinstance(row, dict):
+                    raise ValueError
+                rows.append(row)
+    except (ValueError, RecursionError, OSError):
+        raise HarnessError("invalid IFBench official grade file") from None
+    return rows
+
+
 def _check_author_output(output: dict, row: dict, answer: str) -> None:
     """Bind the pinned IFBench OutputExample to the exact answer and ordered rules."""
     flags = output.get("follow_instruction_list")
@@ -1800,7 +1824,8 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
              harness_env(home, scratch), scratch, "the authors' scorer failed")
     grades = {}
     for metric, name in (("prompt_level_strict", "strict"), ("prompt_level_loose", "loose")):
-        graded = _jsonl(scratch / "official" / ("replies-eval_results_%s.jsonl" % name))
+        path = scratch / "official" / ("replies-eval_results_%s.jsonl" % name)
+        graded = _pilot_author_rows(path) if panel.get("panel_id") == IFBENCH_PILOT else _jsonl(path)
         if [row["prompt"] for row in graded] != [row["prompt"] for row in rows]:
             raise HarnessError("the authors' scorer did not return every item")
         if panel.get("panel_id") == IFBENCH_PILOT:
