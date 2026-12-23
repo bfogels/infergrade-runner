@@ -422,6 +422,39 @@ class Campaign(unittest.TestCase):
             self.run_once()
         self.assertEqual(self.worker.call_count, 1)
 
+    def test_stop_during_prompt_probe_does_not_start_generation(self):
+        req = pilot.request(0, RUNTIME, self.root / "binary", self.root)
+        body, reply = exchange(req, ROWS[0])
+        (self.root / "wire").mkdir()
+        gate = mock.Mock(server_port=321)
+        stop = mock.Mock(reason=None)
+        entry = {"reservation": {"carried": 0}, "calls": 0, "proof": {"pid": 123}}
+
+        def probe(url, payload):
+            if url.endswith("/apply-template"):
+                return {"prompt": "x"}
+            stop.reason = "interrupted"
+            return {"tokens": [0] * 5}
+
+        gate.handle_request.side_effect = lambda: gate.forward(json.dumps(body).encode())
+        self.patch(pilot, "Gate", return_value=contextlib.nullcontext(gate))
+        self.patch(pilot, "owner", return_value=123)
+        child = mock.Mock(poll=lambda: None)
+        self.patch(pilot.lane, "leashed", return_value=contextlib.nullcontext(child))
+        self.patch(pilot.lane, "_http_json", side_effect=probe)
+        client = self.patch(pilot.http.client, "HTTPConnection")
+        answer = client.return_value.getresponse.return_value
+        answer.status = 200
+        answer.read.return_value = json.dumps(reply).encode()
+        self.patch(pilot.lane, "progress", return_value=(1, 0))
+        self.patch(pilot, "room")
+        outcome = pilot.run_harness(self.home, self.root, req, {"benchmark": "ifbench", "harness": "evalscope"},
+                                    ROWS, child, 123, stop, pilot.time.monotonic() + 10, entry, False)
+        self.assertEqual(outcome, "interrupted")
+        client.assert_not_called()
+        self.assertEqual(entry["calls"], 0)
+        self.assertEqual(list((self.root / "wire").iterdir()), [])
+
     def test_execute_interrupted_on_first_delivery_without_opening_sockets(self):
         # Exercise actual booking, launch arguments, observation, relay, flush, exit and resume.
         from test_public_harness_saved_log import log_of

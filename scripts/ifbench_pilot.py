@@ -430,7 +430,13 @@ class Gate(http.server.HTTPServer):
         raise Refused("request refused")
 
 
-def forward(raw, req, rows, i, port, folder):
+class StopBeforeGeneration(BaseException):
+    """Leave the synchronous HTTP handler without treating cancellation as a relay error."""
+
+
+def forward(raw, req, rows, i, port, folder, stop=None):
+    if stop is not None and stop.reason:
+        raise StopBeforeGeneration()
     require(i < COUNT, "generation ceiling")
     body = json.loads(raw)
     check_body(body, req, rows[i])
@@ -442,6 +448,10 @@ def forward(raw, req, rows, i, port, folder):
     tokens = lane._http_json(base + "/tokenize", {"content": rendered["prompt"], "add_special": True,
                                                   "parse_special": True})["tokens"]
     require(isinstance(tokens, list) and 0 < len(tokens) <= CONTEXT - REPLY, "insufficient reply headroom")
+    # A stop can arrive while reading the request or waiting for template/token probes.
+    # Once reserved, finish the exchange so resume never replaces an ambiguous draw.
+    if stop is not None and stop.reason:
+        raise StopBeforeGeneration()
     # Persist before forwarding. A missing reply is ambiguous spend and blocks continuation.
     save(path, {"body": body})
     with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=PER_CALL)) as client:
@@ -462,7 +472,7 @@ def run_harness(home, folder, req, panel, rows, server, port, stop, deadline, en
 
     def send(raw):
         require(owner(server, binary, port) == pid, "server changed")
-        data = forward(raw, req, rows, first + entry["calls"], port, folder)
+        data = forward(raw, req, rows, first + entry["calls"], port, folder, stop)
         entry["calls"] += 1
         return data
 
@@ -491,7 +501,10 @@ def run_harness(home, folder, req, panel, rows, server, port, stop, deadline, en
                         evidence = lane._server_evidence(folder / "server.log")
                         require(not lane.early_problem(req, evidence), "unconfirmed generation")
                 with until(min(deadline, last + STALL, now + PER_CALL)):
-                    gate.handle_request()
+                    try:
+                        gate.handle_request()
+                    except StopBeforeGeneration:
+                        return "interrupted"
                 if entry["calls"] != before:
                     last = time.monotonic()
             return "finished" if child.returncode == 0 and server.poll() is None else "failed"
