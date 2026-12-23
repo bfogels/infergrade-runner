@@ -127,12 +127,7 @@ print(json.dumps(dict(archive_sha256=before, commit=packet.PACKET_A_PREVIEW,
 """
 
 
-def bind_packet_a(panel_id: str, setups: Path, archive: Path) -> Tuple[dict, dict]:
-    """Match a local private request to a separately verified, unsigned Packet A receipt."""
-    request = build_request(panel_id, setups)
-    binary = Path(request["server"]["binary"])
-    if binary.name != "llama-server" or binary.is_symlink() or not os.access(binary, os.X_OK):
-        raise lane.HarnessError("expected an executable llama-server from Packet A")
+def packet_receipt(archive: Path) -> dict:
     if archive.is_symlink() or not archive.is_file():
         raise lane.HarnessError("expected a regular Packet A archive")
     root = lane.runner_root().resolve()
@@ -149,6 +144,16 @@ def bind_packet_a(panel_id: str, setups: Path, archive: Path) -> Tuple[dict, dic
         receipt = json.loads(checked.stdout)
     except (subprocess.SubprocessError, ValueError, OSError):
         raise lane.HarnessError("could not verify the separate pinned two-GPU CUDA Packet A archive") from None
+    return receipt
+
+
+def bind_packet_a(panel_id: str, setups: Path, archive: Path) -> Tuple[dict, dict]:
+    """Match a local private request to a separately verified, unsigned Packet A receipt."""
+    request = build_request(panel_id, setups)
+    binary = Path(request["server"]["binary"])
+    if binary.name != "llama-server" or binary.is_symlink() or not os.access(binary, os.X_OK):
+        raise lane.HarnessError("expected an executable llama-server from Packet A")
+    receipt = packet_receipt(archive)
     if receipt["binary_sha256"] != request["server"]["binary_sha256"] or lane._sha256_file(binary) != receipt["binary_sha256"]:
         raise lane.HarnessError("the server executable differs from Packet A")
     libraries = lane._libraries_digest(binary)

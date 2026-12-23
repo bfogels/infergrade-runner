@@ -1839,6 +1839,10 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
+    recovery = actions.add_parser("recover-prefix", help="Read a frozen first Spark pilot copy after exit. No execution.")
+    recovery.add_argument("--frozen", type=Path, required=True)
+    recovery.add_argument("--packet-a", type=Path, required=True)
+    recovery.add_argument("--dataset", type=Path, required=True, help="Separate copy of the pinned IFBench_test.jsonl")
     component = actions.add_parser("component", help="List index coverage, plan a panel or inspect saved results.")
     component.add_argument("--panel", help="Pinned panel ID. Omit to see the draft and open decisions.")
     component.add_argument("--output", type=Path, help="Inspect a private Runner output folder.")
@@ -1881,6 +1885,15 @@ def command(args: argparse.Namespace) -> int:
     cache = default_cache()
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
+        if args.harness_action == "recover-prefix":
+            from . import ifbench_recovery
+            try:
+                result = ifbench_recovery.inspect(args.frozen, args.packet_a, args.dataset)
+            except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
+                print("Frozen evidence did not reconcile. Preserve all files. Do not retry.", file=sys.stderr)
+                return 2
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 3 if result["ambiguous_draw"] else 0
         if args.harness_action == "component":
             from . import public_benchmark_plans
             try:

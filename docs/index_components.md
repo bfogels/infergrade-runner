@@ -223,3 +223,42 @@ MRCR needs lengths and needle counts. BFCL multi-turn, SuperGPQA and IFStruct
 remain diagnostic. The catalog reads the draft each time, including the open
 reply limits, seeds, reruns and statistical decisions. No combined score.
 The Packet A verifier lives in Runner core. The desktop resource map must also include the index draft, Inspect lock and both Inspect panels.
+
+### First Spark preview recovery after exit
+
+Leave the live process alone. Preserve the original folder including hidden files,
+private wire records, native logs, server logs, checkpoint and ledger. Use a
+separate frozen private copy after the wrapper exits. The following read-only
+command requires the original Packet A archive and an independent copy of the
+pinned raw dataset, not the staged canonical rows.
+
+```sh
+python3 -m infergrade public-benchmark recover-prefix --frozen COPY \
+  --packet-a ARCHIVE --dataset IFBench_test.jsonl
+```
+
+This handles the first cell from 5dde1ca1 only. Exit 0 reports a closed partial
+prefix, 3 reports an outstanding request without its reply, and 2 means the
+files did not reconcile. A body alone cannot prove a timeout or absence of a
+generation. Do not replace that draw. A protocol review flag means the recorded
+prefix needs further checking before reuse. The result counts matching saved
+answers, never awards a score, and never runs a model or grader. The hashes
+check consistency of an unsigned copy, not authenticity or the live machine.
+
+**Additional time is a design only.** A future continuation needs explicit
+approval of a positive number of extra seconds bound to this exact evidence
+digest, the original plan, and one new private destination. Keep a single
+durable reservation per parent in a separate coordinator ledger. Atomically
+consume it before launch, refusing duplicate, ambiguous, unclosed, changed or
+protocol-flagged histories. Keep all original charges, even overshoot. Maximum
+cumulative seconds would be 14,400 plus the approved increment. Subtract every
+charged second and reserve the original 45-second cleanup margin. Require more
+than 60 seconds left before launch. Keep the original three-attempt ceiling.
+Record elapsed wall and assigned GPU seconds cumulatively. No reset on failure.
+
+Reuse only the reconciled predictions in original order, then start at the first
+unasked row with the same pinned model, runtime, GPU, sampler, seed, one slot,
+context, per-call and token limits. At 54 clean replies this leaves 246 possible
+draws. Recheck every carried answer and prior grade, charge startup and failed
+attempts, and require both upstream regrades after 300. Report the extended
+budget separately from any fixed-budget result. No parallel split of this cell.
