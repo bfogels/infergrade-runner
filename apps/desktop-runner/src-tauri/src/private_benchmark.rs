@@ -129,6 +129,13 @@ fn completed_receipt(value: &Value) -> bool {
         && value["uploaded"] == false
         && value["id"].as_str().is_some_and(valid_id)
 }
+/// The receipt of a benchmark that finished. It is printed last, so a stop can still end the process after it.
+fn finished(code: Option<i32>, stdout: &[u8], whole: bool, stopping: bool) -> Option<Value> {
+    serde_json::from_slice::<Value>(stdout)
+        .ok()
+        .filter(completed_receipt)
+        .filter(|_| whole && (code == Some(0) || stopping))
+}
 /// What is told about a process that has ended. Somebody who stopped it does not need to hear of a fault.
 fn ended(pid: u32, receipt: Option<Value>, stopping: bool) -> Value {
     let (status, phase) = match (&receipt, stopping) {
@@ -229,12 +236,9 @@ pub(crate) fn start_desktop_private_benchmark(
                     hear_phase(&mut process.snapshot, &String::from_utf8_lossy(&bytes));
                 }
                 CommandEvent::Terminated(payload) => {
-                    let receipt = serde_json::from_slice::<Value>(&stdout)
-                        .ok()
-                        .filter(completed_receipt);
-                    let complete = payload.code == Some(0) && !invalid_output && receipt.is_some();
                     let stopping = process.snapshot["stopping"] == true;
-                    process.snapshot = ended(pid, receipt.filter(|_| complete), stopping);
+                    let receipt = finished(payload.code, &stdout, !invalid_output, stopping);
+                    process.snapshot = ended(pid, receipt, stopping);
                     process.child = None;
                     process.work = None;
                     return;
@@ -467,6 +471,26 @@ mod tests {
         assert_eq!(ended(7, receipt.clone(), true)["status"], "completed");
         assert_eq!(ended(7, receipt, true)["receipt"]["id"], "private_a");
         assert_eq!(ended(7, None, true)["stopping"], Value::Null);
+    }
+    #[test]
+    fn a_finished_receipt_counts_also_when_a_stop_ends_the_process_after_it() {
+        let receipt = format!(
+            r#"{{"schema_version":"infergrade.private_benchmark.v1","status":"completed","uploaded":false,"id":"private_{}"}}"#,
+            "a".repeat(32)
+        );
+        let receipt = receipt.as_bytes();
+        assert!(finished(Some(0), receipt, true, false).is_some());
+        // A signal leaves no code, and Windows gives 1.
+        for code in [None, Some(1)] {
+            assert!(finished(code, receipt, true, true).is_some());
+            assert!(finished(code, receipt, true, false).is_none());
+        }
+        // Half a receipt, one with too much around it, and none at all are no proof, stopped or not.
+        for stopping in [true, false] {
+            assert!(finished(Some(0), &receipt[..receipt.len() - 1], true, stopping).is_none());
+            assert!(finished(Some(0), receipt, false, stopping).is_none());
+            assert!(finished(Some(0), b"", true, stopping).is_none());
+        }
     }
     #[test]
     fn late_progress_does_not_take_back_a_stop() {
