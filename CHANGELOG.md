@@ -13,6 +13,8 @@ incremental changes only — see the git history.
   unless nothing is saved.
 - A running benchmark stays on screen when the desktop app's page loads again. Home looks
   for your accepted results again once the saved connection can be read.
+- A private benchmark that you stop is shown as stopped, not as failed. One that had already
+  finished when you pressed stop is shown as finished.
 - Keeps the reason for a failed run on the desktop app's Home, with its repair button, until
   another run starts or you dismiss it. Both vanished about a second after the failure. A full
   disk now leads to model storage, and a Hugging Face token is asked for only when Hugging
