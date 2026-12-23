@@ -1,4 +1,5 @@
 """Model-free. No prepared environment, listeners or model processes."""
+import contextlib
 import copy
 import json
 from pathlib import Path
@@ -9,6 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import ifbench_pilot as pilot
+
+EXECUTE = pilot.execute
 
 
 def receipt(number, count, previous=None):
@@ -74,6 +77,12 @@ class Integrity(unittest.TestCase):
             with pilot.until(time.monotonic() + 0.03):
                 for _ in range(100):
                     time.sleep(0.005)
+
+    def test_plan_and_request_do_not_mutate_the_integrated_setup(self):
+        before = pilot.digest(pilot.policy())
+        pilot.policy()["cells"][0]["sampler"]["settings"]["temperature"] = 0.0
+        pilot.request(0, RUNTIME, Path("binary"), Path("models"))["sampler"]["source"] = "test"
+        self.assertEqual(pilot.digest(pilot.policy()), before)
 
     def test_cumulative_bounds(self):
         for count, seconds in ((201, 1), (200, pilot.WALL), (100, False)):
@@ -146,7 +155,7 @@ def synthetic(folder, req, panel, rows, home, index, prior, expected, deadline, 
         message = {"role": "assistant", "content": [{"type": "reasoning", "reasoning": "hidden"},
                                                      {"type": "text", "text": SECRET}]}
         both = {"index": i, "messages": body["messages"] + [message]}
-        output = {"usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.25,
+        output = {"usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001,
                   "choices": [{"stop_reason": "stop", "message": message}]}
         predictions.append(dict(both, metadata=row, model_output=output))
         if end == 300:
@@ -165,8 +174,9 @@ class Campaign(unittest.TestCase):
         import hashlib
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = root = Path(temp.name)
-        self.args = argparse.Namespace(command="run", packet=root / "packet", cache=root, models=root,
+        self.root = root = Path(temp.name).resolve()
+        (root / "cache").mkdir()
+        self.args = argparse.Namespace(command="run", packet=root / "packet", cache=root / "cache", models=root,
                                        binary=root / "binary", output=root / "out", destination=root / "safe.json")
         self.home = pilot.lane.harness_home(pilot.lane.harness_pins(pilot.lane.load_pins(), "evalscope"), root)
         self.data = self.home / "scorers/ifbench" / pilot.DATA
@@ -215,6 +225,8 @@ class Campaign(unittest.TestCase):
 
     def run_once(self, command="run"):
         self.args.command = command
+        if command == "verify":
+            self.args.destination = None
         return pilot.campaign(self.args)["cells"]
 
     def test_partial_then_resume_and_export(self):
@@ -316,7 +328,7 @@ class Campaign(unittest.TestCase):
         data = private / "dataset/default_train.jsonl"
         wire = private / "wire/000.json"
         for path, left, right in ((log, "CUDA0", "CPU"), (log, "temp = 1", "temp = 0"),
-                                  (log, "3 tokens", "4 tokens"), (pred, SECRET, "edited"),
+                                  (log, "3 tokens", "4 tokens"), (pred, SECRET, "edited"), (pred, "0.001", "99.0"),
                                   (pred, '"n": 0', '"n": 2'), (pred, '"index": 0', '"index": 1'),
                                   (data, "question", "another"), (wire, '"seed": 1', '"seed": 2'),
                                   (wire, "hidden", "changed"), (wire, "question", "prefix")):
@@ -392,20 +404,91 @@ class Campaign(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.run_once("export")
         self.assertEqual(original, self.args.destination.read_bytes())
+        self.args.command = "verify"
+        pilot.campaign(self.args)
+        edited = json.loads(original)
+        edited["report"]["cells"][0]["answered"] = 0
+        edited["sha256"] = pilot.digest(edited["report"])
+        pilot.save(self.args.destination, edited)
+        with self.assertRaisesRegex(pilot.Refused, "export differs"):
+            pilot.campaign(self.args)
+
+    def test_cross_campaign_receipt_does_not_resume(self):
+        self.worker.side_effect = lambda *args: synthetic(*args, end=1)
+        self.run_once()
+        plan = self.args.output / "plan.json"
+        pilot.save(plan, dict(pilot.read(plan), pilot_id="e" * 32))
+        with self.assertRaisesRegex(pilot.Refused, "stale"):
+            self.run_once()
+        self.assertEqual(self.worker.call_count, 1)
+
+    def test_execute_interrupted_on_first_delivery_without_opening_sockets(self):
+        # Exercise actual booking, launch arguments, observation, relay, flush, exit and resume.
+        from test_public_harness_saved_log import log_of
+        proof, startup = hardware(0)
+        self.worker.side_effect = EXECUTE
+        req = pilot.request(0, RUNTIME, self.root / "binary", self.root)
+        body, reply = exchange(req, ROWS[0])
+        folder = self.cell / "try1/private"
+        launched = []
+
+        def launch(cmd, env, log, cwd):
+            launched.append((cmd, env))
+            log.write_text(startup if len(launched) == 1 else "harness")
+            return contextlib.nullcontext(mock.Mock(poll=lambda: None))
+
+        def deliver():
+            used = pilot.lane.sampler(req)
+            used["temp"] = used.pop("temperature")
+            log = log_of([3], chain="logits -> top-p -> temp-ext -> dist", **used)
+            (folder / "server.log").write_text(startup + log)
+            self.assertEqual(gate.forward(json.dumps(body).encode()), answer.read.return_value)
+            pred = folder / "harness/predictions" / req["model"]["label"] / "ifbench_default.jsonl"
+            pred.parent.mkdir(parents=True)
+            choice = {"message": {"content": [{"type": "reasoning", "reasoning": "hidden"},
+                                              {"type": "text", "text": SECRET}]}, "stop_reason": "stop"}
+            output = {"choices": [choice], "usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001}
+            pred.write_text(json.dumps({"index": 0, "messages": body["messages"], "metadata": ROWS[0],
+                                        "model_output": output}) + "\n")
+            stop.reason = "interrupted"
+
+        stop = mock.Mock(reason=None)
+        gate = mock.Mock(server_port=321, handle_request=deliver)
+        self.patch(pilot, "Gate", return_value=contextlib.nullcontext(gate))
+        self.patch(pilot.lane, "_Stop", return_value=contextlib.nullcontext(stop))
+        self.patch(pilot.lane, "_free_port", return_value=123)
+        self.patch(pilot.lane, "check_files")
+        self.patch(pilot.lane, "competing_benchmark", return_value=False)
+        self.patch(pilot, "cards", return_value={"0": "GPU-test"})
+        self.patch(pilot, "gpu_memory", return_value=proof["added_mb"])
+        self.patch(pilot, "owner", return_value=123)
+        self.patch(pilot.lane, "_wait_ready")
+        self.patch(pilot.lane, "observe_server", return_value=proof["server"])
+        self.patch(pilot.lane, "leashed", side_effect=launch)
+        self.patch(pilot.lane, "_http_json", side_effect=[{"prompt": "x"}, {"tokens": [0] * 5}])
+        answer = self.patch(pilot.http.client, "HTTPConnection").return_value.getresponse.return_value
+        answer.status = 200
+        answer.read.return_value = json.dumps(reply).encode()
+        row = self.run_once()[0]
+        self.assertEqual((row["answered"], row["outcomes"]), (1, ["interrupted"]))
+        self.assertEqual(launched[0][0], pilot.lane.server_command(req, 123))
+        self.assertEqual(launched[0][1]["CUDA_VISIBLE_DEVICES"], "GPU-test")
+        cmd = launched[1][0]
+        self.assertEqual(json.loads(cmd[cmd.index("--generation-config") + 1]), pilot.lane.generation_config(req))
+        self.assertNotIn("--use-cache", cmd)
+        self.worker.side_effect = synthetic
+        self.assertEqual(self.run_once()[0]["state"], "complete")
 
     def test_detached_request_body_cannot_bypass_setup(self):
         self.run_once()
-        original = pilot.request
-        for key, patch in (("server", {"mode": "attach"}), ("protocol", "paired_v1"),
-                           ("model", {"label": "substitute"}), ("seed", 7)):
-            def modified(*args):
-                value = original(*args)
-                value[key] = patch
-                return value
-            with mock.patch.object(pilot, "request", side_effect=[modified(0, RUNTIME, self.root, self.root),
-                                                                 original(0, RUNTIME, self.root, self.root)]):
-                with self.assertRaises((KeyError, pilot.Refused)):
-                    self.run_once("verify")
+        req = pilot.request(0, RUNTIME, self.root / "binary", self.root)
+        panel, rows = pilot.dataset(self.home)
+        plan = pilot.digest(pilot.read(self.args.output / "plan.json"))
+        for change in ({"server": dict(req["server"], mode="attach")}, {"protocol": "paired_v1"},
+                       {"model": dict(req["model"], label="substitute")}, {"seed": 7},
+                       {"simulation": True}, {"server": dict(req["server"], binary_sha256="e" * 64)}):
+            with self.assertRaises(pilot.Refused):
+                pilot.audit(self.cell, 0, plan, dict(req, **change), panel, rows, RUNTIME)
 
 
 class Transport(unittest.TestCase):

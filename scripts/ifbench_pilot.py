@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import hashlib
 import http.client
 import http.server
@@ -12,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import sys
@@ -100,7 +102,7 @@ def request(index, runtime, binary, models):
     model = pins.MODELS[name]
     return lane.validate_request({
         "request_version": lane.REQUEST_VERSION, "protocol": "reference_v1", "seed": seed,
-        "panel": "ifbench-all-pilot-v1", "sampler": pins.SETUPS[name]["sampler"],
+        "panel": "ifbench-all-pilot-v1", "sampler": copy.deepcopy(pins.SETUPS[name]["sampler"]),
         "model": {"label": model["label"], "path": str(models / model["file"]), "sha256": model["sha256"]},
         "server": packet.server_request({"server": str(binary), "server_sha256": runtime["binary"]}, "cuda", CONTEXT),
         "limits": {"wall_seconds": WALL, "request_timeout_seconds": PER_CALL,
@@ -116,7 +118,7 @@ def policy():
             "attempts_per_cell": TRIES, "max_gpu_hours": sum(
                 len(pins.SETUPS[name]["gpus"].split(",")) * WALL / 3600 for name, _ in ORDER),
             "max_generation_wall_seconds": len(ORDER) * WALL, "grade_subprocess_seconds": 900, "disk_stop_bytes": DISK,
-            "cells": [{"model": pins.MODELS[k], "seed": seed, **pins.SETUPS[k]} for k, seed in ORDER]}
+            "cells": [copy.deepcopy({"model": pins.MODELS[k], "seed": seed, **pins.SETUPS[k]}) for k, seed in ORDER]}
 
 
 def validate_attempts(records, receipts, index, plan_digest):
@@ -129,7 +131,8 @@ def validate_attempts(records, receipts, index, plan_digest):
         same(entry["reservation"], {"plan": plan_digest, "cell": index, "number": number,
                                     "previous": previous, "carried": calls, "spent": elapsed},
              "stale or reordered attempt")
-        require(entry["outcome"] in ("interrupted", "failed", "finished")
+        require(entry["outcome"] in ("interrupted", "failed", "finished", "deadline", "asset_check_failed",
+                                     "server_check_failed", "harness_failed")
                 and (entry["outcome"] != "finished" or number == len(records)), "invalid continuation")
         logged = entry["logged"]
         count = logged["generations"]
@@ -154,6 +157,8 @@ def check_cuda(index, proof, data):
     require(set(seen) == {"build", "served_model_sha256", "context_tokens_per_slot", "slots",
                           "chat_template_sha256", "gpu_layers_offloaded", "gpu_layers_total", "thinking_switch",
                           "prompt_without_switch"}, "unexpected or missing server evidence")
+    require((seen["thinking_switch"] is None or type(seen["thinking_switch"]) is bool)
+            and seen["prompt_without_switch"] in (*lane.PROMPT_WITHOUT_SWITCH, None), "invalid template observation")
     require(not packet._server_problem(seen, "cuda", CONTEXT, 1)
             and all(re.fullmatch("[0-9a-f]{64}", seen[k] or "")
                     for k in ("served_model_sha256", "chat_template_sha256")), "server mismatch")
@@ -264,16 +269,19 @@ def audit_attempt(folder, entry, index, req, panel, rows, replies):
         replies.append(result)
     require((folder / "dataset/default_train.jsonl").read_bytes() ==
             "".join(map(lane._canonical_row, rows)).encode(), "local answer file changed")
-    return native(folder, req, panel, rows, replies, entry["outcome"] == "finished")
+    items = native(folder, req, panel, rows, replies, entry["outcome"] == "finished")
+    start = entry["reservation"]["carried"]
+    require(math.fsum(item["seconds"] for item in items[start:len(replies)]) <= entry["seconds"] + 0.1,
+            "serial reply time exceeds charged attempt")
+    return items
 
 
-def audit(cell, index, plan_digest, req, panel, rows):
+def audit(cell, index, plan_digest, req, panel, rows, runtime):
     """Read only. Verify on every continuation, before scoring and on export."""
-    wanted = request(index, {"binary": req["server"]["binary_sha256"]}, Path(req["server"]["binary"]),
-                     Path(req["model"]["path"]).parent)
-    same(wanted, req, "setup substitution")
     require(req["server"]["mode"] == "managed" and req["server"]["gpu_layers"] == 99,
             "managed CUDA only")
+    same(request(index, runtime, Path(req["server"]["binary"]), Path(req["model"]["path"]).parent),
+         req, "setup substitution")
     state = read(cell / "checkpoint.json")
     require(set(state) == {"complete", "attempts"}, "unfinished checkpoint")
     entries = state["attempts"]
@@ -291,6 +299,11 @@ def audit(cell, index, plan_digest, req, panel, rows):
             seen = entry["proof"]["server"]
             if server is not None:
                 same(seen, server, "server changed on resume")
+            if items is not None:
+                for i in range(entry["reservation"]["carried"]):
+                    same({k: v for k, v in items[i].items() if k not in ("status", "scores")},
+                         {k: v for k, v in new[i].items() if k not in ("status", "scores")},
+                         "carried answer changed")
             server, items, work = seen, new, private
     require(len(replies) == calls, "call count differs")
     done = entries[-1]["outcome"] == "finished"
@@ -301,7 +314,7 @@ def audit(cell, index, plan_digest, req, panel, rows):
 def regrade(home, folder, req, panel, items):
     """Use only the prepared pinned source for both independent grading passes."""
     label = req["model"]["label"]
-    with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix="ifbench-regrade-") as temp:
         scratch = Path(temp)
         again = lane._regrade_evalscope(home, folder, scratch, panel, label,
                                         dict(req, generation=lane.generation_config(req)))
@@ -318,9 +331,14 @@ def result(index, entries, elapsed, replies, server, items, done):
            "input_tokens": sum(r[2] for r in replies), "output_tokens": sum(r[3] for r in replies),
            "unfinished": COUNT - len(replies), "outcomes": [a["outcome"] for a in entries],
            "state": "complete" if done else "incomplete", "attempts_sha256": digest(entries)}
+    out["gpu_seconds_charged"] = elapsed * len(pins.SETUPS[ORDER[index][0]]["gpus"].split(","))
     if done:
         summary = lane.summarize(items, METRICS)
+        setup = pins.SETUPS[ORDER[index][0]]
         out.update(thinking_observed=lane.reasoning_verdict(server, summary), summary=summary,
+                   template_switch_observed=server["thinking_switch"],
+                   logged_sampler=lane.sampler({"protocol": "reference_v1", "sampler": setup["sampler"]}),
+                   server_context=server["context_tokens_per_slot"], slots=server["slots"],
                    regrade="both_identical", evidence="consistent_with_managed_cuda_unsigned",
                    items=[{k: item[k] for k in ("item_id", "input_tokens", "output_tokens", "finish_reason",
                                                "hit_token_cap", "seconds", "scores")} for item in items])
@@ -357,7 +375,11 @@ def owner(process, binary, port):
     child, = (parent / "task" / str(process.pid) / "children").read_text().split()
     proc = Path("/proc") / child
     require((proc / "exe").samefile(binary), "unmanaged executable")
-    sockets = {os.readlink(p) for p in (proc / "fd").iterdir()}
+    sockets = set()
+    for p in (proc / "fd").iterdir():
+        # Transient health-check connections can close while the directory is read.
+        with contextlib.suppress(FileNotFoundError):
+            sockets.add(os.readlink(p))
     address = "0100007F:%04X" % port
     inodes = [fields[9] for line in (proc / "net/tcp").read_text().splitlines()[1:]
               if (fields := line.split())[1] == address and fields[3] == "0A"]
@@ -484,12 +506,16 @@ def execute(folder, req, panel, rows, home, index, prior, expected, deadline, en
     log = folder / "server.log"
     base = "http://127.0.0.1:%d" % port
     with lane._Stop() as stop:
+        entry["outcome"] = "asset_check_failed"
         with until(deadline):
             lane.check_files(req)
             require(not lane.competing_benchmark(), "another benchmark is running")
             visible = cards(setup)
+            if stop.reason:
+                return "interrupted"
             env = lane._base_env({"HOME": str(folder / "home"), "CUDA_VISIBLE_DEVICES": ",".join(visible.values())})
             env.pop("LD_LIBRARY_PATH", None)
+        entry["outcome"] = "server_check_failed"
         with lane.leashed(lane.server_command(req, port), env, log, folder) as server:
             with until(min(deadline, time.monotonic() + 600)):
                 lane._wait_ready(base + "/health", server, stop, deadline, lambda: None)
@@ -502,6 +528,7 @@ def execute(folder, req, panel, rows, home, index, prior, expected, deadline, en
                 if prior and (prior / "harness").exists():
                     shutil.copytree(prior / "harness", folder / "harness")
                 entry["proof"] = proof
+            entry["outcome"] = "harness_failed"
             return run_harness(home, folder, req, panel, rows, server, port, stop, deadline, entry,
                                (folder / "harness").exists())
 
@@ -523,8 +550,9 @@ def attempt(cell, index, plan_digest, entries, elapsed, replies, req, panel, row
         entry["outcome"] = execute(private, req, panel, rows, home, index, prior, server,
                                    began + WALL - elapsed - 45, entry)
     except Deadline:
-        entry["outcome"] = "interrupted"
+        entry["outcome"] = "deadline"
     except (OSError, ValueError, RuntimeError, lane.HarnessError):
+        # Preserve the stage, never the exception (it may contain a local path or a reply).
         pass
     finally:
         entry.update(asked=entry["calls"] > 0, logged=lane._without_lengths(lane._server_evidence(private / "server.log")),
@@ -545,8 +573,9 @@ def campaign(args):
     plan = {"policy": policy(), "packet_a": runtime, "panel": panel, "harness": harness,
             "dataset_sha256": DATA_SHA, "pins_sha256": digest(spec),
             "code": [sha(Path(module.__file__)) for module in (lane, packet, pins)] + [sha(Path(__file__))]}
-    key = digest(plan)
     root, run = args.output.resolve(), args.command == "run"
+    require(cache != root and root not in cache.parents and cache not in root.parents,
+            "keep cache and evidence separate")
     if run:
         require(sys.platform == "linux" and args.binary and args.models, "run requires Linux and local assets")
         require(lane._libraries_digest(args.binary) == runtime["libraries"], "runtime libraries changed")
@@ -555,9 +584,13 @@ def campaign(args):
     with file_lock(root / ".lock", blocking=False), file_lock(cache / "benchmark.lock", blocking=False):
         require(not any(p.is_symlink() for p in root.rglob("*")), "linked pilot file")
         if run and {p.name for p in root.iterdir()} == {".lock"}:
-            save(root / "plan.json", plan)
+            save(root / "plan.json", dict(plan, pilot_id=secrets.token_hex(16)))
             save(root / "ledger.json", [])
-        same(read(root / "plan.json"), plan, "plan changed")
+        saved = read(root / "plan.json")
+        pilot_id = saved["pilot_id"]
+        require(re.fullmatch("[0-9a-f]{32}", pilot_id), "invalid pilot ID")
+        same(saved, dict(plan, pilot_id=pilot_id), "plan changed")
+        key = digest(saved)
         ledger = read(root / "ledger.json")
         require(type(ledger) is list and len(ledger) <= len(ORDER) and
                 set(p.name for p in root.iterdir()) == {".lock", "plan.json", "ledger.json",
@@ -570,7 +603,7 @@ def campaign(args):
             entries, elapsed, replies, server, items, prior, done = [], 0, [], None, None, None, False
             if index < len(ledger):
                 same(ledger[index], sha(cell / "checkpoint.json"), "unclosed or changed checkpoint")
-                entries, elapsed, replies, server, items, prior, done = audit(cell, index, key, req, panel, rows)
+                entries, elapsed, replies, server, items, prior, done = audit(cell, index, key, req, panel, rows, runtime)
                 require(done or index == len(ledger) - 1, "skipped incomplete cell")
             if run and not done and not launched:
                 room(root)
@@ -582,7 +615,7 @@ def campaign(args):
                 ledger[index] = sha(cell / "checkpoint.json")
                 save(root / "ledger.json", ledger)
                 launched = True
-                entries, elapsed, replies, server, items, prior, done = audit(cell, index, key, req, panel, rows)
+                entries, elapsed, replies, server, items, prior, done = audit(cell, index, key, req, panel, rows, runtime)
             if done:
                 regrade(home, prior, req, panel, items)
                 same(tree(prior), entries[-1]["files"], "evidence changed during regrade")
@@ -592,10 +625,16 @@ def campaign(args):
                 break
         require(report, "no attempts")
         report.extend({"cell": i, "state": "not_started", "unfinished": COUNT} for i in range(len(report), len(ORDER)))
-        payload = {"version": "private_ifbench_pilot_v1", "plan_sha256": key, "policy": policy(),
+        payload = {"version": "private_ifbench_pilot_v1", "pilot_id": pilot_id,
+                   "qualification": "insufficient_evidence", "plan_sha256": key, "policy": policy(),
                    "runtime": runtime, "data_sha256": DATA_SHA, "panel_sha256": digest(panel),
                    "scorer_commit": spec["scorers"]["ifbench"]["commit"], "harness": "evalscope",
-                   "harness_version": spec["packages"][0]["version"], "cells": report}
+                   "harness_version": spec["packages"][0]["version"], "cells": report,
+                   "totals": {k: sum(row.get(k, 0) for row in report)
+                              for k in ("answered", "unfinished", "attempts", "seconds_charged",
+                                        "input_tokens", "output_tokens", "gpu_seconds_charged")}}
+        if args.command == "verify" and args.destination:
+            same(read(args.destination), {"report": payload, "sha256": digest(payload)}, "export differs")
         if args.command == "export":
             require(root not in args.destination.resolve().parents, "export outside the private output")
             # A fresh allowlisted artifact, never an archive of an input directory.
@@ -623,7 +662,13 @@ def main(argv=None):
         print(str(error) if isinstance(error, Refused) else "pilot refused, check private files and pins", file=sys.stderr)
         return 2
     for row in payload["cells"]:
-        print("cell %d %s, %d unfinished" % (row["cell"], row["state"], row["unfinished"]))
+        print("cell %d %s, %d unanswered" % (row["cell"], row["state"], row["unfinished"]))
+        if row["state"] == "incomplete":
+            print("  Attempts %s, %d seconds charged" % (", ".join(row["outcomes"]), row["seconds_charged"]))
+        if row["state"] == "complete":
+            strict = row["summary"]["scores"]["prompt_level_strict"]
+            print("  Pilot strict %d/%d, Wilson 95%% %.3f to %.3f, thinking requested on, %s" %
+                  (strict["passed"], COUNT, *strict["wilson_95"], row["thinking_observed"]))
     return 0 if all(row["state"] == "complete" for row in payload["cells"]) else 3
 
 
