@@ -40,4 +40,4 @@ mac-notification-sys = "=0.6.16"
 plist = "=1.10.5"
 
 [target.'cfg(windows)'.dependencies]
-winreg = "=0.55.0"
+winreg = "=0.56.0"

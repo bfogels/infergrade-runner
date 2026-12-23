@@ -464,15 +464,15 @@ mod tests {
     fn malformed_or_unknown_startup_approval_is_not_enabled() {
         let mut value = winreg::RegValue {
             vtype: winreg::enums::REG_BINARY,
-            bytes: vec![0; 12],
+            bytes: vec![0; 12].into(),
         };
-        value.bytes[0] = 2;
+        value.bytes.to_mut()[0] = 2;
         assert!(approval_enabled(&value).unwrap());
-        value.bytes[0] = 3;
+        value.bytes.to_mut()[0] = 3;
         assert!(!approval_enabled(&value).unwrap());
-        value.bytes[0] = 8;
+        value.bytes.to_mut()[0] = 8;
         assert!(approval_enabled(&value).is_err());
-        value.bytes.clear();
+        value.bytes.to_mut().clear();
         assert!(approval_enabled(&value).is_err());
     }
     #[cfg(windows)]
