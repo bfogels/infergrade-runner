@@ -2508,7 +2508,8 @@ function readApiUrl() {
 // Looked at before anything is asked or removed. The field is in a closed part of Settings.
 const UNUSABLE_URL = "This Hub URL cannot be used. Check it, then try again.";
 // It is about the address that was there, and goes with it, also when nothing else comes of the press.
-const urlCorrected = () => { if (pairingWords === UNUSABLE_URL) sayPairing(""); };
+// "Connect with code" ends the same reason with other words, because its code is still good.
+const urlCorrected = () => { if (pairingWords.startsWith("This Hub URL cannot be used.")) sayPairing(""); };
 form.elements.apiUrl.addEventListener("change", () => {
   try {
     normalizeDesktopApiUrl(form.elements.apiUrl.value);

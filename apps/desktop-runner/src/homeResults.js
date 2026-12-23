@@ -9,7 +9,10 @@ export function createHomeResultController({fetchResults,render}){
  const reset=()=>{++generation;data=null;error=false;busy=false;loader.setConnectionKey(connection&&runId?`${connection}|${runId}`:'');render(snapshot());};
  return {setConnectionKey(next){if(connection===next)return;connection=next||'';runId='';reset();},setRun(next){if(next===runId)return;runId=/^[-a-zA-Z0-9_]+$/.test(next||'')?next:'';reset();},
  // Asked on every poll: quietly, so that a line that is there is not said again, and not once the results are here.
- async refresh({quiet=false}={}){if(!connection||!runId||busy||quiet&&data?.results?.length)return;const own=generation,id=runId;busy=true;quietly=quiet&&Boolean(data||error);render(snapshot());await loader.load(id);if(generation===own&&runId===id){busy=false;render(snapshot());}},isCurrent(id){return Boolean(connection)&&runId===id;}};
+ async refresh({quiet=false}={}){
+  // A press is answered at once, also when a quiet look is under way: that look then shows itself.
+  if(busy&&quietly&&!quiet){quietly=false;render(snapshot());return;}
+  if(!connection||!runId||busy||quiet&&data?.results?.length)return;const own=generation,id=runId;busy=true;quietly=quiet&&Boolean(data||error);render(snapshot());await loader.load(id);if(generation===own&&runId===id){busy=false;render(snapshot());}},isCurrent(id){return Boolean(connection)&&runId===id;}};
 }
 
 export function renderHomeResults(state={}){

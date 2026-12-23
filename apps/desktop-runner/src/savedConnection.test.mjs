@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { createLatestRead } from "./latestRead.js";
-import { normalizeDesktopApiUrl } from "./desktopHelpers.js";
+import { normalizeDesktopApiUrl, pairingFailureMessage } from "./desktopHelpers.js";
 
 // The three ways that remove or replace what is saved, taken from main.js and run here.
 const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
@@ -122,8 +122,11 @@ test("the reason about an address goes with the address, and other words stay", 
   const said = await vm.runInContext("UNUSABLE_URL", page), field = page.form.elements.apiUrl;
   page.sayPairing = (words) => { page.pairingWords = words; };
   const after = (words, address) => { page.pairingWords = words; field.value = address; page.changed(); return page.pairingWords; };
-  assert.equal(after(said, "http://infergrade.com"), said);
-  assert.equal(after(said, "https://infergrade.com"), "");
+  // "Connect with code" says it with other words, because its code is still good.
+  for (const reason of [said, pairingFailureMessage("Hub URL must include a host.")]) {
+    assert.equal(after(reason, "http://infergrade.com"), reason);
+    assert.equal(after(reason, "https://infergrade.com"), "");
+  }
   assert.equal(after("Pairing did not finish.", "https://infergrade.com"), "Pairing did not finish.");
   // The same when a usable one is used without that event.
   page.pairingWords = said;
