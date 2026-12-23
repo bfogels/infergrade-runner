@@ -134,15 +134,18 @@ def token_probabilities(text, drift):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def log_generation(self, body, tokens, slot=0):
-        # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+    # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+    def log_start(self, body, slot=0):
+        """The sampler and the start of a request, before its first token. A request that is refused later has them too."""
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
                         "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05, "temperature": 1, **LAUNCHED}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
         chain = "logits -> temp-ext -> greedy" if sampler["temperature"] == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
         print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
-            "top_k", "top_p", "min_p", "repeat_last_n")}))
+            "top_k", "top_p", "min_p", "repeat_last_n")}), flush=True)
+
+    def log_end(self, tokens, slot=0):
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
         if not BEHAVIOR.get("silent"):
             print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
@@ -166,7 +169,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             script = [[0, "content", text]] if tool is None else [
                 [0, "tool_calls", [{"index": 0, "id": "call-%d" % step, "type": "function", "function": {"name": tool, "arguments": text[:9]}}]],
                 [0, "tool_calls", [{"index": 0, "function": {"arguments": text[9:]}}]]]
-        self.log_generation(body, len(script))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -180,6 +182,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for seconds, field, text in script:
             time.sleep(max(0, seconds - (time.perf_counter() - started)))
             send([{"index": 0, "delta": {field: text}, "finish_reason": None}])
+        self.log_end(len(script))  # so a client that went away leaves a start without an end
         if BEHAVIOR.get("cut"):  # ends cleanly, but without saying it finished
             return
         if BEHAVIOR.get("breaks_off"):
@@ -239,6 +242,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
+            self.log_start(body)
             time.sleep(BEHAVIOR.get("delay", 0))
             return self.stream(body)
         once = json.dumps(body, sort_keys=True)
@@ -247,7 +251,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"message": "busy"}}, 500)
         slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
         try:
-            print("%s I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % (clock(), slot), flush=True)
+            self.log_start(body, slot)
             time.sleep(BEHAVIOR.get("delay", 0))
             self.reply(body, slot)
         finally:
@@ -274,7 +278,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message["content"] = "<think>hidden</think>" + (message["content"] or "")
         elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
             message["reasoning_content"] = "hidden"
-        self.log_generation(body, tokens or 60, slot)
+        self.log_end(tokens or 60, slot)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message,
              **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
