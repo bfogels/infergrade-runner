@@ -658,3 +658,23 @@ it finishes, so an interrupted run shows its replies as `ungraded`.
 - If only the small supervisor process beside the server is killed, the server
   keeps running and has to be stopped by hand.
 - No GPU placement evidence beyond the server's own report.
+
+## Offline plans
+
+Preview the first private full IFBench cell with
+`infergrade public-benchmark plan --panel ifbench-all-pilot-v1`. This reads
+Runner's pins and prints requested settings for Spark Q4_K_M, seed 1, with
+thinking requested. The plan covers all 300 rows in pinned file order,
+including the 30 previously screened rows. It cannot establish independent
+confirmation or contribute to a ranking.
+
+Add `--check-data` to verify the already prepared IFBench file and compute the
+panel digest. Add `--setups FILE` to verify the local experimental setup named
+`spark-x2.6-4b-q4`, including its model and server files. The server digest is
+checked against that local file's declaration only. Neither check establishes
+server compatibility, GPU readiness or observed sampling.
+
+Planning downloads nothing, launches no model and returns no grades. The nested
+job describes the requested work. Both the worker's paired-only queue and the
+executable panel registry still exclude this reference run. Execution requires
+separate wire, attempt accounting and dual offline regrade checks.

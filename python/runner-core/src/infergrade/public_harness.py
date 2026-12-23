@@ -1781,6 +1781,10 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
+    preview = actions.add_parser("plan", help="Preview a private benchmark plan offline. Does not queue or run it.")
+    preview.add_argument("--panel", required=True, help="Planned panel ID, currently ifbench-all-pilot-v1.")
+    preview.add_argument("--setups", type=Path, help="Check a local experimental setup and its files.")
+    preview.add_argument("--check-data", action="store_true", help="Verify the already prepared dataset.")
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
@@ -1812,6 +1816,11 @@ def command(args: argparse.Namespace) -> int:
     cache = default_cache()
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
+        if args.harness_action == "plan":
+            from . import public_benchmark_plans
+            preview = public_benchmark_plans.plan(args.panel, setups=args.setups, cache=cache if args.check_data else None)
+            print(json.dumps(preview, indent=2, sort_keys=True))
+            return 0
         if args.harness_action == "prepare":
             owner = {item: load_pins()["scorers"][item]["harness"] for item in args.data}
             for item in args.data:
