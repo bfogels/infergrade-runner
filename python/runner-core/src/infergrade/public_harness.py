@@ -272,6 +272,10 @@ def load_pins() -> Dict[str, Any]:
     return _load(_resources() / "harnesses.json")
 
 
+IFBENCH_PILOT = "ifbench-all-pilot-v1"
+IFBENCH_DATA_SHA = "a2bf7b8e7ed11d39c65b4ec781da8b99663ed0121f97033d70fcecb61f8a9d85"
+
+
 def load_panel(panel_id: str) -> Dict[str, Any]:
     path = _resources() / "panels" / (panel_id + ".json")
     if not path.is_file():
@@ -312,7 +316,12 @@ def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not path.is_file():
         raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
     if path.suffix == ".jsonl":
-        return panel_rows(panel, path.read_bytes())
+        raw = path.read_bytes()
+        if panel.get("panel_id") == IFBENCH_PILOT:
+            # Regrades must also preserve the original file order, even for identical row sets.
+            if hashlib.sha256(raw).hexdigest() != IFBENCH_DATA_SHA:
+                raise HarnessError("the prepared dataset differs from its pin")
+        return panel_rows(panel, raw)
     if _sha256_file(path) != load_pins()["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]]["sha256"]:
         raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
     if path.suffix == ".json":
@@ -1270,6 +1279,8 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
+    if request["panel"] == IFBENCH_PILOT:
+        raise HarnessError("plan only: the pilot requires audited forwarding and attempt accounting")
     output = output.resolve()
     if output.exists() and not (output / "run.json").is_file() and any(p.name != ".lock" for p in output.iterdir()):
         raise HarnessError("the output folder is not empty and holds no earlier run")

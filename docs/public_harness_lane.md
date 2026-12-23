@@ -678,3 +678,12 @@ Planning downloads nothing, launches no model and returns no grades. The nested
 job describes the requested work. Both the worker's paired-only queue and the
 executable panel registry still exclude this reference run. Execution requires
 separate wire, attempt accounting and dual offline regrade checks.
+
+For native staging, `public_benchmark_plans.build_request(panel_id, setups)`
+returns a private validated request, including paths. Keep it local.
+`materialize_panel(panel_id, cache)` returns the resolved harness home, panel
+and source rows for the normal EvalScope adapter. Both regrade readers check
+the raw-file pin again. A plan asks for one slot. It does not verify the
+Packet A b13368 binary and library provenance, GPU assignment, actual slot
+count, context or effective server settings. Generic execution refuses this
+panel even with a valid local request.

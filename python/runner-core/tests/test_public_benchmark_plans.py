@@ -92,3 +92,85 @@ class Plans(unittest.TestCase):
             with self.assertRaisesRegex(lane.HarnessError, "no prepared"):
                 plans.plan(plans.IFBENCH, cache=Path(tmp))
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_native_staging_and_both_regrade_inputs(self):
+        # Structural rows and native files only. Neither upstream scorer is installed or called.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary, model, setups = root / "binary", root / "model", root / "setups"
+            binary.write_bytes(b"binary")
+            model.write_bytes(b"model")
+            label = plans.SPARK
+            setup = dict(model=dict(label=label, path=str(model), sha256=lane._sha256_file(model)),
+                         server=dict(mode="managed", binary=str(binary), binary_sha256=lane._sha256_file(binary),
+                                     context_tokens=49152, gpu_layers=99))
+            setups.write_text(json.dumps({"setups": {label: setup}}))
+            short, pins = lane.load_panel("ifbench-30-v1"), lane.load_pins()
+            rows = [dict(key=str(i), prompt=str(i)) for i in range(300)]
+            short["rows_sha256"] = hashlib.sha256("".join(lane._canonical_row(rows[int(k)])
+                                                         for k in short["item_ids"]).encode()).hexdigest()
+            raw = "".join(map(lane._canonical_row, reversed(rows))).encode()
+            pin = pins["scorers"]["ifbench"]["files"][short["dataset"]["file"]]
+            pin.update(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+            home = lane.harness_home(lane.harness_pins(pins, "evalscope"), root)
+            source = home / "scorers/ifbench" / short["dataset"]["file"]
+            source.parent.mkdir(parents=True)
+            source.write_bytes(raw)
+            with patch.object(plans, "MODEL_SHA", setup["model"]["sha256"]), \
+                    patch.object(lane, "IFBENCH_DATA_SHA", pin["sha256"]), \
+                    patch.object(lane, "load_pins", return_value=pins), patch.object(lane, "load_panel", return_value=short):
+                request = plans.build_request(plans.IFBENCH, setups)
+                checked, panel, ordered = plans.materialize_panel(plans.IFBENCH, root)
+                self.assertEqual(checked, home)
+                self.assertEqual(ordered, rows[::-1])
+                preview = plans.plan(plans.IFBENCH, setups=setups, cache=root)
+                identity = lane._identity(request, panel, {}, 12345)
+                self.assertEqual(identity["panel_sha256"], preview["panel_sha256"])
+                cmd = lane.server_command(request, 12345)
+                self.assertEqual([cmd[cmd.index(flag) + 1] for flag in ("-np", "-c", "-ngl")], ["1", "49152", "99"])
+                with self.assertRaisesRegex(lane.HarnessError, "plan only"):
+                    lane.run(request, root / "out", root)
+                self.assertFalse((root / "out").exists())
+                dataset, private, scratch = root / "dataset", root / "private", root / "scratch"
+                dataset.mkdir()
+                scratch.mkdir()
+                lane._write_rows(dataset, ordered)
+                self.assertEqual((dataset / "default_train.jsonl").read_bytes(), raw)
+                cmd = lane.harness_command(home, request, panel, "http://127.0.0.1:9/v1", dataset, private / "harness")
+                self.assertEqual(json.loads(cmd[cmd.index("--generation-config") + 1]), preview["generation_config"])
+                metrics = lane.METRICS["ifbench"]
+                values = dict.fromkeys(metrics, 0.0)
+                predictions, reviews = [], []
+                for i, row in enumerate(ordered):
+                    answer = dict(role="assistant", content=str(i))
+                    common = dict(index=i, messages=[dict(role="user", content=row["prompt"]), answer])
+                    output = dict(usage=dict(input_tokens=7, output_tokens=2), time=0.1,
+                                  choices=[dict(stop_reason="stop", message=answer)])
+                    predictions.append(dict(common, metadata=row, model_output=output))
+                    reviews.append(dict(common, sample_score=dict(sample_metadata=row, score=dict(status="success", value=values))))
+                for kind, records in (("predictions", predictions), ("reviews", reviews)):
+                    file = private / "harness" / kind / label / "ifbench_default.jsonl"
+                    file.parent.mkdir(parents=True)
+                    file.write_text("".join(map(lane._canonical_row, records)))
+
+                def offline(command, env, folder, failure):
+                    if "--rerun-review" in command:
+                        self.assertEqual((folder / "dataset/default_train.jsonl").read_bytes(), raw)
+                        return
+                    self.assertEqual((folder / "input.jsonl").read_bytes(), raw)
+                    self.assertEqual(lane._jsonl(folder / "replies.jsonl"),
+                                     [dict(prompt=r["prompt"], response=str(i)) for i, r in enumerate(ordered)])
+                    (folder / "official").mkdir()
+                    for name in ("strict", "loose"):
+                        path = folder / "official" / ("replies-eval_results_%s.jsonl" % name)
+                        path.write_text("".join(lane._canonical_row(dict(prompt=r["prompt"], follow_all_instructions=False))
+                                                for r in ordered))
+
+                with patch.object(lane, "_offline", side_effect=offline), patch.object(lane, "_closed_base", return_value="http://127.0.0.1:9/v1"):
+                    self.assertEqual(lane._regrade_evalscope(home, private, scratch, panel, label, identity), [values] * 300)
+                    self.assertEqual(lane._authors_grades(home, private, scratch, panel, label), dict.fromkeys(metrics, [0.] * 300))
+                    source.write_bytes("".join(map(lane._canonical_row, rows)).encode())
+                    with self.assertRaisesRegex(lane.HarnessError, "pin"):
+                        lane._authors_grades(home, private, scratch, panel, label)
+                    with self.assertRaisesRegex(lane.HarnessError, "pin"):
+                        lane._regrade_evalscope(home, private, scratch, panel, label, identity)
