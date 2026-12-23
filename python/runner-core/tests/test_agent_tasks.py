@@ -1635,6 +1635,53 @@ class AccountingTests(unittest.TestCase):
         for result, wanted in (({"verifier": {"started_at": "2026-12-19T10:01:31Z"}}, agents.AFTER_ITS_WORK), ({}, agents.CANCELLED)):
             self.assertEqual(agents._after_a_stop({**result, "exception_info": {"exception_traceback": "no frames"}}, agents.CANCELLED, None, ""), wanted)
 
+    def test_a_shutdown_that_ended_the_agent_before_its_containers_were_removed_cut_it_short(self):
+        """Seconds: 0 is the signal, 1 the removal. Harbor 0.30.0 writes each of these traces, the last after a second signal."""
+        moment = 1_000_000_000.0
+        at = lambda seconds: datetime.fromtimestamp(moment + seconds, timezone.utc).isoformat()  # noqa: E731
+        work, torn = "in run\n  in _run\n  in _run_agent_phase\n", "in run\nGeneratorExit\n\nDuring handling\nRuntimeError: Event loop is closed\n"
+        for label, done, failed, kind, trace, gone, verifier, wanted in (
+                ("torn down by the second signal", 0.2, 1.1, "RuntimeError", torn, False, None, agents.REMOVED), ("a Docker command died of the signal", 0.2, 0.2, "RuntimeError", work, False, None, agents.REMOVED),
+                ("the terminal seemed gone", 0.2, 1.1, "RuntimeError", "in run\n", True, None, agents.REMOVED), ("the same without any error", 0.2, None, None, "", True, None, agents.REMOVED),
+                ("torn down, and Harbor calls it cancelled", 0.2, 1.1, "CancelledError", torn, False, None, agents.CANCELLED),
+                ("an end of its own in that moment", 0.2, 1.1, "RuntimeError", "in run\n  in _run\n", False, None, agents.AFTER_ITS_WORK), ("its deadline in that moment", 0.2, 0.2, "AgentTimeoutError", work, False, None, "out_of_time"),
+                ("done before the signal", -0.2, 1.1, "RuntimeError", torn, True, None, agents.AFTER_ITS_WORK), ("its tests had begun", 0.2, 1.1, "RuntimeError", torn, True, {"started_at": at(0.3)}, agents.AFTER_ITS_WORK)):
+            result = {"agent_execution": {"finished_at": at(done)}, "verifier": verifier, "exception_info": kind and {"exception_type": kind, "occurred_at": at(failed), "exception_traceback": trace}}
+            ending = "finished" if kind is None else "out_of_time" if kind == "AgentTimeoutError" else "error:" + kind
+            with self.subTest(label):
+                self.assertEqual(agents._after_a_stop(result, ending, moment + 1, trace, moment, gone), wanted)
+                if failed is None or failed < 1 or wanted != agents.AFTER_ITS_WORK:  # Harbor can have ended before Runner looked
+                    self.assertEqual(agents._after_a_stop(result, ending, None, trace, moment, gone), wanted)
+                self.assertNotEqual(agents._after_a_stop(result, ending, moment + 1, trace, None, gone), agents.REMOVED, "without a signal nothing shows it")
+        for label, words, signalled, removed, wanted in (("a Docker command", work + "RuntimeError: x", 0, 1, None), ("before Runner looked", work + "RuntimeError: x", 0, None, None), ("before the signal", work + "RuntimeError: x", 0.7, 1, {"agent_started": True}),
+                                                         ("the signal after the removal", work + "RuntimeError: x", 9, 0, None), ("a deadline", work + "harbor.trial.errors.AgentTimeoutError: x", 0, 1, {"agent_started": True, "agent_out_of_time": True})):
+            with self.subTest(label, result="not written"), tempfile.TemporaryDirectory() as folder:
+                run = Path(folder)
+                (run / "exception.txt").write_text(words + "\n")
+                os.utime(run / "exception.txt", (moment, moment + 0.5))
+                self.assertEqual(agents._went_on(run, agents._entries(run), None if removed is None else moment + removed, moment + signalled), wanted)
+
+    def test_the_time_of_a_signal_reaches_the_judgment_of_a_try(self):
+        """Both when Harbor is still there as Runner looks, and when it had ended by then. And again after a kill."""
+        real = self.trial_into
+        for polls in ((None, None), (None, 1)):
+            for killed in (False, True):
+                with self.subTest(polls=polls, killed=killed), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+
+                    def trial(job, real=real, **options):
+                        if options:
+                            os.kill(os.getpid(), signal.SIGTERM)
+                            time.sleep(0.01)
+                        real(job, **options)
+                    reads = mock.patch.object(agents, "read_trial", side_effect=SystemExit) if killed else contextlib.nullcontext()
+                    with mock.patch.object(self, "trial_into", trial):
+                        with reads, self.assertRaises(SystemExit) if killed else contextlib.nullcontext():
+                            _ran, (report,) = self.whole_runs(self.attached(), [{"error": "RuntimeError", "rewards": None, "done": 0}], 1, polls=list(polls))
+                        if killed:
+                            _ran, (report,) = self.whole_runs(self.attached(), [], 1, resumed=True)  # nobody knows an attached server's tokens now, so nothing runs
+                    self.assertEqual(([row["ending"] for row in report["set_aside"]], report["summary"]["interrupted_tries"], report["summary"]["tries_used_up"]), (["interrupted:killed" if killed else "interrupted:interrupted"], 1, 0))
+
     def begun(self, requests):
         """What llama-server b13368 logs as it begins each request, before the first word."""
         with (self.work / "out/private/server.log").open("a") as handle:

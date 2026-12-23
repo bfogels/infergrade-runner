@@ -339,5 +339,7 @@ if "-ctk" in sys.argv or BEHAVIOR.get("logs_cache"):
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")
+for slot in range(SLOTS):  # the real server says so at every start, and a reader can tell from it that requests will be named too
+    print("0.00.362.968 I slot   load_model: id %2d | task -1 | new slot, n_ctx = %d" % (slot, CONTEXT), flush=True)
 http.server.ThreadingHTTPServer.request_queue_size = 128
 http.server.ThreadingHTTPServer(("127.0.0.1", int(option("--port"))), Handler).serve_forever()

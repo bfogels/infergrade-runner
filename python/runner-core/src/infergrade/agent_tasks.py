@@ -578,7 +578,7 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
     return folder / source["folder"]
 
 
-def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None,
+def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None, signalled_at: Optional[float] = None,
                begun: Union[int, str, None] = None) -> Dict[str, Any]:
     """The outcome of one Harbor job, read right after Harbor ended. Only numbers and known names; no text from the
     model or the task.
@@ -590,7 +590,7 @@ def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: boo
     """
     if not _is_folder(os.stat(job.parent, follow_symlinks=False)):
         raise lane.HarnessError("the trial folder is not a folder")
-    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True, asked=asked, removed_at=removed_at, begun=begun)
+    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True, asked=asked, removed_at=removed_at, signalled_at=signalled_at, begun=begun)
     if outcome:
         return outcome
     inside = _entries(job.parent)
@@ -665,7 +665,7 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
 
 def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
                  job: str = "job", at_once: bool = False, asked: Optional[str] = None,
-                 removed_at: Optional[float] = None, begun: Union[int, str, None] = None) -> Optional[Dict[str, Any]]:
+                 removed_at: Optional[float] = None, signalled_at: Optional[float] = None, begun: Union[int, str, None] = None) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
@@ -677,7 +677,8 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
     graded, in this same pass; its name in a listing is no grade. `answered` says that the server logged replies
     for this try, or that this is not known: Harbor makes the job folder and the trial's folder before the agent
     asks anything, so an answered try without them lost them. `asked` is the digest that the Runner kept of this try's
-    job file before Harbor started. `removed_at` is when a stop began to remove the try's containers, if one did.
+    job file before Harbor started. `removed_at` is when a stop began to remove the try's containers, if one did,
+    and `signalled_at` when Runner got the signal for it, if there was one.
     `begun` is how many requests the server's log shows as begun in this try, and None if it cannot tell.
 
     The test listing decides only where the result itself names a reward for an agent that took a turn; a result
@@ -704,7 +705,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         run = folder / job / run_name
         files = _entries(run)
         if "result.json" not in files:
-            over = over or _went_on(run, files, removed_at)
+            over = over or _went_on(run, files, removed_at, signalled_at)
             continue  # no result yet: Harbor writes it last
         if outcome is not None:
             raise lane.HarnessError("more than one result for one try")
@@ -728,7 +729,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
             if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
                 outcome["tests_lost_to"] = "package_lock"
         if outcome["status"] != "graded" and outcome["ending"] != NO_PASS_SHOWN:  # its tests were over
-            outcome["ending"] = _after_a_stop(result, outcome["ending"], removed_at, _written_error(run, files))
+            outcome["ending"] = _after_a_stop(result, outcome["ending"], removed_at, _written_error(run, files), signalled_at, _terminal_was_gone(run, files))
         if outcome["status"] == "graded" and outcome["ending"] == "out_of_time" and time_ran_on(outcome, task, settings["agent_timeout_multiplier"]):
             outcome = {**{key: value for key, value in outcome.items() if key not in ("test_counts", "test_rows")}, "status": "ungraded", "passed": None, "ending": TIME_RAN_ON,
                        "agent_seconds": None, "harbors_clock_seconds": outcome["agent_seconds"]}  # how long it was awake, nobody knows
@@ -770,7 +771,7 @@ def _job_settings(folder: Path, asked: Optional[str]) -> Mapping[str, Any]:
     return settings
 
 
-def _after_a_stop(result: Mapping[str, Any], ending: str, removed_at: Optional[float], written: str) -> str:
+def _after_a_stop(result: Mapping[str, Any], ending: str, removed_at: Optional[float], written: str, signalled_at: Optional[float] = None, terminal_gone: bool = False) -> str:
     """The ending of a try without a grade, once a stop or a kill is counted in. `written` is its exception.txt.
 
     The next command into a container that is gone fails, and Harbor keeps that as the reason, not the stop. So the times
@@ -779,16 +780,25 @@ def _after_a_stop(result: Mapping[str, Any], ending: str, removed_at: Optional[f
 
     A try that Harbor calls cancelled can have been anywhere, and a kill or a signal to every process leaves no time to
     compare with. There Harbor's own traceback says whether the agent was still at work.
+
+    A shutdown sends its signal to every process at once, so it can end the agent before Runner removes anything: a Docker
+    command dies under it, or it takes that for a lost terminal, or Runner's own signal comes second and tears Harbor down.
+    Each has its sign. An agent that ended without one, in the moment between the signal and the removal, was done. So was
+    one whose deadline passed then.
     """
     error, agent = (result.get(name) or {} for name in ("exception_info", "agent_execution"))
     failed, done = agent_pi.moment(error.get("occurred_at")), agent_pi.moment(agent.get("finished_at"))
     late = removed_at is not None and failed is not None and failed >= removed_at
+    trace = "%s\n%s" % (error.get("exception_traceback") or "", written)
+    torn = terminal_gone or "in _run_agent_phase\n" in trace and error.get("exception_type") != "AgentTimeoutError" or "\nGeneratorExit\n" in trace
+    if signalled_at is not None and done is not None and done >= signalled_at and not result.get("verifier") and torn:
+        return CANCELLED if ending == CANCELLED else REMOVED
     if removed_at is not None and done is not None and done >= removed_at and error.get("occurred_at") is None:
         return REMOVED  # the agent can take the loss of its container for its own end
     if late and (done >= removed_at if done is not None else agent.get("finished_at") is None):
         return CANCELLED if ending == CANCELLED else REMOVED
     if ending == CANCELLED:
-        return AFTER_ITS_WORK if result.get("verifier") or _was_past_the_agent("%s\n%s" % (error.get("exception_traceback") or "", written)) else CANCELLED
+        return AFTER_ITS_WORK if result.get("verifier") or _was_past_the_agent(trace) else CANCELLED
     return AFTER_ITS_WORK if late and done is not None else ending
 
 
@@ -802,7 +812,7 @@ def _written_error(run: Path, files: Mapping[str, os.stat_result]) -> str:
     return _read_bytes(run / "exception.txt", files["exception.txt"]).decode("utf-8", "replace") if "exception.txt" in files else ""
 
 
-def _went_on(run: Path, files: Mapping[str, os.stat_result], removed_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
+def _went_on(run: Path, files: Mapping[str, os.stat_result], removed_at: Optional[float] = None, signalled_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """What is known of the agent if Harbor had gone on from its work in a trial without a result. None if it had not.
 
     Harbor 0.30.0 keeps the tests' output in the container until they are over. What it writes on this machine is
@@ -825,7 +835,8 @@ def _went_on(run: Path, files: Mapping[str, os.stat_result], removed_at: Optiona
     if "exception.txt" in files:
         at_work = "in _run_agent_phase\n" in error
         in_setup = "in _prepare\n" in error and not at_work and "in _run\n" not in error
-        if (at_work or in_setup) and removed_at is not None and files["exception.txt"].st_mtime >= removed_at:
+        since = removed_at if signalled_at is None or "AgentTimeoutError" in last else signalled_at if removed_at is None else min(signalled_at, removed_at)
+        if (at_work or in_setup) and since is not None and files["exception.txt"].st_mtime >= since:
             return None
         if in_setup:  # the container or the agent's install failed by itself, as in a try whose result was written
             return {"ending": "error", "agent_started": False}
@@ -1710,6 +1721,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                             reason = watch.reason or over(process, stop)
                             save()
                             code = child.poll()
+                        if stop.at:
+                            record["trying"]["signalled_at"] = stop.at
                         # The program that holds Harbor was killed: it says nothing of Harbor. Or a shutdown sent its signal to
                         # every process, and Harbor was not ready for it yet.
                         if code is not None and (code < 0 or code == 128 + signal.SIGTERM and stop.reason):
@@ -1745,7 +1758,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 offset = record["trying"].get("log_offset")
                 requests = log_requests(log, offset) if managed and log_problem is None else None
                 try:
-                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here and _own_answer(requests))), record["job_files"][jobs.name], record["trying"].get("removed_at"), _begun(managed, requests))
+                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here and _own_answer(requests))), record["job_files"][jobs.name], *(record["trying"].get(name) for name in ("removed_at", "signalled_at")), _begun(managed, requests))
                 except Exception as error:  # noqa: BLE001 - whatever failed, the outcome of this try is not known
                     # Not known is not "no result": a grade may be there. The try stays on record as begun, so that
                     # nothing runs and nothing is concluded until it can be read, exactly as after a kill.
@@ -1933,7 +1946,7 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
                     raise lane.HarnessError("the try's own folder is not a folder")
                 continue
             outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False, asked=None if asked is None else asked.get(name, ""),
-                                   removed_at=known.get("removed_at") if mine else None, begun=begun if mine else None)
+                                   removed_at=known.get("removed_at") if mine else None, signalled_at=known.get("signalled_at") if mine else None, begun=begun if mine else None)
             if outcome:
                 outcome.pop("tests_began_at", None)  # says nothing without the gate's own times, which ended with its process
                 gate = _recovered_gate(private / name, request)

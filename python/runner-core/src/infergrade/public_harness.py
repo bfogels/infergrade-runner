@@ -1149,11 +1149,12 @@ class _Stop:
 
     def __enter__(self) -> "_Stop":
         self.reason: Optional[str] = None
+        self.at: Optional[float] = None  # when the first signal came
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
         return self
 
     def _set(self, *_args: Any) -> None:
-        self.reason = "interrupted"
+        self.reason, self.at = "interrupted", self.at or time.time()
 
     def __exit__(self, *_args: Any) -> None:
         for number, handler in self._old.items():
