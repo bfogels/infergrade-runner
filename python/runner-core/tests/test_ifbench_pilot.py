@@ -261,6 +261,21 @@ class Campaign(unittest.TestCase):
                 self.run_once()
         self.worker.assert_not_called()
 
+    def test_first_only_resumes_but_never_reserves_a_second_cell(self):
+        self.args.command = "run"
+        self.worker.side_effect = lambda *args: synthetic(*args, end=100)
+        self.assertEqual(pilot.campaign(self.args, first_only=True)["cells"][0]["unfinished"], 200)
+        self.worker.side_effect = synthetic
+        completed = pilot.campaign(self.args, first_only=True)
+        self.assertEqual([c["state"] for c in completed["cells"]], ["complete", "not_started", "not_started"])
+        self.assertEqual(pilot.campaign(self.args, first_only=True), completed)
+        self.assertFalse((self.args.output / "cell1").exists())
+        self.assertEqual(self.worker.call_count, 2)
+        self.run_once()
+        with self.assertRaisesRegex(pilot.Refused, "beyond"):
+            pilot.campaign(self.args, first_only=True)
+        self.assertEqual(self.worker.call_count, 3)
+
     def test_three_cells_in_order_fresh_repeat_no_new_calls_after_completion(self):
         for n in range(3):
             cells = self.run_once()

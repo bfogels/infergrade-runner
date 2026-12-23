@@ -574,7 +574,7 @@ def attempt(cell, index, plan_digest, entries, elapsed, replies, req, panel, row
         save(cell / "checkpoint.json", {"attempts": entries + [entry], "complete": entry["outcome"] == "finished"})
 
 
-def campaign(args):
+def campaign(args, *, first_only=False):
     runtime = prerequisite(args.packet)
     cache = args.cache.resolve(strict=True)
     require(lane._resources() == ROOT / "runtime/public_harness" and
@@ -609,6 +609,10 @@ def campaign(args):
                 set(p.name for p in root.iterdir()) == {".lock", "plan.json", "ledger.json",
                                                        *("cell%d" % i for i in range(len(ledger)))},
                 "missing or unexpected cells")
+        # Limit the operator's first run under the same lock as reservations.
+        # Recheck the original cell on retry without advancing the series.
+        if first_only:
+            require(len(ledger) <= 1, "campaign already advanced beyond the first cell")
         report, launched = [], False
         for index in range(len(ORDER)):
             cell = root / ("cell%d" % index)
@@ -634,7 +638,7 @@ def campaign(args):
                 same(tree(prior), entries[-1]["files"], "evidence changed during regrade")
             if entries:
                 report.append(result(index, entries, elapsed, replies, server, items, done))
-            if not done or launched:
+            if first_only or not done or launched:
                 break
         require(report, "no attempts")
         report.extend({"cell": i, "state": "not_started", "unfinished": COUNT} for i in range(len(report), len(ORDER)))
