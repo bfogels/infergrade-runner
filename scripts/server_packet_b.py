@@ -1055,7 +1055,8 @@ def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     else:
         late, started, asked = row.get("agent_out_of_time") is True, row.get("agent_started"), row.get("requests_begun", 1)
         agrees = ((late or row["ending"] not in ("out_of_time", agent.TIME_RAN_ON)) and (not late or row["ending"] in ("out_of_time", "tests_did_not_start", agent.AFTER_ITS_WORK, agent.NO_PASS_SHOWN, agent.TIME_RAN_ON))
-                  and (row["ending"] != agent.TIME_RAN_ON or row.get("harbor_wrote") in (0, 1))
+                  and (row["ending"] != agent.TIME_RAN_ON or row.get("harbor_wrote") in (0, 1) and row.get("agent_seconds", 0) is None
+                       and type(row.get("harbors_clock_seconds")) in (int, float) and agent.SLEEP_ALLOWED <= row["harbors_clock_seconds"] < math.inf)
                   and counts_are_sound(row) and (row["ending"] != agent.NO_PASS_SHOWN or row.get("harbor_wrote") == 1)
                   and (not str(row["ending"]).startswith("error") or row.get("agent_out_of_time") is None) and (row["ending"] in _ENDINGS or re.fullmatch(r"error(:[^\W\d]\w*)?", str(row["ending"])) is not None)
                   and ("never_asked" not in row or row["never_asked"] is True and late and "replies_without_an_end" not in row and (not row.get("turns") or row["turns"] == 1 and asked == 0))

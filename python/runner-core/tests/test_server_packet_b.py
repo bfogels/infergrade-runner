@@ -3022,10 +3022,11 @@ class UnknownSpendTests(PacketCase):
                     made["trials"][0].update(ending=ending, agent_seconds=seconds)  # noqa: B023
                     made["wall_seconds"] += seconds  # noqa: B023
                 self.assertEqual(self.problem(name, agent_report(name, change=late)) == "accepted", sound)
-        for changed, sound in (({}, True), ({"harbor_wrote": 1}, True), ({"agent_out_of_time": False}, False), ({"harbor_wrote": None}, False)):
+        for changed, sound in (({}, True), ({"harbor_wrote": 1}, True), ({"agent_out_of_time": False}, False), ({"harbor_wrote": None}, False),
+                               ({"agent_seconds": 1000.0}, False), ({"harbors_clock_seconds": None}, False), ({"harbors_clock_seconds": 29}, False)):
             with self.subTest(changed=changed):
                 def cut(made):
-                    made["trials"][5:] = [{**made["trials"][5], "status": "ungraded", "passed": None, "ending": agent.TIME_RAN_ON, "harbor_wrote": 0, "agent_out_of_time": True, "agent_seconds": 1000.0, **changed}]  # noqa: B023
+                    made["trials"][5:] = [{**made["trials"][5], "status": "ungraded", "passed": None, "ending": agent.TIME_RAN_ON, "harbor_wrote": 0, "agent_out_of_time": True, "agent_seconds": None, "harbors_clock_seconds": 30000.0, **changed}]  # noqa: B023
                     made.update(state="incomplete", stopped_by="server_exited", wall_seconds=4000.0)
                 self.assertIs(packet.agent_problem(name, agent_report(name, change=cut), "cuda", SERVER, cut_off=True) is None, sound)
 

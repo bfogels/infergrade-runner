@@ -191,7 +191,8 @@ class AccountingTests(unittest.TestCase):
                 with self.subTest(reward=reward, seconds=seconds):
                     row = read(**ended(seconds, reward))
                     self.assertEqual((row["status"], row["passed"], row["ending"]), ("graded", bool(reward), "out_of_time") if graded else ("ungraded", None, "time_ran_on_without_the_agent"))
-                    self.assertEqual((row["harbor_wrote"], row["agent_out_of_time"], row["agent_seconds"], "test_counts" in row), (reward, True, round(seconds, 1), graded))
+                    self.assertEqual((row["harbor_wrote"], row["agent_out_of_time"], row["agent_seconds"], row.get("harbors_clock_seconds"), "test_counts" in row),
+                                     (reward, True, *((round(seconds, 1), None) if graded else (None, round(seconds, 1))), graded))
         self.assertEqual(read(**ended(limit + 30, 1, None))["status"], "graded", "an agent that ended by itself lost no time")
         # A longer limit was asked for: then it is that one.
         row = {"agent_seconds": limit * 2 + 29}
@@ -202,6 +203,7 @@ class AccountingTests(unittest.TestCase):
                 self.work = Path(folder)
                 ran, reports = self.logged([(1, [5]), (1, [5])], [ended(8 * 3600, reward), {}], times=2)
                 self.assertEqual((len(ran), reports[1]["state"], reports[1]["summary"]["rate"], reports[1]["summary"]["tries_used_up"]), (1, "incomplete", None, 1))
+                self.assertEqual((reports[1]["summary"]["time_per_task"]["total_seconds"], reports[1]["trials"][0]["agent_started"]), (None, True), "nobody knows how long it was awake")
 
     def test_a_grade_says_that_the_terminal_was_gone(self):
         """Harbor calls it a normal end, also if one Docker command failed. Only its own log on this machine tells."""
@@ -1339,7 +1341,7 @@ class AccountingTests(unittest.TestCase):
                     ran, _first, last = self.stopped(ending, 0 if ending.get("agent") is False else 60, killed)
                     self.assertEqual((ran, last["state"], last["summary"]["passed"], last["summary"]["tries_used_up"]), (more, *(("complete", 1, 0) if more else ("incomplete", None, 1))))
                     self.assertEqual([row["ending"] for row in last["trials"] if row["status"] != "graded"], [kept] if kept else [])
-                    self.assertEqual((last["summary"]["interrupted_tries"], last["summary"]["cut_short_after_replies"]), (more, more if killed or ending.get("agent") is not False else 0))
+                    self.assertEqual((last["summary"]["interrupted_tries"], last["summary"]["cut_short_after_replies"]), (more, more if ending.get("agent") is not False else 0))
 
     def test_stops_during_the_setup_never_use_up_the_one_more_try(self):
         with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}) as sample, mock.patch.object(agents.time, "sleep"):
@@ -1908,18 +1910,40 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual((len(ran), report["summary"]["token_limit_kept"]), (0 if attached else 1, kept))
 
     def test_a_kill_while_a_stop_is_carried_out_leaves_no_exact_time(self):
-        for removed, seconds in ((None, 0.0), (1.0, None)):
-            with self.subTest(removed=removed), tempfile.TemporaryDirectory() as folder:
+        for removed, unread, seconds in ((None, False, 0.0), (1.0, False, None), (1.0, True, 0.0)):  # an unread try had ended before, with its time on record
+            with self.subTest(removed=removed, unread=unread), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 with self.assertRaises(SystemExit):
                     self.logged([(1, [5])], [{}], killed=True)
                 path = self.work / "out/run.json"
                 record = lane._load(path)
-                record["trying"].update({"removed_at": removed} if removed else {})
+                record["trying"].update({"removed_at": removed} if removed else {}, **({"unread": True} if unread else {}))
                 path.write_text(json.dumps(record))
                 _ran, (report,) = self.logged([(1, [5])], [{}], resumed=True)
                 self.assertEqual((report["state"], report["set_aside"][0]["agent_seconds"]), ("complete", seconds))
-                self.assertIs(report["summary"]["time_per_task"]["total_seconds"] is None, removed is not None)
+                self.assertIs(report["summary"]["time_per_task"]["total_seconds"] is None, seconds is None)
+
+    def test_a_kill_before_the_agent_began_counts_as_a_stop_then_does(self):
+        """Harbor's own result says that no agent had started. So nothing was asked, whoever stopped it."""
+        cut = {"error": "CancelledError", "rewards": None, "agent": False, "tests": None}
+        for attached in (True, False):
+            with self.subTest(attached=attached), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request = self.attached() if attached else agent_request(self.work)
+                with self.assertRaises(SystemExit):
+                    self.logged([(0, [])], [cut], request, killed="after it ended")
+                ran, (report,) = self.logged([(1, [] if attached else [5])], [{}], request, resumed=True)
+                summary, (row,) = report["summary"], report["set_aside"]
+                self.assertEqual((len(ran), report["state"], row["ending"], row["agent_started"]), (1, "complete", "interrupted:killed", False))
+                self.assertEqual((summary["cut_short_after_replies"], summary["turns"], summary["output_tokens"]), (0, 3, None if attached else 5))
+
+    def test_a_refused_start_leaves_the_docker_of_the_tries_on_record(self):
+        x86, arm = ({"architecture": name, "emulated": name == "aarch64"} for name in ("x86_64", "aarch64"))
+        for docker, tries, stopped in ((x86, 1, None), (arm, 0, "machine_changed_since_the_earlier_attempt")):
+            with self.subTest(docker=docker):
+                ran, (report,) = self.logged([(1, [])] * tries, [{"error": "x", "rewards": None, **SILENT}] * tries, resumed=not tries, docker=docker)
+                self.assertEqual((len(ran), report["state"], report["stopped_by"], report["docker"]), (tries, "incomplete", stopped, x86))
+                self.assertEqual((report["protocol"]["machine"]["docker_architecture"], report["protocol"]["machine"]["docker_emulated"]), ("x86_64", False))
 
     def test_nobody_knows_what_an_attached_server_wrote_beyond_the_agents_count(self):
         for ending, wanted in (({}, None), ({"error": "AgentTimeoutError"}, None), (NOT_STARTED, 0)):
@@ -1957,6 +1981,31 @@ class AccountingTests(unittest.TestCase):
                     _ran, (report,) = self.whole_runs(request, [{}, late], 1)
                 self.assertEqual((report["stopped_by"], report["protocol"]["sampler"]["seen_in_the_servers_log"], report["summary"]["rate"]), (stopped, seen, None if stopped else 0.5))
 
+    def test_the_sampler_of_a_try_without_a_grade_is_judged_by_its_own_requests(self):
+        """The end of a request from the try before names no sampler. A request that began and never ended names one."""
+        for own, marked in ((False, False), (True, True)):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request, real, tries = dict(agent_request(self.work), trials=2), self.trial_into, iter((True, False))
+
+                def trial(job, request=request, real=real, tries=tries, own=own, **ending):
+                    log, asked = self.work / "out/private/server.log", lane.sampler(agents._as_panel(request))
+                    if next(tries) or own:  # the reply begins and does not end
+                        before = log.read_text()
+                        self.begun(1)
+                        with mock.patch.object(lane, "sampler", return_value=dict(asked, temperature=0.8) if before.count("sampler chain") else asked):
+                            self.generate(request, 5)
+                        log.write_text(before + log.read_text()[len(before):].partition("slot print_timing")[0])
+                    else:
+                        with log.open("a") as more:
+                            more.write("slot print_timing: id  0 | task 7 | eval time = 1.0 ms / 5 tokens\n")
+                    real(job, **ending)
+                late, broken = {"error": "AgentTimeoutError", "rewards": {"reward": 0}, **SILENT}, {"error": "x", "rewards": None, **SILENT}
+                with mock.patch.object(self, "trial_into", trial), mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+                    _ran, (report,) = self.whole_runs(request, [late, broken], 1)
+                self.assertEqual((report["trials"][1]["status"], report["trials"][1].get("another_sampler")), ("ungraded", "server_used_another_sampler" if marked else None))
+                self.assertIs(report["protocol"]["sampler"]["seen_in_the_servers_log"], False if marked else None)
+
     def test_a_report_says_whether_the_attached_server_lists_the_named_model(self):
         for listed, wanted in (([{"id": "m"}], True), ([{"id": "small"}], False), ([], False), (None, None), ("x", None)):
             with self.subTest(listed=listed), tempfile.TemporaryDirectory() as folder:
@@ -1980,6 +2029,12 @@ class AccountingTests(unittest.TestCase):
             return report["protocol"]
         first = conditions()
         self.assertEqual(first, conditions())
+        self.assertEqual([conditions(trials=trials)["benchmark"]["trials_per_task"] for trials in (1, 2)], [1, 2])
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            _ran, (report,) = self.logged([(1, [5])], [{}])
+        self.assertEqual(report["protocol"]["engine"]["libraries_sha256"], report["identity"]["beside_binary_sha256"])
+        self.assertIsNotNone(report["protocol"]["engine"]["libraries_sha256"])
         self.assertEqual(first["machine"], {"system": None, "architecture": "x86_64", "cpus": None, "chip": None, "gpus": ["a, 1"], "visible_gpus": None, "docker_architecture": "x86_64", "docker_emulated": False})
         for change in ({"machine": {"gpus": ["b, 1"], "architecture": "x86_64"}}, {"machine": {"gpus": ["a, 1"], "architecture": "arm64"}}, {"emulated": True}, {"model": "other"}, {"trials": 2}):
             with self.subTest(change=change):
