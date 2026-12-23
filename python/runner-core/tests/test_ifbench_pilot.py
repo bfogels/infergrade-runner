@@ -53,13 +53,36 @@ class Integrity(unittest.TestCase):
             case = fixture.PacketTests()
             case.setUp()
             self.addCleanup(case.doCleanups)
-            case.run_packet(fixture.good_results(mode), mode, commit=commit)
+            # Build the receipt as the historical checkout would, then verify outside the patch.
+            original = fixture.lane._sha256_file
+            blobs = {
+                "public_harness.py": "405fabf77380d9d152e6140c6745f6dc3bcb20e98c0d1d8cc3ab01467ae7eae9",
+                "public_harness_inspect.py": "caf918a93febb0a214e9f97d2bed39dc98cc0ee0fd9d3a7fb83a5868e8c188f6",
+                "endpoint_performance.py": "9a2e6df6f1ae8d75ab04b6acdd19e0971f25470d99c845c04a60884c70d984f1",
+                "card_readings.py": "0bc907453daf6a7624e4b80218d9644df515ca6994400a12c1c6e80676c4a21c",
+            }
+
+            def historical(path):
+                return blobs[path.name] if path.name in blobs else original(path)
+
+            with mock.patch.object(fixture.lane, "_sha256_file", historical):
+                case.run_packet(fixture.good_results(mode), mode, commit=commit)
             path = case.out / "packet-a.tar.gz"
             if mode == "cuda" and commit == pilot.PREVIEW:
                 self.assertEqual(pilot.prerequisite(path)["binary"], fixture.SERVER)
             else:
                 with self.assertRaises((pilot.Refused, pilot.packet.PacketError)):
                     pilot.prerequisite(path)
+
+    def test_current_sources_cannot_impersonate_packet_a_preview(self):
+        import test_server_packet_a as fixture
+        for name, result in fixture.good_results().items():
+            if name not in ("gpu0", "gpu1", "split", "speed", "panel"):
+                continue
+            with self.subTest(name=name):
+                self.assertIsNone(pilot.packet.stage_problem(name, result, "cuda", fixture.SERVER))
+                self.assertIn("another version", pilot.packet.stage_problem(
+                    name, result, "cuda", fixture.SERVER, source_commit=pilot.PREVIEW))
 
     def test_cuda_every_load_including_first_or_last(self):
         for index in range(3):

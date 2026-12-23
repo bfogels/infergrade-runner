@@ -535,7 +535,17 @@ def _cards_problem(name: str, report: Mapping[str, Any], accelerator: str) -> Op
     return None
 
 
-def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
+# Source identities of the separate CUDA prerequisite, computed from Git blobs.
+# Select only on explicit verification of this exact commit. Never trust archive-provided pins.
+PACKET_A_PREVIEW = "36c9adb809bf2ddc47c5ce84fdbf1563986ebe27"
+_PREVIEW_SPEED = {
+    "performance_sha256": "9a2e6df6f1ae8d75ab04b6acdd19e0971f25470d99c845c04a60884c70d984f1",
+    "card_readings_sha256": "0bc907453daf6a7624e4b80218d9644df515ca6994400a12c1c6e80676c4a21c",
+}
+_PREVIEW_LANE = "4d16fb517ecd68d4873d91be39c9f8252dff20b0afdbcd48b23b91ccae54fa90"
+
+
+def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, server_sha256: Optional[str], *, source_commit: Optional[str] = None) -> Optional[str]:
     if report["experimental"] is not True or report["publishable"] is not False:
         return "the speed result is not a private experimental report"
     if report["stopped_by"] is not None or report["client_errors"] not in (None, []):
@@ -554,8 +564,12 @@ def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, serve
     if report.get("report_version") != perf.REPORT_VERSION or lane._digest({key: asked.get(key) for key in wanted}) != lane._digest(wanted):
         return "this is not the run the packet asks for"
     pin = lane.load_pins()["harnesses"]["aiperf"]
-    if (report["client"] or {}).get("lock_sha256") != pin["lock_sha256"] or any((report["runner"] or {}).get(key) != lane._sha256_file(Path(module.__file__))
-                                                                                  for key, module in (("performance_sha256", perf), ("card_readings_sha256", card_readings))):
+    expected = _PREVIEW_SPEED if source_commit == PACKET_A_PREVIEW else {
+        "performance_sha256": lane._sha256_file(Path(perf.__file__)),
+        "card_readings_sha256": lane._sha256_file(Path(card_readings.__file__)),
+    }
+    if (report["client"] or {}).get("lock_sha256") != pin["lock_sha256"] or any(
+            (report["runner"] or {}).get(key) != value for key, value in expected.items()):
         return "another version of the code or the load generator wrote this report"
     if report["workload_sha256"] != lane.load_panel(perf.WORKLOADS["short-chat-30-v1"])["rows_sha256"] or report["sampler_confirmed_by_server_log"] is not True:
         return "the workload or the sampler is not the expected one"
@@ -593,7 +607,7 @@ def _speed_problem(name: str, report: Mapping[str, Any], accelerator: str, serve
     return None
 
 
-def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: Optional[str]) -> Optional[str]:
+def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: Optional[str], *, source_commit: Optional[str] = None) -> Optional[str]:
     report, regrade, pinned = result["report"], result["regrade"] or {}, lane.load_panel("ifbench-30-v1")
     identity, items, limits = report.get("identity") or {}, report.get("items") or [], panel_limits(accelerator)
     wanted = {"request_version": lane.REQUEST_VERSION, "protocol": "paired_v1", "sampler": None, "limits": limits, "panel_id": "ifbench-30-v1",
@@ -603,7 +617,7 @@ def _panel_problem(result: Mapping[str, Any], accelerator: str, server_sha256: O
     if (report.get("report_version") != lane.REPORT_VERSION or {key: identity.get(key) for key in wanted} != wanted
             or server != _asked_server(accelerator, server_sha256, 8192) or report.get("identity_sha256") != lane._digest(identity)):
         return "this is not the run the packet asks for"
-    code = lane._digest([lane._sha256_file(Path(name)) for name in (lane.__file__, lane.inspect_log.__file__)])
+    code = _PREVIEW_LANE if source_commit == PACKET_A_PREVIEW else lane._digest([lane._sha256_file(Path(name)) for name in (lane.__file__, lane.inspect_log.__file__)])
     if identity["runner"]["lane_sha256"] != code or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"]["evalscope"]["lock_sha256"]:
         return "another version of the code or the harness wrote this report"
     problem = _server_problem(report["reported_server"], accelerator, 8192, 1)
@@ -737,7 +751,7 @@ def regrade_problem(report: Mapping[str, Any], regrade: Mapping[str, Any]) -> Op
     return None
 
 
-def stage_problem(name: str, result: Mapping[str, Any], accelerator: str, server_sha256: Optional[str] = None) -> Optional[str]:
+def stage_problem(name: str, result: Mapping[str, Any], accelerator: str, server_sha256: Optional[str] = None, *, source_commit: Optional[str] = None) -> Optional[str]:
     """The acceptance rule for one stage. Used while running and again when verifying the archive."""
     if name == "inventory":
         return None if result["accelerator"] == accelerator and (accelerator != "cuda" or len(result["gpus"]) >= 2) else "inventory does not match"
@@ -761,7 +775,9 @@ def stage_problem(name: str, result: Mapping[str, Any], accelerator: str, server
         needed = {"gpu1": {"1"}, "split": {"0", "1"}}.get(name, {"0"})
         if not needed <= busy:
             return "nvidia-smi did not show memory use on GPU %s" % ", ".join(sorted(needed - busy))
-    return _panel_problem(result, accelerator, server_sha256) if name == "panel" else _speed_problem(name, report, accelerator, server_sha256)
+    if name == "panel":
+        return _panel_problem(result, accelerator, server_sha256, source_commit=source_commit)
+    return _speed_problem(name, report, accelerator, server_sha256, source_commit=source_commit)
 
 
 def _panel_times(record: Any, cap: float) -> Optional[List[float]]:
@@ -1237,7 +1253,7 @@ def _verdict(files: Mapping[str, bytes], commit: Optional[str]) -> Dict[str, Any
         if name in ACTIVE and not stage["problem"]:
             _check_stage_files(name, result, files.get)
         try:
-            problem = stage["problem"] or stage_problem(name, result, packet["accelerator"], server_sha256)
+            problem = stage["problem"] or stage_problem(name, result, packet["accelerator"], server_sha256, source_commit=commit)
         except (KeyError, TypeError, IndexError, AttributeError):
             problem = "its report is missing required parts"
         if problem:
