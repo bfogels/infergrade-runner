@@ -38,25 +38,24 @@ export function showDesktopPage(id, { focus = true } = {}) {
   if (focus) pages.get(id).querySelector("h1")?.focus({ preventScroll: true });
   document.querySelector("[data-desktop-content]")?.scrollTo(0, 0);
 }
-// For a press that asks for the log. The list of jobs above it can arrive a moment later and push it out of the
-// window, so it is brought back into view once more, unless the reader has done something by then.
+// For a press that asks for the log. What stands above it can arrive later, in several steps, and push it out of
+// the window. So it is brought back into view each time, until the reader does something or leaves the page.
+// Dragging a scroll bar gives no event, but the page then stands higher than it was put.
 export function keepLogInView() {
   const log = document.querySelector("[data-log-output]"), acts = ["wheel", "touchstart", "pointerdown", "keydown"];
-  const show = () => log.scrollIntoView({ block: "nearest" });
-  let height = null;
-  const grows = new ResizeObserver(([jobs]) => {
-    const before = height;
-    height = jobs.contentRect.height;
-    if (before === null || before === height) return;
-    done();
-    if (height) show();
-  });
+  const content = document.querySelector("[data-desktop-content]");
+  let place = 0;
+  const show = () => {
+    log.scrollIntoView({ block: "nearest" });
+    place = content.scrollTop;
+  };
+  const grows = new ResizeObserver(() => log.clientHeight && content.scrollTop >= place ? show() : done());
   const done = () => {
     grows.disconnect();
     for (const act of acts) removeEventListener(act, done, true);
   };
   for (const act of acts) addEventListener(act, done, true);
-  grows.observe(document.querySelector('[data-slot="activity"]'));
+  grows.observe(pages.get("activity"));
   show();
 }
 export function showLog() {

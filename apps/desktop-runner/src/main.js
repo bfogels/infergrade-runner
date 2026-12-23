@@ -1897,7 +1897,7 @@ function onListenerEvent(payload) {
       if (shouldAppendAssignmentEventLog(lastAssignmentEventType, payload.type)) {
         appendLog(
           payload.type === "assignment_idle"
-            ? "No Hub assignment is currently queued for this Runner."
+            ? `${said}No Hub assignment is currently queued for this Runner.`
             : `${said}Hub assignment ${payload.phase || "update"}: ${payload.description || payload.run_id || "work updated"}.`
         );
       }
@@ -2253,7 +2253,7 @@ function renderAssignmentFromListenerEvent(payload = {}) {
   const reported = String(payload.check_name || payload.checkName || payload.stage || "");
   const recovery = phase === "Needs attention" ? connectionFailure(payload.description, { sending }) || assignmentEventRecovery(payload)
     // The benchmark was done. Only its result is unconfirmed.
-    : sending && reported === "runner_interrupted" ? endedWithListener({ phase: currentAssignmentPhase, runId, asked: listenerStopAsked }) : null;
+    : sending && reported === "runner_interrupted" ? endedWithListener({ phase: "Uploading", runId, asked: listenerStopAsked }) : null;
   setPageState('home',{lowDisk:recovery ? stoppedForSpace(payload) : false,needsHf:false});
   if (recovery) {
     pendingRequiredRuntime = recovery.requiredRuntime || null;
@@ -2506,12 +2506,23 @@ function readApiUrl() {
 }
 
 // Looked at before anything is asked or removed. The field is in a closed part of Settings.
+const UNUSABLE_URL = "This Hub URL cannot be used. Check it, then try again.";
+// It is about the address that was there, and goes with it, also when nothing else comes of the press.
+const urlCorrected = () => { if (pairingWords === UNUSABLE_URL) sayPairing(""); };
+form.elements.apiUrl.addEventListener("change", () => {
+  try {
+    normalizeDesktopApiUrl(form.elements.apiUrl.value);
+    urlCorrected();
+  } catch { /* It still cannot be used. */ }
+});
 function usableApiUrl() {
   try {
-    return readApiUrl();
+    const url = readApiUrl();
+    urlCorrected();
+    return url;
   } catch (error) {
     appendLog(`The Hub URL cannot be used: ${error.message || error}`);
-    throw Object.assign(new Error("This Hub URL cannot be used. Check it, then try again."), { unasked: true, field: "apiUrl" });
+    throw Object.assign(new Error(UNUSABLE_URL), { unasked: true, field: "apiUrl" });
   }
 }
 

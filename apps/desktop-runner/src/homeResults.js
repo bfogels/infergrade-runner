@@ -19,7 +19,7 @@ export function renderHomeResults(state={}){
 }
 export function initHomeResults({invoke,openResult}){
  const panel=document.querySelector('[data-slot="home-results"]');if(!panel)return null;
- panel.className='home-accepted-results';let state={},connection='',generation=0;
+ panel.className='home-accepted-results';let state={},connection='',generation=0,looked=false;
  const call=async(command,args)=>{const native=await invoke();if(!native)throw Error();return native(command,args);};
  const controller=createHomeResultController({fetchResults:runId=>call('desktop_run_results',{runId}),render:next=>{state=next;renderPageComponent('home','home-results',state,renderHomeResults);}});
  panel.onclick=async event=>{
@@ -29,12 +29,17 @@ export function initHomeResults({invoke,openResult}){
   if(result&&controller.isCurrent(state.runId))try{await openResult(result,state.data.api_url);}catch{renderPageComponent('home','home-results',{...state,error:true},renderHomeResults);}
  };
  renderPageComponent('home','home-results',{connected:false},renderHomeResults);
- return {...controller,setConnectionKey:next=>{
-  if(next===connection)return;connection=next;const own=++generation;controller.setConnectionKey(next);
-  if(!next)return;
+ const look=()=>{
+  const own=++generation;looked=true;
   call('desktop_machine_activity').then(activity=>{
-   if(own!==generation||connection!==next||state.runId)return;
+   if(own!==generation||state.runId)return;
    const latest=activity?.runs?.find(run=>run.status==='completed');if(latest){controller.setRun(latest.run_id);controller.refresh();}
-  }).catch(()=>{});
+  }).catch(()=>{if(own===generation)looked=false;});
+ };
+ return {...controller,setConnectionKey:next=>{
+  if(next!==connection){connection=next;++generation;looked=false;controller.setConnectionKey(next);}
+  if(!next)return;
+  // Both looks need the saved connection. One that failed is taken again each time that the connection is read.
+  if(state.error)controller.refresh({quiet:true});else if(!looked&&!state.runId)look();
  }};
 }

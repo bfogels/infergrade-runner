@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { createLatestRead } from "./latestRead.js";
+import { normalizeDesktopApiUrl } from "./desktopHelpers.js";
 
 // The three ways that remove or replace what is saved, taken from main.js and run here.
 const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
@@ -28,7 +29,7 @@ function app(saved, { read = true, refused = false, yes = false, listening = fal
     pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
     focusLost: () => false, focusPairState: noop, showConnection: noop, dismissRun: noop, stoppedRunOnScreen: () => false, renderAssignmentIdle: noop, clearFirstRunHandoff: noop, connectingFailure: String,
     savedTokenAvailable: false, runnerProfileAvailable: false, hubConnectionVerified: false, listenerEnded: "", currentAssignmentPhase: "",
-    form: { elements: { pairCode: { value: "IGRP-1" }, runnerLabel: { value: "" } } }, window: { localStorage: { setItem: noop } }, API_URL_STORAGE_KEY: "", readApiUrl: () => { if (address) return "u"; throw new Error("Hosted Hub URLs must use HTTPS."); },
+    form: { elements: { pairCode: { value: "IGRP-1" }, runnerLabel: { value: "" }, apiUrl: { value: "", addEventListener: (_, changed) => { page.changed = changed; } } } }, pairingWords: "", normalizeDesktopApiUrl, window: { localStorage: { setItem: noop } }, API_URL_STORAGE_KEY: "", readApiUrl: () => { if (address) return "u"; throw new Error("Hosted Hub URLs must use HTTPS."); },
     isTauriRuntime: () => true, assignmentStopped: () => false, currentFirstRunUploadRunId: () => "", pairingSummary: String,
     setDesktopConnectionKey: noop, renderLocalReadinessChecklist: noop, renderPrimaryReadiness: noop, renderPairingControls: noop, setHubReached: noop, setStatus: noop, sayPairing: noop, appendLog: noop,
     showDesktopPage: noop, openExternalUrl: noop, listenAfterConnecting: async () => {},
@@ -48,7 +49,7 @@ function app(saved, { read = true, refused = false, yes = false, listening = fal
     },
   });
   vm.runInContext([
-    section('let pairingRead = "pending"', "let desktopActivity"), section("function updateTokenState()", "function setStatus("), section("function usableApiUrl() {", "function runtimeCommandArgs("),
+    section('let pairingRead = "pending"', "let desktopActivity"), section("function updateTokenState()", "function setStatus("), section("const UNUSABLE_URL = ", "function runtimeCommandArgs("),
     section("// A token without the rest", "// The last step of connecting"), section("async function pairRunner() {", "async function runDesktopSelfTest("),
   ].join("\n"), page);
   return { page, calls, questions };
@@ -115,6 +116,19 @@ test("an address that cannot be used is said before anything is asked or removed
   const { page, calls } = app(SAVED.whole, { yes: true, address: false });
   await vm.runInContext("resetPairing()", page);
   assert.deepEqual(calls, ["question", "reset_runner_pairing"]);
+});
+test("the reason about an address goes with the address, and other words stay", async () => {
+  const { page } = app(SAVED.whole);
+  const said = await vm.runInContext("UNUSABLE_URL", page), field = page.form.elements.apiUrl;
+  page.sayPairing = (words) => { page.pairingWords = words; };
+  const after = (words, address) => { page.pairingWords = words; field.value = address; page.changed(); return page.pairingWords; };
+  assert.equal(after(said, "http://infergrade.com"), said);
+  assert.equal(after(said, "https://infergrade.com"), "");
+  assert.equal(after("Pairing did not finish.", "https://infergrade.com"), "Pairing did not finish.");
+  // The same when a usable one is used without that event.
+  page.pairingWords = said;
+  assert.equal(vm.runInContext("usableApiUrl()", page), "u");
+  assert.equal(page.pairingWords, "");
 });
 test("what listens is stopped before its connection goes, and the question says so", async () => {
   for (const [press, options, after] of [
