@@ -42,3 +42,22 @@ python3 -I -B -S scripts/ifbench_pilot.py verify "${common[@]}" --destination "$
 The next `run` continues the first unfinished cell in order. Keep original prompts, answers, native logs, paths, process IDs and all private files on the host. Export creates a new allowlisted JSON file outside the pilot folder with aggregate costs, attempt outcomes, item grades and timings, public pins and digests. It does not transmit anything. Verify an export against the matching private state before advancing. Later progress changes the expected export.
 
 Before any evidence claim, compare actual request bytes and grades to the pinned upstream commands, including metadata, reasoning representation, sampler logs, token counts and cached continuation after interruption. Check Linux listener ownership and GPU attribution on each attempt. A schema or runtime mismatch must stop the pilot for review.
+
+## First Spark cell on the Packet A host
+
+Review candidate only. Start with the separately approved, clean preview checkout and keep the Packet A checkout and evidence intact. Use the same ordinary Linux account with the original assets in `~/infergrade-4090/packet-a`. Keep other model servers and benchmarks stopped for the run. Spark uses GPU 0 alone, with at least 8,000 MiB free. The earlier two-card check covers Packet A only.
+
+From the preview checkout, check the packet before downloading anything. Only the provision command needs internet. Use a private, executable filesystem with at least 15 GB free, Python 3.11–3.13, and uv or venv. The tools have 20 minutes and the 2.60 GB Spark file has three hours to download. Allow up to 1.5 times the model size in transfers. Package-manager traffic has no hard byte cap, so use an unmetered connection or an external quota. Provision once into a fresh `~/infergrade-4090/spark-cache`. If it stops, keep the cache for review.
+
+```bash
+python3 -I -B -S scripts/ifbench_prepare.py inspect
+python3 -I -B -S scripts/ifbench_prepare.py provision
+```
+
+After successful preparation, disable outbound access for the workload while retaining loopback. Keep SSH connectivity. The scripts set offline preferences for the harness but do not isolate the host network. Run from a persistent terminal. No model download, publishing or Hub connection is part of this step.
+
+```bash
+python3 -I -B -S scripts/ifbench_first.py run
+```
+
+This wrapper stays on Spark seed 1 even when run twice. A successful run includes both offline regrades. Exit 0 means only this first cell verified. Exit 3 means incomplete and exit 2 means refused. On either, retain the evidence and report the short status before retrying. Use `verify` in place of `run` to recheck without generating. Keep `spark-cache-first` and its private logs local. Share only the terminal summary. Time per task is the charged attempt time divided by 300, including startup and interruptions but excluding separate offline regrades.
