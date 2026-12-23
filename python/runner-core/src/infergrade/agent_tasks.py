@@ -17,6 +17,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import stat
 import statistics
 import subprocess
@@ -24,7 +25,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import Tuple, Any, Callable, Dict, Iterator, List, Mapping, Optional
+from typing import Tuple, Any, Callable, Dict, Iterator, List, Mapping, Optional, Union
 
 from . import __version__, agent_model_gate, agent_pi, agent_protocol, public_harness as lane
 from .atomic_json import write_json_atomic
@@ -469,32 +470,43 @@ def guard_image() -> str:
     return re.search(r"^\s*image:\s*(\S+@sha256:[0-9a-f]{64})\s*$", text, re.M).group(1)
 
 
+_DOCKER_FAILED = (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError)
+
+
 def fetch_guard(traffic: "Traffic", save: Callable[[], None], seconds_left: float = 600) -> Optional[str]:
     """The guard's image before the first task. Normally already here from `agent-tasks prepare`; if not, it is
     fetched now and charged like a task image, so that Compose never fetches it unseen."""
-    image = guard_image()
+    image, failed = guard_image(), "the_network_guard_image_could_not_be_fetched"
     try:
-        if _image_id(image) is not None:
-            return None
-        if seconds_left < 60:  # before anything is booked
-            return "wall_time_limit"
-        if traffic.limit:
-            if traffic.kept["bytes"] + PULL_AHEAD > traffic.kept["stop_at_bytes"]:
-                return "traffic_limit"
-            traffic.book(PULL_AHEAD)
-            traffic.kept["pulling"] = True
-            save()
-        docker("pull", "-q", "--platform", "linux/amd64", image, timeout=min(600, seconds_left), tick=save)
-        if traffic.limit:
-            traffic.book(int(docker("image", "inspect", "--format", "{{.Size}}", image)) - PULL_AHEAD)
-            del traffic.kept["pulling"]
-            save()
-            return traffic.over()
-    except (OSError, ValueError, lane.HarnessError, subprocess.SubprocessError):
-        if traffic.limit:
-            return traffic.unknown()
-        return "the_network_guard_image_could_not_be_fetched"
-    return None
+        here = _image_id(image) is not None
+    except _DOCKER_FAILED:
+        return failed
+    if here and not (traffic.limit and image in traffic.kept.get("failed_pulls", {})):
+        return None
+    if seconds_left < 60:  # before anything is booked
+        return "wall_time_limit"
+    if traffic.limit:
+        if traffic.kept["bytes"] + PULL_AHEAD > traffic.kept["stop_at_bytes"]:
+            return "traffic_limit"
+        traffic.book(PULL_AHEAD)
+        traffic.kept["pulling"] = True
+        save()
+    if not here:
+        try:
+            docker("pull", "-q", "--platform", "linux/amd64", image, timeout=min(600, seconds_left), tick=save)
+        except _DOCKER_FAILED:
+            if traffic.limit:
+                traffic.pull_failed(image)
+                save()
+            return failed
+    if not traffic.limit:
+        return None
+    try:
+        problem = traffic.pulled(image, here, lambda: int(docker("image", "inspect", "--format", "{{.Size}}", image)))
+    except _DOCKER_FAILED:  # it is here, and Docker did not say how large it is
+        problem = traffic.unknown()
+    save()
+    return problem
 
 
 def image_bytes(task: Mapping[str, Any]) -> int:
@@ -561,7 +573,7 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
 
 
 def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None,
-               begun: Optional[int] = None) -> Dict[str, Any]:
+               begun: Union[int, str, None] = None) -> Dict[str, Any]:
     """The outcome of one Harbor job, read right after Harbor ended. Only numbers and known names; no text from the
     model or the task.
 
@@ -642,7 +654,7 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
 
 def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
                  job: str = "job", at_once: bool = False, asked: Optional[str] = None,
-                 removed_at: Optional[float] = None, begun: Optional[int] = None) -> Optional[Dict[str, Any]]:
+                 removed_at: Optional[float] = None, begun: Union[int, str, None] = None) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
@@ -847,13 +859,13 @@ def _package_lock_held(output: Path) -> bool:
 
 
 def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session: Optional[Mapping[str, Any]] = None,
-          answered: bool = False, requests: Optional[int] = None, begun: Optional[int] = None) -> Dict[str, Any]:
+          answered: bool = False, requests: Optional[int] = None, begun: Union[int, str, None] = None) -> Dict[str, Any]:
     """The outcome from what Harbor wrote, already read: its result, its lock and its test listing (None if absent).
 
     `session` is Pi's own account of the try. Harbor counts no turns for Pi and cannot see that its last reply failed.
     `answered` says that the server logged replies for this try, that Pi's gate saw one begin, or that this is not known.
     `requests` is how many of Pi's requests the gate passed on, and null for Terminus 2. `begun` is how many requests the
-    server's log shows as begun, and None if it cannot tell.
+    server's log shows as begun, CANNOT_TELL, or None for an attached server, which has no log here.
     """
     row: Dict[str, Any] = {"status": "ungraded", "passed": None, "ending": "no_result"}
     if lock["task"]["digest"] != task["digest"]:
@@ -881,8 +893,9 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
     # turn needs a reply. A deadline without a reply is different if the model was asked: it had all the time left.
     replied = bool(session["turns"]) if session is not None else bool(row["turns"] and (row["turns"] > 1 or row["output_tokens"] or answered))
     # The agent's record, or Pi's gate, and the server's log can contradict each other. A second answer needs both on its side.
-    was_asked = bool(row["turns"] and begun != 0 if requests is None else requests)
-    if late and not replied and not answered and not begun and 0 in ((row["turns"], begun) if requests is None else (requests,)):
+    # A counted turn alone is no request, so a managed server's log has to show one before its model gets a failed grade.
+    was_asked = bool(row["turns"] and begun not in (0, CANNOT_TELL) if requests is None else requests)
+    if late and not replied and not answered and begun in (0, None, CANNOT_TELL) and 0 in ((row["turns"], begun) if requests is None else (requests,)):
         row["never_asked"] = True  # the whole time went by before the first request, so the model had no turn
         if requests is None and begun == 0:  # Terminus 2 can hang after it counted the turn. The server's log shows it
             row["requests_begun"] = 0
@@ -1199,6 +1212,10 @@ _TIMING = rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens"
 
 
 _BEGUN = rb"slot +launch_slot_: id +\d+ \| task +\d+ \| processing task"
+# Written for each slot before the first request, at a level that also shows every beginning.
+_READY = rb"slot +\w+: id +\d+ \| task +-1 \| new slot, n_ctx"
+CANNOT_TELL = "cannot tell"
+_REFUSED = rb"srv +send_error: task id = +\d+, error: request \(\d+ tokens\) exceeds the available context size"
 
 
 def log_count(log: Path, asked: bool, kept: Optional[Dict[str, int]] = None) -> Optional[int]:
@@ -1230,7 +1247,9 @@ def log_count(log: Path, asked: bool, kept: Optional[Dict[str, int]] = None) -> 
 def log_requests(log: Path, start: Optional[int]) -> Optional[Dict[str, int]]:
     """How many requests the server began in this part of its log, and how many of those it finished. None if it cannot tell.
 
-    llama-server says when it begins a request, before the first word, and only for a finished one how long it took.
+    llama-server says when it begins a request, before the first word, and only for a finished one how long it took. It also
+    begins one whose prompt is too long for its context and then refuses it. That one ended too, without a word.
+    Its start already shows that it writes these lines, so the first task's log can say that nothing was asked.
     A log without any such line, or with more ends than beginnings, is another server's or has a gap: it shows nothing.
     """
     if start is None:
@@ -1243,8 +1262,14 @@ def log_requests(log: Path, start: Optional[int]) -> Optional[Dict[str, int]]:
             data = handle.read()
     except OSError:
         return None
-    begun, finished = (len(re.findall(pattern, data)) for pattern in (_BEGUN, _TIMING))
-    return {"begun": begun, "finished": finished} if begun >= finished and (begun or re.search(_BEGUN, before)) else None
+    begun, finished, refused = (len(re.findall(pattern, data)) for pattern in (_BEGUN, _TIMING, _REFUSED))
+    finished += refused
+    return {"begun": begun, "finished": finished} if begun >= finished and (begun or re.search(_BEGUN + b"|" + _READY, before)) else None
+
+
+def _begun(managed: bool, requests: Optional[Mapping[str, int]]) -> Union[int, str, None]:
+    """What the server's log says of the requests in a try. An attached server has no log here."""
+    return requests["begun"] if requests else CANNOT_TELL if managed else None
 
 
 def settle_log(record: Dict[str, Any], count: Optional[int]) -> Optional[str]:
@@ -1326,7 +1351,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         # Tries already on record were read and proven when they ended: they are not judged again.
         answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try,
                                     skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {}, request=request,
-                                    begun=requests and requests["begun"])
+                                    begun=_begun(managed, requests))
         if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
             # A run whose traffic is already unknown for good keeps saying so; it stays stopped either way.
             return "traffic_cannot_be_counted" if traffic_was_unknown else "a_trial_could_not_be_read"
@@ -1556,7 +1581,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                             reason = watch.reason or over(process, stop)
                             save()
                             code = child.poll()
-                        if code is not None and code < 0:  # the program that holds Harbor was killed: it says nothing of Harbor
+                        # The program that holds Harbor was killed: it says nothing of Harbor. Or a shutdown sent its signal to
+                        # every process, and Harbor was not ready for it yet.
+                        if code is not None and (code < 0 or code == 128 + signal.SIGTERM and stop.reason):
                             reason = reason or over(process, stop) or "harness_failed"
                         elif code is not None and not watch.removed_at:
                             record["trying"]["ended_by_itself"] = True  # a stop that came with it did not cut this try short
@@ -1589,7 +1616,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 offset = record["trying"].get("log_offset")
                 requests = log_requests(log, offset) if managed and log_problem is None else None
                 try:
-                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)), record["job_files"][jobs.name], record["trying"].get("removed_at"), requests and requests["begun"])
+                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)), record["job_files"][jobs.name], record["trying"].get("removed_at"), _begun(managed, requests))
                 except Exception as error:  # noqa: BLE001 - whatever failed, the outcome of this try is not known
                     # Not known is not "no result": a grade may be there. The try stays on record as begun, so that
                     # nothing runs and nothing is concluded until it can be read, exactly as after a kill.
@@ -1625,11 +1652,14 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 if no_network and (_agent_worked(outcome) or (managed and record["output_tokens"] > tokens_before)):
                     reason = traffic.unknown()
                 if interrupted:
+                    sampled: Dict[str, str] = {}
+                    with contextlib.suppress(OSError):  # an unreadable log is what stopped this try, and its row must not be lost
+                        sampled = _another_sampler(panel, log, offset) if managed else {}
                     record["interrupted_tries"] += 1
                     record["set_aside"].append({**interrupted_row(task["name"], trial, record["wall_seconds"] - started_at,
                                                                   record["output_tokens"] - tokens_before if managed else None, reason, outcome.get("agent_started"),
                                                                   agent_pi.before_the_tests(gate.summary(), None) if gate else None, outcome), **no_network,
-                                                **(_another_sampler(panel, log, offset) if managed else {}), **_broken_off(requests)})
+                                                **sampled, **_broken_off(requests)})
                     unread_log(record["set_aside"][-1])
                     record["last_try"], record["trying"] = ["set_aside", len(record["set_aside"]) - 1], None
                     record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
@@ -1727,7 +1757,7 @@ EMPTY, GRADED, ENDED, UNKNOWN = "proven_empty", "has_a_grade", "ended_without_a_
 
 def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Optional[Mapping[str, Any]] = None,
                 tokens: Optional[int] = None, skip: frozenset = frozenset(), asked: Optional[Mapping[str, str]] = None, request: Mapping[str, Any] = {},
-                begun: Optional[int] = None) -> Tuple[str, Any]:
+                begun: Union[int, str, None] = None) -> Tuple[str, Any]:
     """Whether an earlier try of this task ended, and with a grade or without. The one place that decides that a task
     whose Runner was killed may run again.
 

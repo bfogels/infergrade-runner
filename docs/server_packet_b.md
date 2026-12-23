@@ -292,7 +292,7 @@ total is not known is not accepted either. Where the two totals differ within th
 its cost figures are withheld. An unknown duration withholds the time total and the
 forecast. A try whose container or agent setup failed has one, and so have runs from an older Runner, which kept no
 record of interrupted tries. If an agent received more tokens than the log shows, the step stands too, and its token
-total and forecast are withheld. A forecast from
+total and forecast are withheld. From a part of such a step only the token figures are withheld. A forecast from
 the graded part of a step is marked "from a part", charges the try that was cut off, and is rather too low,
 because long tasks are the likeliest to be cut off.
 

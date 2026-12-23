@@ -413,6 +413,8 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
+    server_start = ""  # what the server logs before its first request, in the tests that need it
+
     def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None, stopping=None, prepared=None, looked=None, pulled=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
@@ -437,7 +439,8 @@ class AccountingTests(unittest.TestCase):
         def server(*_args):
             now[:] = [servers.pop(0)]
             (self.work / "out/private").mkdir(parents=True, exist_ok=True)
-            (self.work / "out/private/server.log").touch()  # a started server has its log, empty or not
+            with open(self.work / "out/private/server.log", "a") as log:  # a started server has its log, empty or not
+                log.write(getattr(self, "server_start", ""))
             yield "http://127.0.0.1:1/v1", mock.Mock(poll=lambda: None), now[0]
             if stopping:
                 stopping()  # what the server writes as it shuts down
@@ -982,8 +985,28 @@ class AccountingTests(unittest.TestCase):
                 mock.patch.object(agents, "docker", side_effect=lambda *words, **_: "30000000" if "inspect" in words else ""):
             self.assertIsNone(agents.fetch_guard(traffic, lambda: None))
         self.assertEqual((record["traffic"]["bytes"], "pulling" in record["traffic"]), (30_000_000, False))
-        with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", side_effect=lane.HarnessError("no")):
-            self.assertEqual(agents.fetch_guard(traffic, lambda: None), "traffic_cannot_be_counted")
+        # A failed pull keeps its 2 GB, as a task image's does. The image is then charged for each pull, also if somebody else fetched it.
+        image, failed = agents.guard_image(), "the_network_guard_image_could_not_be_fetched"
+        for fetched_by_somebody in (False, True):
+            record = {}
+            traffic = agents.Traffic(record, "run", 20)
+            with self.subTest(fetched_by_somebody=fetched_by_somebody):
+                with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", side_effect=lane.HarnessError("no")):
+                    self.assertEqual([agents.fetch_guard(traffic, lambda: None) for _ in range(2)], [failed] * 2)
+                self.assertEqual(record["traffic"], {**record["traffic"], "bytes": 2 * agents.PULL_AHEAD, "failed_pulls": {image: 2}})
+                self.assertNotIn("pulling", record["traffic"])
+                with mock.patch.object(agents, "_image_id", return_value="sha256:x" if fetched_by_somebody else None), \
+                        mock.patch.object(agents, "docker", side_effect=lambda *words, **_: "30000000" if "inspect" in words else "") as called:
+                    self.assertIsNone(agents.fetch_guard(traffic, lambda: None))
+                self.assertEqual((record["traffic"]["bytes"], "failed_pulls" in record["traffic"], called.call_count), (60_000_000, False, 1) if fetched_by_somebody else (90_000_000, False, 2))
+        with mock.patch.object(agents, "_image_id", side_effect=lane.HarnessError("no")):  # nothing was booked and nothing moved
+            self.assertEqual((agents.fetch_guard(traffic, lambda: None), "failed_pulls" in record["traffic"]), (failed, False))
+
+        def no_size(*words, **_):
+            if "inspect" in words:
+                raise lane.HarnessError("no")
+        with mock.patch.object(agents, "_image_id", return_value=None), mock.patch.object(agents, "docker", side_effect=no_size):
+            self.assertEqual(agents.fetch_guard(traffic, lambda: None), "traffic_cannot_be_counted", "it is here, and nobody knows its size")
 
     def test_a_clean_up_that_docker_does_not_answer_makes_the_traffic_unknown(self):
         record = {}
@@ -1445,6 +1468,24 @@ class AccountingTests(unittest.TestCase):
                 _ran, (report,) = self.whole_runs(agent_request(self.work), [{"error": "RuntimeError", "result": False}], 1, polls=[None, None])
         self.assertEqual((report["trials"], [row["ending"] for row in report["set_aside"]]), ([], ["interrupted:memory_pressure_critical"]))
 
+    def test_a_log_that_becomes_unreadable_stops_a_try_and_loses_no_row(self):
+        request, real = agent_request(self.work), self.trial_into
+        log = self.work / "out/private/server.log"
+
+        def trial(job, **options):
+            real(job, **options)
+            if options:
+                log.chmod(0)
+            else:
+                self.generate(request, 5)
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}), mock.patch.object(agents.time, "sleep"), mock.patch.object(self, "trial_into", trial):
+            _ran, (first,) = self.whole_runs(request, [{"result": False}], 1, polls=[None, None])
+            self.assertEqual((first["stopped_by"], [row["ending"] for row in first["set_aside"]], first["summary"]["interrupted_tries"]),
+                             ("server_log_could_not_be_read", ["interrupted:server_log_could_not_be_read"], 1))
+            log.chmod(0o600)
+            _ran, (last,) = self.whole_runs(request, [], 1, resumed=True)
+        self.assertEqual((last["state"], last["attempts"], last["summary"]["interrupted_tries"], len(last["set_aside"])), ("complete", 2, 1, 1))
+
     def test_a_shutdown_that_reaches_every_process_is_not_taken_for_harbors_end(self):
         """The program that holds Harbor died of the signal at once, while Harbor was still writing down what it had."""
         ready = self.work / "ready"
@@ -1456,6 +1497,21 @@ class AccountingTests(unittest.TestCase):
             for number in (process.pid, int(ready.read_text())):
                 os.kill(number, signal.SIGTERM)
             self.assertEqual(process.wait(20), 3)
+        # Harbor was not ready for the signal yet and died of it. That is the stop's doing. Any other end stays its own.
+        real = self.trial_into
+        for stopped, code, more in ((True, 143, 1), (False, 143, 0), (True, 137, 0)):
+            with self.subTest(stopped=stopped, code=code), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+
+                def trial(job, stopped=stopped, **options):
+                    real(job, **options)
+                    if stopped and options:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                with mock.patch.object(self, "trial_into", trial):
+                    _ran, reports = self.whole_runs(self.attached(), [{"result": False}], 1, polls=[code])
+                self.assertEqual(([row["ending"] for row in reports[0]["trials"]], [row["ending"] for row in reports[0]["set_aside"]], reports[0]["summary"]["interrupted_tries"]),
+                                 ([], ["interrupted:interrupted"], 1) if more else (["no_result"], [], 0))
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         # Killed outright, it says nothing of Harbor: the try was cut short, and the run stops.
         ran, reports = self.whole_runs(self.attached(), [{"result": False}, {}], 2, polls=[-9])
         self.assertEqual((reports[0]["stopped_by"], reports[0]["trials"], [row["ending"] for row in reports[0]["set_aside"]]), ("harness_failed", [], ["interrupted:harness_failed"]))
@@ -1517,12 +1573,29 @@ class AccountingTests(unittest.TestCase):
                 self.work = Path(folder)
                 ran, _reports = self.logged([(1, [5]), (1, []), (1, [5])], [{}, {**SILENT, "error": "VerifierTimeoutError", "rewards": None, "turns": turns}, {}], dict(agent_request(self.work), trials=2), times=2)
                 self.assertEqual(len(ran), again)
-        # The server had begun a request, or its log cannot tell: then the deadline was the model's.
-        for tries, state in (([(1, [5]), (1, [])], "complete"), ([(0, [5]), (0, [])], "complete")):
+        # The server had begun a request: then the deadline was the model's. If its log cannot tell, there is no grade and no second answer.
+        for tries, state in (([(1, [5]), (1, [])], "complete"), ([(0, [5]), (0, [])], "incomplete")):
             with self.subTest(tries=tries), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 ran, reports = self.logged(tries, [{}, {**hung, "turns": 1}], dict(agent_request(self.work), trials=2), times=2)
-                self.assertEqual((len(ran), reports[1]["state"], reports[1]["summary"]["passed"]), (2, state, 1))
+                row = reports[1]["trials"][1]
+                self.assertEqual((len(ran), reports[1]["state"], reports[1]["summary"]["passed"]), (2, state, 1 if state == "complete" else None))
+                self.assertEqual((row["status"], row["passed"], row["ending"], row["agent_out_of_time"], "never_asked" in row),
+                                 ("graded" if state == "complete" else "ungraded", False if state == "complete" else None, "out_of_time", True, False))
+        # The first task of a run: no request is in the log yet, but the server's start shows that it would be.
+        for ready, asked, status, runs in ((True, 0, "ungraded", 2), (True, 1, "graded", 1), (False, 0, "ungraded", 1), (False, 1, "graded", 1)):
+            for killed in (None, "after it ended"):
+                with self.subTest(ready=ready, asked=asked, killed=killed), tempfile.TemporaryDirectory() as folder, \
+                        mock.patch.object(self, "server_start", "0.00.362.968 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192\n" if ready else ""):
+                    self.work = Path(folder)
+                    with contextlib.suppress(SystemExit):
+                        self.logged([(asked, [])], [{**hung, "turns": 1}], killed=killed)
+                    ran, reports = self.logged([(1, [5])], [{}], resumed=True)
+                    # A grade that is first read after a kill has no proof beside it. It is kept, and nothing runs again.
+                    unproven = bool(killed and asked)
+                    self.assertEqual((1 + len(ran), reports[0]["state"]), (runs, "complete" if runs == 2 or status == "graded" and not unproven else "incomplete"))
+                    row = reports[0]["set_aside" if runs == 2 or unproven else "trials"][0]
+                    self.assertEqual((row["status"], row.get("requests_begun")), (status, 0 if ready and not asked else None))
         self.assertFalse(agents.never_answered({"agent_out_of_time": True, "never_asked": True, "turns": 1, "server_output_tokens": 0}), "a turn, and no log that explains it")
 
     def test_each_request_without_an_end_in_the_log_is_charged(self):
@@ -1540,11 +1613,33 @@ class AccountingTests(unittest.TestCase):
             _ran, (report,) = self.logged([(1, [5])], [{}], resumed=True)
             self.assertEqual((report["state"], report["summary"]["unlogged_tokens_at_most"]), ("complete", 1536))
 
+    def test_a_prompt_that_the_server_refused_is_no_lost_reply(self):
+        """A long task outgrows the context, and Terminus 2 then shortens its history. That is ordinary and costs no token."""
+        refused = "slot launch_slot_: id  0 | task 8 | processing task, is_child = 0\n0.01.070.938 E srv    send_error: task id = 8, error: request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it\n"
+        real = self.begun
+
+        def begun(count):
+            real(count)
+            with open(self.work / "out/private/server.log", "a") as log:
+                log.write(refused)
+        with mock.patch.object(self, "begun", begun):
+            _ran, (report,) = self.logged([(1, [5])], [{}])
+        self.assertNotIn("replies_without_an_end", report["trials"][0])
+        self.assertEqual((report["state"], report["summary"]["output_tokens"], report["summary"]["unlogged_tokens_at_most"], report["summary"]["token_limit_kept"]), ("complete", 5, 0, True))
+        # It was a request all the same, so nobody can say that the model was never asked.
+        log = self.work / "log"
+        log.write_text(refused)
+        self.assertEqual(agents.log_requests(log, 0), {"begun": 1, "finished": 1})
+        saved = Path(__file__).with_name("llama_server_b13368_one_reply.txt")
+        self.assertEqual((agents.log_requests(saved, 0), agents.log_requests(saved, saved.stat().st_size)), ({"begun": 1, "finished": 1}, {"begun": 0, "finished": 0}), "a real server's log")
+
     def test_a_log_that_cannot_tell_says_nothing_of_requests(self):
         log = self.work / "log"
         self.assertIsNone(agents.log_requests(log, 0), "no log")
         one, end = "slot launch_slot_: id  0 | task 7 | processing task, is_child = 0\n", "slot print_timing: id 0 | eval time = 1.0 ms / 5 tokens\n"
-        for before, after, wanted in ((one, "", (0, 0)), ("", "", None), ("", one, (1, 0)), (end, end, None), (one, end, None), (one, one + one + end, (2, 1))):
+        ready = "0.00.362.968 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192\n"
+        self.assertIn(ready, Path(__file__).with_name("llama_server_b13368_kv_cache.txt").read_text(), "a real server's log")
+        for before, after, wanted in ((one, "", (0, 0)), ("", "", None), ("", one, (1, 0)), (end, end, None), (one, end, None), (one, one + one + end, (2, 1)), (ready, "", (0, 0)), (ready, end, None), (ready + one + end, "", (0, 0))):
             log.write_text(before + after)
             self.assertEqual(agents.log_requests(log, len(before)), wanted and dict(zip(("begun", "finished"), wanted)), (before, after))
         self.assertIsNone(agents.log_requests(log, log.stat().st_size + 1), "a log that shrank")
