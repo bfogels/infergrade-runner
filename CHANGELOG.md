@@ -9,8 +9,9 @@ incremental changes only — see the git history.
 
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
-  works from Home. The app removes or replaces a saved connection only after you say yes,
-  unless nothing is saved.
+  works from Home. The app asks before it removes or replaces a saved connection. If only a
+  token that the Hub rejected is left and nothing is listening, pasting a valid code replaces
+  it without asking.
 - A running benchmark stays on screen when the desktop app's page loads again. Home looks
   for your accepted results again once the saved connection can be read.
 - Keeps the reason for a failed run on the desktop app's Home, with its repair button, until
