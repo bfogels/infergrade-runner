@@ -222,4 +222,4 @@ the task count, panel and run policy. SciCode needs a protocol and test image.
 MRCR needs lengths and needle counts. BFCL multi-turn, SuperGPQA and IFStruct
 remain diagnostic. The catalog reads the draft each time, including the open
 reply limits, seeds, reruns and statistical decisions. No combined score.
-Desktop packaging still needs the Packet A verifier and Inspect resources.
+The Packet A verifier lives in Runner core. The desktop resource map must also include the index draft, Inspect lock and both Inspect panels.

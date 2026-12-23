@@ -673,10 +673,10 @@ panel digest. Add `--setups FILE` to verify the local experimental setup named
 `spark-x2.6-4b-q4`, including its model and server files. The server digest is
 checked against that local file's declaration by default.
 
-In a Runner source checkout, add `--packet-a /path/to/packet-a.tar.gz` alongside
+Add `--packet-a /path/to/packet-a.tar.gz` alongside
 `--setups FILE` to check the original two-GPU CUDA receipt. Runner verifies the
 archive against the producer commit `36c9adb809bf2ddc47c5ce84fdbf1563986ebe27`
-in an isolated Python process and matches the executable and adjacent library
+in an isolated Python process using the packaged verifier and matches the executable and adjacent library
 hashes to that receipt. It reads the original archive without unpacking it to
 disk. The receipt is unsigned. The check establishes file consistency only,
 and excludes system libraries outside the server directory.

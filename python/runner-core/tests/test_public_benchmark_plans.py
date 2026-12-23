@@ -279,3 +279,43 @@ class PacketBinding(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(lane.HarnessError, "executable differs"):
             plans.bind_packet_a(plans.IFBENCH, self.setups, archive)
+
+    def test_desktop_layout_binds_without_scripts(self):
+        import shutil
+        import subprocess
+        import sys
+
+        root = lane.runner_root()
+        resources = self.root / "App with spaces" / "Resources"
+        (resources / "schemas").mkdir(parents=True)
+        src = resources / "runner-core/src"
+        shutil.copytree(Path(plans.__file__).parent, src / "infergrade",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        config = root / "apps/desktop-runner/src-tauri/tauri.conf.json"
+        for source, target in json.loads(config.read_text())["bundle"]["resources"].items():
+            if target.startswith("runtime/public_harness/"):
+                dest = resources / target
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(config.parent / source, dest)
+        self.assertFalse((resources / "scripts").exists())
+        probe = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from infergrade import public_benchmark_plans as plans
+plans.MODEL_SHA = sys.argv[2]
+_, receipt = plans.bind_packet_a(plans.IFBENCH, Path(sys.argv[3]), Path(sys.argv[4]))
+print(receipt["archive_sha256"])
+"""
+        def run(archive):
+            return subprocess.run([sys.executable, "-I", "-B", "-S", "-c", probe, str(src),
+                                   plans.MODEL_SHA, str(self.setups), str(archive)],
+                                  capture_output=True, text=True, env={}, cwd=resources, timeout=60)
+
+        archive = self.archive()
+        result = run(archive)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), lane._sha256_file(archive))
+        self.assertIn("could not verify", run(self.archive(mode="cpu")).stderr)
+        (src / "infergrade/packet_a_verifier.py").unlink()
+        self.assertIn("requires the bundled Runner verifier", run(archive).stderr)

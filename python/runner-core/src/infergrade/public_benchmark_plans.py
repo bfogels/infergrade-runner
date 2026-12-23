@@ -105,13 +105,13 @@ def build_request(panel_id: str, setups: Path) -> Dict[str, Any]:
     return request
 
 
-# Packet A's source-checkout entrypoint changes sys.path. Keep that and the archive
-# parser in an isolated process. Never import code or accept a source pin from the archive.
+# Resolve the verifier beside this module, never from the archive or a caller's
+# working directory. The isolated interpreter discovers its own Runner resources.
 _PACKET_CHECK = """
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import server_packet_a as packet
+from infergrade import packet_a_verifier as packet
 
 archive = Path(sys.argv[2])
 before = packet.lane._sha256_file(archive)
@@ -135,14 +135,15 @@ def bind_packet_a(panel_id: str, setups: Path, archive: Path) -> Tuple[dict, dic
         raise lane.HarnessError("expected an executable llama-server from Packet A")
     if archive.is_symlink() or not archive.is_file():
         raise lane.HarnessError("expected a regular Packet A archive")
-    root = Path(__file__).resolve().parents[4]
-    scripts = root / "scripts"
-    verifier = scripts / "server_packet_a.py"
-    if not verifier.is_file() or verifier.resolve() != verifier or lane._resources() != root / "runtime/public_harness":
-        raise lane.HarnessError("Packet A verification requires the Runner source checkout")
+    root = lane.runner_root().resolve()
+    source = Path(__file__).resolve().parents[1]
+    verifier = source / "infergrade/packet_a_verifier.py"
+    if (source not in (root / "python/runner-core/src", root / "runner-core/src")
+            or not verifier.is_file() or verifier.resolve() != verifier):
+        raise lane.HarnessError("Packet A verification requires the bundled Runner verifier")
     try:
         checked = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", _PACKET_CHECK,
-                                  str(scripts), str(archive.resolve())], cwd=root, env={},
+                                  str(source), str(archive.resolve())], cwd=root, env={},
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  timeout=60, check=True)
         receipt = json.loads(checked.stdout)
