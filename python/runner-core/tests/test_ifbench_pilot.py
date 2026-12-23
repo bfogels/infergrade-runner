@@ -440,7 +440,8 @@ class Campaign(unittest.TestCase):
     def test_stop_during_prompt_probe_does_not_start_generation(self):
         req = pilot.request(0, RUNTIME, self.root / "binary", self.root)
         body, reply = exchange(req, ROWS[0])
-        (self.root / "wire").mkdir()
+        folder = self.cell / "try1" / "private"
+        (folder / "wire").mkdir(parents=True)
         gate = mock.Mock(server_port=321)
         stop = mock.Mock(reason=None)
         entry = {"reservation": {"carried": 0}, "calls": 0, "proof": {"pid": 123}}
@@ -462,13 +463,14 @@ class Campaign(unittest.TestCase):
         answer.status = 200
         answer.read.return_value = json.dumps(reply).encode()
         self.patch(pilot.lane, "progress", return_value=(1, 0))
-        self.patch(pilot, "room")
-        outcome = pilot.run_harness(self.home, self.root, req, {"benchmark": "ifbench", "harness": "evalscope"},
+        room = self.patch(pilot, "room")
+        outcome = pilot.run_harness(self.home, folder, req, {"benchmark": "ifbench", "harness": "evalscope"},
                                     ROWS, child, 123, stop, pilot.time.monotonic() + 10, entry, False)
         self.assertEqual(outcome, "interrupted")
+        room.assert_called_with(self.args.output)
         client.assert_not_called()
         self.assertEqual(entry["calls"], 0)
-        self.assertEqual(list((self.root / "wire").iterdir()), [])
+        self.assertEqual(list((folder / "wire").iterdir()), [])
 
     def test_execute_interrupted_on_first_delivery_without_opening_sockets(self):
         # Exercise actual booking, launch arguments, observation, relay, flush, exit and resume.
