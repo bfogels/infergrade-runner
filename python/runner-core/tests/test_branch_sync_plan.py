@@ -98,7 +98,9 @@ class BranchSyncWorkflowTests(unittest.TestCase):
         self.assertIn("gh workflow run ci.yml", workflow)
         self.assertIn("gh workflow run secret-scan.yml", workflow)
         self.assertIn("gh issue create", workflow)
-        self.assertIn("gh pr merge", workflow)
+        self.assertIn("gh pr create", workflow)
+        self.assertNotIn("gh pr merge", workflow)
+        self.assertNotIn("--auto", workflow)
         self.assertNotIn("push origin HEAD:develop", workflow)
         self.assertNotIn("--force", workflow)
 
