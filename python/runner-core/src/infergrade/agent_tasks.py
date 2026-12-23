@@ -907,7 +907,7 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
                # On its own, because `ending` has room for one reason. Null if another error hides it.
                agent_out_of_time=error == "AgentTimeoutError" if error in _SCORED_ENDINGS else None,
                input_tokens=_count(used.get("n_input_tokens")), output_tokens=_count(used.get("n_output_tokens")), turns=_count(details.get("n_episodes")),
-               context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution")),
+               context_summaries=_count(details.get("summarization_count")), agent_seconds=_seconds(result.get("agent_execution"), 6),
                setup_seconds=_total(_seconds(result.get("environment_setup")), _seconds(result.get("agent_setup"))), test_seconds=_seconds(result.get("verifier")))
     late, reward = error == "AgentTimeoutError", rewards["reward"] if set(rewards) == {"reward"} and rewards["reward"] in (0, 1) else None
     # Whether Harbor started the agent at all, and the reward it wrote, also where that is no grade here.
@@ -980,11 +980,12 @@ def shows_a_pass(counts: Mapping[str, Any], rows: Optional[Mapping[str, Any]]) -
     return bool(rows == counts and counts["passed"] and counts["failed"] == 0 and sum(counts[name] for name in TEST_COUNTS[1:]) == counts["tests"])
 
 
-def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
-    """Times are only shown, so one that cannot be read, or runs backwards, is missing and never costs a grade."""
+def _seconds(span: Optional[Mapping[str, str]], digits: int = 1) -> Optional[float]:
+    """A time that cannot be read, or runs backwards, is missing and never costs a grade. Most times are only shown. The
+    agent's is also compared with its limit (`time_ran_on`), so it keeps every digit that Harbor wrote."""
     with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
         start, end = (datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at"))
-        return round((end - start).total_seconds(), 1) if end >= start else None
+        return round((end - start).total_seconds(), digits) if end >= start else None
     return None
 
 

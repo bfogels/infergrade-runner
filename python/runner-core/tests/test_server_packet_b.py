@@ -3016,7 +3016,7 @@ class UnknownSpendTests(PacketCase):
         name = "strong-agent-native"
         (task, *_), limits = agent.chosen_tasks(agent.load_tasks(), packet.settings(name, "cuda")["tasks"]), packet.settings(name, "cuda")["limits"]
         most = task["agent_seconds"] * limits["time_multiplier"] + agent.SLEEP_ALLOWED
-        for ending, seconds, sound in (("out_of_time", most - 0.1, True), ("out_of_time", most, False), ("finished", most, True)):
+        for ending, seconds, sound in (("out_of_time", most - 0.000001, True), ("out_of_time", most, False), ("finished", most, True)):
             with self.subTest(ending=ending, seconds=seconds):
                 def late(made):
                     made["trials"][0].update(ending=ending, agent_seconds=seconds)  # noqa: B023

@@ -187,12 +187,12 @@ class AccountingTests(unittest.TestCase):
             return agents.read_trial(self.work / "one/job", TASK)
         limit = TASK["agent_seconds"]
         for reward in (0, 1):
-            for seconds, graded in ((limit, True), (limit + 29.9, True), (limit + 30, False), (8 * 3600, False)):
+            for seconds, graded in ((limit, True), (limit + 29.94, True), (limit + 29.96, True), (limit + 29.999999, True), (limit + 30, False), (limit + 30.01, False), (8 * 3600, False)):
                 with self.subTest(reward=reward, seconds=seconds):
                     row = read(**ended(seconds, reward))
                     self.assertEqual((row["status"], row["passed"], row["ending"]), ("graded", bool(reward), "out_of_time") if graded else ("ungraded", None, "time_ran_on_without_the_agent"))
                     self.assertEqual((row["harbor_wrote"], row["agent_out_of_time"], row["agent_seconds"], row.get("harbors_clock_seconds"), "test_counts" in row),
-                                     (reward, True, *((round(seconds, 1), None) if graded else (None, round(seconds, 1))), graded))
+                                     (reward, True, *((seconds, None) if graded else (None, seconds)), graded))
         self.assertEqual(read(**ended(limit + 30, 1, None))["status"], "graded", "an agent that ended by itself lost no time")
         # A longer limit was asked for: then it is that one.
         row = {"agent_seconds": limit * 2 + 29}
