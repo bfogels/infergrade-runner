@@ -65,6 +65,10 @@ class Answer(BaseHTTPRequestHandler):
                 time.sleep(0.5)
             if plan == "fails late":
                 parts = [b":\n\n", b"event: error\n" + line({"error": {"code": 500, "message": "SECRET"}}), b"\ndata: [DONE]\n\n"]
+            if plan == "in pieces":  # each piece arrives on its own
+                for part in (b":\n\n", STREAM[0][:9], STREAM[0][9:]):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+                    time.sleep(0.2)
             for part in parts[:1] if plan in ("breaks", "endless") else parts:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
             if plan == "breaks":
@@ -318,6 +322,10 @@ class GateTests(unittest.TestCase):
             self.ask(gate)
             found = self.settled(gate)
         self.assertEqual((found["replies_begun"], found["answered"], found["server_lost"], found["replies_not_finished"]), (0, 0, 1, 1), "what it wrote before the error can have been paid for")
+        with self.way() as (gate, _server), mock.patch.dict(globals(), {"STREAM": [failed, counts, done]}):
+            self.ask(gate)
+            found = self.settled(gate)
+        self.assertEqual((gate.entries[0]["error_inside"], found["output_tokens"], found["output_tokens_at_least"]), (True, None, 7), "a count came with it, and is no total")
 
     def test_a_handover_that_was_cut_counts_with_its_time(self):
         """The agent reads late, so the gate waits in the middle of a part. Then the tests begin."""
@@ -486,6 +494,35 @@ class GateTests(unittest.TestCase):
             self.assertEqual((found["answered"], found["cut_at_the_deadline"], found["closed_because"]), (0, 1, "the_agent_ended"))
             server.writing.set()
 
+    def test_words_that_were_kept_back_are_no_reply_to_the_agent(self):
+        """The server had begun to answer when Harbor went on. The gate handed no word over, only signs of life before."""
+        for passed, begun in ((0, 0), (1, 0), (2, 1)):  # nothing, an empty comment line, and half a line of the reply
+            with self.subTest(passed=passed), self.way("in pieces") as (gate, _server):
+                parts = []
+                gate.over = lambda: len(parts) > passed
+                real = gates.ModelGate.still_open
+
+                def counted(gate, parts=parts):
+                    if gate.entries or gate.underway:
+                        parts.append(1)
+                    return real(gate)
+                with mock.patch.object(gates.ModelGate, "still_open", counted):
+                    self.ask(gate)
+                    found = self.settled(gate)
+                self.assertEqual((found["cut_at_the_deadline"], found["replies_begun"], found["replies_not_finished"]), (1, begun, 1))
+
+    def test_the_longest_reply_that_was_asked_for_is_known(self):
+        for settings, others, longest in (({}, [], 0), ({"max_tokens": None}, [], 0), ({"max_tokens": 512}, [], 512), ({"max_tokens": 5, "max_completion_tokens": 60000}, [], 60000),
+                                          ({"max_tokens": -1}, [], None), ({"max_tokens": 5.5}, [], None), ({"max_tokens": 512, "n": 1}, [], 512), ({"max_tokens": 512, "n": 2}, [], None), ({}, ["n_predict"], None)):
+            with self.subTest(settings=settings, others=others):
+                entries = [self.entry(settings={"max_tokens": 7}), self.entry(settings=settings, other_fields=others)]
+                self.assertEqual(gates.summarize(entries)["largest_reply_limit_sent"], None if longest is None else max(7, longest))
+        with self.way("endless") as (gate, server):  # also of a request that is still on its way
+            client = self.connect(gate)
+            client.sendall(self.request(json.dumps(dict(ASKED, max_completion_tokens=60000)).encode()))
+            self.assertTrue(server.writing.wait(10))
+            self.assertEqual((gate.summary()["reached_the_server"], gate.summary()["largest_reply_limit_sent"]), (0, 60000))
+
     def test_earlier_thinking_that_comes_back_is_counted_and_not_kept(self):
         history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y", "reasoning_content": "SECRET"}, {"role": "assistant", "content": "z", "reasoning_content": ""}]
         found = gates.facts({**ASKED, "messages": history})
@@ -501,6 +538,18 @@ class GateTests(unittest.TestCase):
             client.close()
             found = self.settled(gate)
             self.assertEqual((found["answered"], found["output_tokens"], found["gate_fault"]), (1, 7, False))
+            server.writing.set()
+
+    def test_an_agent_that_hangs_up_after_an_error_was_not_answered(self):
+        """The end mark comes after an error too."""
+        with self.way("lingers") as (gate, server), mock.patch.dict(globals(), {"STREAM": [line({"error": {"code": 500}}), b"data: [DONE]\n\n"]}):
+            client, raw = self.connect(gate), b""
+            client.sendall(self.request())
+            while b"[DONE]" not in raw:
+                raw += client.recv(65536)
+            client.close()
+            found = self.settled(gate)
+            self.assertEqual((found["answered"], found["left_by_the_agent"], found["replies_not_finished"]), (0, 1, 1))
             server.writing.set()
 
     def test_an_agent_that_is_killed_is_no_fault_of_the_gate(self):

@@ -65,7 +65,9 @@ outsider can. Docker is the only wall between a task and this machine, so use a 
 that holds nothing sensitive.
 
 **Limit the traffic on Linux** with `"traffic_gb": 20` in `limits`. Runner reserves 2 GB before each image
-pull and charges the unpacked size of new images. A thread reads the task bridge's counters on this machine
+pull and charges the unpacked size of new images. A pull that fails or is stopped keeps its 2 GB booked (`failed_pulls`),
+whatever it had moved. Once the image is here, its whole size is charged for each failed pull too. A killed Runner leaves the
+usage unknown. A thread reads the task bridge's counters on this machine
 at least every second (`MAX_GAP`); a longer gap, an unreadable or reset counter, or a network that does not appear
 makes the usage unknown, and the run stops with `traffic_cannot_be_counted` for good. When the limit is
 reached, the thread removes the task's containers at once (`traffic_limit`); a removal longer than 5 seconds (`CUT_SECONDS`) makes the usage unknown. The step stops early by what
@@ -153,15 +155,16 @@ blocks those, tasks do not start.
 |---|---|
 | Tests ran after the agent finished or used all its turns | Passed or not passed |
 | Tests ran after the agent ran out of time, and it had asked the model | Passed or not passed, shown as `out_of_time` |
-| `out_of_time` without any request to the model (`never_asked`) | `ungraded`: nothing of the model was tested. It gets its one more try |
+| `out_of_time` without any request to the model (`never_asked`) | `ungraded`: nothing of the model was tested. It gets its one more try, unless the server's log shows a request (`replies_without_an_end`): then one of the two records is wrong, and nothing runs again. `requests_begun: 0` says that Terminus 2 had counted a turn and then hung before it asked |
 | `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here. `tests_lost_to: package_lock` says that a package install was still running, most likely the agent's own |
 | `no_reply_on_record`: the agent ended by itself, and nothing shows a reply | `ungraded`, whatever Harbor wrote (`harbor_wrote`) |
 | `the_agent_recorded_no_reply`: the same, but the server's log shows a reply, or cannot be read | `ungraded`. No second try, unless the log can be read later and shows no reply |
 | `stopped_after_the_agents_work`: a stop or a kill when the agent was done, before or during the tests | `ungraded` |
 | Anything else: container or Harbor failure | `ungraded`, so the run gets no score |
 
-**A missed deadline stays visible.** Each try has `agent_out_of_time`, also if it got no grade, and the summary counts
-the scheduled trials with such a try. Null means that another error hides it. The try's time and tokens stay too. On 21
+**A missed deadline stays visible.** Each try that left a result has `agent_out_of_time`, also if it got no grade, and the
+summary counts the scheduled trials with such a try. Null means that another error hides it. A try that was cut short or left
+no result does not have it, unless Harbor had written the deadline down before a kill. The try's time and tokens stay too. On 21
 December 2026 a model on a Mac ran `apt-get install` until its 900 seconds were over. The tests could not get the package
 lock, none ran, and Harbor wrote 0. That is a missed deadline and no grade, not a failed task.
 
@@ -179,6 +182,8 @@ There is no score unless every scheduled task was graded. Nothing is retried wit
   short only if both its error and the end of the agent's work came after the removal. After a kill Harbor calls the try
   cancelled, and its own traceback says whether it still waited for the agent. After a power cut there may be no result.
   Then the list of artifacts or a written error shows that the agent was done, because Harbor writes them after its work.
+  An error from the setup of the container shows that no agent began, and an error that the agent's part wrote after the removal
+  is the removal's doing. If the program that holds Harbor was killed itself, the run stops as `harness_failed`.
   **A cut try gives the model a new attempt at that task.** `cut_short_after_replies` says how often, and two runs are
   comparable only if you look at it. After the run's own time or token limit nothing is left for a new attempt.
 - **A try that could not be read yet** is in neither list. The summary then says `pending_tries: 1`, and its totals are
@@ -220,7 +225,7 @@ closed terminal they can stay behind until you run `--resume`.
   as `output_tokens_unknown` and cannot go on.
 - `token_limit_kept` follows from the counts, whatever stopped the run. True: every token is counted, and with the most
   that uncounted replies can have been the sum is still within the limit. False: the known tokens alone are over it. Null:
-  nobody knows, also because an agent received more tokens than the log shows. With an attached server it is never true.
+  nobody knows, also because an agent received more tokens than the log shows. With an attached server it is true only if no agent ever started.
 - A run on an attached server can be resumed only if the server identifies its build,
   model and chat template, as llama-server does. vLLM and SGLang do not, so finish such
   a run in one go. A change that the server reports ends the run. A model swapped under
@@ -232,9 +237,11 @@ closed terminal they can stay behind until you run `--resume`.
   a count can have been.
 - **What is charged for replies without a count.** A server that Runner started handles one request at a time, and
   Terminus 2 has one request on its way. So each of its tries that did not finish normally (a timeout, a stop, a kill, a
-  failed container) is charged one reply of the maximum length. Pi asks again by itself after a reply that broke off, so
-  there each one that the gate saw is charged. After a kill one more is added, because the gate could not write down the
-  last one. This counts toward `total_output_tokens`.
+  failed container) is charged one reply of the maximum length. Both agents can ask again by themselves after a reply that
+  broke off. So each request that the server's log shows as begun and not as finished is charged, and with Pi each one that
+  the gate saw. After a kill one more is added, because the gate could not write down the last one. A program in the task's
+  container can ask Pi's gate for a longer reply than the run's limit. Then the longest one that was asked for is charged,
+  up to the server's context. This counts toward `total_output_tokens`.
 - With Terminus 2, the client timeout for one reply is at least two hours
   and extends past the whole run's `wall_seconds` limit. Runner or the task ends the wait
   before the client could time out and ask again. The task and run limits stay in force.

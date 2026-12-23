@@ -55,7 +55,7 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
     # A graded try is only kept if every reply in the server's log shows this sampler. An attached server has no log.
     proven = any(row["status"] == "graded" and row.get("server_output_tokens") for row in rows)
     unproven = [row["unproven"] for row in set_aside if row.get("unproven")]
-    shown = False if set(unproven) & set(ANOTHER_SAMPLER) else True if managed and proven and not unproven else None
+    shown = False if set(unproven) & set(ANOTHER_SAMPLER) or any(row.get("another_sampler") for row in tries) else True if managed and proven and not unproven else None
     versions = {version for gate in gates for version in agent_pi.versions_seen(gate)}
     multiplier, room = limits["time_multiplier"], own["summarizes_below_free_tokens"]
     return {
@@ -69,7 +69,7 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
         "agent": {"name": agent["name"], "version_asked": agent["version"],
                   # Harbor repeats the version of an installed agent that it was asked for. That is not a look at the program.
                   # Pi names its version in each request. It says so itself, from inside the task's container.
-                  "version_seen": (agent["version"] if any(row.get("agent_started") for row in rows) else None) if own["installed"].startswith("part_of") else versions.pop() if len(versions) == 1 else None,
+                  "version_seen": (agent["version"] if any(row.get("agent_started") and "harbor_wrote" in row for row in rows) else None) if own["installed"].startswith("part_of") else versions.pop() if len(versions) == 1 else None,
                   **{name: own[name] for name in ("runs", "installed", "not_pinned")}, "prompt_changed_by_runner": False,
                   "client_seen": _different(client for gate in gates for client in gate["client"]),
                   "system_prompts_seen": _different(digest for gate in gates for digest in gate["system_sha256"]), "tool_lists_seen": _different(digest for gate in gates for digest in gate["tools_sha256"])},

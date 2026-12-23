@@ -68,8 +68,8 @@ If you forget, the run stops within seconds and prints these two commands with y
 - A task that the model answered gets no second answer, whatever then took its grade: a deadline, a network that failed
   under its tests, or a lost result file. The step then has no score in this folder. One case is different: a task
   that was cut off while the agent still worked starts again from the beginning, as with Harbor's own resume. That is after
-  your Ctrl-C, when the packet's hours run out, when the server exits, or when memory or disk space runs low. The report
-  counts these in `cut_short_after_replies`. After a kill in the middle of a task the traffic is unknown, and after the
+  your Ctrl-C, when the packet's hours run out, when the server exits, or when disk space runs low. (Nothing stops a step
+  when memory runs low on Linux.) The report counts these in `cut_short_after_replies`. After a kill in the middle of a task the traffic is unknown, and after the
   step's own limit (5 hours, tokens or traffic) nothing is left to spend. Then the step cannot go on in this folder.
 - The tests run in the agent's own container, and Harbor 0.30.0 (read from its source) copies their results out when they
   are over. A program the agent leaves running could delete the test listing before that, which costs the grade, or write
@@ -290,7 +290,9 @@ also includes the allowance for unfinished replies, and it holds for the server 
 the tries' total: a step whose log shows more than the limit is not accepted, and a finished step whose log
 total is not known is not accepted either. Where the two totals differ within the limit, the step stands and
 its cost figures are withheld. An unknown duration withholds the time total and the
-forecast; only runs from an older Runner, which kept no record of interrupted tries, have one. A forecast from
+forecast. A try whose container or agent setup failed has one, and so have runs from an older Runner, which kept no
+record of interrupted tries. If an agent received more tokens than the log shows, the step stands too, and its token
+total and forecast are withheld. A forecast from
 the graded part of a step is marked "from a part", charges the try that was cut off, and is rather too low,
 because long tasks are the likeliest to be cut off.
 

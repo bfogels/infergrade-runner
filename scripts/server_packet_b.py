@@ -1030,9 +1030,22 @@ def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     return retry_is_sound({**row, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
 
 
+# How the lane ends a try that it does not grade, beside an error by its name.
+_ENDINGS = ("finished", "out_of_time", "no_result", "tests_did_not_start", agent.NO_REPLY, agent.NOT_IN_ITS_RECORD, agent.AFTER_ITS_WORK, agent.REMOVED)
+
+
 def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """A failed try can be missing Harbor metrics. The managed server still counted its tokens."""
-    return (row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
+    if row.get("interrupted"):  # Harbor had not finished it, so nothing is known of its reward or its deadline
+        agrees = {key for key in row if not key.endswith("_at_least")} <= {*agent.interrupted_row("", 0, 0, 0, ""), "no_network_seen", "another_sampler", "replies_without_an_end"}
+    else:
+        late, started, asked = row.get("agent_out_of_time") is True, row.get("agent_started"), row.get("requests_begun", 1)
+        agrees = ((late or row["ending"] != "out_of_time") and (row["ending"] in _ENDINGS or re.fullmatch(r"error(:[^\W\d]\w*)?", str(row["ending"])) is not None)
+                  and ("never_asked" not in row or row["never_asked"] is True and late and "replies_without_an_end" not in row and (not row.get("turns") or row["turns"] == 1 and asked == 0))
+                  and ("requests_begun" not in row or type(asked) is int and asked == 0 and "never_asked" in row)
+                  and ("tests_lost_to" not in row or row["tests_lost_to"] == "package_lock" and row["ending"] in ("tests_did_not_start", agent.AFTER_ITS_WORK))
+                  and (started is not False or row.get("turns") is None and row.get("agent_seconds") is None))
+    return (agrees and row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
             and isinstance(row.get("ending"), str) and bool(row["ending"])
             and (row.get("harbor_wrote") is None or row["ending"] != "no_result" and type(row["harbor_wrote"]) in (int, float) and row["harbor_wrote"] in (0, 1))
             and all(row.get(key) is None or _whole(row[key]) for key in ("input_tokens", "output_tokens", "turns", "unreadable_replies"))
@@ -1074,8 +1087,10 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     moved, gap, cut = traffic["bytes"], traffic["longest_gap_seconds"], traffic.get("longest_cut_seconds", 0.0)
     tails = traffic.get("tails_seconds", 0.0)
     rated, stop = traffic["rated_mbit"], traffic["stop_at_bytes"]
+    failed = traffic.get("failed_pulls", {"": 1}) if cut_off else {"": 1}  # settled in a finished run. Until then its 2 GB stand for each
     if not {"bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes"} <= set(traffic) <= {
-            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds", "tails_seconds"} \
+            "bytes", "longest_gap_seconds", "rated_mbit", "stop_at_bytes", "longest_cut_seconds", "tails_seconds", *(["failed_pulls"] if cut_off else [])} \
+            or not isinstance(failed, dict) or not failed or not all(_whole(count, 1) for count in failed.values()) \
             or report["stopped_by"] == "traffic_cannot_be_counted" \
             or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0 for value in (gap, cut, tails)) \
             or gap > agent.MAX_GAP or cut > agent.CUT_SECONDS or not _whole(rated, 1) \
@@ -1118,14 +1133,15 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
                                         or type(row["passed"]) is not bool or row.get("interrupted") or row["unproven"] != report["stopped_by"]
                                         or (row["task"], row["trial"]) in seen for row in unproven) \
             or any("unproven" in row or row["status"] != "ungraded" or not str(row["ending"]).startswith("interrupted:") for row in interrupted) \
-            or (report["attempts"] == 1 and {(row["task"], row["trial"]) for row in interrupted} & {(row["task"], row["trial"]) for row in graded}):
+            or (report["attempts"] == 1 and any("unproven" not in row and (not row.get("interrupted") or (row["task"], row["trial"]) in seen) for row in report["set_aside"])) \
+            or summary["interrupted_tries"] > report["attempts"] - (not cut_off):  # one per start at most, and the last start finished the run
         return "a try is recorded in a shape the lane does not write"
     # First tries that ended without a grade, once per task, and interrupted tries, as many as there were.
     again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row]
     every = {(row["task"], row["trial"]) for row in report["set_aside"]}
     if any(row["status"] == "graded" and "unproven" not in row for row in report["set_aside"]) or not every <= scheduled \
             or len(set(again)) != len(again) \
-            or not all(agent.never_answered(row) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row):
+            or not all(agent.never_answered(row) and row["ending"] != "finished" for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row):
         return "a try was set aside that should have counted"  # also one that the model had answered: its task got a second answer
     ungraded = [row for row in trials if row["status"] != "graded"]
     if not all(unproven_is_sound(row, limits["turns_per_task"]) for row in unproven):
@@ -1147,16 +1163,19 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, told):
         return "the summary does not match its tasks"
     attempts = [*trials, *report["set_aside"]]
-    if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
+    if any(not _whole(row.get("replies_without_an_end", 1), 1) for row in attempts) \
+            or extra["unlogged_tokens_at_most"] < sum(max(row["ending"] != "finished", row.get("replies_without_an_end", 0)) for row in attempts) * limits["output_tokens_per_reply"]:
         return "the allowance does not cover unfinished replies"
-    # The server log's own total, where the report carries it, counts against the budget as the tries' total does.
-    used = max([summary["server_output_tokens"], *(value for value in log_total.values() if value is not None)])
+    if not cut_off and log_total["server_log_output_tokens"] < summary["server_output_tokens"]:
+        return "the summary does not match its tasks"  # each try was counted from that same log
+    # The server log's own total, where the report carries it, counts against the budget as the tries' total does, and
+    # so does what an agent received beyond the log.
+    used = agent.least_spent(max([summary["server_output_tokens"], *(value for value in log_total.values() if value is not None)]), attempts)
     if used + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
         return "more output tokens were used than allowed"
     # What the report says of its limit has to follow from its counts, as the lane works it out. Null: nobody knows.
     logged = log_total.get("server_log_output_tokens")
-    known, short = agent.output_known(attempts)
-    kept = agent.limit_kept(None if short else logged, max(logged or 0, known), extra["unlogged_tokens_at_most"], limits["total_output_tokens"])
+    kept = agent.limit_kept(None if agent.output_known(attempts)[1] else logged, agent.least_spent(logged, attempts), extra["unlogged_tokens_at_most"], limits["total_output_tokens"])
     if summary.get("token_limit_kept", "missing") is not kept:
         return "the summary does not match its tasks"
     known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))
@@ -1250,6 +1269,11 @@ def tokens_agree(report: Mapping[str, Any]) -> bool:
     return "server_log_output_tokens" not in summary or summary["server_log_output_tokens"] == summary["server_output_tokens"]
 
 
+def log_is_short(report: Mapping[str, Any]) -> bool:
+    """Whether an agent received more tokens than the log shows for its try. Then the log lost replies, and no token total is one."""
+    return agent.output_known([*report["trials"], *report["set_aside"]])[1]
+
+
 def uncharged(report: Mapping[str, Any]) -> int:
     """Interrupted tries without a recorded time and token count, as an older Runner left them."""
     return report["summary"]["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in report["set_aside"])
@@ -1283,6 +1307,8 @@ def cost(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
         if uncharged(report) or not tokens_agree(report):
             for recorded in (seconds, tokens):
                 recorded.update(partial=True, total=None)
+        elif log_is_short(report):
+            tokens.update(partial=True, total=None)
         return {"tasks": len(rows), "passed": summary["passed"], "passed_in_time": summary["passed_in_time"], "out_of_time": summary["out_of_time"],
                 "unreadable_replies": summary["unreadable_replies"], "tries_interrupted_or_run_again": summary["interrupted_tries"] + summary["run_again"],
                 "seconds_per_task": seconds, "output_tokens_per_task": tokens,
@@ -1317,6 +1343,8 @@ def forecast_agent(name: str, report: Mapping[str, Any]) -> Dict[str, Any]:
         return {"withheld": "interrupted tries left only partial measurements"}
     if not tokens_agree(report):
         return {"withheld": "the tries' tokens differ from the server log's total"}
+    if log_is_short(report):
+        return {"withheld": "an agent received more tokens than the server's log shows"}
     rows, pins = report["trials"], agent.load_tasks()
     times, tokens = task_costs(report)
     if None in times:

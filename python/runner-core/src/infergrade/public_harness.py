@@ -128,6 +128,8 @@ _SERVER_IDENTITY = ("build", "chat_template_sha256", "served_model_sha256", "con
 # whole process group ends. Terminal signals never reach the child directly.
 _LEASH = (
     "import os,signal,subprocess,sys,threading\n"
+    # A shutdown sends its signal to every process. The leash outlives it, or nobody could say how its command ended.
+    "signal.signal(signal.SIGTERM,lambda *a: None)\n"
     "c=subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL,start_new_session=True)\n"
     "def k(s):\n"
     "  try: os.killpg(c.pid,s)\n"

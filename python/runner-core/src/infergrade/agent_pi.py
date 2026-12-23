@@ -46,7 +46,8 @@ def check(agent: Mapping[str, Any], request: Mapping[str, Any]) -> None:
         raise lane.HarnessError("leave out limits.turns_per_task with pi: Harbor's turn limit adds a sentence to Pi's prompt")
     if request["server"].get("mode") != "managed":
         raise lane.HarnessError("pi needs a managed server: it sends no sampler settings, and Runner can only set them on a server it starts")
-    if (request["server"].get("context_tokens") or 0) < MIN_CONTEXT:
+    context = request["server"].get("context_tokens")
+    if type(context) is not int or context < MIN_CONTEXT:
         raise lane.HarnessError("pi needs server.context_tokens of at least %d: it summarizes with %d free and keeps %d" % (MIN_CONTEXT, SUMMARY_ROOM, KEPT))
 
 

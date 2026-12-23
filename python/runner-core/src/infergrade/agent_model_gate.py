@@ -169,6 +169,7 @@ class _Handler(BaseHTTPRequestHandler):
         sent = {name: (self.headers.get(header), pattern) for name, (header, pattern) in _CLIENT.items()}
         entry = {**found, "client": {name: (re.fullmatch(pattern, value) or {1: OTHER})[1] for name, (value, pattern) in sent.items() if value},
                  "reached_the_server": False, "request_bytes": len(body), "at_seconds": gate.since_start()}
+        gate.allow_for(entry)
         started = time.monotonic()
         try:
             self._pass_on(gate, body, entry)
@@ -205,9 +206,9 @@ class _Handler(BaseHTTPRequestHandler):
                 part = reply.read1(65536)
                 if not part:
                     break
-                reading.see(part)
                 if not gate.still_open():  # asked for each part, because the tests can begin at any time
                     raise OSError("closed")
+                reading.see(part)  # only what is handed over: words that were kept back are no reply to the agent
                 if reading.said:
                     entry.setdefault("first_byte_seconds", round(time.monotonic() - started, 3))
                 self._hand_over(b"%x\r\n%s\r\n" % (len(part), part))
@@ -380,6 +381,7 @@ class ModelGate:
         self.over, self.last_reply_at = over, None  # type: ignore[var-annotated]
         self.lock, self._passing, self._timer = threading.RLock(), set(), None  # type: ignore[var-annotated]
         self.crowded_out = self.underway = 0
+        self.longest = 0  # type: Optional[int]
         self.parsing, self._refusals, self._not_listed = threading.Lock(), 0, {}  # type: ignore[var-annotated]
         self._left = threading.Condition(self.lock)
 
@@ -425,6 +427,12 @@ class ModelGate:
                     self._timer.start()
             self.underway += 1
             return None
+
+    def allow_for(self, entry: Mapping[str, Any]) -> None:
+        """Keep the longest reply that was ever asked for, also by a request that is still on its way at the end."""
+        with self.lock:
+            one = largest_limit([entry])
+            self.longest = None if one is None or self.longest is None else max(one, self.longest)
 
     def leave(self, entry: Dict[str, Any]) -> None:
         with self._left:
@@ -479,7 +487,7 @@ class ModelGate:
         with self.lock:
             found = summarize(self.entries, self.broken, self.closed_because)
             found.update({end: found[end] + more for end, more in self._not_listed.items()})
-            return {**found, "replies_not_finished": found["replies_not_finished"] + self.underway, "connections_closed_for_room": self.crowded_out, "last_reply_at": self.last_reply_at}
+            return {**found, "largest_reply_limit_sent": self.longest, "replies_not_finished": found["replies_not_finished"] + self.underway, "connections_closed_for_room": self.crowded_out, "last_reply_at": self.last_reply_at}
 
 
 def path_problem() -> Optional[str]:
@@ -504,6 +512,17 @@ def read(log: Path) -> List[Dict[str, Any]]:
     if not all(isinstance(entry, dict) and entry.get("end") in ENDS for entry in entries):
         raise lane.HarnessError("a gate's record of another shape than Runner writes")
     return entries
+
+
+def largest_limit(entries: Any) -> Optional[int]:
+    """The longest reply that any of these requests allowed, 0 if they left it to the server, or None without any bound."""
+    largest = 0
+    for entry in entries:
+        named = [entry["settings"][name] for name in ("max_tokens", "max_completion_tokens") if entry["settings"].get(name) is not None]
+        if "n_predict" in entry["other_fields"] or entry["settings"].get("n") not in (None, 1) or any(type(limit) is not int or limit < 0 for limit in named):
+            return None
+        largest = max([largest, *named])
+    return largest
 
 
 def summarize(entries: List[Mapping[str, Any]], broken: bool = False, closed_because: Optional[str] = None) -> Dict[str, Any]:
@@ -536,7 +555,7 @@ def summarize(entries: List[Mapping[str, Any]], broken: bool = False, closed_bec
         "requests_without_output_count": sum(entry.get("output_tokens") is None for entry in reached),
         "seconds": round(sum(entry["seconds"] for entry in asked), 3), "seconds_without_an_answer": round(sum(entry["seconds"] for entry in asked if entry["end"] != "answered"), 3),
         "sampler_sent": different("sampler_sent", ({name: entry["settings"][name] for name in SAMPLER if name in entry["settings"]} for entry in asked)),
-        "reply_limit_sent": different("reply_limit_sent", (entry["settings"].get("max_completion_tokens", entry["settings"].get("max_tokens")) for entry in asked)),
+        "largest_reply_limit_sent": largest_limit(asked), "reply_limit_sent": different("reply_limit_sent", (entry["settings"].get("max_completion_tokens", entry["settings"].get("max_tokens")) for entry in asked)),
         "reasoning_effort_sent": different("reasoning_effort_sent", (entry["settings"].get("reasoning_effort") for entry in asked)),
         "other_fields_sent": sorted({name for entry in asked for name in entry["other_fields"]}), "requests_with_unknown_fields": sum(bool(entry.get("unknown_fields")) for entry in asked),
         "system_sha256": different("system_sha256", (entry["system_sha256"] for entry in asked)), "tools_sha256": different("tools_sha256", (entry["tools_sha256"] for entry in asked)),

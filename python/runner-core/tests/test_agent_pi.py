@@ -77,6 +77,12 @@ class RequestTests(unittest.TestCase):
             with self.subTest(name):
                 agents.validate_request(pi_request(self.work, agent={**agent, "shown_model_name": name}))
 
+    def test_a_context_of_another_type_is_refused_in_words(self):
+        for request in (pi_request(self.work), lane_tests.agent_request(self.work)):
+            for context in ("65536", [65536], None, 65536.0, True):
+                with self.subTest(agent=request.get("agent"), context=context), self.assertRaises(lane.HarnessError):
+                    agents.validate_request(dict(request, server=dict(request["server"], context_tokens=context)))
+
     def test_the_job_gives_harbor_only_its_own_options(self):
         job = self.job(pi_request(self.work))
         (agent,) = job["agents"]
@@ -284,6 +290,21 @@ class RunTests(unittest.TestCase):
                 summary = report["summary"]
                 self.assertEqual((report["state"], summary["unlogged_tokens_at_most"], summary["output_tokens"], summary["input_tokens"] is None, summary["output_tokens_at_least"], report["trials"][0]["gate"]["replies_not_finished"]),
                                  ("complete", reserved, total, bool(lost), 14, lost))
+
+    def test_a_cut_reply_is_charged_with_the_limit_that_was_asked_for(self):
+        """Any program in the task's container has the try's key, and the gate passes its request on unchanged."""
+        for named, charged in ((None, 512), (100, 512), (60000, 60000), (900000, 65536)):  # no reply is longer than the context
+            with self.subTest(named=named), tempfile.TemporaryDirectory() as folder, self.world(), \
+                    mock.patch.dict(gate_tests.ASKED, {} if named is None else {"max_completion_tokens": named}):
+                self.work = Path(folder)
+                _ran, (report,) = self.go({"lost": 1})
+                self.assertEqual((report["summary"]["unlogged_tokens_at_most"], report["trials"][0]["gate"]["replies_not_finished"]), (charged, 1))
+
+    def test_replies_that_only_the_gate_saw_are_not_called_no_reply(self):
+        """Each of them broke off, so the server logged none and Pi counts them as failed."""
+        with self.world():
+            _ran, (report,) = self.go({"rewards": {"reward": 0}, "asks": 0, "lost": 1, "said": session()})
+        self.assertEqual([row["ending"] for row in report["trials"]], [agents.NOT_IN_ITS_RECORD])
 
     def test_a_reply_that_broke_off_allows_no_second_answer(self):
         """The model had begun to answer, although the server's log shows nothing."""
