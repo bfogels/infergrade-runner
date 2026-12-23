@@ -3722,8 +3722,10 @@ async function askKnowingListener({ title, yes }, message) {
   }
 }
 
-// A listener that is about to start waits for this, and one that is just starting is there when the work begins.
+// One change at a time. A listener that is about to start waits for this, and one that is just starting is
+// there when the work begins.
 async function changeConnection(work) {
+  while (connectionChange) await connectionChange;
   let done;
   connectionChange = new Promise((resolve) => { done = resolve; });
   try {

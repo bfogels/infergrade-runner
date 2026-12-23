@@ -819,6 +819,11 @@ test("a connection that failed is only said to be Hub's while a result is being 
   assert.match(connectionFailure(line).description, /^A connection failed, and this benchmark stopped\. The details are in Activity/);
   assert.doesNotMatch(connectionFailure(line).description, /InferGrade|Errno|urlopen/);
   for (const other of ["", undefined, "The model file is damaged", "Failed: <urlopen error x>"]) assert.equal(connectionFailure(other), null);
+  // These can be about the model server on this machine, except while the result is being sent.
+  for (const either of ["[Errno 32] Broken pipe", "timed out", "The read operation timed out"]) {
+    assert.equal(connectionFailure(either), null, either);
+    assert.match(connectionFailure(either, { sending: true })?.description, /while the result was being sent/, either);
+  }
 });
 
 

@@ -717,7 +717,8 @@ button.ghost:hover:not(:disabled) {
 .setting-row input[type="text"] {
   width: 230px;
 }
-.settings-list > form > .pair-code {
+.settings-list > form > .pair-code,
+.settings-list > form > [data-connected-next] {
   padding: 0 16px 12px;
 }
 .settings-list > form > [data-device-pairing] {

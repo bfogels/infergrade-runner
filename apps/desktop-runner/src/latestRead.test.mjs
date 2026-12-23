@@ -236,3 +236,39 @@ test("A failed change whose fresh list also fails offers no Clear", async () => 
   assert.equal(pages.models.cacheStatus, "Could not save Keep. Try again.");
   assert.equal(pages.models.library.changing, false);
 });
+
+test("a listener keeps the connection it began with, also when that was read later", () => {
+  const cleared = [], none = { setConnectionKey() {} };
+  const page = vm.createContext({
+    childProcess: { connectionKey: "" }, recentCompletion: null, homeResults: none, finishNotifications: none, desktopActivity: none, desktopMachineSettings: none,
+    stoppedRunOnScreen: () => false, renderPrimaryReadiness() {}, renderAssignmentIdle: () => cleared.push("run"),
+  });
+  vm.runInContext(section('let desktopConnectionKey = "";', "let desktopMachineSettings = null;"), page);
+  const read = (key) => { vm.runInContext(`setDesktopConnectionKey(${JSON.stringify(key)})`, page); return vm.runInContext("[childProcess.connectionKey, desktopConnectionKey].join()", page); };
+  // It is the one that could not be read when listening began: what it did since stays on the screen.
+  assert.equal(read("one"), "one,one");
+  assert.deepEqual(cleared, []);
+  // Another one, saved by a program outside this window: the run of the old one is not its run.
+  assert.equal(read("two"), "one,two");
+  assert.deepEqual(cleared, ["run"]);
+});
+
+test("the saved connection changes once at a time, and nothing starts to listen in between", async () => {
+  const seen = [], ends = [], page = vm.createContext({ listenerSpawn: null, connectionChange: null });
+  vm.runInContext(section("async function changeConnection(work) {", "// What listens stops first"), page);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const change = (name) => page.changeConnection(async () => { seen.push(`${name} begins`); await new Promise((resolve) => ends.push(resolve)); seen.push(`${name} ends`); });
+  const first = change("one"), second = change("two");
+  const start = (async () => { while (page.connectionChange) await page.connectionChange; seen.push("listening"); })();
+  await turn();
+  ends[0]();
+  await first;
+  await turn();
+  assert.deepEqual(seen, ["one begins", "one ends", "two begins"]);
+  ends[1]();
+  await Promise.all([second, start]);
+  assert.deepEqual(seen.slice(3), ["two ends", "listening"]);
+  // One that fails lets the next one through.
+  await assert.rejects(page.changeConnection(async () => { throw new Error("no"); }), /no/);
+  assert.equal(page.connectionChange, null);
+});
