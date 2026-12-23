@@ -1017,12 +1017,13 @@ def text_problem(
 
 def counts_are_sound(row: Mapping[str, Any]) -> bool:
     """What the row says of its tests, as the lane writes it: beside each grade, and beside a 1 that the tests do not bear out."""
-    counts = row.get("test_counts")
+    counts, rows = row.get("test_counts"), row.get("test_rows")
     if row["status"] != "graded" and row["ending"] != agent.NO_PASS_SHOWN:
-        return "test_counts" not in row
-    return (isinstance(counts, dict) and set(counts) == set(agent.TEST_COUNTS) and _whole(counts["tests"])
+        return not {"test_counts", "test_rows"} & set(row)
+    return ("test_rows" in row and isinstance(counts, dict) and set(counts) == set(agent.TEST_COUNTS) and _whole(counts["tests"])
             and all(value is None or _whole(value) for value in counts.values())
-            and (row.get("harbor_wrote") == 0 or agent.shows_a_pass(counts) is (row["status"] == "graded")))
+            and (rows is None or isinstance(rows, dict) and set(rows) == set(agent.TEST_COUNTS) and all(map(_whole, rows.values())))
+            and (row.get("harbor_wrote") == 0 or agent.shows_a_pass(counts, rows) is (row["status"] == "graded")))
 
 
 def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
@@ -1038,7 +1039,7 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
 
 def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """Its grade stands unproven, and the server's count may be short of the agent's: that is why it is unproven."""
-    ungraded = {key: value for key, value in row.items() if key != "test_counts"}
+    ungraded = {key: value for key, value in row.items() if key not in ("test_counts", "test_rows")}
     return counts_are_sound(row) and retry_is_sound({**ungraded, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
 
 

@@ -132,8 +132,10 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     for row in (*made["trials"], *made["set_aside"]):
         if row["status"] == "graded":
             row.setdefault("test_counts", test_counts(row["passed"]))
+            row.setdefault("test_rows", row["test_counts"])
         elif row.get("ending") != agent.NO_PASS_SHOWN:  # a try made from a graded one has no listing that was read
             row.pop("test_counts", None)
+            row.pop("test_rows", None)
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
     unfinished = sum(row.get("ending") != "finished" for row in [*counted, *made["set_aside"]])
     made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0,
@@ -2972,17 +2974,26 @@ class UnknownSpendTests(PacketCase):
                 self.assertIn(said, self.problem(name, agent_report(name, change=edit("trials", 0, "test_counts", to=counts))))
         for counts, said in ((dict.fromkeys(listed, 0), "accepted"), ({**dict.fromkeys(listed), "tests": 0}, "accepted"), (dict.fromkeys(listed), "contradict")):
             with self.subTest(failed=counts):
-                self.assertIn(said, self.problem(name, agent_report(name, change=edit("trials", 1, "test_counts", to=counts))))
+                report = agent_report(name, change=edit("trials", 1, "test_counts", to=counts))
+                report["trials"][1]["test_rows"] = None
+                self.assertIn(said, self.problem(name, report))
+        for rows in (test_counts(False), {**listed, "tests": 5}, {**listed, "passed": -4}, {"tests": 4}, None, "x"):
+            with self.subTest(rows=rows):
+                self.assertIn("contradict", self.problem(name, agent_report(name, change=edit("trials", 0, "test_rows", to=rows))))
+        report = agent_report(name)
+        del report["trials"][1]["test_rows"]
+        self.assertIn("contradict", self.problem(name, report))
 
         def withheld(**changed):
             def cut(made):
                 made["trials"][5:] = [{**made["trials"][5], "status": "ungraded", "passed": None, "ending": agent.NO_PASS_SHOWN, "harbor_wrote": 1, "agent_out_of_time": False,
-                                       "test_counts": dict.fromkeys(listed, 0), **changed}]
+                                       "test_counts": dict.fromkeys(listed, 0), "test_rows": dict.fromkeys(listed, 0), **changed}]
                 made.update(state="incomplete", stopped_by="server_exited", wall_seconds=2300.0)
             return packet.agent_problem(name, agent_report(name, change=cut), "cuda", SERVER, cut_off=True)
         self.assertIsNone(withheld())
         self.assertIsNone(withheld(agent_out_of_time=True))
-        for wrong in ({"test_counts": listed}, {"harbor_wrote": 0}, {"harbor_wrote": None}, {"test_counts": None}):
+        self.assertIsNone(withheld(test_counts=listed), "the counts name a pass and the rows do not")
+        for wrong in ({"test_counts": listed, "test_rows": listed}, {"harbor_wrote": 0}, {"harbor_wrote": None}, {"test_counts": None}):
             with self.subTest(withheld=wrong):
                 self.assertIsNotNone(withheld(**wrong))
 

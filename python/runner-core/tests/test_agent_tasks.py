@@ -68,6 +68,15 @@ def listed(tests, passed=True):
     return {"tests": tests, "passed": tests - failed, "failed": failed, "skipped": 0, "pending": 0, "other": 0}
 
 
+def listing(tests, passed=True):
+    """The part of a test listing that is read: its counts, and one row for each test. A dict gives both, or only the counts."""
+    if isinstance(tests, dict) and "summary" in tests:
+        return tests
+    counts = listed(tests, passed)
+    rows = [{"name": "test", "status": name} for name, count in counts.items() if name != "tests" and type(count) is int for _ in range(count)]
+    return {"summary": counts, "tests": rows}
+
+
 class AccountingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -102,7 +111,7 @@ class AccountingTests(unittest.TestCase):
             if error:
                 (folder / "exception.txt").write_text(trace)
             if tests is not None:
-                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": listed(tests, bool((rewards or {}).get("reward")))}}))
+                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": listing(tests, bool((rewards or {}).get("reward")))}))
             if printed is not None:
                 (folder / "verifier/test-stdout.txt").write_bytes(printed)
             (folder / "lock.json").write_text(json.dumps(lock))
@@ -147,6 +156,20 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual(self.trial()["test_counts"], listed(4))
         self.assertEqual(self.trial(tests=0)["test_counts"], listed(0))
         self.assertNotIn("test_counts", self.trial(rewards={"reward": 0}, tests=None))
+        # The counts and the rows of one listing have to agree before a 1 counts. Beside a 0 they only stand in the report.
+        def rows(*names):
+            return [{"name": "test%d" % n, "status": name} for n, name in enumerate(names)]
+        whole, all_passed = listed(4), rows(*["passed"] * 4)
+        for name, summary, tests, status in (
+                ("agree", whole, all_passed, "graded"), ("one of four passed", {**whole, "passed": 1, "skipped": 3}, rows("passed", *["skipped"] * 3), "graded"),
+                ("counts too high", {**whole, "skipped": 4}, rows(*["skipped"] * 4), "ungraded"), ("rows failed", whole, rows(*["failed"] * 4), "ungraded"),
+                ("no rows", whole, [], "ungraded"), ("no list", whole, None, "ungraded"), ("rows of another shape", whole, ["passed"] * 4, "ungraded"), ("unknown word", whole, rows("passed", "passed", "passed", "fine"), "ungraded"),
+                ("counts too low", {**whole, "passed": 1}, rows("passed"), "ungraded"), ("rows too few", whole, rows("passed"), "ungraded"), ("rows too many", whole, all_passed + rows("passed"), "ungraded"),
+                ("both do not add up", {**whole, "passed": 3}, rows("passed", "passed", "passed", "fine"), "ungraded")):
+            with self.subTest(listing=name):
+                row = self.trial(tests={"summary": summary, "tests": tests})
+                self.assertEqual((row["status"], row["harbor_wrote"], row["test_counts"]), (status, 1, summary))
+                self.assertEqual(self.trial(tests={"summary": summary, "tests": tests}, rewards={"reward": 0})["passed"], False)
         row = self.trial()
         self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
         with self.assertRaisesRegex(lane.HarnessError, "other files"):
@@ -1663,7 +1686,7 @@ class AccountingTests(unittest.TestCase):
                     ran, (report,) = self.logged([(1, [5])], [{}], resumed=True)
                     (row,) = report["trials"]
                     self.assertEqual((len(ran), report["state"], report["summary"]["graded"], report["summary"]["passed"], report["summary"]["tries_used_up"]), (0, "incomplete", 0, None, 1))
-                    self.assertEqual((row["status"], row["passed"], row["ending"], row["harbor_wrote"], row["test_counts"], row["agent_out_of_time"], row["server_output_tokens"]),
+                    self.assertEqual((row["status"], row["passed"], row["ending"], row["harbor_wrote"], row["test_counts"] == row["test_rows"] and row["test_counts"], row["agent_out_of_time"], row["server_output_tokens"]),
                                      ("ungraded", None, agents.NO_PASS_SHOWN, 1, listed(0), bool(ending), 5))
         self.assertFalse(agents.may_run_again({"status": "ungraded", "ending": agents.NO_PASS_SHOWN, "agent_started": False, "server_output_tokens": 0, "task": "t", "trial": 0}, []))
 

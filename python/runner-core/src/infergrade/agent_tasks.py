@@ -911,10 +911,12 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
         counts = _test_counts(listing)
         if counts is None:
             row["ending"] = "tests_did_not_start"
-        elif reward and not shows_a_pass(counts):
-            row.update(ending=NO_PASS_SHOWN, test_counts=counts)
         else:
-            row.update(status="graded", passed=bool(reward), test_counts=counts)
+            row.update(test_counts=counts, test_rows=_test_rows(listing))
+            if reward and not shows_a_pass(counts, row["test_rows"]):
+                row["ending"] = NO_PASS_SHOWN
+            else:
+                row.update(status="graded", passed=bool(reward))
     return row
 
 
@@ -937,10 +939,19 @@ def _test_counts(listing: Any) -> Optional[Dict[str, Optional[int]]]:
     return None
 
 
-def shows_a_pass(counts: Mapping[str, Any]) -> bool:
+def _test_rows(listing: Any) -> Optional[Dict[str, int]]:
+    """The same counts, taken from the listing's row for each test. None if it has no such rows."""
+    rows = listing["results"].get("tests")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    return {"tests": len(rows), **{name: sum(row.get("status") == name for row in rows) for name in TEST_COUNTS[1:]}}
+
+
+def shows_a_pass(counts: Mapping[str, Any], rows: Optional[Mapping[str, Any]]) -> bool:
     """Whether the listing bears out a reward of 1. The pinned tasks write 1 only if pytest ends without a failure, and
-    pytest never does so without a test. Nothing is scored here: a reward that the listing contradicts is no grade."""
-    return bool(counts["tests"] and counts["passed"] and counts["failed"] == 0 and counts["passed"] <= counts["tests"])
+    pytest never does so without a test. The listing's counts add up, and are those of its rows, in all that those tasks
+    wrote so far. Nothing is scored here: a reward that the listing contradicts is no grade."""
+    return bool(rows == counts and counts["passed"] and counts["failed"] == 0 and sum(counts[name] for name in TEST_COUNTS[1:]) == counts["tests"])
 
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
