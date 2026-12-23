@@ -37,6 +37,10 @@ assert sys.argv[1:5] == ["-I", "-m", "evalscope.cli.cli", "eval"]
 assert os.environ["HF_HUB_OFFLINE"] == "1" and "SECRET_TOKEN" not in os.environ
 work, name = Path(arg("--work-dir")), arg("--datasets")
 if Path(sys.argv[0]).with_name("slow").exists(): time.sleep(1)
+if Path(sys.argv[0]).with_name("stuck").exists(): time.sleep(60)
+settings = work / "configs/task_config.yaml"  # EvalScope refuses to go on without the settings that it saves just before the first question
+if "--use-cache" in sys.argv and not settings.exists(): sys.exit("Cannot reuse cache: previous=unknown")
+settings.parent.mkdir(parents=True, exist_ok=True); settings.write_text("saved")
 rows = [json.loads(l) for l in (Path(json.loads(arg("--dataset-args"))[name]["local_path"]) / "default_train.jsonl").read_text().splitlines()]
 files = [work / kind / arg("--model-id") / (name + "_default.jsonl") for kind in ("predictions", "reviews")]
 for f in files: f.parent.mkdir(parents=True, exist_ok=True)
@@ -456,6 +460,23 @@ class RunTests(unittest.TestCase):
         second = self.run_lane(request, resume=True)
         self.assertEqual((second["state"], len(second["attempts"])), ("complete", 2))
         self.assertEqual(second["attempts"][1]["items_already_answered"], first["summary"]["ungraded"])
+
+    def test_a_stop_before_the_harness_saved_its_settings_does_not_spoil_the_run(self):
+        stuck = next(self.work.rglob("venv/bin/python")).with_name("stuck")
+        stuck.touch()
+        request = make_request(self.work)
+        threading.Thread(target=lambda: (time.sleep(4), os.kill(os.getpid(), signal.SIGINT)), daemon=True).start()
+        first = self.run_lane(request)
+        self.assertEqual((first["attempts"][0]["outcome"], first["attempts"][0]["asked"], first["summary"]["missing"]), ("interrupted", True, len(self.panel["item_ids"])))
+        stuck.unlink()
+        self.assertEqual(self.run_lane(request, resume=True)["state"], "complete")
+
+    def test_saved_replies_without_the_harness_settings_are_not_asked_again(self):
+        request = make_request(self.work, delay=0.4)
+        self.interrupted(request)
+        (self.out / "private/harness/configs/task_config.yaml").unlink()
+        report = self.run_lane(request, resume=True)
+        self.assertEqual((report["state"], report["attempts"][1]["outcome"]), ("incomplete", "harness_failed"))
 
     def test_resume_refuses_changed_settings_or_files(self):
         request = make_request(self.work)

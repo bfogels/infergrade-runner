@@ -904,6 +904,14 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     return command
 
 
+def _asked_before(work: Path, saved: int) -> bool:
+    """EvalScope saves its settings just before the first question, and never goes on in a folder without them.
+
+    An attempt that ended earlier asked nothing, so there is nothing to go on with. Replies without settings are left to EvalScope to refuse.
+    """
+    return saved > 0 or (work / "configs/task_config.yaml").is_file()
+
+
 def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dict[str, str]:
     """Offline: the only reachable host is the loopback server."""
     dead = "http://127.0.0.1:9"
@@ -1453,7 +1461,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
             child = stack.enter_context(leashed(
-                harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None),
+                harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None and _asked_before(work, done_before)),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", private))
             own_check = panel["benchmark"] == documents.BENCHMARK
