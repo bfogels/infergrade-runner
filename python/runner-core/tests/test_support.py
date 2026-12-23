@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, "python/runner-core/src")
 
+from infergrade import cuda
 from infergrade.support import build_support_export, write_support_export
 
 
@@ -74,11 +75,21 @@ class SupportExportTests(unittest.TestCase):
                 json.dump(
                     {
                         "safe_id": "manifest-1",
+                        "progress": "loading",
+                        "prompt_tokens": 42,
+                        "authorization_present": "PRIVATE EXTRA",
+                        "pairingCode": "PRIVATE EXTRA",
+                        "rawOutputs": ["PRIVATE EXTRA"],
+                        "messages": [{"content": "PRIVATE EXTRA"}],
+                        "unexpected": "PRIVATE EXTRA",
                         "artifacts": [
                             {
                                 "raw_outputs": ["PRIVATE MODEL OUTPUT"],
                                 "nested": {
                                     "prompt": "PRIVATE PROMPT",
+                                    "Cookie": "session=PRIVATE COOKIE",
+                                    "Set-Cookie": "session=PRIVATE COOKIE",
+                                    "message": "HTTP Cookie: session=PRIVATE COOKIE",
                                     "completion_text": "PRIVATE COMPLETION",
                                     "download_url": "https://storage.example/object?X-Amz-Signature=secret&X-Amz-Credential=secret",
                                 },
@@ -94,6 +105,9 @@ class SupportExportTests(unittest.TestCase):
             ):
                 payload = build_support_export(run_dir=tempdir, execution_mode="local_native")
 
+        self.assertEqual(payload["manifest"]["progress"], "loading")
+        self.assertEqual(payload["manifest"]["prompt_tokens"], 42)
+        self.assertNotIn("PRIVATE EXTRA", json.dumps(payload))
         artifact = payload["manifest"]["artifacts"][0]
         self.assertEqual(payload["manifest"]["safe_id"], "manifest-1")
         self.assertEqual(artifact["raw_outputs"], "[redacted]")
@@ -103,6 +117,7 @@ class SupportExportTests(unittest.TestCase):
         encoded = json.dumps(payload)
         self.assertNotIn("PRIVATE MODEL OUTPUT", encoded)
         self.assertNotIn("PRIVATE PROMPT", encoded)
+        self.assertNotIn("PRIVATE COOKIE", encoded)
         self.assertNotIn("PRIVATE COMPLETION", encoded)
         self.assertNotIn("X-Amz-Signature", encoded)
 
@@ -237,7 +252,7 @@ class SupportExportTests(unittest.TestCase):
 
         self.assertTrue(payload["cuda"]["included"])
         self.assertEqual(payload["cuda"]["reason"], "nvidia_cuda_environment")
-        self.assertEqual(payload["cuda"]["preflight"], cuda_preflight)
+        self.assertNotIn("preflight", payload["cuda"])
         self.assertEqual(payload["cuda"]["summary"]["status"], "blocked")
         self.assertEqual(payload["cuda"]["summary"]["gpu_count"], 1)
         self.assertEqual(payload["cuda"]["summary"]["platform"]["system"], "windows")
@@ -245,7 +260,7 @@ class SupportExportTests(unittest.TestCase):
         self.assertEqual(payload["cuda"]["summary"]["gpu"]["candidate_count"], 1)
         self.assertEqual(payload["cuda"]["summary"]["runtime"]["source"], "explicit_path")
         self.assertEqual(payload["cuda"]["summary"]["runtime"]["binary_path_present"], True)
-        self.assertEqual(payload["cuda"]["summary"]["runtime"]["version_output"], "llama.cpp build 1234")
+        self.assertTrue(payload["cuda"]["summary"]["runtime"]["version_output_present"])
         self.assertEqual(payload["cuda"]["summary"]["runtime"]["fingerprint_status"], "recorded")
         self.assertEqual(payload["cuda"]["summary"]["runtime"]["sha256"], "abc123")
         self.assertEqual(payload["cuda"]["summary"]["runtime"]["size_bytes"], 123456)
@@ -307,6 +322,32 @@ class SupportExportTests(unittest.TestCase):
             cuda_major="12",
             platform_snapshot={"system": "windows", "arch": "amd64", "version": "windows-10"},
         )
+
+    def test_cuda_support_omits_binary_paths_version_output_and_probe_errors(self):
+        path = r"C:\Users\PRIVATE_USER\llama-cli.exe"
+        environment = {"accelerator_vendor": "nvidia", "accelerator_api": "cuda",
+                       "os": "windows-10", "cpu_architecture": "AMD64"}
+        selection = {"binary_set": cuda.WINDOWS_CUDA_BINARY_SET, "binaries": {"cli": path}}
+        for managed in (False, True):
+            for failed in (False, True):
+                env = {} if managed else {"INFERGRADE_LLAMA_CPP_CUDA_CLI": path}
+                error = cuda.RuntimeBinarySmokeError("PRIVATE_ERROR " + path) if failed else None
+                with self.subTest(managed=managed, failed=failed), mock.patch.dict(
+                    os.environ, env, clear=True
+                ), mock.patch("infergrade.support.capture_environment", return_value=environment), mock.patch(
+                    "infergrade.support.load_runner_profile", return_value=None
+                ), mock.patch("infergrade.support.selected_llama_cpp_runtime",
+                              return_value=selection if managed else None), mock.patch(
+                    "infergrade.cuda._binary_version", return_value="PRIVATE_VERSION " + path, side_effect=error
+                ), mock.patch("infergrade.support.windows_cuda_preflight", side_effect=lambda **kwargs:
+                              cuda.windows_cuda_preflight(nvidia_smi_output="Synthetic GPU, 24000, 555.85", **kwargs)):
+                    report = build_support_export(execution_mode="local_native")
+                    self.assertNotIn("PRIVATE_", json.dumps(report))
+                    summary = report["cuda"]["summary"]
+                    self.assertTrue(summary["runtime"]["binary_path_present"])
+                    self.assertEqual(summary["runtime"]["version_output_present"], not failed)
+                    self.assertEqual("runtime_smoke_failed" in summary["reason_codes"], failed)
+                    self.assertEqual(summary["gpu_count"], 1)
 
     def test_build_support_export_includes_selected_cuda_runtime_preflight(self):
         with tempfile.TemporaryDirectory(prefix="infergrade-support-cuda-selected-") as tempdir:
