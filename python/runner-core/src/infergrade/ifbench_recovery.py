@@ -207,4 +207,10 @@ def continue_once(root, archive, dataset, setups, cache, coordinator, request):
                           destination / "regrade.json", attempts / "checkpoint.json")
             result["score"] = {m: sum(int(item["scores"][m]) for item in items) for m in cell.METRICS}
         cell.save(destination / "result.json", result)
+        # Transport this as a separate budget class, never as a four-hour run.
+        canonical = plans.plan(plans.IFBENCH)
+        exported = dict(result, version=1, plan_sha256=digest(canonical),
+                        prior_answered=report["completed_prefix"],
+                        regrade="matched" if finished else "none")
+        cell.save(destination / "component.json", dict(plan=canonical, result=exported))
         return result
