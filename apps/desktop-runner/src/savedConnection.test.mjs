@@ -133,6 +133,21 @@ test("the reason about an address goes with the address, and other words stay", 
   assert.equal(vm.runInContext("usableApiUrl()", page), "u");
   assert.equal(page.pairingWords, "");
 });
+test("what was said before the first look at the saved connection stays, and goes with the next news", () => {
+  const said = [], node = () => ({ contains: () => false }), page = vm.createContext({
+    pairingRead: "pending", pairingWords: "", pairingWordsFor: "", savedTokenAvailable: false, runnerProfileAvailable: false, pairingAuthFailure: null, childProcess: null,
+    listenerStarting: false, listenerEnded: "", listenerTrouble: "", llamaRuntimeInstalling: false, llamaRuntimeAvailable: true, engineFailure: "", machineName: "", connectionLabel: "",
+    isTauriRuntime: () => true, pageState: () => ({}), pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, connecting: () => false, connectionReplaced: () => false,
+    listenerStopping: () => false, listenerNotStopped: () => false, savedRunOnScreen: () => "", nameFromHub: () => "", connectionLines: () => ["Connect this machine", ""], focusPairState: () => {},
+    pairState: "state", tokenState: "token", setWords: (where, words) => { if (where === "state") said.push(words); }, document: { documentElement: { dataset: {} }, querySelector: node },
+  });
+  vm.runInContext(section("function renderConnection() {", "// A status that is written again"), page);
+  const now = (change = {}) => { Object.assign(page, change); page.renderConnection(); return said.at(-1); };
+  assert.equal(now({ pairingWords: "Paste it below." }), "Paste it below.");
+  assert.equal(now({ pairingRead: "known" }), "Paste it below.");
+  assert.equal(now(), "Paste it below.");
+  assert.equal(now({ savedTokenAvailable: true, runnerProfileAvailable: true }), "Connect this machine");
+});
 test("what listens is stopped before its connection goes, and the question says so", async () => {
   for (const [press, options, after] of [
     ["resetPairing()", {}, ["stop", "reset_runner_pairing"]],

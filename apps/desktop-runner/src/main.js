@@ -566,8 +566,9 @@ function renderConnection() {
     stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced,
   });
   const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerNotStopped(), listenerEnded, offline, paused, replaced].join();
-  if (!pairingWordsFor) pairingWordsFor = known;
-  if (!connecting() && pairingWordsFor !== known) pairingWords = "";
+  // The first look at the saved connection is no news about what was said before it, such as after a link from Hub.
+  if (!pairingWordsFor && pairingRead !== "pending") pairingWordsFor = known;
+  if (!connecting() && pairingWordsFor && pairingWordsFor !== known) pairingWords = "";
   setWords(pairState, pairingWords || line);
   // Below what connecting said about a code or a failure, the line about the browser would be about something else.
   setWords(tokenState, !paired && (connecting() || pairingWords) ? "" : detail);
