@@ -46,10 +46,13 @@ _HARBOR_ENVIRONMENT = {"cpu_enforcement_policy": "auto", "memory_enforcement_pol
 _HARBOR_VERIFIER = {"environment_mode": "shared"}
 TERMINUS = {"name": "terminus-2", "version": "2.0.0"}  # what runs if a request names no agent. The pinned Harbor fixes the version
 NO_REPLY = "no_reply_on_record"  # the agent ended by itself, and neither it nor the server's log shows a reply
+NOT_IN_ITS_RECORD = "the_agent_recorded_no_reply"  # the same, but the server's log shows one, or could not be read
 CANCELLED, TESTS_CUT = "error:CancelledError", "stopped_during_its_tests"
+REMOVED = "its_containers_were_removed"  # by a stop, before the try had ended. Harbor names whatever failed next
 # How a try ends that was stopped before its answer was whole. Harbor's own resume runs exactly these again. A try that
 # was stopped during its tests is stricter here: Harbor would run it again, but its answer was given.
-CUT_SHORT = ("no_result", CANCELLED)
+CUT_SHORT = ("no_result", CANCELLED, REMOVED)
+GATE_LOG = "gate.jsonl"  # in a Pi try's folder: what the gate wrote down of each request
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
 # In the output of the tests' own setup: an install that the agent left running still holds the package manager.
 _PACKAGE_LOCK = re.compile(rb"Could not get lock /var/(?:lib|cache)/(?:dpkg|apt)/|Unable to acquire the dpkg frontend lock")
@@ -117,7 +120,7 @@ def _as_panel(request: Mapping[str, Any]) -> Dict[str, Any]:
 def job_config(request: Mapping[str, Any], task: Mapping[str, Any], dataset: Path, guard: Path, jobs: Path, base: str, context: int) -> Dict[str, Any]:
     """One Harbor job: one task, once, with no retry."""
     settings, limits, room = lane.generation_config(_as_panel(request)), request["limits"], _room(context, request["limits"])
-    # A client timeout inside a turn can make Harbor ask again without a logged generation.
+    # With Terminus 2, a client timeout inside a turn can make Harbor ask again without a logged generation.
     # Let the trial or Runner stop it first, including the one-second deadline polling interval.
     reply_timeout = max(settings["timeout"], limits["wall_seconds"] + 60)
     agent = agent_pi.block(request, context) if _with_pi(request) else {
@@ -401,6 +404,7 @@ class TrafficWatch:
     def __init__(self, traffic: "Traffic", run_id: str) -> None:
         self.traffic, self.run_id = traffic, run_id
         self.reason: Optional[str] = None
+        self.removed_at: Optional[float] = None
         self._done = threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
@@ -414,7 +418,7 @@ class TrafficWatch:
         while not self._done.wait(0.2):
             self.reason = self.traffic.look()
             if self.reason:
-                started = time.monotonic()
+                started, self.removed_at = time.monotonic(), time.time()
                 if not clean_up(self.run_id):
                     self.reason = self.traffic.unknown()  # nothing is known to be removed
                 taken = time.monotonic() - started
@@ -534,7 +538,7 @@ def fetch_tasks(home: Path, source: Mapping[str, str]) -> Path:
     return folder / source["folder"]
 
 
-def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None) -> Dict[str, Any]:
+def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None) -> Dict[str, Any]:
     """The outcome of one Harbor job, read right after Harbor ended. Only numbers and known names; no text from the
     model or the task.
 
@@ -545,7 +549,7 @@ def read_trial(job: Path, task: Mapping[str, Any], seen: Any = (), answered: boo
     """
     if not _is_folder(os.stat(job.parent, follow_symlinks=False)):
         raise lane.HarnessError("the trial folder is not a folder")
-    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True, asked=asked)
+    outcome = _try_outcome(job.parent, task, frozenset(seen), answered, job=job.name, at_once=True, asked=asked, removed_at=removed_at)
     if outcome:
         return outcome
     inside = _entries(job.parent)
@@ -614,7 +618,7 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
 
 
 def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
-                 job: str = "job", at_once: bool = False, asked: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                 job: str = "job", at_once: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
@@ -626,7 +630,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
     graded, in this same pass; its name in a listing is no grade. `answered` says that the server logged replies
     for this try, or that this is not known: Harbor makes the job folder and the trial's folder before the agent
     asks anything, so an answered try without them lost them. `asked` is the digest that the Runner kept of this try's
-    job file before Harbor started.
+    job file before Harbor started. `removed_at` is when a stop began to remove the try's containers, if one did.
 
     The test listing decides only where the result itself names a reward for an agent that took a turn; a result
     that can earn no grade needs none. Where it decides, it must be read. Without it, a reward of 0 is the try whose
@@ -662,17 +666,20 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         _shaped(result, lock)
         settings = _job_settings(folder, asked)
         _ran_as_asked(settings, result, lock)
-        session = _pi_session(run, files) if settings["agents"][0]["name"] == agent_pi.NAME else None
-        outcome = grade(result, lock, None, task, session, answered)
+        session = requests = None
+        if settings["agents"][0]["name"] == agent_pi.NAME:
+            session = _pi_session(run, files, agent_pi.moment((result.get("agent_execution") or {}).get("finished_at")))
+            requests = agent_model_gate.summarize(agent_model_gate.read(folder / GATE_LOG))["reached_the_server"]
+        outcome = grade(result, lock, None, task, session, answered, requests)
         if outcome["ending"] == "tests_did_not_start":  # all but the test listing says there is a grade: now it decides
             listing = _test_listing(run, files, seen)
             if listing is None and not (at_once and result["verifier_result"]["rewards"]["reward"] == 0):
                 raise lane.HarnessError("rewards without their test listing")
-            outcome = grade(result, lock, listing, task, session, answered)
+            outcome = grade(result, lock, listing, task, session, answered, requests)
             if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
                 outcome["tests_lost_to"] = "package_lock"
-        if outcome["ending"] == CANCELLED and _tests_began(run, files):
-            outcome["ending"] = TESTS_CUT
+        if outcome["status"] != "graded" and (outcome["ending"] == CANCELLED or _ended_after(result, removed_at)):
+            outcome["ending"] = TESTS_CUT if _tests_began(run, files) else REMOVED if outcome["ending"] != CANCELLED else CANCELLED
     if not trials and ("trial" in seen or answered):
         raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
     if outcome is None and "result" in seen:
@@ -691,6 +698,18 @@ def _job_settings(folder: Path, asked: Optional[str]) -> Mapping[str, Any]:
     if asked is not None and lane._digest(settings) != asked:
         raise lane.HarnessError("the try's job file is not the one that was written for it")
     return settings
+
+
+def _ended_after(result: Mapping[str, Any], removed_at: Optional[float]) -> bool:
+    """Whether the try was still going when a stop removed its containers.
+
+    The next command into a container that is gone fails, and Harbor keeps that as the reason, not the stop. So the
+    times decide: its error and the end of the agent's work must both be later. A try that had missed its deadline, or
+    whose agent was done, had ended. A time that cannot be read shows nothing.
+    """
+    times = [written for written in ((result.get("exception_info") or {}).get("occurred_at"), (result.get("agent_execution") or {}).get("finished_at")) if written is not None]
+    moments = [agent_pi.moment(written) for written in times]
+    return removed_at is not None and bool(moments) and None not in moments and min(moments) >= removed_at
 
 
 def _tests_began(run: Path, files: Mapping[str, os.stat_result]) -> bool:
@@ -728,7 +747,7 @@ def _ran_as_asked(settings: Mapping[str, Any], result: Mapping[str, Any], lock: 
         raise lane.HarnessError("Harbor's record of this try has another %s than the one asked for" % (wrong or "task, agent, version or model"))
 
 
-def _pi_session(run: Path, files: Mapping[str, os.stat_result]) -> Optional[Dict[str, Any]]:
+def _pi_session(run: Path, files: Mapping[str, os.stat_result], until: Optional[float]) -> Optional[Dict[str, Any]]:
     """What Pi's own session file says of this try, or None if listings prove that it wrote none."""
     folder = run
     for name in ("agent", "pi", "sessions"):
@@ -741,7 +760,7 @@ def _pi_session(run: Path, files: Mapping[str, os.stat_result]) -> Optional[Dict
     written = [name for name in files if name.endswith(".jsonl")]
     if len(written) > 1:
         raise lane.HarnessError("more than one session of the agent in one try")
-    return agent_pi.read_session(_read_bytes(folder / written[0], files[written[0]]).decode("utf-8")) if written else None
+    return agent_pi.read_session(_read_bytes(folder / written[0], files[written[0]]), until) if written else None
 
 
 def _package_lock_held(output: Path) -> bool:
@@ -752,11 +771,12 @@ def _package_lock_held(output: Path) -> bool:
 
 
 def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session: Optional[Mapping[str, Any]] = None,
-          answered: bool = False) -> Dict[str, Any]:
+          answered: bool = False, requests: Optional[int] = None) -> Dict[str, Any]:
     """The outcome from what Harbor wrote, already read: its result, its lock and its test listing (None if absent).
 
     `session` is Pi's own account of the try. Harbor counts no turns for Pi and cannot see that its last reply failed.
-    `answered` says that the server logged replies for this try, or that this is not known.
+    `answered` says that the server logged replies for this try, or that this is not known. `requests` is how many of
+    Pi's requests the gate passed on, and null for Terminus 2.
     """
     row: Dict[str, Any] = {"status": "ungraded", "passed": None, "ending": "no_result"}
     if lock["task"]["digest"] != task["digest"]:
@@ -773,18 +793,19 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
     # Whether Harbor started the agent at all, and the reward it wrote, also where that is no grade here.
     row.update(agent_started=bool(result.get("agent_execution") or result.get("agent_result")), harbor_wrote=reward)
     if session is not None:
-        row.update(tests_began_at=_moment((result.get("verifier") or {}).get("started_at")), turns=session["turns"], context_summaries=session["compactions"], failed_replies=session["failed_replies"],
-                   last_stop_reason=session["last_stop_reason"], last_reply_empty=session["last_reply_empty"])
-        if error is None and session["turns"] and session["last_stop_reason"] not in agent_pi.ENDED:
+        row.update(tests_began_at=agent_pi.moment((result.get("verifier") or {}).get("started_at")), turns=session["turns"], context_summaries=session["compactions"], failed_replies=session["failed_replies"],
+                   last_stop_reason=session["last_stop_reason"], last_reply_empty=session["last_reply_empty"], late_replies=session["late_replies"])
+        if error is None and session["last_stop_reason"] not in (None, *agent_pi.ENDED) and (session["turns"] or answered):
             row["ending"] = agent_pi.FAILED
             return row
     # Terminus 2 counts a turn before it asks, and Harbor writes a clean 0 if its terminal was gone by then. Its second
-    # turn needs a reply. A deadline without a reply is different: the model had all its time.
+    # turn needs a reply. A deadline without a reply is different if the model was asked: it had all the time left.
     replied = bool(session["turns"]) if session is not None else bool(row["turns"] and (row["turns"] > 1 or row["output_tokens"] or answered))
+    was_asked = bool(row["turns"] if requests is None else requests)
     if error is None and not replied:
-        row["ending"] = NO_REPLY
+        row["ending"] = NOT_IN_ITS_RECORD if answered else NO_REPLY
         return row
-    if error in _SCORED_ENDINGS and reward is not None and (replied or late):
+    if error in _SCORED_ENDINGS and reward is not None and (replied or late and was_asked):
         if _tests_ran(listing):
             row.update(status="graded", passed=bool(rewards["reward"]))
         else:
@@ -805,14 +826,6 @@ def _tests_ran(listing: Any) -> bool:
     with contextlib.suppress(KeyError, TypeError):
         return type(listing["results"]["summary"]["tests"]) is int
     return False
-
-
-def _moment(written: Any) -> Optional[float]:
-    """One of Harbor's times, in seconds since 1970. A time without its zone is no known moment."""
-    with contextlib.suppress(TypeError, ValueError, AttributeError):
-        moment = datetime.fromisoformat(written.replace("Z", "+00:00"))
-        return moment.timestamp() if moment.tzinfo else None
-    return None
 
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
@@ -844,22 +857,50 @@ def time_per_task(rows: List[Mapping[str, Any]], set_aside: List[Mapping[str, An
             "total_seconds": round(sum(times), 1) if len(times) == scheduled else None}
 
 
-def unreadable_replies(job: Path) -> int:
-    """Replies the agent could not read and asked again for. A high count points at the model's format, not its skill."""
+def unreadable_replies(job: Path) -> Optional[int]:
+    """Replies the agent could not read and asked again for. A high count points at the model's format, not its skill.
+
+    None if its own record of them cannot be read: the task's container can write there.
+    """
     count = 0
     for path in job.glob("*/agent/trajectory*.json"):
-        with contextlib.suppress(OSError, ValueError, AttributeError, lane.HarnessError):  # the task's container can write there
+        try:
             for step in _read_json(path, os.lstat(path)).get("steps") or []:
                 if not step.get("is_copied_context") and "Previous response had parsing errors" in json.dumps(step.get("observation") or step.get("message") or ""):
                     count += 1
+        except (OSError, ValueError, AttributeError, TypeError, lane.HarnessError):
+            return None
     return count
 
 
 def _own_count(row: Mapping[str, Any], name: str) -> Optional[int]:
-    """The agent's own token count of one try, or None if it can miss some: a reply that was cut is in no agent's count."""
-    if never_answered(row):
+    """All tokens of one try, or None if nobody knows them all.
+
+    The agent counts no reply that broke off or was cut at the length limit. The server's log has the second kind, so
+    the two counts have to agree. An attached server has no log here, and then nothing shows a missing reply.
+    """
+    if row.get("agent_started") is False and not row.get("server_output_tokens"):
         return 0
-    return row.get(name) or None if row.get("agent_out_of_time") is False else None
+    gate = row.get("gate")
+    if row.get("agent_out_of_time") is not False or row.get("output_tokens") is None or row["output_tokens"] != row.get("server_output_tokens") \
+            or ("failed_replies" in row and not gate) or (gate and (gate[name] is None or gate["anything_passed_on"] is None)):
+        return None
+    return row.get(name)
+
+
+def _may_have_been_answered(row: Mapping[str, Any]) -> bool:
+    """An interrupted try in which the model had begun to answer, or may have. The server logs no reply that was cut."""
+    asked = row["gate"]["reached_the_server"] if row.get("gate") else row.get("agent_started") is not False
+    return bool(row.get("interrupted")) and bool(asked or row.get("server_output_tokens"))
+
+
+def limit_kept(used: Optional[int], at_least: int, reserved: int, limit: int) -> Optional[bool]:
+    """Whether a run kept its limit of output tokens, by its counts and not by why it stopped. None if nobody knows.
+
+    `used` is the full count, or None. `at_least` is what is known in any case. `reserved` is the most that replies
+    without a count can have been.
+    """
+    return False if max(at_least, used or 0) > limit else True if used is not None and used + reserved <= limit else None
 
 
 def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Mapping[str, Any]] = (), *, interrupted_tries: int = 0) -> Dict[str, Any]:
@@ -876,13 +917,12 @@ def summarize(rows: List[Mapping[str, Any]], scheduled: int, set_aside: List[Map
     # Count a task once for its grade, but charge every recorded try.
     attempts = [*rows, *set_aside]
     # Tries that a stop or a kill cut short after the model had begun to answer, or may have. Their trials started again.
-    result["cut_short_after_replies"] = sum(bool(row.get("interrupted")) and row.get("server_output_tokens") != 0 for row in set_aside)
-    for name in ("server_output_tokens", "turns", "unreadable_replies"):
-        result[name] = round(sum(row.get(name) or 0 for row in attempts), 1)
-    for name in ("input_tokens", "output_tokens"):
-        counts = [_own_count(row, name) for row in attempts]
+    result["cut_short_after_replies"] = sum(_may_have_been_answered(row) for row in set_aside)
+    # A total is null as soon as one try that had an agent does not say. Beside it is what is known in any case.
+    for name in ("server_output_tokens", "turns", "unreadable_replies", "input_tokens", "output_tokens"):
+        counts = [_own_count(row, name) for row in attempts] if name in ("input_tokens", "output_tokens") else [row.get(name) for row in attempts if row.get("agent_started") is not False or row.get(name)]
         result[name] = None if None in counts else sum(counts)
-        result[name + "_at_least"] = sum(row.get(name) or 0 for row in attempts)
+        result[name + "_at_least"] = sum(row.get(name) or row.get(name + "_at_least") or 0 for row in attempts)
     if len(graded) == scheduled:
         passed = sum(row["passed"] for row in graded)
         result.update(passed=passed, passed_in_time=sum(row["passed"] and row["ending"] != "out_of_time" for row in graded), rate=passed / scheduled)
@@ -925,7 +965,7 @@ def _model_route(request: Mapping[str, Any], task: Mapping[str, Any], base: str,
         yield None, {}
         return
     seconds = task["agent_seconds"] * request["limits"]["time_multiplier"]
-    with agent_model_gate.ModelGate(base, request["agent"]["shown_model_name"], agent_pi.new_key(), seconds, jobs / "gate.jsonl", lambda: _agent_ended(jobs)) as gate:
+    with agent_model_gate.ModelGate(base, request["agent"]["shown_model_name"], agent_pi.new_key(), seconds, jobs / GATE_LOG, lambda: _agent_ended(jobs)) as gate:
         yield gate, {"OPENAI_API_KEY": gate.key, "INFERGRADE_GATE_FOLDER": str(gate.folder), "INFERGRADE_GATE_USER": "%d:%d" % (os.getuid(), os.getgid())}
 
 
@@ -936,7 +976,7 @@ def _agent_ended(jobs: Path) -> bool:
 
 def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None, rehearsal: bool = False) -> Dict[str, Any]:
     request = validate_request(payload)
-    problem = agent_pi.not_yet(rehearsal, platform.system()) if _with_pi(request) else None
+    problem = agent_pi.not_yet(rehearsal, platform.system()) or agent_model_gate.path_problem() if _with_pi(request) else None
     if problem:
         raise lane.HarnessError(problem)
     if output.is_symlink():
@@ -985,7 +1025,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             raise lane.HarnessError("the earlier run used other settings or code; start a new folder")
         record = earlier or {"identity": identity, "run_id": uuid.uuid4().hex, "wall_seconds": 0.0, "output_tokens": 0, "attempts": 0, "server": None, "sessions": [], "complete": False, "tokens_unknown": False, "interrupted_tries": 0, "unlogged_tokens": 0, "trying": None, "docker": None, "trials": [], "set_aside": [], "image": None}
         before = lane.machine_sample()
-        problem = lane.readiness_problem(before, lane.competing_benchmark(servers=request["server"]["mode"] == "managed"))
+        other_benchmark = lane.competing_benchmark(servers=request["server"]["mode"] == "managed")
+        problem = lane.readiness_problem(before, other_benchmark)
         if problem:
             raise lane.HarnessError("not started: %s" % problem)
         offered = check_docker(chosen_tasks(pins, request["tasks"]))
@@ -996,6 +1037,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             previous.rename(private / ("report-%s.json" % uuid.uuid4().hex))
         if not record["complete"]:  # a finished run keeps the facts it was made with
             record["docker"] = offered
+            record["nobody_looked"] = record.get("nobody_looked", False) or other_benchmark is None  # over every start
         reason = _run_trials(request, record, pins, dataset, guard, home, output, say)
         schedule = len(chosen_tasks(pins, request["tasks"])) * request["trials"]
         managed = request["server"]["mode"] == "managed"
@@ -1018,8 +1060,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if managed:
         # The log's own total beside the rows' total, so that a reader sees when they differ (None: not readable).
         summary["server_log_output_tokens"] = logged
-    # Runner counts an attached server's tokens from the agent alone. Where that count can miss some, nobody knows the total.
-    summary["token_limit_kept"] = False if reason == "output_token_limit" else True if managed or summary["output_tokens"] is not None else None
+    # Runner counts an attached server's tokens from the agent alone, which can always miss some.
+    used = (logged if managed else summary["output_tokens"]) if not (record["tokens_unknown"] or record["trying"]) else None
+    summary["token_limit_kept"] = limit_kept(used, max(logged or 0, summary["server_output_tokens_at_least"], summary["output_tokens_at_least"]), record["unlogged_tokens"], request["limits"]["total_output_tokens"])
     reason = reason or ("rehearsal" if rehearsal else None)
     complete = reason is None and summary["graded"] == schedule
     if not complete:
@@ -1028,7 +1071,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
               "evidence_tier": "managed_local_run" if request["server"]["mode"] == "managed" else "community_observation", "benchmark": pins["benchmark"],
               "agent": dict(request.get("agent", TERMINUS)), "identity": identity, "identity_sha256": lane._digest(identity), "reported_server": record["server"], "machine": record["sessions"][-1]["machine"] if record["sessions"] else None, "docker": record["docker"], "attempts": record["attempts"],
               "wall_seconds": round(record["wall_seconds"], 1), "machine_before": before, "machine_after": lane.machine_sample(), "summary": summary, "traffic": record.get("traffic"), "trials": record["trials"], "set_aside": record["set_aside"]}
-    report["protocol"] = agent_protocol.record(request, report["agent"], chosen_tasks(pins, request["tasks"]), pins, identity, record["server"], record["trials"], record["set_aside"], MAX_TRIES)
+    report["protocol"] = agent_protocol.record(request, report["agent"], chosen_tasks(pins, request["tasks"]), pins, identity, record["server"], record["trials"], record["set_aside"], MAX_TRIES, summary, None if record.get("nobody_looked", True) else False)
     write_json_atomic(str(output / "report.json"), report)
     return report
 
@@ -1072,18 +1115,21 @@ def settle_log(record: Dict[str, Any], count: Optional[int]) -> Optional[str]:
     if count < record["output_tokens"]:
         record["tokens_unknown"] = True  # shorter than what was already counted from it: for good
         return "output_tokens_unknown"
-    if count > record["output_tokens"]:
-        _charge_late(record, count - record["output_tokens"])
-        record["output_tokens"] = count
+    _charge_late(record, count - record["output_tokens"])
+    record["output_tokens"] = count
     return None
 
 
 def _charge_late(record: Dict[str, Any], tokens: int) -> None:
     """Replies logged outside any try belong to the last try. If no network was seen for that try, the server has
-    now answered a task whose traffic was never counted: the traffic is unknown from here on."""
+    now answered a task whose traffic was never counted: the traffic is unknown from here on.
+
+    A try whose log could not be read when it ended has only the part that was known then. Now it gets its count."""
     row = _last_try(record)
-    if row is not None:
-        row["server_output_tokens"] = (row["server_output_tokens"] or 0) + tokens
+    if row is not None and (tokens or "server_output_tokens_at_least" in row):
+        row["server_output_tokens"] = row.pop("server_output_tokens_at_least", row["server_output_tokens"] or 0) + tokens
+        if not row["server_output_tokens"]:
+            return
         if row.get("no_network_seen") and record.get("traffic") is not None:
             record["traffic"]["unknown"] = True
 
@@ -1134,7 +1180,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         logged_for_try = None if logged_now is None or "output_tokens" not in trying else logged_now - trying["output_tokens"]
         # Tries already on record were read and proven when they ended: they are not judged again.
         answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try,
-                                    skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {})
+                                    skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {}, request=request)
         if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
             # A run whose traffic is already unknown for good keeps saying so; it stays stopped either way.
             return "traffic_cannot_be_counted" if traffic_was_unknown else "a_trial_could_not_be_read"
@@ -1151,13 +1197,15 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             record["interrupted_tries"] += 1
             if "wall_seconds" in trying:  # charged up to the last save, a second before the kill at most
                 record["set_aside"].append(interrupted_row(trying["task"], trying["trial"], record["wall_seconds"] - trying["wall_seconds"], tokens,
-                                                           "a_trial_could_not_be_read" if trying.get("unread") else "killed"))
+                                                           "a_trial_could_not_be_read" if trying.get("unread") else "killed", gate=_recovered_gate(private / trying["folder"], request) if trying.get("folder") else None))
         if ended:
             record["last_try"] = ["trials", len(record["trials"]) - 1]
         elif "wall_seconds" in trying or found:
             record["last_try"] = ["set_aside", len(record["set_aside"]) - 1]
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
-        record["unlogged_tokens"] += limits["output_tokens_per_reply"]
+        lost = _recovered_gate(private / trying["folder"], request) if trying.get("folder") else None
+        # One reply can have been on its way at the kill, and nothing shows it. Pi can have lost others before.
+        record["unlogged_tokens"] += limits["output_tokens_per_reply"] * (1 + (lost["replies_not_finished"] if lost else 0))
         record["trying"] = None
         if trying.get("folder"):
             record.setdefault("folders", []).append(trying["folder"])
@@ -1178,7 +1226,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     # This also finds it in a checkpoint an older Runner left, from the trial folder.
     recorded = {(row["task"], row["trial"]) for row in [*record["trials"], *record["set_aside"]] if row["status"] == "graded"}
     for name, trial in sorted({(task["name"], trial) for task, trial in schedule} - done - recorded):
-        answer, found = earlier_try(private, by_name[name], trial, skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {})
+        answer, found = earlier_try(private, by_name[name], trial, skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {}, request=request)
         if answer == UNKNOWN:
             return "a_trial_could_not_be_read"
         if answer == GRADED:  # its tokens were counted for the run, but not for this try
@@ -1204,7 +1252,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
 
     # The earlier attempts' log is counted once, whole, even if a kill left its last line without an end. Only what
     # this attempt appends is read incrementally, by the same strict reader.
-    read = {"offset": log_start, "tokens": logged_now or 0}
+    read = {"offset": log_start, "tokens": logged_now or 0, "known": True}
 
     def refresh() -> Optional[str]:
         """The log's count now, or why it is not known. What it shows beyond the counted tokens belongs to the
@@ -1212,15 +1260,21 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         if not managed:
             return None
         logged = log_count(log, True, read)
+        read["known"] = logged is not None and logged >= record["output_tokens"]
         if logged is None:
             return "server_log_could_not_be_read"
         if logged < record["output_tokens"]:
             record["tokens_unknown"] = True
             return "output_tokens_unknown"
-        if logged > record["output_tokens"] and not record["trying"]:
+        if not record["trying"]:
             _charge_late(record, logged - record["output_tokens"])
         record["output_tokens"] = logged
         return None
+
+    def unread_log(row: Dict[str, Any]) -> None:
+        """If the log cannot be read now, nobody knows what the server wrote in this try. The next good read tells."""
+        if managed and not read["known"]:
+            row.update(server_output_tokens=None, server_output_tokens_at_least=row["server_output_tokens"])
 
     def saw(jobs: Path) -> bool:
         """Note in `trying` what exists of the try: its job folder, a trial folder in it, a result, a test listing.
@@ -1347,6 +1401,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                                 gate.still_open()
                             reason = watch.reason or over(process, stop)
                             save()
+                        if reason:  # from here on, what fails in the try is this stop's doing
+                            record["trying"]["removed_at"] = watch.removed_at or time.time()
+                            save()
                         # Removed while the watch still reads, so that the network's last moment is charged too.
                         # Both accounting steps happen whatever stopped the try.
                         if not clean_up(record["run_id"]) and traffic.limit:
@@ -1370,7 +1427,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 log_problem = refresh()
                 logged_here = managed and log_problem is None and record["output_tokens"] > tokens_before
                 try:
-                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)), record["job_files"][jobs.name])
+                    outcome = read_trial(jobs / "job", task, tuple(record["trying"].get("seen") or ()), bool(managed and (log_problem or logged_here)), record["job_files"][jobs.name], record["trying"].get("removed_at"))
                 except Exception as error:  # noqa: BLE001 - whatever failed, the outcome of this try is not known
                     # Not known is not "no result": a grade may be there. The try stays on record as begun, so that
                     # nothing runs and nothing is concluded until it can be read, exactly as after a kill.
@@ -1385,9 +1442,11 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     record["trying"]["graded"] = True
                     save()
                 reason = refresh() or reason  # replies logged while the task was cleaned up belong to this try
-                if managed and outcome["ending"] != "finished":
-                    # The server handles one reply at a time and never logs one that was cut short, so charge the most it can have been.
-                    record["unlogged_tokens"] += limits["output_tokens_per_reply"]
+                if managed:
+                    # The server never logs a reply that was cut short, so charge the most it can have been. It handles one
+                    # at a time, and Terminus 2 never asks again. Pi does, so the gate counts each one that broke off.
+                    lost_replies = gate.summary()["replies_not_finished"] if gate else int(outcome["ending"] != "finished")
+                    record["unlogged_tokens"] += limits["output_tokens_per_reply"] * lost_replies
                 if not managed:  # no server log to count from, so the agent's own number is charged, also for a stopped try
                     if never_answered(outcome):
                         pass  # Harbor never started the agent, so there is nothing to charge
@@ -1405,7 +1464,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 if interrupted:
                     record["interrupted_tries"] += 1
                     record["set_aside"].append({**interrupted_row(task["name"], trial, record["wall_seconds"] - started_at,
-                                                                  record["output_tokens"] - tokens_before if managed else None, reason), **no_network})
+                                                                  record["output_tokens"] - tokens_before if managed else None, reason, outcome.get("agent_started"),
+                                                                  agent_pi.before_the_tests(gate.summary(), None) if gate else None), **no_network})
+                    unread_log(record["set_aside"][-1])
                     record["last_try"], record["trying"] = ["set_aside", len(record["set_aside"]) - 1], None
                     record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
                     save()
@@ -1415,12 +1476,13 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                 row = {"task": task["name"], "trial": trial, **outcome, **({"gate": agent_pi.before_the_tests(gate.summary(), began)} if gate else {}),
                        "unreadable_replies": None if gate else unreadable_replies(jobs / "job"),  # Terminus 2 alone says so
                        "server_output_tokens": record["output_tokens"] - tokens_before if managed else None, **no_network}
+                unread_log(row)
                 if no_network and row["server_output_tokens"]:  # answered between the two reads of the log
                     reason = traffic.unknown()
                 try:
                     problem = None if managed else _swapped(base, panel, request["server"], session)
                     if not problem and managed and row["status"] == "graded":
-                        problem = _evidence_problem(panel, lane._server_evidence(log, log_start), row) or (agent_pi.accounting_problem(row, row["gate"]) if gate else None)
+                        problem = _evidence_problem(panel, lane._server_evidence(log, log_start), row) or (agent_pi.accounting_problem(row, row["gate"], request["agent"]["version"]) if gate else None)
                 except (OSError, ValueError, lane.HarnessError):
                     problem = "server_log_could_not_be_read"
                 if problem and row["status"] == "graded":
@@ -1498,7 +1560,7 @@ EMPTY, GRADED, ENDED, UNKNOWN = "proven_empty", "has_a_grade", "ended_without_a_
 
 
 def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Optional[Mapping[str, Any]] = None,
-                tokens: Optional[int] = None, skip: frozenset = frozenset(), asked: Optional[Mapping[str, str]] = None) -> Tuple[str, Any]:
+                tokens: Optional[int] = None, skip: frozenset = frozenset(), asked: Optional[Mapping[str, str]] = None, request: Mapping[str, Any] = {}) -> Tuple[str, Any]:
     """Whether an earlier try of this task ended, and with a grade or without. The one place that decides that a task
     whose Runner was killed may run again.
 
@@ -1528,18 +1590,26 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
                 if mine:
                     raise lane.HarnessError("the try's own folder is not a folder")
                 continue
-            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False, asked=None if asked is None else asked.get(name, ""))
+            outcome = _try_outcome(private / name, task, seen if mine else frozenset(), bool(tokens) if mine else False, asked=None if asked is None else asked.get(name, ""),
+                                   removed_at=known.get("removed_at") if mine else None)
             if outcome:
                 outcome.pop("tests_began_at", None)  # says nothing without the gate's own times, which ended with its process
+                gate = _recovered_gate(private / name, request)
+                outcome.update({"gate": gate, "unreadable_replies": None} if gate else {"unreadable_replies": unreadable_replies(private / name / "job")})
             if outcome and outcome["status"] == "graded":
                 if found:
                     raise lane.HarnessError("two grades for one task")
-                found = {**outcome, "unreadable_replies": unreadable_replies(private / name / "job")}
+                found = outcome
             elif outcome and outcome["ending"] not in CUT_SHORT:
-                ended = {**outcome, "unreadable_replies": unreadable_replies(private / name / "job")}
+                ended = outcome
     except Exception as error:  # noqa: BLE001 - every failure means the answer is not known
         return UNKNOWN, "%s: %s" % (type(error).__name__, error)
     return (GRADED, found) if found else (ENDED, ended) if ended else (EMPTY, None)
+
+
+def _recovered_gate(folder: Path, request: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the gate of a Pi try wrote down before its Runner was killed, or None for Terminus 2. Its times are lost."""
+    return agent_pi.before_the_tests(agent_model_gate.summarize(agent_model_gate.read(folder / GATE_LOG)), None) if _with_pi(request) else None
 
 
 def glob_escape(text: str) -> str:
@@ -1550,7 +1620,7 @@ def glob_escape(text: str) -> str:
 # with one of these reasons. It stops the run for good.
 UNPROVEN = ("server_log_does_not_account_for_every_reply", "server_log_could_not_be_read", "server_gone",
             "server_changed_during_the_run", "a_graded_try_was_not_proven", "the_model_gate_failed", "the_gate_does_not_account_for_every_reply",
-            "the_model_may_have_answered_during_the_tests")
+            "the_model_may_have_answered_during_the_tests", "another_version_of_the_agent_asked", *agent_protocol.ANOTHER_SAMPLER)
 
 
 def unproven_row(outcome: Mapping[str, Any], task: str, trial: int, tokens: Optional[int], reason: str) -> Dict[str, Any]:
@@ -1559,11 +1629,13 @@ def unproven_row(outcome: Mapping[str, Any], task: str, trial: int, tokens: Opti
     return {**outcome, "task": task, "trial": trial, "status": "graded", "server_output_tokens": tokens, "unproven": reason}
 
 
-def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str]) -> Dict[str, Any]:
-    """An interrupted try, so that its time and tokens are charged. It is no try in the sense of MAX_TRIES."""
+def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str], started: Optional[bool] = None, gate: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """An interrupted try, so that its time and tokens are charged. It is no try in the sense of MAX_TRIES.
+
+    `started` says whether Harbor had started the agent, and None that nobody knows. `gate` is what a Pi try's gate counted."""
     return {"task": task, "trial": trial, "status": "ungraded", "passed": None, "interrupted": True, "ending": "interrupted:%s" % (reason or "unknown"),
             "agent_seconds": round(max(0.0, seconds), 1), "setup_seconds": 0.0, "test_seconds": 0.0, "server_output_tokens": tokens,
-            "input_tokens": None, "output_tokens": None, "turns": None, "unreadable_replies": 0}
+            "input_tokens": None, "output_tokens": None, "turns": None, "unreadable_replies": None, "agent_started": started, **({"gate": gate} if gate else {})}
 
 
 def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
@@ -1571,12 +1643,13 @@ def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
 
 
 def _reply_seen(row: Mapping[str, Any]) -> bool:
-    """Whether anything shows a reply in this try, or the model had all its time."""
-    return bool(row.get("output_tokens") or row.get("server_output_tokens") or row.get("agent_out_of_time") or row.get("interrupted"))
+    """Whether anything shows a reply in this try, also one that broke off, or the model had all its time."""
+    return bool(row.get("output_tokens") or row.get("server_output_tokens") or row.get("agent_out_of_time") or row.get("interrupted") or (row.get("gate") or {}).get("replies_begun"))
 
 
 def never_answered(row: Mapping[str, Any]) -> bool:
-    """Proof that the model gave this try no reply: Harbor never started the agent, or the server's own log has none."""
+    """Whether the model gave this try no reply: Harbor never started the agent, or the server's own log has none. The
+    log leaves out a reply that broke off. For Pi the gate shows that one. For Terminus 2 nothing does."""
     return not _reply_seen(row) and (row.get("agent_started") is False or row.get("server_output_tokens") == 0)
 
 
@@ -1604,6 +1677,8 @@ def _agent_worked(outcome: Mapping[str, Any]) -> bool:
 
 def _evidence_problem(panel: Mapping[str, Any], evidence: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
     """The server's own log must show the requested sampler and at least the tokens the agent reports."""
+    if row["server_output_tokens"] is None:
+        return "server_log_could_not_be_read"
     if row["server_output_tokens"] < (row["output_tokens"] or 0):
         return "server_log_does_not_account_for_every_reply"
     # A task can run out of time before its first reply ends. Then there is nothing to check yet.

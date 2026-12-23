@@ -33,6 +33,7 @@ import urllib.parse
 from . import public_harness as lane
 
 PATH = "/v1/chat/completions"
+CLOSED = "the time for this task is over"
 READY = "/ready"  # asked by the relay's health check, before the agent starts: the whole way to the gate is open
 MAX_REQUEST = 64 << 20
 _LINE = 1 << 20  # the longest line of a streamed reply that is looked at for its token counts
@@ -49,16 +50,45 @@ _KNOWN_FIELDS = ("audio", "cache_prompt", "chat_template_kwargs", "dry_multiplie
                  "reasoning_format", "response_format", "safety_identifier", "samplers", "service_tier", "stop", "thinking", "top_logprobs", "typical_p", "user", "verbosity")
 SAMPLER = ("temperature", "top_p", "top_k", "min_p", "seed", "presence_penalty", "frequency_penalty", "repeat_penalty", "repetition_penalty")
 _VERSION = r"v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}"
-_CLIENT = {"node": ("x-stainless-runtime-version", _VERSION), "openai_js": ("x-stainless-package-version", _VERSION), "program": ("user-agent", "OpenAI/JS " + _VERSION)}
+# Pi names itself and then its platform in brackets, which is left out. Only the part in the first group is kept.
+_CLIENT = {"node": ("x-stainless-runtime-version", "(%s)" % _VERSION), "openai_js": ("x-stainless-package-version", "(%s)" % _VERSION),
+           "program": ("user-agent", r"((?:pi/|OpenAI/JS )%s)(?: \([^()]{0,200}\))?" % _VERSION)}
 SHOWN = 20  # different values that a summary lists before it only says that there were more
 # How a request can end. Only the first is an answer that the agent got in full.
+WAITING = 64  # connections without a whole request. Any program in the task's container can open one
+AT_ONCE = 16  # requests on their way. An agent sends one at a time
+SETTLE_SECONDS = 5  # for requests that were cut when the route closed, to be written down
 ENDS = ("answered", "server_error", "server_lost", "left_by_the_agent", "cut_at_the_deadline", "refused", "refused_after_the_deadline")
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
-    request_queue_size = 16
+    request_queue_size = 128  # with less, a burst of idle connections would turn the agent away
     gate: "ModelGate"
+
+    def __init__(self, *args: Any) -> None:
+        self.waiting: Dict[socket.socket, None] = {}  # oldest first
+        super().__init__(*args)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """Idle connections must not use up Runner's open files. The oldest one that never sent a whole request goes
+        first, so that they cannot keep the agent out either."""
+        with self.gate.lock:
+            if len(self.waiting) >= WAITING:
+                oldest = next(iter(self.waiting))
+                del self.waiting[oldest]
+                self.gate.crowded_out += 1
+                _cut(oldest)
+            self.waiting[request] = None
+        super().process_request(request, client_address)
+
+    def no_longer_waiting(self, request: Any) -> None:
+        with self.gate.lock:
+            self.waiting.pop(request, None)
+
+    def shutdown_request(self, request: Any) -> None:
+        self.no_longer_waiting(request)
+        super().shutdown_request(request)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exc_info()[1], ConnectionError):  # an agent that was killed hangs up anywhere
@@ -86,6 +116,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _refuse(self, status: int, why: str) -> None:
         self.server.gate.note({"end": "refused", "why": why})
         self._say(status, why)
+
+    def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+        """What the base class refuses by itself, such as another method or a header that is too long. It would repeat
+        the request's own words and leave no note."""
+        self._refuse(int(code), "not a request that is passed on")
 
     def do_GET(self) -> None:
         if self.path == READY:
@@ -119,18 +154,22 @@ class _Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "not a chat completion")
         if asked.get("model") != gate.model:
             return self._refuse(404, "only this run's model is passed on")
-        if not gate.start_clock():
+        self.server.no_longer_waiting(self.connection)
+        no_entry = gate.enter()
+        if no_entry == CLOSED:
             gate.note({"end": "refused_after_the_deadline"})
-            return self._say(503, "the time for this task is over")
+            return self._say(503, CLOSED)
+        if no_entry:
+            return self._refuse(429, no_entry)
         sent = {name: (self.headers.get(header), pattern) for name, (header, pattern) in _CLIENT.items()}
-        entry = {**facts(asked), "client": {name: value if re.fullmatch(pattern, value) else OTHER for name, (value, pattern) in sent.items() if value},
+        entry = {**facts(asked), "client": {name: (re.fullmatch(pattern, value) or {1: OTHER})[1] for name, (value, pattern) in sent.items() if value},
                  "reached_the_server": False, "request_bytes": len(body), "at_seconds": gate.since_start()}
         started = time.monotonic()
         try:
             self._pass_on(gate, body, entry)
         finally:
             entry["seconds"] = round(time.monotonic() - started, 3)
-            gate.note(entry)
+            gate.leave(entry)
 
     def _pass_on(self, gate: "ModelGate", body: bytes, entry: Dict[str, Any]) -> None:
         self.close_connection, started, reading, handed_over = True, time.monotonic(), None, False
@@ -144,7 +183,7 @@ class _Handler(BaseHTTPRequestHandler):
             both = (server.sock, self.connection)
             if not gate.watch(both, True):
                 entry["end"] = "cut_at_the_deadline"
-                return self._say(503, "the time for this task is over")
+                return self._say(503, CLOSED)
             threading.Thread(target=self._watch_agent, args=(server.sock, gone, finished), daemon=True).start()
             entry["reached_the_server"] = True
             server.request("POST", PATH, body=body, headers={"Content-Type": "application/json", "Accept": self.headers.get("Accept") or "*/*", "Connection": "close"})
@@ -161,16 +200,16 @@ class _Handler(BaseHTTPRequestHandler):
                 part = reply.read1(65536)
                 if not part:
                     break
-                entry.setdefault("first_byte_seconds", round(time.monotonic() - started, 3))
                 reading.see(part)
                 if not gate.still_open():  # asked for each part, because the tests can begin at any time
                     raise OSError("closed")
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
-                gate.last_reply_at = time.time()
+                if reading.began:
+                    entry.setdefault("first_byte_seconds", round(time.monotonic() - started, 3))
+                self._hand_over(b"%x\r\n%s\r\n" % (len(part), part))
                 handed_over = reading.last
             if reply.length:  # it promised more than it sent
                 raise http.client.IncompleteRead(b"")
-            self.wfile.write(b"0\r\n\r\n")
+            self._hand_over(b"0\r\n\r\n")
             entry["end"] = "answered" if reply.status == 200 and reading.whole() else "server_error" if reply.status != 200 else "server_lost"
         except (OSError, http.client.HTTPException, ValueError, AttributeError):  # AttributeError: the socket was closed under a read
             if handed_over and entry.get("status") == 200:
@@ -188,9 +227,17 @@ class _Handler(BaseHTTPRequestHandler):
             gate.watch(both, False)
             server.close()
 
+    def _hand_over(self, data: bytes) -> None:
+        try:
+            self.wfile.write(data)
+        finally:  # also if the write was cut: a part of it may have gone through
+            self.server.gate.last_reply_at = time.time()
+
     def _agent_there(self) -> bool:
         with contextlib.suppress(OSError, ValueError):
-            if not select.select([self.connection], [], [], 0)[0]:
+            waiting = select.poll()  # select() itself fails once Runner has more than 1,024 files open
+            waiting.register(self.connection, select.POLLIN)
+            if not waiting.poll(0):
                 return True
             return bool(self.connection.recv(1, socket.MSG_PEEK))
         return False
@@ -230,17 +277,23 @@ def facts(asked: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 class Reading:
-    """Finds the token counts in a reply that passes by. It never holds the reply back and never changes it."""
+    """Finds the token counts in a reply that passes by. It never holds the reply back and never changes it.
+
+    `began` says that something of the reply itself came by. llama-server sends an empty comment line every 30 seconds
+    while it still reads the prompt.
+    """
 
     def __init__(self, content_type: str) -> None:
+        self.began = False
         self.streamed, self.rest, self.last, self.reason, self.usage, self.skipping = "event-stream" in content_type, b"", False, None, None, False
 
     def see(self, part: bytes) -> None:
         self.rest += part
         if not self.streamed:
-            self.rest = self.rest[:MAX_REQUEST]
+            self.began, self.rest = True, self.rest[:MAX_REQUEST]
             return
         *lines, self.rest = self.rest.split(b"\n")
+        self.began = self.began or any(line.strip() and not line.startswith(b":") for line in (*lines, self.rest))  # an unfinished line too
         for line in lines:
             if not self.skipping:
                 self._line(line)
@@ -292,7 +345,8 @@ class ModelGate:
     Harbor stops waiting for an agent at its deadline and leaves it running. The gate then has to be closed, or the
     agent could go on asking while its work is tested. `over` says whether Harbor has gone on. It is asked before every
     request and every part of a reply. A signal can come late, so `last_reply_at` is kept too: only that time, compared
-    with the start of the tests, shows that the agent got nothing during them.
+    with the start of the tests, shows that nothing was handed over during them. It cannot show when a program read
+    what it had been given: one that reads late finds an earlier part of a reply in its buffer.
     """
 
     def __init__(self, base: str, model: str, key: str, seconds: Optional[float] = None, log: Optional[Path] = None, over: Callable[[], bool] = lambda: False) -> None:
@@ -305,7 +359,9 @@ class ModelGate:
         self.open, self.broken, self.started, self.closed_because = True, False, None, None  # type: ignore[var-annotated]
         self.entries: List[Dict[str, Any]] = []
         self.over, self.last_reply_at = over, None  # type: ignore[var-annotated]
-        self._lock, self._passing, self._timer = threading.RLock(), set(), None  # type: ignore[var-annotated]
+        self.lock, self._passing, self._timer = threading.RLock(), set(), None  # type: ignore[var-annotated]
+        self.crowded_out = self.underway = 0
+        self._left = threading.Condition(self.lock)
 
     def __enter__(self) -> "ModelGate":
         self.folder = Path(tempfile.mkdtemp(prefix="ig-gate-"))  # short: a socket's path may have about 100 characters. Only this user may enter it
@@ -321,6 +377,9 @@ class ModelGate:
 
     def __exit__(self, *_error: Any) -> None:
         self.close_route("the_try_ended")
+        with self._left:  # what was cut just now is still to be written down
+            if not self._left.wait_for(lambda: not self.underway, SETTLE_SECONDS):
+                self.broken = True
         self._server.shutdown()
         self._server.server_close()
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -330,24 +389,35 @@ class ModelGate:
             self.close_route("the_agent_ended")
         return self.open
 
-    def start_clock(self) -> bool:
-        """The first request starts the task's time. False once the route is closed."""
+    def enter(self) -> Optional[str]:
+        """Let one request in, or say why not. The first one starts the task's time. `leave` ends each."""
         self.still_open()
-        with self._lock:
-            if self.open and self.started is None:
+        with self.lock:
+            if not self.open:
+                return CLOSED
+            if self.underway >= AT_ONCE:
+                return "too many requests at once"
+            if self.started is None:
                 self.started = time.monotonic()
                 if self.seconds is not None:
                     self._timer = threading.Timer(self.seconds, self.close_route, ("deadline",))
                     self._timer.daemon = True
                     self._timer.start()
-            return self.open
+            self.underway += 1
+            return None
+
+    def leave(self, entry: Dict[str, Any]) -> None:
+        with self._left:
+            self.note(entry)
+            self.underway -= 1
+            self._left.notify_all()
 
     def since_start(self) -> float:
         return round(time.monotonic() - (self.started or time.monotonic()), 3)
 
     def close_route(self, why: str) -> None:
         """No request passes from now on, and one on its way is cut, which also stops the server's reply."""
-        with self._lock:
+        with self.lock:
             if self.open:
                 self.open, self.closed_because = False, why
             passing = list(self._passing)
@@ -359,7 +429,7 @@ class ModelGate:
 
     def watch(self, connections: Any, on: bool) -> bool:
         """The two ends of a request on its way, to be cut when the route closes."""
-        with self._lock:
+        with self.lock:
             if not on:
                 self._passing.discard(connections)
             elif self.open:
@@ -367,7 +437,7 @@ class ModelGate:
             return self.open
 
     def note(self, entry: Dict[str, Any]) -> None:
-        with self._lock:
+        with self.lock:
             self.entries.append(entry)
             if self.log is not None:
                 try:
@@ -377,8 +447,30 @@ class ModelGate:
                     self.broken = True
 
     def summary(self) -> Dict[str, Any]:
-        with self._lock:
-            return {**summarize(self.entries, self.broken, self.closed_because), "last_reply_at": self.last_reply_at}
+        with self.lock:
+            found = summarize(self.entries, self.broken, self.closed_because)
+            return {**found, "replies_not_finished": found["replies_not_finished"] + self.underway, "connections_closed_for_room": self.crowded_out, "last_reply_at": self.last_reply_at}
+
+
+def path_problem() -> Optional[str]:
+    """Why no gate could open its socket in this user's folder for temporary files, or None. Asked before a run starts."""
+    longest = 103 if sys.platform == "darwin" else 107  # what the system takes as a socket's path
+    if len(os.fsencode(tempfile.gettempdir())) + len("/ig-gate-12345678/model.sock") > longest:
+        return "the folder for temporary files has too long a name for a socket. Set TMPDIR to a shorter one, such as /tmp"
+    return None
+
+
+def read(log: Path) -> List[Dict[str, Any]]:
+    """The requests that a gate wrote down, also after its Runner was killed. Then the last line can be cut, and one on
+    its way at that moment is missing."""
+    try:
+        *lines, _cut_off = log.read_bytes().split(b"\n")
+    except FileNotFoundError:
+        return []
+    entries = [json.loads(line) for line in lines]
+    if not all(isinstance(entry, dict) and entry.get("end") in ENDS for entry in entries):
+        raise lane.HarnessError("a gate's record of another shape than Runner writes")
+    return entries
 
 
 def summarize(entries: List[Mapping[str, Any]], broken: bool = False, closed_because: Optional[str] = None) -> Dict[str, Any]:
@@ -404,6 +496,9 @@ def summarize(entries: List[Mapping[str, Any]], broken: bool = False, closed_bec
         counts = [entry.get(name) for entry in reached]
         found[name], found[name + "_at_least"] = None if None in counts else sum(counts), sum(count or 0 for count in counts)
     found.update({
+        # Any of these can have cost up to one whole reply, which no server log shows. An error has another status.
+        "replies_not_finished": sum(entry["end"] != "answered" and entry.get("status") in (None, 200) for entry in reached),
+        "replies_begun": sum(entry.get("status") == 200 and "first_byte_seconds" in entry for entry in reached),
         "requests_without_output_count": sum(entry.get("output_tokens") is None for entry in reached),
         "seconds": round(sum(entry["seconds"] for entry in asked), 3), "seconds_without_an_answer": round(sum(entry["seconds"] for entry in asked if entry["end"] != "answered"), 3),
         "sampler_sent": different("sampler_sent", ({name: entry["settings"][name] for name in SAMPLER if name in entry["settings"]} for entry in asked)),

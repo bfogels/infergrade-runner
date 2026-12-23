@@ -66,7 +66,9 @@ If you forget, the run stops within seconds and prints these two commands with y
   permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
   the step stops, and nothing more runs in it until the files can be read.
 - A task that the model answered gets no second answer, whatever then took its grade: a deadline, a network that failed
-  under its tests, or a lost result file. The step then has no score in this folder. Harbor (read from its source at
+  under its tests, or a lost result file. The step then has no score in this folder. One case is different: a task that a
+  stop, a limit or a kill cut off while the agent still worked starts again from the beginning, as with Harbor's own
+  resume. The report counts these in `cut_short_after_replies`. Harbor (read from its source at
   v0.30.0, not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
   task's container, so a process the agent leaves running could delete its test listing, which costs the grade, or write
   the reward itself; that is Harbor's shared-verifier design, upstream of this packet. Keep the packet's
@@ -141,6 +143,8 @@ after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a me
   only be measured again in a new folder. What has a grade is
   never asked again. A task container that fails to start before any network exists is an ordinary try
   without a grade in which the model never answered, and gets its one more try.
+- **An agent step has to match its conditions.** The packet works out the record of the conditions (`protocol`) from its
+  own request and the recorded tries. A step whose report says anything else, or says nothing, is not measured.
 - **An agent step that was cut off still counts for cost,** also the usual stop by the 5-hour limit in the
   middle of a task. The interrupted try's time and tokens are charged, its finished tasks are reported, the
   others are named, and the forecast is marked "from a part".

@@ -28,7 +28,7 @@ packet = importlib.util.module_from_spec(SPEC)
 with mock.patch.object(sys, "path", list(sys.path)):
     SPEC.loader.exec_module(packet)
 
-first, lane, agent = packet.first, packet.lane, packet.agent
+first, lane, agent, agent_protocol = packet.first, packet.lane, packet.agent, packet.agent_protocol
 COMMIT, SERVER = "c" * 40, "5" * 64
 MEASURED, FIRST = list(packet.STEPS), list(packet.FIRST_NIGHT)
 GPU = {"name": "NVIDIA GeForce RTX 4090", "memory.free": "24000", "driver_version": "580.1"}
@@ -102,9 +102,9 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     tasks = agent.chosen_tasks(pins, asked["tasks"])
     identity = {"request": asked_by(name, accelerator), "tasks_sha256": lane._digest(pins), "guard_sha256": lane._sha256_file(lane._resources() / "agent_tasks/network-guard.yaml"),
                 "harness": {"lock_sha256": lane.load_pins()["harnesses"]["harbor"]["lock_sha256"]}, "runner": {"code_sha256": [lane._sha256_file(Path(m.__file__)) for m in (agent, lane)]}}
-    trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0,
+    trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0, "agent_started": True, "context_summaries": 0,
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
-    made = {**dict.fromkeys(packet.AGENT_FIELDS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
+    made = {**dict.fromkeys(packet.AGENT_FIELDS), "agent": dict(agent.TERMINUS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
             "reported_server": {**seen(accelerator, asked["context_tokens"]), "context_tokens_for_the_agent": asked["context_tokens"]}, "docker": {"emulated": False, "architecture": "x86_64"}, "traffic": traffic_record(name, accelerator), "trials": trials, "experimental": True, "publishable": False,
             "benchmark": pins["benchmark"], "machine": {"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"] if accelerator == "cuda" else None},
             "set_aside": list(set_aside), "attempts": 1, "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
@@ -114,7 +114,9 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     unfinished = sum(row.get("ending") != "finished" for row in [*counted, *made["set_aside"]])
     made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0,
                        "unlogged_tokens_at_most": unfinished * asked["limits"]["output_tokens_per_reply"]}
+    count_the_log(made["summary"], asked["limits"])
     made["identity_sha256"] = lane._digest(made["identity"])
+    write_the_conditions(made)
     return made
 
 
@@ -130,7 +132,23 @@ def interrupted(report, task, seconds, tokens, reason="wall_time_limit", name="s
     if report["state"] != "complete":
         summary.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
     report["summary"] = {**summary, "interrupted_tries": tries, "unlogged_tokens_at_most": unfinished * limits["output_tokens_per_reply"]}
+    count_the_log(report["summary"], limits)
+    write_the_conditions(report)
     return report
+
+
+def write_the_conditions(report):
+    """As the lane does it, after everything else of the report is there."""
+    pins, request = agent.load_tasks(), report["identity"]["request"]
+    report["protocol"] = agent_protocol.record(request, report["agent"], agent.chosen_tasks(pins, request["tasks"]), pins, report["identity"], report["reported_server"],
+                                               report["trials"], report["set_aside"], agent.MAX_TRIES, report["summary"], False)
+
+
+def count_the_log(summary, limits):
+    """The log's own total, equal to the tries' total, and what follows for the token limit."""
+    logged = summary["server_output_tokens"]
+    over, reserved = logged is not None and logged > limits["total_output_tokens"], summary["unlogged_tokens_at_most"]
+    summary.update(server_log_output_tokens=logged, token_limit_kept=False if over else True if logged is not None and logged + reserved <= limits["total_output_tokens"] else None)
 
 
 def report_for(name, accelerator="cuda", **options):
@@ -455,7 +473,9 @@ class PacketTests(PacketCase):
         report = agent_report(name)
         summary = agent.summarize(report["trials"], len(report["trials"]), interrupted_tries=1)
         summary.update(interrupted_tries=1, unlogged_tokens_at_most=packet.AGENT["output_tokens_per_reply"])
+        count_the_log(summary, packet.AGENT)
         report["summary"] = summary
+        write_the_conditions(report)
         self.assertEqual(self.problem(name, report), "accepted")
         cost = packet.cost(name, report)
         self.assertEqual(cost["passed"], summary["passed"])
@@ -511,6 +531,7 @@ class PacketTests(PacketCase):
             valid = agent_report(name, accelerator)
             self.assertEqual(self.problem(name, valid, accelerator=accelerator), "accepted")
             del valid["reported_server"]["context_tokens_for_the_agent"]
+            write_the_conditions(valid)
             self.assertEqual(self.problem(name, valid, accelerator=accelerator), "accepted")
             for path, value in ((("experimental",), 1), (("publishable",), 0), (("identity", "request", "trials"), True),
                                 (("identity", "request", "limits", "time_multiplier"), True),
@@ -2600,6 +2621,7 @@ class RecordTypeTests(PacketCase):
                         report["set_aside"].append(row)
                 report = agent_report(name, change=edit)
                 report["summary"]["interrupted_tries"] = count
+                write_the_conditions(report)
                 self.assertEqual(self.problem(name, report) == "accepted", accepted, self.problem(name, report))
         for trial in (False, 0.0):
             report = agent_report(name, change=lambda made: made["trials"][0].update(trial=trial))  # noqa: B023
@@ -2664,6 +2686,7 @@ class UnprovenShapeTests(PacketCase):
         name, retried = self.report("finished_interruption")
         retried["set_aside"][-1]["ending"] = "interrupted:stop"
         retried["summary"]["unlogged_tokens_at_most"] += 16384
+        write_the_conditions(retried)
         self.assertIsNone(packet.agent_problem(name, retried, "cuda", SERVER, cut_off=True), "a real interruption in an earlier attempt")
 
 
@@ -2789,6 +2812,87 @@ class UnknownSpendTests(PacketCase):
         cut["summary"]["server_log_output_tokens"] = cap + 1
         record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
         self.assertIsNone(packet.finished_tasks(name, record, cut, "cuda", SERVER), "nor do the finished tasks of a cut-off step count then")
+
+    def lanes_own_report(self, name="strong-agent-native", stop_after=None):
+        """The lane's own code runs the packet's own request and writes the report. Harbor, Docker and the model are stand-ins."""
+        import test_agent_tasks as lane_tests
+        case = lane_tests.AccountingTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        request, tasks = packet.request_for(name, {"server": str(case.work / "llama-server"), "server_sha256": SERVER}, "cuda", case.work), agent.chosen_tasks(agent.load_tasks(), "sample_12")
+        (case.work / "llama-server").touch()
+        real, done = case.trial_into, []
+
+        def answered(job, **ending):
+            log = case.work / "out/private/server.log"
+            settings = {("temp" if key == "temperature" else key): value for key, value in lane.sampler(agent._as_panel(request)).items()}
+            log.write_text((log.read_text() if log.exists() else "") + "sampler chain: logits -> top-k -> top-p -> temp-ext -> dist\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / 5 tokens\n" % ", ".join("%s = %s" % item for item in settings.items()))
+            real(job, **{**ending, "digest": tasks[len(done)]["digest"]})
+            done.append(job)
+
+        def counted(traffic):
+            traffic.bridge, traffic.counted, traffic.looked, traffic.gone = case.work, (0, 0), 0.0, True
+        with contextlib.ExitStack() as stack:
+            for target, attribute, options in (
+                    (case, "trial_into", {"new": answered}), (lane, "check_files", {}), (lane, "machine_sample", {"side_effect": lambda: {"system": "Linux", "pressure_level": 0 if stop_after is None or len(done) < stop_after else 4}}),
+                    (agent, "image_bytes", {"return_value": 10**8}), (agent.Traffic, "new_task", {"new": counted}), (agent, "rated_mbit", {"return_value": 1000})):
+                stack.enter_context(mock.patch.object(target, attribute, **options))
+            _ran, (report,) = case.whole_runs(request, [], 1, seen=[{**seen("cuda", packet.settings(name, "cuda")["context_tokens"]), "vllm": None}], docker={"emulated": False, "architecture": "x86_64"},
+                                             machines={"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"]}, prepared={"lock_sha256": lane.load_pins()["harnesses"]["harbor"]["lock_sha256"]})
+        return json.loads((case.work / "out/report.json").read_text()), report
+
+    def test_the_packet_accepts_what_the_lane_really_writes(self):
+        """The lane's report gained fields once, and the packet then refused every agent step. No test had the two meet."""
+        saved, report = self.lanes_own_report()
+        self.assertEqual(saved, json.loads(json.dumps(report)))
+        self.assertEqual((saved["state"], saved["stopped_by"], saved["summary"]["graded"], saved["summary"]["token_limit_kept"]), ("complete", None, 12, True))
+        self.assertEqual(self.problem("strong-agent-native", saved), "its times do not add up", "the stand-in reports 90 seconds a task and takes none")
+        saved["wall_seconds"] = 2000.0  # the one value that is not the lane's
+        self.assertEqual(self.problem("strong-agent-native", saved), "accepted")
+        self.assertEqual((set(saved), set(saved["summary"])), (packet.AGENT_FIELDS, set(agent_report()["summary"])), "the fixture has the same fields")
+
+    def test_the_finished_tasks_of_a_stopped_lane_are_read_too(self):
+        name = "strong-agent-native"
+        saved, _report = self.lanes_own_report(name, stop_after=5)
+        self.assertEqual((saved["state"], saved["stopped_by"]), ("incomplete", "memory_pressure_critical"))
+        record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
+        saved["wall_seconds"] = 2000.0  # as above
+        self.assertEqual(len(packet.finished_tasks(name, record, saved, "cuda", SERVER)["trials"]), saved["summary"]["graded"])
+        saved["protocol"]["harness"]["retries"] = 99
+        self.assertIsNone(packet.finished_tasks(name, record, saved, "cuda", SERVER))
+
+    def test_other_conditions_than_the_packets_are_refused(self):
+        """WD-308: the record of the conditions was in the report, and nobody read it."""
+        name = "strong-agent-native"
+        record = {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}
+
+        def cut(report):
+            del report["trials"][5:]
+            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=4000.0)
+        pi = {"name": "pi", "version": "1.10.0", "shown_model_name": "m"}
+        for path, value in ((("protocol",), None), (("protocol",), {}), (("protocol", "rehearsal"), True), (("protocol", "agent", "name"), "pi"), (("protocol", "agent", "version_seen"), None), (("protocol", "benchmark", "tasks"), []),
+                            (("protocol", "benchmark", "commit"), "0" * 40), (("protocol", "harness", "retries"), 99), (("protocol", "load", "another_benchmark_at_the_start"), True), (("protocol", "load", "another_benchmark_at_the_start"), None),
+                            (("protocol", "network", "private_addresses"), "allowed"), (("protocol", "retries", "ended_tries_per_trial_at_most"), 3), (("protocol", "retries", "tries_started"), 13), (("protocol", "context", "reply_limit_asked"), 1),
+                            (("protocol", "sampler", "seen_in_the_servers_log"), None), (("protocol", "turns", "taken"), None), (("protocol", "something_new"), 1), (("agent",), pi), (("agent",), None)):
+            with self.subTest(path=path, value=value):
+                whole, part = agent_report(name), agent_report(name, change=cut)
+                self.assertEqual((self.problem(name, whole), len(packet.finished_tasks(name, record, part, "cuda", SERVER)["trials"])), ("accepted", 5))
+                for report in (whole, part):
+                    edit(*path, to=value)(report)
+                self.assertIn("record of the conditions" if path[0] == "protocol" else "not the run the packet asks for", self.problem(name, whole))
+                self.assertIsNone(packet.finished_tasks(name, record, part, "cuda", SERVER))
+        rehearsed = agent_report(name, change=edit("identity", "rehearsal", to=True))
+        self.assertTrue(rehearsed["protocol"]["rehearsal"])
+        self.assertIn("record of the conditions", self.problem(name, rehearsed))
+        unseen = agent_report(name, change=lambda report: [row.pop("agent_started") for row in report["trials"]])
+        self.assertIn("nothing shows which agent ran", self.problem(name, unseen))
+
+    def test_what_a_report_says_of_its_token_limit_follows_from_its_counts(self):
+        name = "strong-agent-native"
+        for kept in (False, None, 1):
+            wrong = agent_report(name)
+            wrong["summary"]["token_limit_kept"] = kept
+            self.assertIn("summary does not match", self.problem(name, wrong))
 
     def test_a_stop_with_unknown_spend_or_a_differing_log_total_gives_no_cost(self):
         name = "strong-agent-native"

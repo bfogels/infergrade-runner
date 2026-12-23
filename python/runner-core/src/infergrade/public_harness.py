@@ -715,10 +715,13 @@ def _running_programs(commands: str, arguments: str) -> List[str]:
     return names
 
 
-def competing_benchmark(servers: bool = True) -> bool:
-    """With servers=False an idle model server is allowed: it may be the one being measured."""
+def competing_benchmark(servers: bool = True) -> Optional[bool]:
+    """With servers=False an idle model server is allowed: it may be the one being measured. None if nobody could look."""
     unwanted = _BENCHMARKS | _SERVERS if servers else _BENCHMARKS
-    running = _running_programs(_output("ps", "-axo", "comm"), _output("ps", "-axo", "args"))
+    listed = _output("ps", "-axo", "comm"), _output("ps", "-axo", "args")
+    if not any(listed):  # even an empty list has a heading
+        return None
+    running = _running_programs(*listed)
     return any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running)
 
 

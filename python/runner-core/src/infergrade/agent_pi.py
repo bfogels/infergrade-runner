@@ -6,6 +6,8 @@ file and no test. A setting that Pi or Harbor cannot take is refused, never drop
 """
 from __future__ import annotations
 
+import contextlib
+from datetime import datetime
 import json
 import re
 import secrets
@@ -25,7 +27,8 @@ MIN_CONTEXT = SUMMARY_ROOM + 2 * KEPT
 OWN_RETRIES = 3  # after each failed reply in a row. Pi's own default, left alone
 ENDED = ("stop", "length")  # Pi ends a task with a reply that calls no tool
 FAILED = "agent_stopped_on_an_error"
-_FILE_NAME = re.compile(r"(?i)gguf|safetensors|(?:^|[-_.])(?:i?q[1-8](?:$|[-_.])|b?f(?:p)?16(?:$|[-_.])|fp8|int[48]|awq|gptq|exl[23]|[1-8]bit)")
+# Common names of files and quantizations. No pattern knows them all, so the guide asks for the plain name.
+_FILE_NAME = re.compile(r"(?i)gguf|ggml|onnx|mlx|safetensors|(?:^|[-_.])(?:(?:i|t)?q[1-8](?:$|[-_.k])|b?f(?:p)?16(?:$|[-_.])|(?:mx)?fp[48]|nf4|w\d+a\d+|int[48]|awq|gptq|exl[23]|(?:[1-8]|1[-_.]58)[-_.]?bit)")
 _FLAGS = {"temperature": "--temp", "top_k": "--top-k", "top_p": "--top-p", "min_p": "--min-p", "repeat_penalty": "--repeat-penalty", "repeat_last_n": "--repeat-last-n",
           "presence_penalty": "--presence-penalty", "frequency_penalty": "--frequency-penalty", "dry_multiplier": "--dry-multiplier",
           "xtc_probability": "--xtc-probability", "mirostat": "--mirostat"}
@@ -93,21 +96,33 @@ def setting_problem(panel: Mapping[str, Any], seen: Mapping[str, Any]) -> Option
     return None
 
 
-def read_session(text: str) -> Dict[str, Any]:
+def moment(written: Any) -> Optional[float]:
+    """A time that Harbor or Pi wrote, in seconds since 1970. A time without its zone is no known moment."""
+    with contextlib.suppress(TypeError, ValueError, AttributeError):
+        found = datetime.fromisoformat(written.replace("Z", "+00:00"))
+        return found.timestamp() if found.tzinfo else None
+    return None
+
+
+def read_session(data: bytes, until: Optional[float] = None) -> Dict[str, Any]:
     """How Pi's run went, from its own session file: numbers and known words only.
 
     Harbor starts Pi in a mode that reports success even if the last call to the model failed. Only this file tells an
     agent that was done from one that lost its model.
+
+    `until` is when Harbor stopped waiting for Pi. A late Pi goes on, and what the closed gate refuses it then is no
+    failed reply of the task's time. So replies after that moment are only counted, in `late_replies`. That is null if
+    a time is missing, and then every reply counts as one in time.
     """
-    found: Dict[str, Any] = {"turns": 0, "failed_replies": 0, "compactions": 0, "last_stop_reason": None, "last_reply_empty": None}
-    lines = text.split("\n")
+    found: Dict[str, Any] = {"turns": 0, "failed_replies": 0, "compactions": 0, "last_stop_reason": None, "last_reply_empty": None, "late_replies": 0}
+    lines, replies = data.split(b"\n"), []
     for number, line in enumerate(lines):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
         except ValueError:
-            if number == len(lines) - 1:  # cut while it was written, when Pi was stopped
+            if number == len(lines) - 1:  # cut while it was written, when Pi was stopped, perhaps inside a letter
                 break
             raise lane.HarnessError("a session file that Pi did not write whole") from None
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
@@ -120,6 +135,13 @@ def read_session(text: str) -> Dict[str, Any]:
         reason, parts = message.get("stopReason"), message.get("content")
         if not isinstance(reason, str) or not isinstance(parts, list):
             raise lane.HarnessError("a session file of a shape Pi does not write")
+        replies.append((moment(event.get("timestamp")), reason, parts))
+    if until is None or any(when is None for when, _reason, _parts in replies):
+        found["late_replies"] = None
+    for when, reason, parts in replies:
+        if found["late_replies"] is not None and when > until:
+            found["late_replies"] += 1
+            continue
         failed = reason in ("error", "aborted")
         found["failed_replies" if failed else "turns"] += 1
         found["last_stop_reason"] = reason if reason in ("stop", "length", "toolUse", "error", "aborted") else "not_recorded"
@@ -128,29 +150,39 @@ def read_session(text: str) -> Dict[str, Any]:
 
 
 def before_the_tests(gate: Mapping[str, Any], tests_began_at: Optional[float]) -> Dict[str, Any]:
-    """The gate's numbers, with the seconds from the last part of a reply to the start of the tests instead of clock times.
+    """The gate's numbers, with the seconds from the last handover to the start of the tests instead of clock times.
 
-    Both times are this machine's. Null if no reply was passed on or no tests are known. Less than zero means that the
-    agent still got something while it was tested.
+    Both times are this machine's. The handover can be of anything the server sent, also an error or an empty comment
+    line; `any_reply_passed_on` is about the model's own words. Null if nothing was handed over, if no tests are known,
+    or if the gate's times ended with a killed Runner. Zero or less means that something was handed over during the tests.
     """
-    last = gate["last_reply_at"]
-    return {**{name: value for name, value in gate.items() if name != "last_reply_at"}, "any_reply_passed_on": last is not None,
-            "last_reply_seconds_before_the_tests": None if last is None or tests_began_at is None else round(tests_began_at - last, 3)}
+    known, last = "last_reply_at" in gate, gate.get("last_reply_at")
+    return {**{name: value for name, value in gate.items() if name != "last_reply_at"}, "anything_passed_on": last is not None if known else None,
+            "any_reply_passed_on": gate["replies_begun"] > 0, "last_reply_seconds_before_the_tests": None if last is None or tests_began_at is None else round(tests_began_at - last, 3)}
 
 
 def replies_during_the_tests(gate: Mapping[str, Any]) -> Optional[bool]:
-    """Whether the agent got a part of a reply while it was tested. None if nothing shows it."""
-    if gate.get("any_reply_passed_on") is False:
+    """Whether the gate handed a part of a reply over while the agent's work was tested. None if nothing shows it."""
+    if gate.get("anything_passed_on") is False:
         return False
     ahead = gate.get("last_reply_seconds_before_the_tests")
     return None if ahead is None else ahead <= 0
 
 
-def accounting_problem(row: Mapping[str, Any], gate: Mapping[str, Any]) -> Optional[str]:
-    """A grade needs every reply of the agent to have come through the gate, all of them before the tests, and a gate that worked."""
+def versions_seen(gate: Mapping[str, Any]) -> List[str]:
+    """What the requests said of the program that sent them. It comes from the task's container, so it is no proof."""
+    named = (str(client.get("program")).partition("/") for client in gate["client"])
+    return sorted({version for name, _slash, version in named if name == NAME})
+
+
+def accounting_problem(row: Mapping[str, Any], gate: Mapping[str, Any], version: str) -> Optional[str]:
+    """A grade needs a gate that worked, the version asked for, every reply of the agent through the gate, and none
+    handed over during the tests."""
     if gate["gate_fault"]:
         return "the_model_gate_failed"
-    if gate["answered"] < (row.get("turns") or 0):
+    if set(versions_seen(gate)) - {version}:
+        return "another_version_of_the_agent_asked"
+    if gate["answered"] < (row.get("turns") or 0) + (row.get("context_summaries") or 0):  # the model writes each summary too
         return "the_gate_does_not_account_for_every_reply"
     if replies_during_the_tests(gate) is not False:
         return "the_model_may_have_answered_during_the_tests"

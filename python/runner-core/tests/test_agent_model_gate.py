@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from infergrade import agent_model_gate as gates
 from infergrade import public_harness as lane
@@ -18,6 +19,7 @@ KEY = "infergrade-0123456789abcdef0123456789abcdef"
 ASKED = {"model": "Example-9B", "stream": True, "stream_options": {"include_usage": True}, "store": False, "max_completion_tokens": 512,
          "messages": [{"role": "system", "content": "SECRET system"}, {"role": "user", "content": "SECRET task"}],
          "tools": [{"type": "function", "function": {"name": "bash", "description": "SECRET tool"}}]}
+PI = "pi/1.10.0 (linux; node/v22.21.1; x64)"  # what Pi 1.10.0 calls itself, from its public source
 USAGE = {"prompt_tokens": 40, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 30}}
 
 
@@ -32,6 +34,7 @@ STREAM = [line({"choices": [{"delta": {"content": "SECRET reply"}, "finish_reaso
 class StandIn(ThreadingHTTPServer):
     """A model server that keeps what reached it. `plan` says how it answers."""
     daemon_threads = True
+    request_queue_size = 128  # with Python's own 5, a burst of requests loses some of them
 
     def __init__(self, plan):
         self.plan, self.got, self.writing, self.cut = plan, [], threading.Event(), threading.Event()
@@ -51,25 +54,28 @@ class Answer(BaseHTTPRequestHandler):
         if plan == "dies":
             self.close_connection = True
             return self.connection.shutdown(socket.SHUT_RDWR)
-        parts = [json.dumps({"choices": [{"finish_reason": "stop"}], "usage": USAGE}).encode()] if plan == "whole" else [b'{"error": "SECRET"}'] if plan == "error" else STREAM
+        parts = [json.dumps({"choices": [{"finish_reason": "stop"}], "usage": USAGE}).encode()] if plan == "whole" else [b'{"error": "SECRET"}'] if plan == "error" else [b":\n\n"] if plan == "waits" else STREAM
         self.send_response(500 if plan == "error" else 200)
-        self.send_header("Content-Type", "text/event-stream" if parts is STREAM else "application/json")
+        self.send_header("Content-Type", "text/event-stream" if parts is STREAM or plan == "waits" else "application/json")
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         with contextlib.suppress(OSError):
+            if plan == "slow":  # it still reads the prompt
+                self.wfile.write(b"3\r\n:\n\n\r\n")
+                time.sleep(0.5)
             for part in parts[:1] if plan in ("breaks", "endless") else parts:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
             if plan == "breaks":
                 self.close_connection = True
                 return self.connection.shutdown(socket.SHUT_RDWR)
-            while plan == "endless":
+            while plan in ("endless", "waits"):
                 self.server.writing.set()
                 self.wfile.write(b"3\r\n: \n\r\n")
                 time.sleep(0.02)
             if plan == "lingers":
                 self.server.writing.wait(10)
             self.wfile.write(b"0\r\n\r\n")
-        if plan == "endless":
+        if plan in ("endless", "waits"):
             self.server.cut.set()
 
 
@@ -98,15 +104,16 @@ class GateTests(unittest.TestCase):
 
     def request(self, body=None, method="POST", path=gates.PATH, key=KEY, **headers):
         body = json.dumps(ASKED).encode() if body is None else body
-        found = {"Host": "x", "Content-Length": str(len(body)), "Authorization": "Bearer " + key, "User-Agent": "OpenAI/JS 6.10.0", "X-Stainless-Runtime-Version": "v22.21.1", **headers}
+        found = {"Host": "x", "Content-Length": str(len(body)), "Authorization": "Bearer " + key, "User-Agent": PI, "X-Stainless-Runtime-Version": "v22.21.1", **headers}
         return ("%s %s HTTP/1.1\r\n" % (method, path)).encode() + b"".join(b"%s: %s\r\n" % (name.encode(), value.encode()) for name, value in found.items() if value is not None) + b"\r\n" + body
 
     def ask(self, gate, *args, **options):
         """The status and the raw rest of the answer, read to its end."""
-        client, raw = self.connect(gate), b""
+        client, raw, deadline = self.connect(gate), b"", time.monotonic() + 20
         client.sendall(self.request(*args, **options))
         with contextlib.suppress(ConnectionResetError):
             while True:
+                self.assertLess(time.monotonic(), deadline, "a reply without an end")
                 part = client.recv(65536)
                 if not part:
                     break
@@ -131,7 +138,7 @@ class GateTests(unittest.TestCase):
             found = self.settled(gate)
             self.assertEqual((found["requests"], found["answered"], found["input_tokens"], found["output_tokens"], found["cached_tokens"]), (1, 1, 40, 7, 30))
             self.assertEqual((found["sampler_sent"], found["reply_limit_sent"], found["reasoning_effort_sent"], found["other_fields_sent"]), ([{}], [512], [None], []))
-            self.assertEqual(found["client"], [{"node": "v22.21.1", "program": "OpenAI/JS 6.10.0"}])
+            self.assertEqual(found["client"], [{"node": "v22.21.1", "program": "pi/1.10.0"}], "the platform in brackets is left out")
             self.assertEqual((len(found["system_sha256"]), len(found["tools_sha256"]), found["gate_fault"]), (1, 1, False))
 
     def test_only_one_kind_of_request_reaches_the_server(self):
@@ -145,6 +152,15 @@ class GateTests(unittest.TestCase):
             for number, (change, status) in enumerate(cases, 1):
                 with self.subTest(change=change):
                     self.assertEqual(self.ask(gate, **change)[0], status)
+                    self.assertEqual(self.settled(gate, number)["refused"], number)
+            number = len(cases)
+            for raw in (b"CONNECT 10.0.0.1:80 HTTP/1.1\r\n\r\n", b"PROPFIND / HTTP/1.1\r\n\r\n", b"GET / HTTP/9.9\r\n\r\n", b"GET / SECRET\r\n\r\n", b"GET /" + b"x" * 70000 + b" HTTP/1.1\r\n\r\n", b"GET / HTTP/1.1\r\n" + b"a: b\r\n" * 200 + b"\r\n"):
+                with self.subTest(raw=raw[:20]):  # refused by Python's own server class, and counted all the same
+                    client, number = self.connect(gate), number + 1
+                    client.sendall(raw)
+                    answer = client.recv(65536)
+                    self.assertNotIn(b"SECRET", answer)
+                    self.assertNotIn(b"PROPFIND", answer)
                     self.assertEqual(self.settled(gate, number)["refused"], number)
             self.assertEqual(server.got, [])
             self.assertEqual(gate.summary()["requests"], 0)
@@ -213,6 +229,95 @@ class GateTests(unittest.TestCase):
             self.assertTrue(server.cut.wait(10))
             self.assertEqual((self.settled(gate)["cut_at_the_deadline"], gate.summary()["closed_because"]), (1, "the_agent_ended"))
 
+    def test_idle_connections_keep_nobody_out(self):
+        """Any program in the task's container can open one. Each would hold an open file of Runner's."""
+        with self.way() as (gate, _server):
+            idle = [self.connect(gate) for _ in range(gates.WAITING + 40)]
+            self.assertEqual(self.ask(gate)[0], 200)
+            self.assertLessEqual(len(gate._server.waiting), gates.WAITING)
+            found = self.settled(gate)
+            self.assertEqual((found["answered"], found["connections_closed_for_room"], found["gate_fault"]), (1, 41, False))
+            self.assertEqual(idle[0].recv(1), b"", "the oldest one went first")
+
+    def test_requests_on_their_way_have_a_limit_too(self):
+        with self.way("endless") as (gate, server):
+            for _ in range(gates.AT_ONCE):
+                self.connect(gate).sendall(self.request())
+            deadline = time.monotonic() + 10
+            while gate.underway < gates.AT_ONCE and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(gate.underway, gates.AT_ONCE)
+            self.assertEqual(self.ask(gate)[0], 429)
+            self.assertEqual((gate.summary()["refused"], gate.summary()["replies_not_finished"]), (1, gates.AT_ONCE), "one on its way counts as well")
+        self.assertEqual((len(gate.entries), gate.underway, gate.summary()["replies_not_finished"], gate.summary()["gate_fault"]), (gates.AT_ONCE + 1, 0, gates.AT_ONCE, False), "all are written down before the gate is gone")
+
+    def test_an_agent_is_seen_also_with_many_open_files(self):
+        """select() cannot look at a file with a number above 1,023."""
+        with self.way() as (gate, _server), mock.patch.object(gates.select, "select", side_effect=ValueError("filedescriptor out of range in select()")):
+            self.assertEqual(self.ask(gate)[0], 200)
+            self.assertEqual(self.settled(gate)["answered"], 1)
+
+    def test_a_sign_of_life_is_no_part_of_a_reply(self):
+        """llama-server sends an empty comment line every 30 seconds while it reads the prompt."""
+        with self.way("slow") as (gate, _server):
+            self.ask(gate)
+            found = self.settled(gate)
+            self.assertGreaterEqual(found["longest_wait_seconds"], 0.5)
+            self.assertEqual((found["replies_begun"], found["answered"]), (1, 1))
+        with self.way("waits", seconds=0.3) as (gate, _server):
+            self.ask(gate)
+            found = self.settled(gate)
+            self.assertEqual((found["replies_begun"], found["cut_at_the_deadline"], found["replies_not_finished"], found["last_reply_at"] is None), (0, 1, 1, False))
+        for parts, began in (((b":\n\n", b": x\n"), False), ((b":\n\nda",), True), ((b'data: {"cho',), True), ((b"\r\n",), False)):
+            reading = gates.Reading("text/event-stream")
+            for part in parts:
+                reading.see(part)
+            self.assertIs(reading.began, began, parts)
+
+    def test_a_handover_that_was_cut_counts_with_its_time(self):
+        """The agent reads late, so the gate waits in the middle of a part. Then the tests begin."""
+        big = [STREAM[0]] + [line({"choices": [{"delta": {"content": "x" * 60000}, "finish_reason": None}]})] * 60
+        with mock.patch(__name__ + ".STREAM", big), self.way() as (gate, _server):
+            client = self.connect(gate)
+            client.sendall(self.request())
+            deadline, before = time.monotonic() + 10, None
+            while (before is None or before != gate.last_reply_at) and time.monotonic() < deadline:  # until nothing moves any more
+                before = gate.last_reply_at
+                time.sleep(0.3)
+            self.assertIsNotNone(before)
+            tests_began = time.time()
+            gate.close_route("the_agent_ended")
+            self.settled(gate)
+            self.assertGreater(gate.last_reply_at, tests_began)
+
+    def test_a_folder_name_that_is_too_long_is_found_before_a_run(self):
+        self.assertIsNone(gates.path_problem())
+        room = (103 if gates.sys.platform == "darwin" else 107) - len("/ig-gate-12345678/model.sock")
+        for length, fine in ((room, True), (room + 1, False)):
+            with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+                name = os.path.join(os.path.realpath(folder), "x" * length)[:length]
+                os.makedirs(name)
+                with self.subTest(length=length), mock.patch.object(tempfile, "tempdir", name):
+                    self.assertEqual(gates.path_problem() is None, fine)
+                    with contextlib.ExitStack() as stack:
+                        gate = gates.ModelGate("http://127.0.0.1:1/v1", "m", KEY)
+                        if fine:
+                            stack.enter_context(gate)
+                        else:
+                            self.assertRaises(OSError, gate.__enter__)
+
+    def test_what_a_gate_wrote_down_can_be_read_after_a_kill(self):
+        with self.way("breaks") as (gate, _server), tempfile.TemporaryDirectory() as folder:
+            self.ask(gate)
+            self.settled(gate)
+            kept = Path(folder) / "gate.jsonl"
+            self.assertEqual(gates.read(kept), [])
+            kept.write_bytes(gate.log.read_bytes() + b'{"end": "answ')
+            self.assertEqual(gates.summarize(gates.read(kept))["replies_not_finished"], 1)
+            for broken in (b'{"end": "answ\n{}\n', b"[]\n", b'{"end": "x"}\n'):
+                kept.write_bytes(broken)
+                self.assertRaises((lane.HarnessError, ValueError), gates.read, kept)
+
     def entry(self, **change):
         return {"end": "answered", "settings": {}, "other_fields": [], "system_sha256": None, "tools_sha256": None, "client": {}, "seconds": 2, "output_tokens": 5, **change}
 
@@ -222,6 +327,8 @@ class GateTests(unittest.TestCase):
                 found = gates.summarize([self.entry(), self.entry(end=end, output_tokens=count)])
                 self.assertEqual((found["output_tokens"], found["output_tokens_at_least"], found["answered"], found[end]), (total, least, 1, 1))
                 self.assertEqual((found["seconds"], found["seconds_without_an_answer"]), (4, 2))
+        for change, lost in (({"status": 200}, 1), ({}, 1), ({"status": 500}, 0), ({"reached_the_server": False}, 0)):
+            self.assertEqual(gates.summarize([self.entry(status=200), self.entry(end="server_lost", **change)])["replies_not_finished"], lost, change)
         self.assertEqual(gates.summarize([self.entry(), {"end": "refused", "why": "x"}])["output_tokens"], 5, "a refused request never reached the server")
 
     def test_a_list_that_was_cut_says_so(self):

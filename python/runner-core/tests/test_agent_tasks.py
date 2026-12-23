@@ -1,5 +1,6 @@
 """Agent-task lane. The opt-in half needs Docker on Linux, the prepared Harbor and a stand-in model server."""
 import contextlib
+from datetime import datetime, timedelta, timezone
 import inspect
 import errno
 import json
@@ -72,8 +73,9 @@ class AccountingTests(unittest.TestCase):
         self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests, tokens, printed=printed)
         return agents.read_trial(self.work / "job", TASK)
 
-    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True, printed=None):
-        """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed."""
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True, printed=None, done=None, failed=None):
+        """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed.
+        `done` and `failed` are when the agent stopped and when the error came, in seconds from now, or as Harbor wrote it."""
         shutil.rmtree(job, ignore_errors=True)
         job.parent.mkdir(parents=True, exist_ok=True)
         if not (job.parent / "job.json").exists():  # Runner writes it before every try
@@ -82,6 +84,7 @@ class AccountingTests(unittest.TestCase):
         for n in range(copies):
             folder = job / ("trial-%d" % n)
             folder.mkdir(parents=True)
+            when = lambda moment: (datetime.now(timezone.utc) + timedelta(seconds=moment)).isoformat() if type(moment) is int else moment  # noqa: E731
             (folder / "verifier").mkdir()
             if tests is not None:
                 (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
@@ -89,11 +92,11 @@ class AccountingTests(unittest.TestCase):
                 (folder / "verifier/test-stdout.txt").write_bytes(printed)
             (folder / "lock.json").write_text(json.dumps(lock))
             (folder / "result.json").write_text(json.dumps({"agent_info": info,
-                "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x"}, "verifier_result": {"rewards": rewards},
+                "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x", "occurred_at": when(failed) or "2026-12-19T10:01:31Z"}, "verifier_result": {"rewards": rewards},
                 "agent_result": {"n_input_tokens": 10, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}} if agent else None,
                 "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"},
                 "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"} if agent else None,
-                "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": "2026-12-19T10:01:30.5Z"} if agent else None, "verifier": None}))
+                "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": when(done) or "2026-12-19T10:01:30.5Z"} if agent else None, "verifier": None}))
 
     def test_only_a_trial_whose_tests_ran_counts(self):
         for change, status, passed, ending in (
@@ -102,7 +105,7 @@ class AccountingTests(unittest.TestCase):
                 ({"error": "AgentTimeoutError"}, "graded", True, "out_of_time"), ({"error": "VerifierTimeoutError"}, "ungraded", None, "error:VerifierTimeoutError"),
                 ({"error": "bad /srv/name"}, "ungraded", None, "error"), ({"rewards": None}, "ungraded", None, "finished"),
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
-                ({"turns": 0}, "ungraded", None, "no_reply_on_record"), ({"turns": 1, "tokens": 0}, "ungraded", None, "no_reply_on_record"),
+                ({"turns": 0}, "ungraded", None, "no_reply_on_record"), ({"turns": None, "tokens": 0, "error": "AgentTimeoutError", "rewards": {"reward": 0}}, "ungraded", None, "out_of_time"), ({"turns": 1, "tokens": 0}, "ungraded", None, "no_reply_on_record"),
                 ({"turns": 1, "tokens": 0, "error": "AgentTimeoutError", "rewards": {"reward": 0}}, "graded", False, "out_of_time"), ({"turns": 2, "tokens": 0}, "graded", True, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
                 ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"),
                 # A result that can earn no grade needs no test listing, whatever shape that has.
@@ -171,7 +174,7 @@ class AccountingTests(unittest.TestCase):
                 reader.start()
                 reader.join(10)
                 self.assertFalse(reader.is_alive(), "the Runner waits for the pipe")
-                self.assertEqual((found[0][0]["ending"], found[0][0]["agent_out_of_time"], found[0][0].get("tests_lost_to"), found[0][1]), ("tests_did_not_start", True, None, 0))
+                self.assertEqual((found[0][0]["ending"], found[0][0]["agent_out_of_time"], found[0][0].get("tests_lost_to"), found[0][1]), ("tests_did_not_start", True, None, None if name.startswith("agent") else 0))
 
     def test_a_try_with_other_settings_than_asked_for_is_not_read(self):
         """Harbor's own record against the job file. The control is every other test: they all read such a record."""
@@ -204,18 +207,81 @@ class AccountingTests(unittest.TestCase):
 
     def test_an_agents_own_count_is_a_total_only_if_nothing_can_be_missing(self):
         def row(tokens, **values):
-            return {"task": "a", "status": "ungraded", "passed": None, "ending": "finished", "output_tokens": tokens, "input_tokens": 1, "agent_out_of_time": False, "agent_started": True, **values}
-        for rows, total, least in (([row(5), row(6)], 11, 11), ([row(5), row(6, agent_out_of_time=True)], None, 11), ([row(5), row(0)], None, 5), ([row(5), row(None, agent_out_of_time=None)], None, 5),
+            return {"task": "a", "status": "ungraded", "passed": None, "ending": "finished", "output_tokens": tokens, "input_tokens": 1, "agent_out_of_time": False, "agent_started": True, "server_output_tokens": tokens, **values}
+        for rows, total, least in (([row(5), row(6)], 11, 11), ([row(5), row(6, agent_out_of_time=True)], None, 11), ([row(5), row(0)], 5, 5), ([row(5), row(6, server_output_tokens=8198)], None, 11), ([row(5), row(6, server_output_tokens=None)], None, 11), ([row(5), row(None, agent_out_of_time=None)], None, 5),
                                    ([row(5), row(None, agent_out_of_time=None, agent_started=False)], 5, 5), ([row(5), row(None, interrupted=True)], None, 5), ([], 0, 0)):
             found = agents.summarize(rows, 3)
             self.assertEqual((found["output_tokens"], found["output_tokens_at_least"]), (total, least), rows)
         with tempfile.TemporaryDirectory() as folder:
             self.work = Path(folder)
-            for number, (ending, kept) in enumerate((({}, True), ({"error": "AgentTimeoutError"}, None))):
+            for number, ending in enumerate(({}, {"error": "AgentTimeoutError"})):
                 self.work = Path(folder) / str(number)
                 self.work.mkdir()
                 report = self.whole_runs(self.attached(), [ending], 1)[1][0]
-                self.assertEqual((report["state"], report["summary"]["token_limit_kept"], report["agent"]), ("complete", kept, {"name": "terminus-2", "version": "2.0.0"}))
+                self.assertEqual((report["state"], report["summary"]["output_tokens"], report["summary"]["output_tokens_at_least"], report["summary"]["token_limit_kept"], report["agent"]),
+                                 ("complete", None, 5, None, {"name": "terminus-2", "version": "2.0.0"}), "an attached server shows no reply that was cut at the length limit")
+
+    def test_the_conditions_of_a_run_say_what_is_not_known(self):
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+            _ran, (report,) = self.answered([{}], 5)
+        said, limits = report["protocol"], report["identity"]["request"]["limits"]
+        self.assertEqual((said["agent"]["name"], said["agent"]["version_seen"], said["agent"]["not_pinned"], said["agent"]["client_seen"]), ("terminus-2", "2.0.0", ["tmux"], None))
+        self.assertEqual((said["context"]["summarizes_below_free_tokens"], said["context"]["reply_limit_asked"]), (8000 + limits["output_tokens_per_reply"], limits["output_tokens_per_reply"]))
+        self.assertEqual((said["sampler"]["set_by"], said["sampler"]["seen_in_the_servers_log"], said["sampler"]["sent_by_the_agent"]), ("each_request", True, None))
+        self.assertEqual((said["benchmark"]["changed_by_runner"], said["network"]["replies_during_the_tests"], said["reasoning"]["obeyed_by_the_model"]), (["network", "container_capabilities"], None, None))
+        self.assertEqual((said["retries"]["tries_started"], said["retries"]["interrupted_tries"], said["retries"]["cut_short_after_replies"], said["retries"]["after_an_interruption"]), (1, 0, 0, "again_from_scratch"))
+        self.assertEqual((said["load"]["another_benchmark_at_the_start"], said["load"]["other_model_servers_looked_for"], said["for_rankings"]), (False, True, False))
+        self.work = Path(self.work) / "attached"
+        self.work.mkdir()
+        request = self.attached(time_multiplier=2)
+        _ran, (report,) = self.whole_runs(request, [], 1)
+        said = report["protocol"]
+        self.assertEqual((said["sampler"]["seen_in_the_servers_log"], said["load"]["other_model_servers_looked_for"], said["engine"]["prompt_cache"], said["model"]["name_the_agent_sees"]), (None, False, None, None), "an attached server has no log here")
+        self.assertEqual((said["benchmark"]["changed_by_runner"][-1], said["benchmark"]["tasks"][0]["agent_deadline_seconds"]), ("agent_deadline", 2 * TASK["agent_seconds"]))
+
+    def test_one_start_in_which_nobody_could_look_stays_on_record(self):
+        for looked, found in (((False, False), False), ((None, False), None), ((False, None), None)):
+            with self.subTest(looked=looked), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.whole_runs(self.attached(), [NOT_STARTED, {}], 2, looked=looked)
+                self.assertEqual((len(ran), reports[1]["state"], reports[1]["protocol"]["load"]["another_benchmark_at_the_start"]), (2, "complete", found))
+        # A finished run keeps the facts it was made with.
+        with tempfile.TemporaryDirectory() as folder:
+            self.work = Path(folder)
+            _ran, reports = self.whole_runs(self.attached(), [{}], 2, looked=(False, None))
+            self.assertEqual([report["protocol"] for report in reports], [reports[0]["protocol"]] * 2)
+
+    def test_a_kept_limit_follows_from_the_counts_and_not_from_the_stop(self):
+        for used, least, reserved, kept in ((60, 60, 0, True), (100, 100, 0, True), (90, 90, 10, True), (101, 101, 0, False), (90, 90, 11, None), (None, 60, 0, None), (None, 101, 0, False), (0, 0, 0, True)):
+            self.assertIs(agents.limit_kept(used, least, reserved, 100), kept, (used, least, reserved))
+        for label, limit, logged, kept in (("within", 1000, 60, True), ("passed as the task ended", 40, 60, False)):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}) as sample:
+                self.work = Path(folder)
+                request = agent_request(self.work)
+                request["limits"].update(total_output_tokens=limit)
+                with mock.patch.object(agents.TrafficWatch, "__enter__", lambda watch: sample.configure_mock(return_value={"pressure_level": 4}) or watch):
+                    _ran, (report,) = self.answered([{}], logged, request=request, polls=[None, 0])
+                self.assertIs(report["summary"]["token_limit_kept"], kept, report["stopped_by"])
+
+    def test_a_log_that_cannot_be_read_leaves_the_count_open_until_it_can(self):
+        """Zero would say that the model never answered, and the task would run again."""
+        for more in (0, 7):
+            with self.subTest(more=more), tempfile.TemporaryDirectory() as folder, mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}):
+                self.work = Path(folder)
+                request, broken, real = agent_request(self.work), [], agents.log_count
+                none = {"error": "VerifierTimeoutError", "rewards": None}
+
+                def read(log, asked, kept=None):
+                    return None if broken else real(log, asked, kept)  # noqa: B023
+                with mock.patch.object(agents, "log_count", read), mock.patch.object(agents, "read_trial", side_effect=lambda *args, real=agents.read_trial: (real(*args), broken.append(1))[0]):  # noqa: B023
+                    ran, (first,) = self.answered([none], 5, request=request)
+                (row,) = first["trials"]
+                self.assertEqual((row["server_output_tokens"], row["server_output_tokens_at_least"], first["stopped_by"]), (None, 5, "server_log_could_not_be_read"))
+                self.assertEqual((first["summary"]["server_output_tokens"], first["summary"]["server_output_tokens_at_least"], first["summary"]["token_limit_kept"]), (None, 5, None))
+                if more:
+                    self.generate(request, more)
+                again, (last,) = self.answered([{}], 9, request=request, resumed=True)
+                self.assertEqual((len(ran), len(again), [row["server_output_tokens"] for row in last["trials"]], "server_output_tokens_at_least" in last["trials"][0]), (1, 0, [5 + more], False))
 
     def test_missed_deadlines_are_counted_once_for_each_trial(self):
         def row(trial, missed, **more):
@@ -228,7 +294,7 @@ class AccountingTests(unittest.TestCase):
 
     def test_no_score_unless_every_trial_was_graded(self):
         def row(task, passed, status="graded"):
-            return {"task": task, "status": status, "passed": passed, "ending": "finished", "output_tokens": 5, "agent_out_of_time": False}
+            return {"task": task, "status": status, "passed": passed, "ending": "finished", "output_tokens": 5, "server_output_tokens": 5, "agent_out_of_time": False}
         full = agents.summarize([row("a", True), row("b", False)], 2)
         self.assertEqual((full["passed"], full["rate"], full["output_tokens"]), (1, 0.5, 10))
         self.assertIsNotNone(full["wilson_95"])
@@ -238,12 +304,17 @@ class AccountingTests(unittest.TestCase):
 
     def test_a_successful_retry_has_one_grade_and_both_tries_cost_resources(self):
         final = {"task": "a", "trial": 0, "status": "graded", "passed": True, "ending": "finished", "turns": 2,
-                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 19, "unreadable_replies": 1, "agent_out_of_time": False}
-        first = dict(final, status="ungraded", passed=None, ending="tests_did_not_start", server_output_tokens=30)
+                 "agent_seconds": 10.0, "server_output_tokens": 20, "input_tokens": 100, "output_tokens": 20, "unreadable_replies": 1, "agent_out_of_time": False}
+        first = dict(final, status="ungraded", passed=None, ending="tests_did_not_start", server_output_tokens=30, output_tokens=30)
         found = agents.summarize([final], 1, [first])
         self.assertEqual((found["graded"], found["passed"], found["run_again"]), (1, 1, 1))
         self.assertEqual((found["turns"], found["input_tokens"], found["output_tokens"], found["server_output_tokens"], found["unreadable_replies"]),
-                         (4, 200, 38, 50, 2))
+                         (4, 200, 50, 50, 2))
+        # One try that does not say makes the total unknown, and never smaller. A try without an agent used nothing.
+        for name, change, total, least in (("turns", {"turns": None}, None, 2), ("unreadable_replies", {"unreadable_replies": None}, None, 1), ("server_output_tokens", {"server_output_tokens": None}, None, 20),
+                                           ("turns", {"turns": None, "agent_started": False}, 2, 2), ("input_tokens", {"input_tokens": None}, None, 100)):
+            changed = agents.summarize([final], 1, [{**first, **change}])
+            self.assertEqual((changed[name], changed[name + "_at_least"]), (total, least), name)
         self.assertEqual(found["time_per_task"]["total_seconds"], 20.0)
 
     def test_time_per_task_counts_first_tries_and_never_fills_in_a_missing_time(self):
@@ -315,7 +386,7 @@ class AccountingTests(unittest.TestCase):
     IDENTIFIED = {"build": "b1", "chat_template_sha256": "t", "served_model_sha256": "m", "context_tokens_per_slot": 65536, "slots": 1,
                   "gpu_layers_offloaded": None, "gpu_layers_total": None}
 
-    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None, stopping=None):
+    def whole_runs(self, request, endings, times, seen=None, after=None, resumed=False, listed=None, machines=None, pressure=None, docker=None, killed=False, cleaned=True, polls=None, stopping=None, prepared=None, looked=None):
         """Runs and resumes with Harbor, Docker and the model replaced. `endings` are the options of each trial in turn."""
         ran = []
 
@@ -345,14 +416,16 @@ class AccountingTests(unittest.TestCase):
                 stopping()  # what the server writes as it shuts down
 
         patches = {agents: {"fetch_tasks": self.work, "check_docker": docker or {"emulated": False}, "clean_up": cleaned, "fetch_guard": None, "pull": None, "put_back": None, "environment": {}, "image_disk": self.work},
-                   lane: {"verify_prepared": {}, "readiness_problem": None, "competing_benchmark": False}}
+                   lane: {"verify_prepared": prepared or {}, "readiness_problem": None, "competing_benchmark": False}}
         with contextlib.ExitStack() as stack:
             for module, values in patches.items():
                 for name, value in values.items():
                     stack.enter_context(mock.patch.object(module, name, return_value=value))
             stack.enter_context(mock.patch.object(agents, "_server", server))
             stack.enter_context(mock.patch.object(lane, "observe_server", side_effect=lambda *_args: after or now[0]))
-            stack.enter_context(mock.patch.object(agents, "this_machine", side_effect=lambda: {"gpus": machines.pop(0) if machines else []}))
+            stack.enter_context(mock.patch.object(agents, "this_machine", side_effect=lambda: machines if isinstance(machines, dict) else {"gpus": machines.pop(0) if machines else []}))
+            if looked:
+                stack.enter_context(mock.patch.object(lane, "competing_benchmark", side_effect=looked))
             if pressure:
                 stack.enter_context(mock.patch.object(lane, "machine_sample", side_effect=pressure))
             stack.enter_context(mock.patch.object(agents, "_listed", side_effect=lambda *_args: listed.pop(0) if listed else "same"))
@@ -479,6 +552,16 @@ class AccountingTests(unittest.TestCase):
         with log.open("a") as handle:
             handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / %d tokens\n" % (
                 ", ".join("%s = %s" % item for item in settings.items()), tokens))
+
+    def answered(self, endings, tokens, times=1, request=None, **options):
+        """Managed runs in which the server logs `tokens` for each try."""
+        request, real = request or agent_request(self.work), self.trial_into
+
+        def logged(job, **ending):
+            self.generate(request, tokens)
+            real(job, **ending)
+        with mock.patch.object(self, "trial_into", logged):
+            return self.whole_runs(request, endings, times, **options)
 
     def test_a_completed_retry_keeps_its_grade_but_cannot_claim_a_total_time(self):
         request = agent_request(self.work)
@@ -1060,6 +1143,35 @@ class AccountingTests(unittest.TestCase):
 
     PASSED = {"turns": 3}
 
+    def test_a_stop_that_removes_the_containers_is_not_taken_for_the_end_of_the_try(self):
+        """Harbor keeps the first error, and that is the command that failed in a container that was gone. Seen with
+        Harbor's own command line: RuntimeError with Terminus 2, NonZeroAgentExitCodeError with Pi."""
+        none = {"rewards": None}
+        for label, ending, more, kept in (
+                ("a command failed", {"error": "RuntimeError", **none, "done": 60, "failed": 60}, 1, None), ("Pi's command failed", {"error": "NonZeroAgentExitCodeError", **none, "done": 60, "failed": 60}, 1, None),
+                ("the agent gave up, then the tests could not start", {"error": "RuntimeError", **none, "done": 60, "failed": 61}, 1, None),
+                ("in the setup", {**NOT_STARTED, "failed": 60}, 1, None),
+                # These had ended before the stop. A second answer would replace the first.
+                ("the agent was done", {"error": "RuntimeError", **none, "done": -5, "failed": 60}, 0, "error:RuntimeError"), ("it was late", {"error": "AgentTimeoutError", **none, "done": -5, "failed": -5}, 0, "out_of_time"),
+                ("its tests ran", {"error": "RuntimeError", **none, "done": 60, "failed": 60, "printed": b"x"}, 0, agents.TESTS_CUT),
+                ("no zone in a time", {"error": "RuntimeError", **none, "done": 60, "failed": "2126-12-19T10:01:31"}, 0, "error:RuntimeError")):
+            for killed in (None, "while it is read"):
+                with self.subTest(label, killed=killed), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    ran, _first, last = self.stopped(ending, 0 if ending.get("agent") is False else 60, killed)
+                    self.assertEqual((ran, last["state"], last["summary"]["passed"], last["summary"]["tries_used_up"]), (more, *(("complete", 1, 0) if more else ("incomplete", None, 1))))
+                    self.assertEqual([row["ending"] for row in last["trials"] if row["status"] != "graded"], [kept] if kept else [])
+                    self.assertEqual((last["summary"]["interrupted_tries"], last["summary"]["cut_short_after_replies"]), (more, more if killed or ending.get("agent") is not False else 0))
+
+    def test_stops_during_the_setup_never_use_up_the_one_more_try(self):
+        with mock.patch.object(lane, "machine_sample", return_value={"pressure_level": 0}) as sample, mock.patch.object(agents.time, "sleep"):
+            for number in range(3):
+                with mock.patch.object(agents.TrafficWatch, "__enter__", lambda watch: sample.configure_mock(return_value={"pressure_level": 4}) or watch):
+                    self.whole_runs(agent_request(self.work), [{**NOT_STARTED, "failed": 60}], 1, polls=[None, 0], resumed=number > 0)
+                sample.return_value = {"pressure_level": 0}
+            _ran, (last,) = self.answered([{}], 5, resumed=True)
+        self.assertEqual((last["state"], last["summary"]["interrupted_tries"], last["summary"]["run_again"], last["summary"]["cut_short_after_replies"]), ("complete", 3, 0, 0))
+
     def stopped(self, ending, tokens=0, killed=None):
         """One managed run that is stopped, or killed, just when Harbor wrote `ending`. Then it resumes twice with a task that would pass."""
         request = agent_request(self.work)
@@ -1075,8 +1187,12 @@ class AccountingTests(unittest.TestCase):
                 sample.return_value = {"pressure_level": 4}
                 return watch
             if killed:
-                with self.assertRaises(SystemExit):
-                    self.whole_runs(request, [ending], 1, killed=killed)
+                now = contextlib.ExitStack()
+                if killed == "while it is read":  # after the stop had removed the containers
+                    now.enter_context(mock.patch.object(agents, "read_trial", side_effect=SystemExit))
+                    now.enter_context(mock.patch.object(agents.TrafficWatch, "__enter__", enter))
+                with now, self.assertRaises(SystemExit):
+                    self.whole_runs(request, [ending], 1, **({"polls": [None, 0]} if killed == "while it is read" else {"killed": killed}))
                 first = None
             else:
                 with mock.patch.object(agents.TrafficWatch, "__enter__", enter):
@@ -1104,7 +1220,7 @@ class AccountingTests(unittest.TestCase):
                     self.assertEqual((ran, last["state"], last["summary"]["passed"]), (more, "complete" if more else "incomplete", 1 if more else None))
                     rows = [*last["trials"], *last["set_aside"]]
                     self.assertEqual([row["ending"] for row in rows if not row.get("interrupted") and row["status"] != "graded"], [kept] if kept else [])
-                    self.assertEqual((last["summary"]["cut_short_after_replies"], last["summary"]["server_output_tokens"]), (int(not kept and bool(tokens)), tokens + 5 * more))
+                    self.assertEqual((last["summary"]["cut_short_after_replies"], last["summary"]["server_output_tokens"]), (int(not kept), tokens + 5 * more))
                     if first and kept and not more:
                         self.assertEqual([(row["ending"], row["server_output_tokens"]) for row in first["trials"]], [(kept, tokens)])
 

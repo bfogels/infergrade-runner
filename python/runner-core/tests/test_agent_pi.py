@@ -32,8 +32,8 @@ def pi_request(work, **changes):
     return {**request, "agent": {"name": "pi", "version": "1.10.0", "shown_model_name": "Example-9B"}, **changes}
 
 
-def message(reason, text="done", role="assistant"):
-    return {"type": "message", "id": "x", "message": {"role": role, "stopReason": reason, "content": [{"type": "text", "text": text}] if text else []}}
+def message(reason, text="done", role="assistant", when="2026-12-19T10:00:30.000Z"):
+    return {"type": "message", "id": "x", "timestamp": when, "message": {"role": role, "stopReason": reason, "content": [{"type": "text", "text": text}] if text else []}}
 
 
 def session(*reasons, extra=()):
@@ -67,10 +67,10 @@ class RequestTests(unittest.TestCase):
                 ("little room", {"server": {**pi_request(self.work)["server"], "context_tokens": agent_pi.MIN_CONTEXT - 1}}, "at least")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, why):
                 agents.validate_request(pi_request(self.work, **change))
-        for name in ("Example-9B-Q4_K_M", "example-q8", "Example-9B.gguf", "Example-9B-GPTQ", "Example-fp16", "Example-9B-BF16", "Example-4bit", "Example-IQ4_XS", "org/Example", "two words"):
+        for name in ("Example-9B-Q4_K_M", "example-q8", "Example-9B.gguf", "Example-9B-GPTQ", "Example-fp16", "Example-9B-BF16", "Example-4bit", "Example-IQ4_XS", "org/Example", "two words", "Example-9B-NF4", "Example-9B-4-bit", "Example-9B-TQ1_0", "Example-20b-MXFP4", "Example-9B-W4A16", "Example-9B-1.58bit", "Example-9B-Q4KM", "Example-ggml", "Example-9B-onnx"):
             with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "plain name"):
                 agents.validate_request(pi_request(self.work, agent={**agent, "shown_model_name": name}))
-        for name in ("Example-9B", "Qwen4-14B", "gemma-5-27b-it", "Mistral-Q-Large", "Llama-4.1-8B-Instruct"):
+        for name in ("Example-9B", "Qwen4-14B", "gemma-5-27b-it", "Mistral-Q-Large", "Llama-4.1-8B-Instruct", "BitNet-b1.58-2B-4T", "gemma-5-12b-it-qat"):
             with self.subTest(name):
                 agents.validate_request(pi_request(self.work, agent={**agent, "shown_model_name": name}))
 
@@ -129,14 +129,33 @@ class SessionTests(unittest.TestCase):
     def test_what_a_session_says(self):
         for text, turns, failed, last in ((session("toolUse", "stop"), 2, 0, "stop"), (session("toolUse", "error", "toolUse", "length"), 3, 1, "length"), (session("toolUse", "error", "error"), 1, 2, "error"),
                                           (session("toolUse") + '{"type": "mess', 1, 0, "toolUse"), (session(), 0, 0, None), (session("a word of the model"), 1, 0, "not_recorded")):
-            found = agent_pi.read_session(text)
+            found = agent_pi.read_session(text.encode())
             self.assertEqual((found["turns"], found["failed_replies"], found["last_stop_reason"]), (turns, failed, last))
-        found = agent_pi.read_session(session("stop", extra=[{"type": "compaction", "summary": "x"}, message(None, role="user")]))
+        found = agent_pi.read_session(session("stop", extra=[{"type": "compaction", "summary": "x"}, message(None, role="user")]).encode())
         self.assertEqual((found["compactions"], found["turns"], found["last_reply_empty"]), (1, 1, False))
-        self.assertTrue(agent_pi.read_session(json.dumps(message("stop", text="")))["last_reply_empty"])
+        self.assertTrue(agent_pi.read_session(json.dumps(message("stop", text="")).encode())["last_reply_empty"])
         for broken in ('{"type": "mess\n' + session("stop"), "[]\n", '{"type": 1}\n', '{"type": "message", "message": {"role": "assistant"}}\n'):
             with self.subTest(broken), self.assertRaises(lane.HarnessError):
-                agent_pi.read_session(broken)
+                agent_pi.read_session(broken.encode())
+
+    def test_a_last_line_may_be_cut_inside_a_letter(self):
+        whole, last = session("toolUse").encode(), json.dumps(message("stop", text="\u8bed\u8a00"), ensure_ascii=False).encode()
+        cut = last[:last.index("\u8bed".encode()) + 1]
+        self.assertRaises(UnicodeDecodeError, cut.decode)
+        self.assertEqual(agent_pi.read_session(whole + cut)["turns"], 1)
+        self.assertEqual(agent_pi.read_session(whole + last)["turns"], 2, "a whole last line without its end counts")
+        with self.assertRaises(lane.HarnessError):
+            agent_pi.read_session(cut + b"\n" + whole)
+
+    def test_what_a_late_pi_does_is_counted_apart(self):
+        """Its gate is closed then. Those refusals are no failed replies of the task's time."""
+        late = "2026-12-19T10:02:00.000Z"
+        text = (session("toolUse") + "".join(json.dumps(message("error", when=late)) + "\n" for _ in range(4))).encode()
+        until = agent_pi.moment("2026-12-19T10:01:30.5Z")
+        for limit, data, wanted in ((until, text, (1, 0, "toolUse", 4)), (None, text, (1, 4, "error", None)), (until, text + json.dumps(message("stop", when=None)).encode(), (2, 4, "stop", None)),
+                                    (until, session("toolUse", "stop").encode(), (2, 0, "stop", 0))):
+            found = agent_pi.read_session(data, limit)
+            self.assertEqual((found["turns"], found["failed_replies"], found["last_stop_reason"], found["late_replies"]), wanted)
 
 
 class RunTests(unittest.TestCase):
@@ -149,6 +168,7 @@ class RunTests(unittest.TestCase):
         """A stand-in model server, and each try's gate with what Harbor's process gets to know of it."""
         self.routes, real = [], agents._model_route
         with gate_tests.StandIn(plan) as server:
+            self.server = server
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
 
             @contextlib.contextmanager
@@ -161,12 +181,12 @@ class RunTests(unittest.TestCase):
                 yield server
             server.shutdown()
 
-    def ask(self, known, key=None):
+    def ask(self, known, key=None, **headers):
         """One request as the relay hands it over. Returns the status."""
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(10)
             client.connect(known["INFERGRADE_GATE_FOLDER"] + "/model.sock")
-            client.sendall(gate_tests.GateTests.request(None, key=key or known["OPENAI_API_KEY"]))
+            client.sendall(gate_tests.GateTests.request(None, key=key or known["OPENAI_API_KEY"], **headers))
             raw = b""
             with contextlib.suppress(ConnectionResetError):
                 while True:
@@ -176,13 +196,16 @@ class RunTests(unittest.TestCase):
                     raw += part
         return int(raw.split()[1])
 
-    def trial_into(self, job, asks=2, said=None, change=None, sessions=1, tested=0.0, **options):
+    def trial_into(self, job, asks=2, said=None, change=None, sessions=1, tested=0.0, lost=0, program=gate_tests.PI, counted=7, **options):
         """Harbor's stand-in: the agent asks `asks` times, and `said` is the session file that Pi leaves. The tests begin
-        `tested` seconds after that, by Harbor's clock."""
+        `tested` seconds after that, by Harbor's clock. Before that, `lost` replies break off, which no log shows."""
+        for _ in range(lost):
+            with mock.patch.object(self.server, "plan", "breaks"):
+                self.ask(self.routes[-1][1])
         for _ in range(asks):
-            self.ask(self.routes[-1][1])
+            self.ask(self.routes[-1][1], **{"User-Agent": program})
             self.generate(json.loads(json.dumps(self.request)), 7)
-        lane_tests.AccountingTests.trial_into(self, job, turns=None, tokens=7 * asks, **options)
+        lane_tests.AccountingTests.trial_into(self, job, turns=None, tokens=counted * asks, **options)
         folder = job / "trial-0/agent/pi/sessions"
         folder.mkdir(parents=True)
         for number in range(sessions):
@@ -215,7 +238,7 @@ class RunTests(unittest.TestCase):
         for path in (path for path in (self.work / "out").rglob("*") if path.is_file()):
             self.assertNotIn(known["OPENAI_API_KEY"].encode(), path.read_bytes(), path.name)
         protocol = report["protocol"]
-        self.assertEqual((protocol["agent"]["version_asked"], protocol["agent"]["version_seen"], protocol["agent"]["dependencies_pinned"]), ("1.10.0", None, False))
+        self.assertEqual((protocol["agent"]["version_asked"], protocol["agent"]["version_seen"], "npm_packages_that_pi_needs" in protocol["agent"]["not_pinned"]), ("1.10.0", "1.10.0", True))
         self.assertEqual((protocol["sampler"]["set_by"], protocol["sampler"]["sent_by_the_agent"], protocol["sampler"]["seen_in_the_servers_log"]), ("server_default", [{}], True))
         self.assertEqual((protocol["turns"], protocol["network"]["replies_during_the_tests"], protocol["reasoning"]["obeyed_by_the_model"]), ({"limit": None, "taken": 2}, False, None))
         self.assertEqual((protocol["context"]["reply_limits_sent"], protocol["for_rankings"], protocol["model"]["name_the_agent_sees"]), ([512], False, "Example-9B"))
@@ -240,13 +263,74 @@ class RunTests(unittest.TestCase):
             ran, reports = self.go({"rewards": {"reward": 0}, "asks": 0, "said": session("error", "error")}, {"rewards": {"reward": 0}, "said": session("toolUse", "stop")}, times=2)
         self.assertEqual((len(ran), reports[0]["trials"][0]["ending"], reports[1]["summary"]["passed"], reports[1]["state"]), (2, agents.NO_REPLY, 0, "complete"))
 
-    def test_a_deadline_is_graded_also_without_a_reply(self):
-        for asks, said in ((1, session("toolUse")), (0, session())):
-            with self.subTest(asks=asks), tempfile.TemporaryDirectory() as folder, self.world():
+    def test_a_deadline_is_graded_only_if_the_model_was_asked(self):
+        for asks, lost, said, wanted in ((1, 0, session("toolUse"), ("graded", False)), (0, 1, session(), ("graded", False)), (0, 0, session(), ("ungraded", None))):
+            with self.subTest(asks=asks, lost=lost), tempfile.TemporaryDirectory() as folder, self.world():
                 self.work = Path(folder)
-                _ran, (report,) = self.go({"rewards": {"reward": 0}, "error": "AgentTimeoutError", "asks": asks, "said": said})
+                _ran, (report,) = self.go({"rewards": {"reward": 0}, "error": "AgentTimeoutError", "asks": asks, "lost": lost, "said": said})
                 (row,) = report["trials"]
-                self.assertEqual((row["status"], row["passed"], row["ending"], row["agent_out_of_time"]), ("graded", False, "out_of_time", True))
+                self.assertEqual((row["status"], row["passed"], row["ending"], row["agent_out_of_time"]), (*wanted, "out_of_time", True))
+
+    def test_each_reply_that_broke_off_is_charged_and_never_called_nothing(self):
+        """Pi asks again after one. The server's log shows none of them, and Pi writes them down with zero tokens."""
+        for lost, reserved, total in ((0, 0, 14), (1, 512, None), (3, 1536, None)):
+            with self.subTest(lost=lost), tempfile.TemporaryDirectory() as folder, self.world():
+                self.work = Path(folder)
+                _ran, (report,) = self.go({"lost": lost})
+                summary = report["summary"]
+                self.assertEqual((report["state"], summary["unlogged_tokens_at_most"], summary["output_tokens"], summary["input_tokens"] is None, summary["output_tokens_at_least"], report["trials"][0]["gate"]["replies_not_finished"]),
+                                 ("complete", reserved, total, bool(lost), 14, lost))
+
+    def test_a_reply_that_broke_off_allows_no_second_answer(self):
+        """The model had begun to answer, although the server's log shows nothing."""
+        failed = {"rewards": {"reward": 0}, "asks": 0, "said": session("error", "error")}
+        with self.world():
+            ran, reports = self.go({**failed, "lost": 2}, {}, times=2)
+        self.assertEqual((len(ran), reports[1]["state"], reports[1]["summary"]["run_again"], reports[1]["summary"]["output_tokens"]), (1, "incomplete", 0, None))
+        with tempfile.TemporaryDirectory() as folder, self.world() as server:
+            self.work, server.plan = Path(folder), "error"
+            with mock.patch.object(self, "generate"):  # an error of the server is no answer
+                ran, reports = self.go(*[{**failed, "asks": 2, "counted": 0}] * 2, times=2)
+        self.assertEqual((len(ran), reports[1]["summary"]["run_again"], reports[1]["trials"][0]["gate"]["any_reply_passed_on"], reports[1]["trials"][0]["gate"]["anything_passed_on"]), (2, 1, False, True))
+
+    def test_replies_that_only_the_server_shows_are_not_called_no_reply(self):
+        for said, ending in ((session("error", "error"), agent_pi.FAILED), (session(), agents.NOT_IN_ITS_RECORD)):
+            with self.subTest(ending), tempfile.TemporaryDirectory() as folder, self.world():
+                self.work = Path(folder)
+                ran, reports = self.go({"rewards": {"reward": 0}, "said": said}, {}, times=2)
+                self.assertEqual((len(ran), reports[1]["trials"][0]["ending"], reports[1]["trials"][0]["server_output_tokens"]), (1, ending, 14))
+
+    def test_another_version_that_names_itself_leaves_the_grade_unproven(self):
+        for program, seen, stopped in (("pi/1.11.0 (linux; node/v22.21.1; x64)", "1.11.0", "another_version_of_the_agent_asked"), ("curl/8.5.0", None, None)):
+            with self.subTest(program), tempfile.TemporaryDirectory() as folder, self.world():
+                self.work = Path(folder)
+                _ran, (report,) = self.go({"program": program})
+                self.assertEqual((report["stopped_by"], report["protocol"]["agent"]["version_seen"]), (stopped, seen))
+
+    def test_a_summary_of_the_history_is_a_reply_too(self):
+        row, gate = {"turns": 2, "context_summaries": 1}, {"gate_fault": False, "client": [], "anything_passed_on": True, "last_reply_seconds_before_the_tests": 1.0}
+        self.assertEqual(agent_pi.accounting_problem(row, {**gate, "answered": 2}, "1.10.0"), "the_gate_does_not_account_for_every_reply")
+        self.assertIsNone(agent_pi.accounting_problem(row, {**gate, "answered": 3}, "1.10.0"))
+
+    def test_a_stop_and_a_kill_keep_what_the_gate_counted(self):
+        """Three replies break off, then the try is stopped or its Runner killed. Each can have cost a whole reply."""
+        for killed, reserved in ((False, 1536), (True, 2048)):  # after a kill, one more can have been on its way
+            with self.subTest(killed=killed), tempfile.TemporaryDirectory() as folder, self.world():
+                self.work = Path(folder)
+                ending = {"lost": 3, "asks": 0, "error": "CancelledError", "rewards": None, "said": session("error", "error", "error")}
+                pressed = mock.patch.object(lane, "machine_sample", side_effect=[{"pressure_level": level} for level in [0] * 4 + [4] * 200])
+                kill = mock.patch.object(agents, "read_trial", side_effect=SystemExit) if killed else contextlib.nullcontext()
+                with kill, contextlib.ExitStack() as stack:
+                    if not killed:
+                        stack.enter_context(pressed)
+                    else:
+                        stack.enter_context(self.assertRaises(SystemExit))
+                    self.go(ending, polls=[None, 0])
+                _ran, (last,) = self.go({}, resumed=True)
+                (cut,) = last["set_aside"]
+                self.assertEqual((last["state"], cut["gate"]["replies_not_finished"], last["summary"]["unlogged_tokens_at_most"], last["summary"]["cut_short_after_replies"], last["summary"]["output_tokens"]),
+                                 ("complete", 3, reserved, 1, None))
+                self.assertIs(last["protocol"]["network"]["replies_during_the_tests"], False, "the interrupted try had no tests")
 
     def test_a_reply_that_went_around_the_gate_leaves_the_grade_unproven(self):
         with self.world():
@@ -269,9 +353,10 @@ class RunTests(unittest.TestCase):
                                  ("complete", None, 1, False) if seen is False else ("incomplete", "the_model_may_have_answered_during_the_tests", None, seen))
 
     def test_nothing_is_claimed_for_a_try_without_the_gates_numbers(self):
-        gate = {"any_reply_passed_on": True, "last_reply_seconds_before_the_tests": 2.0}
+        gate = {"anything_passed_on": True, "last_reply_seconds_before_the_tests": 2.0}
         for rows, wanted in (([{"gate": gate}], False), ([{"gate": gate}, {}], None), ([{"gate": gate}, {"agent_started": False}], False), ([], None),
-                             ([{"gate": {**gate, "last_reply_seconds_before_the_tests": -1.0}}, {}], True), ([{"gate": {"any_reply_passed_on": False, "last_reply_seconds_before_the_tests": None}}], False)):
+                             ([{"gate": {**gate, "last_reply_seconds_before_the_tests": -1.0}}, {}], True), ([{"gate": {"anything_passed_on": False, "last_reply_seconds_before_the_tests": None}}], False),
+                             ([{"gate": {"anything_passed_on": None, "last_reply_seconds_before_the_tests": None}}], None), ([{"gate": gate}, {"interrupted": True}], False)):
             self.assertIs(agent_protocol._during_the_tests(rows), wanted, rows)
 
     def test_another_version_or_a_second_session_is_not_read(self):

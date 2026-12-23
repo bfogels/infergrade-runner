@@ -41,7 +41,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
 import server_packet_a as first  # noqa: E402 - shared helpers; packet A itself is not changed
-from infergrade import agent_tasks as agent  # noqa: E402
+from infergrade import agent_protocol, agent_tasks as agent  # noqa: E402
 from infergrade import measurement_provenance as provenance  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_evidence as observed  # noqa: E402
@@ -144,7 +144,7 @@ LIBRARY_MISMATCH = "the server libraries differ from the packet runtime"
 LATE_RESULT = "finished after the time limit and cannot count in this folder"
 
 AGENT_FIELDS = {
-    "report_version", "experimental", "publishable", "state", "stopped_by", "evidence_tier", "benchmark", "identity",
+    "report_version", "experimental", "publishable", "state", "stopped_by", "evidence_tier", "benchmark", "agent", "protocol", "identity",
     "identity_sha256", "reported_server", "machine", "docker", "attempts", "wall_seconds", "machine_before",
     "machine_after", "summary", "traffic", "trials", "set_aside"}
 
@@ -1032,7 +1032,8 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     asked, pins, identity, limits = settings(name, accelerator), agent.load_tasks(), report["identity"], settings(name, accelerator)["limits"]
     request = request_for(name, {"server": "", "server_sha256": server_sha256 or ""}, accelerator, Path())
     request["model"], request["server"] = ({key: value for key, value in request[part].items() if key not in ("path", "binary")} for part in ("model", "server"))
-    shown = {"report_version": agent.REPORT_VERSION, "experimental": True, "publishable": False, "stopped_by": report["stopped_by"] if cut_off else None, "benchmark": pins["benchmark"]}
+    shown = {"report_version": agent.REPORT_VERSION, "experimental": True, "publishable": False, "stopped_by": report["stopped_by"] if cut_off else None, "benchmark": pins["benchmark"],
+             "agent": agent.TERMINUS}
     # Verify the exact pinned request independently of the report's own identity digest.
     if not first._same(shown, {key: report[key] for key in shown}) or lane._digest(identity["request"]) != lane._digest(request) \
             or identity["tasks_sha256"] != lane._digest(pins) \
@@ -1116,9 +1117,10 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     log_total = {key: summary[key] for key in ("server_log_output_tokens",) if key in summary}
     if any(value is not None and (type(value) is not int or value < 0) for value in log_total.values()):
         return "the summary does not match its tasks"
-    if not cut_off and any(value is None for value in log_total.values()):
+    if not cut_off and log_total.get("server_log_output_tokens") is None:
         return "the server log's own token total is not known"  # a finished run settled it; without it nothing is concluded
-    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, summary):
+    told = {key: value for key, value in summary.items() if key != "token_limit_kept"}
+    if any(type(value) is not int or value < 0 for value in extra.values()) or not first._same({**expected, **extra, **log_total}, told):
         return "the summary does not match its tasks"
     attempts = [*trials, *report["set_aside"]]
     if extra["unlogged_tokens_at_most"] < sum(row["ending"] != "finished" for row in attempts) * limits["output_tokens_per_reply"]:
@@ -1127,9 +1129,22 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     used = max([summary["server_output_tokens"], *(value for value in log_total.values() if value is not None)])
     if used + extra["unlogged_tokens_at_most"] > limits["total_output_tokens"]:
         return "more output tokens were used than allowed"
+    # What the report says of its limit has to follow from its counts, as the lane works it out. Null: nobody knows.
+    logged = log_total.get("server_log_output_tokens")
+    kept = agent.limit_kept(logged, max(logged or 0, expected["server_output_tokens_at_least"], expected["output_tokens_at_least"]), extra["unlogged_tokens_at_most"], limits["total_output_tokens"])
+    if summary.get("token_limit_kept", "missing") is not kept:
+        return "the summary does not match its tasks"
     known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))
     if not 0 < report["wall_seconds"] <= limits["wall_seconds"] + 60 or known_seconds > report["wall_seconds"] + 60:
         return "its times do not add up"
+    # The conditions once more, from the pinned request, this code and the recorded tries. The report's own record has to
+    # say exactly this: another agent, task list, limit, network or number of retries is another experiment.
+    conditions = agent_protocol.record(identity["request"], agent.TERMINUS, agent.chosen_tasks(pins, asked["tasks"]), pins, identity, report["reported_server"], trials,
+                                       report["set_aside"], agent.MAX_TRIES, summary, False)
+    if "rehearsal" in identity or not first._same(conditions, report["protocol"]):
+        return "its record of the conditions does not match the run"
+    if conditions["agent"]["version_seen"] is None or (not cut_off and conditions["sampler"]["seen_in_the_servers_log"] is not True):
+        return "nothing shows which agent ran, or with which sampler"
     return None
 
 
