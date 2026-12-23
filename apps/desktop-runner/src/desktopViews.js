@@ -43,12 +43,36 @@ export function homePresentation(state = {}) {
       action: "Add Hugging Face token",
       target: "token",
     };
-  if (state.offline)
+  // This machine cannot tell which side is down.
+  if (state.offline && state.paired)
     return {
       title: "Needs attention",
-      sentence:
-        "Hub is offline; local checks and saved results are still available.",
+      sentence: state.listening
+        ? "Cannot reach InferGrade. Runner keeps trying, and goes on by itself when it can."
+        : "Could not reach InferGrade. Check your internet connection, then try again.",
       action: "Check connection",
+      target: "ready",
+    };
+  // Setting up comes by itself after connecting, and nothing here can speed it up.
+  if (state.paired && !state.runtimeAvailable && state.runtimeInstalling)
+    return {
+      title: "Setting up",
+      sentence: "Downloading llama.cpp, which runs the models. This happens once and can take a few minutes.",
+      action: "Setting up…",
+      target: "wait",
+    };
+  if (state.checking && state.paired)
+    return {
+      title: "Checking",
+      sentence: "Checking this machine and its connection to InferGrade.",
+      action: "Checking…",
+      target: "wait",
+    };
+  if (state.paired && !state.runtimeAvailable && state.engineFailure)
+    return {
+      title: "Needs attention",
+      sentence: escapeHtml(state.engineFailure),
+      action: "Try again",
       target: "ready",
     };
   if (state.admissionError && state.paired)
@@ -74,22 +98,13 @@ export function homePresentation(state = {}) {
       action: "See why",
       target: "run",
     };
-  if (state.failed || state.privateFailed || state.authFailure)
+  // Without a connection, connecting is the next step, whatever failed before.
+  if ((state.failed && (state.paired || state.hasRun)) || state.privateFailed)
     return {
       title: "Needs attention",
-      sentence: state.authFailure
-        ? "Reconnect this machine to continue."
-        : "This machine needs help before continuing.",
-      action: state.authFailure
-        ? "Reconnect in browser"
-        : state.hasRun || state.privateFailed
-          ? "Review current run"
-          : "Review settings",
-      target: state.authFailure
-        ? "connect"
-        : state.hasRun || state.privateFailed
-          ? "run"
-          : "settings",
+      sentence: "This machine needs help before continuing.",
+      action: state.hasRun || state.privateFailed ? "Review current run" : "Review settings",
+      target: state.hasRun || state.privateFailed ? "run" : "settings",
     };
   // Not being able to look is not the same as not being connected.
   if (!state.paired && state.pairingRead === "failed")
@@ -110,12 +125,20 @@ export function homePresentation(state = {}) {
       action: "Connect in browser",
       target: "connect",
     };
-  if (!state.runtimeAvailable)
+  if (!state.runtimeAvailable && state.runtimeRead)
     return {
       title: "Needs attention",
       sentence: "Set up the local runtime to run benchmarks on this machine.",
       action: "Make ready",
       target: "ready",
+    };
+  // Starting to listen checks everything else by itself.
+  if (!state.verified && !state.listening)
+    return {
+      title: "Not listening",
+      sentence: "Start listening to take benchmarks from Hub.",
+      action: "Start listening",
+      target: "listen",
     };
   if (!state.verified)
     return {
@@ -175,7 +198,7 @@ export const isUnpaired = (state = {}) => state.paired === false && state.pairin
 export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailure && !state.connectedBefore;
 export function renderHome(state = {}) {
   const hero = homePresentation(state);
-  return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"')}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
+  return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"' + (hero.target === "wait" ? ' aria-disabled="true"' : ""))}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
  <section class="assignment-panel card" data-assignment-panel data-state="${escapeHtml(state.assignment?.state || "idle")}" aria-label="Current run" ${!state.assignment || state.assignment.state === "idle" ? "hidden" : ""}>
  <p class="eyebrow" data-assignment-kicker>Current run</p><h2 tabindex="-1" data-assignment-title>${escapeHtml(state.assignment?.title || "No current run")}</h2><p class="sub" data-assignment-description>${escapeHtml(state.assignment?.description)}</p>
  <div data-assignment-progress-wrap ${state.assignment ? "" : "hidden"}><div class="progress-meta"><span data-assignment-phase role="status">${escapeHtml(state.assignment?.phase)}</span><span data-assignment-time>${escapeHtml(state.assignment?.time)}</span></div><div class="progress-bar" aria-hidden="true"><span data-assignment-progress-bar style="width:${Math.max(0, Math.min(100, Number(state.assignment?.progress) || 0))}%"></span></div><ol class="assignment-stages" aria-label="Benchmark stages">${[
@@ -293,7 +316,7 @@ function stageState(id, assignment) {
 
 function statusIcon(hero) {
   const paths =
-    hero.title === "Running"
+    ["Running", "Setting up", "Checking"].includes(hero.title)
       ? '<path d="M20 12a8 8 0 1 1-8-8"/>'
       : hero.title === "Ready"
         ? '<path d="m5 12 4 4L19 6"/>'

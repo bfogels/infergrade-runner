@@ -150,7 +150,8 @@ select {
 button {
   cursor: pointer;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.5;
 }
@@ -528,11 +529,14 @@ p {
   color: var(--amber);
 }
 .mark[data-state="paused"],
+.mark[data-state="not-listening"],
 .mark[data-state="connect-this-machine"] {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--muted);
 }
-.mark[data-state="running"] {
+.mark[data-state="running"],
+.mark[data-state="setting-up"],
+.mark[data-state="checking"] {
   animation: pulse 1.6s ease-in-out infinite;
 }
 button {
@@ -991,7 +995,9 @@ pre {
 .eyebrow {
   color: var(--muted);
 }
-.mark[data-state="running"] svg {
+.mark[data-state="running"] svg,
+.mark[data-state="setting-up"] svg,
+.mark[data-state="checking"] svg {
   animation: spin 1.4s linear infinite;
 }
 .desktop-admission {

@@ -21,6 +21,12 @@ import {
   catalogRuntimeRepairRequirement,
   desktopReadinessPresentation,
   hubAuthenticationFailure,
+  connectionEndedLine,
+  endedWithListener,
+  engineFailureMessage,
+  hubContactFromLine,
+  hubNotReached,
+  pairingFailureMessage,
   displayCacheArtifactName,
   firstRunHandoffFromDeepLink,
   firstRunHandoffFromParams,
@@ -940,4 +946,68 @@ test("a token is asked for only when Hugging Face itself refused the download", 
   // The refusing line says it once. Later lines do not say it again, for example after a token was saved.
   assert.equal(huggingFaceRefused([start, "curl: (22) The requested URL returned error: 403", "No matching run jobs are awaiting execution."]), false);
   assert.equal(huggingFaceRefused([]), false);
+});
+
+test("no answer from Hub is told apart from an answer, in the words of the app and of the worker", () => {
+  for (const text of [
+    "Could not reach Hub worker endpoint: error sending request for url (https://api.infergrade.com/v1/runners/register)",
+    "Could not reach Hub endpoint: timed out",
+    "Runner registration could not reach Hub: <urlopen error [Errno 8] nodename nor servname provided>",
+    "Could not reach Hub. Check your connection and try again.",
+  ]) assert.equal(hubNotReached(text), true, text);
+  for (const text of ["Hub worker request failed: HTTP 401: runner_token_expired", "could not download llama.cpp runtime: connection reset", "", undefined])
+    assert.equal(hubNotReached(text), false, String(text));
+});
+
+test("the worker says when it lost Hub and when it is back", () => {
+  assert.equal(hubContactFromLine("Hub connection interrupted: Hub returned HTTP 502. Retrying quietly."), false);
+  assert.equal(hubContactFromLine("✓ Hub connection restored."), true);
+  assert.equal(hubContactFromLine("✓ Runner connected · waiting for benchmarks from InferGrade Hub."), true);
+  for (const line of ["Claimed run run_1.", "note: Hub connection interrupted: x", ""]) assert.equal(hubContactFromLine(line), undefined, line);
+});
+
+test("a pasted code that did not work says why, and is never repeated", () => {
+  const failed = (status, detail = "x") => pairingFailureMessage(`Runner pairing failed: HTTP ${status}: ${detail}`);
+  assert.match(failed(404, "no pair code IGRP-SECRET1"), /does not know this code/);
+  assert.match(failed(409), /already used/);
+  assert.match(failed(410), /has expired/);
+  assert.match(failed(429), /Wait a minute/);
+  assert.match(failed(503), /could not check this code/);
+  assert.match(failed(403), /was not connected/);
+  // Without an answer the code can still be good.
+  assert.match(pairingFailureMessage("Could not reach Hub pairing endpoint: error sending request"), /try the same code again/);
+  for (const text of [failed(404, "no pair code IGRP-SECRET1"), failed(403, "IGRP-SECRET1"), pairingFailureMessage("IGRP-SECRET1")]) assert.doesNotMatch(text, /SECRET1/);
+});
+
+test("a failed engine setup says what it was for and what helps", () => {
+  assert.match(engineFailureMessage("could not download llama.cpp runtime: error sending request for url (x)"), /could not be downloaded\. Check your internet connection/);
+  assert.match(engineFailureMessage("could not unpack: No space left on device (os error 28)"), /not enough free disk space/);
+  const other = engineFailureMessage("checksum mismatch for /Users/someone/x");
+  assert.match(other, /could not be set up/);
+  assert.doesNotMatch(other, /someone|internet/);
+});
+
+test("a run that was under way is over when its listener ends", () => {
+  for (const phase of ["Preparing", "Running", "Uploading"]) {
+    assert.equal(endedWithListener({ phase, runId: "run_1", asked: true }).phase, "Interrupted");
+    assert.match(endedWithListener({ phase, runId: "run_1", asked: true }).description, /^Listening was stopped/);
+    assert.match(endedWithListener({ phase, runId: "run_1" }).description, /^Runner stopped/);
+  }
+  for (const phase of ["Complete", "Needs attention", "Interrupted", "Listening paused", "Ready to claim", "idle", ""])
+    assert.equal(endedWithListener({ phase, runId: "run_1", asked: true }), null, phase);
+  assert.equal(endedWithListener({ phase: "Running", runId: "" }), null);
+});
+
+test("only the worker's own sentence ends the connection", () => {
+  const line = "Runner token revoked or expired. Run 'infergrade pair' to re-pair. Cleared saved runner profile at /x.";
+  assert.equal(connectionEndedLine(line), true);
+  // The worker cannot tell which of the two it was. The command is for a terminal, not for this app.
+  const failure = hubAuthenticationFailure(line);
+  assert.equal(failure.title, "Connection ended");
+  assert.doesNotMatch(JSON.stringify(failure), /infergrade pair|revoked|expired/);
+  for (const other of [
+    "diagnostic: previous runner token expired, new pairing valid",
+    "runner_token_revoked seen in an old log",
+    "note: Runner token revoked or expired. Run 'infergrade pair' to re-pair.",
+  ]) assert.equal(connectionEndedLine(other), false, other);
 });

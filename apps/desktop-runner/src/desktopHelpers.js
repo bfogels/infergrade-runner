@@ -431,8 +431,70 @@ export function catalogRuntimeRepairRequirement(plan = {}) {
   return { targetName, runtimeBuildId };
 }
 
+// Both the app and the worker say "could not reach Hub" when no answer came at all.
+export const hubNotReached = (message = "") => /could not reach Hub\b/i.test(String(message || ""));
+
+// What the worker says while it listens: true when it lost Hub, false when it has it again,
+// undefined when the line is about something else.
+export function hubContactFromLine(line = "") {
+  if (/^Hub connection interrupted: /.test(line)) return false;
+  if (/^✓ (?:Hub connection restored\.|Runner connected\b)/.test(line)) return true;
+  return undefined;
+}
+
+// Why a pasted code did not connect this machine. Never repeats the code.
+export function pairingFailureMessage(message = "") {
+  const text = String(message || "");
+  if (hubNotReached(text) || /^Could not read Hub pairing response/.test(text)) {
+    return "Could not reach InferGrade. Check your internet connection, then try the same code again.";
+  }
+  const status = Number(text.match(/^Runner pairing failed: HTTP (\d{3})\b/)?.[1]);
+  if (status === 409) return "This code was already used. Get a new one in Hub.";
+  if (status === 410) return "This code has expired. Get a new one in Hub.";
+  if ([400, 404, 422].includes(status)) return "InferGrade does not know this code. Check it, or get a new one in Hub.";
+  if (status === 429) return "Too many tries. Wait a minute, then try again.";
+  if (status >= 500) return "InferGrade could not check this code. Try again in a moment.";
+  return "This machine was not connected. Get a new code in Hub and try again.";
+}
+
+// Why llama.cpp could not be set up, for somebody who never chose it.
+export function engineFailureMessage(message = "") {
+  const text = String(message || "");
+  if (/no space left|not enough (?:disk )?space|insufficient (?:free )?disk/i.test(text)) {
+    return "There is not enough free disk space to set up llama.cpp, which runs the models. Free some space, then try again.";
+  }
+  if (/error sending request|could not download|timed? ?out|dns|connection/i.test(text)) {
+    return "llama.cpp, which runs the models, could not be downloaded. Check your internet connection, then try again.";
+  }
+  return "llama.cpp, which runs the models, could not be set up. Try again. The reason is in Activity, under Live Runner logs.";
+}
+
+// A run is still shown as under way when its listener ends without a last word about it.
+export function endedWithListener({ phase = "", runId = "", asked = false } = {}) {
+  if (!runId || !["preparing", "downloading", "running", "uploading"].includes(String(phase).toLowerCase())) return null;
+  return {
+    phase: "Interrupted",
+    description: asked
+      ? "Listening was stopped before this benchmark finished. Check it in Hub before you start it again."
+      : "Runner stopped before this benchmark finished. Check it in Hub before you start it again.",
+  };
+}
+
+// The worker's own last line when Hub refuses its token. Other output can mention tokens too,
+// and must not make this machine look disconnected.
+export const connectionEndedLine = (line = "") => /^Runner token revoked or expired\. /.test(line);
+
 export function hubAuthenticationFailure(message = "") {
   const text = String(message || "");
+  // The worker cannot tell the two apart, so this does not either.
+  if (/runner token revoked or expired/i.test(text)) {
+    return {
+      invalid: true,
+      title: "Connection ended",
+      message: "This machine's connection to Hub has ended. Connect it again to take benchmarks.",
+      status: "Pair again",
+    };
+  }
   if (/runner_token_expired|runner token (?:has )?expired/i.test(text)) {
     return {
       invalid: true,

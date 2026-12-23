@@ -426,3 +426,46 @@ test("after a failed run Home says that it did not finish and leads to the reaso
 test("a stopped run can be dismissed, and the button is there only then", () => {
   assert.match(renderHome({}), /data-assignment-dismiss[^>]*hidden/);
 });
+
+test("Home says what this machine knows after it is opened again, and one press starts it", () => {
+  const opened = { paired: true, verified: false, listening: false };
+  // Nothing has been looked at yet, so nothing is called missing.
+  for (const state of [{ ...opened, runtimeAvailable: false, runtimeRead: false }, { ...opened, runtimeAvailable: true, runtimeRead: true }]) {
+    const home = homePresentation(state);
+    assert.deepEqual([home.title, home.action, home.target], ["Not listening", "Start listening", "listen"]);
+  }
+  assert.equal(homePresentation({ ...opened, runtimeAvailable: false, runtimeRead: true }).action, "Make ready");
+});
+
+test("setting up the engine is work in progress, and its failure can be tried again on Home", () => {
+  const state = { paired: true, runtimeAvailable: false, runtimeRead: true };
+  assert.equal(homePresentation({ ...state, runtimeInstalling: true, checking: true }).title, "Setting up");
+  assert.equal(homePresentation({ ...state, checking: true, engineFailure: "old" }).title, "Checking");
+  for (const busy of [{ runtimeInstalling: true }, { checking: true }]) assert.match(renderHome({ ...state, ...busy }), /data-action="wait" aria-disabled="true"/);
+  const failed = homePresentation({ ...state, engineFailure: "a <b> reason", failed: true });
+  assert.deepEqual([failed.sentence, failed.action, failed.target], ["a &lt;b&gt; reason", "Try again", "ready"]);
+  // An update of an engine that works does not take this machine's state away.
+  assert.equal(homePresentation({ ...ready, runtimeInstalling: true }).title, "Ready");
+  assert.doesNotMatch(renderHome(ready), /aria-disabled/);
+});
+
+test("without contact Home does not say which side is down, or that a connection is needed first", () => {
+  assert.match(homePresentation({ ...ready, offline: true }).sentence, /^Cannot reach InferGrade\. Runner keeps trying/);
+  assert.match(homePresentation({ ...ready, listening: false, offline: true }).sentence, /Check your internet connection/);
+  assert.equal(homePresentation({ ...ready, offline: true, running: true }).title, "Running");
+  assert.equal(homePresentation({ paired: false, offline: true }).title, "Connect this machine");
+});
+
+test("a failed connection leaves connecting as the next step", () => {
+  assert.equal(homePresentation({ paired: false, failed: true }).action, "Connect in browser");
+  assert.equal(homePresentation({ paired: false, failed: true, hasRun: true }).action, "Review current run");
+  assert.equal(homePresentation({ paired: true, failed: true }).action, "Review settings");
+  assert.equal(homePresentation({ paired: false, failed: true, authFailure: true }).action, "Reconnect in browser");
+});
+
+test("a token saved while listening says when it counts", async () => {
+  const { renderHf } = await import("./hfCredentials.js");
+  assert.match(renderHf({ state: { saved: true }, notYet: true }), /Saved\. To use it, stop listening and start again\./);
+  assert.doesNotMatch(renderHf({ state: { saved: true } }), /stop listening/);
+  assert.match(renderHf({ state: { saved: true }, notYet: true, error: "Read failed" }), /Read failed/);
+});
