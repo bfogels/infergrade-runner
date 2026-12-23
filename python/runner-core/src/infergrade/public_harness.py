@@ -1752,9 +1752,12 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
 
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
-                       identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
+                       identity: Mapping[str, Any], *, fresh_reviews: bool = False) -> List[Dict[str, Any]]:
     work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
-    shutil.copytree(private / "harness", work)
+    if fresh_reviews:
+        shutil.copytree(private / "harness/predictions", work / "predictions")
+    else:
+        shutil.copytree(private / "harness", work)
     # The answers to grade against come from the pinned dataset, never from the copy in the run's own folder.
     dataset.mkdir(mode=0o700)
     _write_rows(dataset, rows)
@@ -1784,6 +1787,8 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
         graded = _jsonl(scratch / "official" / ("replies-eval_results_%s.jsonl" % name))
         if [row["prompt"] for row in graded] != [row["prompt"] for row in rows]:
             raise HarnessError("the authors' scorer did not return every item")
+        if panel.get("panel_id") == IFBENCH_PILOT and any(type(row.get("follow_all_instructions")) is not bool for row in graded):
+            raise HarnessError("invalid IFBench author grade")
         grades[metric] = [float(row["follow_all_instructions"]) for row in graded]
     return grades
 

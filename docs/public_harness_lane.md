@@ -695,3 +695,18 @@ the private request and a path-free receipt for the matching b13368 runtime.
 A plan asks for one slot. GPU assignment, actual slot count, context and
 effective server settings remain unverified. Generic execution refuses this
 panel even with a matching receipt.
+
+### Local Spark cell under review
+
+The private ifbench_cell.advance API rechecks the setup, Packet A, prepared harness and files.
+Admission is closed. The managed adapter is a port of 5dde1ca1 for just Spark on GPU 0.
+Only inert adapters exercise the cell in tests. Keep the output directory private and intact.
+A reservation, checkpoint or grade error blocks reuse. Never start another directory to
+bypass it. Accounting covers only this directory, with wall seconds rounded up for each
+generation attempt, excluding independent offline regrades. Receipts are unsigned.
+
+The version 1 pilot_only projection binds to the canonical Runner plan digest. Only a
+complete 300-answer panel with matching native, fresh EvalScope and author grades has
+strict_passed. Incomplete attempts report counts and seconds. Unresolved regrades
+return refused without a score. Ambiguous wire histories fail closed with local receipts
+only. Inline tags and separate reasoning are independent counts. No ranking or admission.

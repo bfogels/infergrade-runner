@@ -1,0 +1,166 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from infergrade import ifbench_cell as pilot
+
+ROWS = [{"key": str(i), "prompt": "private-question-%s" % i, "instruction_id_list": ["rule"], "kwargs": [{"n": i}]}
+        for i in range(300)]
+SECRET = "private-answer"
+
+
+def hardware(index):
+    cards = ["0"]
+    proof = {"mode": "managed", "pid": 123, "added_mb": {k: 12001 for k in cards},
+             "server": {"build": "b13368-test", "gpu_layers_total": 30, "gpu_layers_offloaded": 30,
+                        "slots": 1, "context_tokens_per_slot": 49152, "chat_template_sha256": "a" * 64,
+                        "served_model_sha256": "b" * 64, "thinking_switch": True, "prompt_without_switch": "same_as_on"}}
+    text = "offloaded 30/30 layers to GPU\n" + "".join("CUDA%s model buffer size = 12000 MiB\n" % k for k in cards)
+    return proof, text
+
+
+def exchange(req, row):
+    generation = pilot.lane.generation_config(req)
+    generation.pop("timeout")
+    body = dict(model=req["model"]["label"], messages=[{"role": "user", "content": row["prompt"]}],
+                **generation.pop("extra_body"), **generation)
+    reply = {"usage": {"prompt_tokens": 5, "completion_tokens": 3},
+             "choices": [{"message": {"content": SECRET, "reasoning_content": "hidden"}, "finish_reason": "stop"}]}
+    return body, reply
+
+
+def synthetic(folder, req, panel, rows, home, index, prior, expected, deadline, entry, end=300):
+    from test_public_harness_saved_log import log_of
+    proof, log = hardware(index)
+    entry["proof"] = proof
+    first = entry["reservation"]["carried"]
+    entry["calls"] = end - first
+    used = pilot.lane.sampler(req)
+    used["temp"] = used.pop("temperature")
+    log += log_of([3] * entry["calls"], chain="logits -> top-k -> top-p -> temp-ext -> dist", **used)
+    (folder / "server.log").write_text(log)
+    (folder / "harness.log").write_text("redact-local-path /home/private")
+    (folder / "dataset").mkdir()
+    pilot.lane._write_rows(folder / "dataset", rows)
+    predictions, reviews = [], []
+    for i, row in enumerate(rows[:end]):
+        body, reply = exchange(req, row)
+        if i >= first:
+            (folder / "wire" / ("%03d.json" % i)).write_text(json.dumps({"body": body, "reply": reply, "template_tokens": 5}))
+        message = {"role": "assistant", "content": [{"type": "reasoning", "reasoning": "hidden"},
+                                                     {"type": "text", "text": SECRET}]}
+        both = {"index": i, "messages": body["messages"] + [message]}
+        output = {"usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001,
+                  "choices": [{"stop_reason": "stop", "message": message}]}
+        predictions.append(dict(both, metadata=row, model_output=output))
+        if end == 300:
+            reviews.append(dict(both, sample_score={"sample_metadata": row,
+                "score": {"status": "success", "value": {m: float(i % 2) for m in pilot.METRICS}}}))
+    for kind, values in (("predictions", predictions), ("reviews", reviews)):
+        path = folder / "harness" / kind / req["model"]["label"] / "ifbench_default.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(v) + "\n" for v in values))
+    return "finished" if end == 300 else "interrupted"
+
+
+class Cell(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        definition = pilot.plans.plan(pilot.plans.IFBENCH)
+        self.req = dict(definition["job"], model={"label": pilot.plans.SPARK},
+                        server={"mode": "managed", "gpu_layers": 99},
+                        sampler=definition["sampler"], seed=1)
+        self.panel = dict(pilot.lane.load_panel("ifbench-30-v1"), item_ids=[r["key"] for r in ROWS])
+        self.grades = [{m: float(i % 2) for m in pilot.METRICS} for i in range(300)]
+        self.authors = {m: [g[m] for g in self.grades] for m in pilot.METRICS}
+
+    def step(self, execute=synthetic):
+        with patch.object(pilot.lane, "_regrade_evalscope", return_value=self.grades), \
+             patch.object(pilot.lane, "_authors_grades", return_value=self.authors):
+            return pilot._advance(self.root, self.req, {}, self.root, self.panel, ROWS, execute)
+
+    def test_resume(self):
+        first = self.step(lambda *args: synthetic(*args, end=5))
+        self.assertEqual((first["answered"], first["strict_passed"]), (5, None))
+        result = self.step()
+        self.assertEqual(result["strict_passed"], 150)
+        self.assertEqual(result["attempts"], 2)
+        self.assertGreaterEqual(result["seconds_charged"], 2)
+        self.assertNotIn("private", json.dumps(result))
+        self.assertEqual(result, self.step(self.fail))
+
+    def test_disagreement_persists(self):
+        self.authors["prompt_level_strict"][0] = 1.0
+        self.assertEqual(self.step()["state"], "refused")
+        self.authors["prompt_level_strict"][0] = 0.0
+        self.assertIsNone(self.step()["strict_passed"])
+        self.assertEqual(pilot.read(self.root / "regrade.json")["state"], "disagreement")
+
+    def test_prior_grade_is_immutable(self):
+        def interrupted(*args):
+            synthetic(*args)
+            return "failed"
+
+        def changed(*args):
+            synthetic(*args)
+            path, = (args[0] / "harness/reviews").rglob("*.jsonl")
+            records = path.read_text().splitlines()
+            row = json.loads(records[0])
+            row["sample_score"]["score"]["value"]["prompt_level_strict"] = 1.0
+            records[0] = json.dumps(row)
+            path.write_text("\n".join(records))
+            return "finished"
+
+        self.assertEqual(self.step(interrupted)["state"], "incomplete")
+        with self.assertRaisesRegex(pilot.Refused, "carried grade"):
+            self.step(changed)
+
+    def test_ambiguous_draw_cannot_repeat(self):
+        def interrupted(folder, *args):
+            (folder / "wire/000.json").write_text("{}")
+            return "deadline"
+
+        for adapter in (interrupted, self.fail):
+            with self.assertRaisesRegex(pilot.Refused, "wire history"):
+                self.step(adapter)
+        receipt = pilot.read(self.root / "attempts/try1/receipt.json")
+        self.assertGreaterEqual(receipt["seconds"], 1)
+
+    def test_protocol_drift(self):
+        for change in ("sampler", "template", "pid"):
+            self.root = self.root / change
+            def drift(folder, *args):
+                synthetic(folder, *args, end=1)
+                if change == "sampler":
+                    log = folder / "server.log"
+                    log.write_text(log.read_text().replace("params:", "params: typ_p = 0.5,"))
+                elif change == "template":
+                    path = folder / "wire/000.json"
+                    pilot.save(path, dict(pilot.read(path), template_tokens=4))
+                else:
+                    args[-1]["proof"]["added_mb"]["0"] = 0
+                return "interrupted"
+
+            with self.subTest(change=change), self.assertRaises(pilot.Refused):
+                self.step(drift)
+
+    def test_admission_remains_closed(self):
+        with self.assertRaisesRegex(pilot.Refused, "pending"):
+            pilot._admitted_executor()
+
+    def test_regrade_noop_cannot_inherit_reviews(self):
+        self.step()
+        private = self.root / "attempts/try1/private"
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        identity = dict(self.req, generation=pilot.lane.generation_config(self.req))
+        with patch.object(pilot.lane, "read_rows", return_value=ROWS), \
+             patch.object(pilot.lane, "_offline"), patch.object(pilot.lane, "_closed_base", return_value="unused"), \
+             patch.object(pilot.lane, "harness_command", return_value=[]):
+            grades = pilot.lane._regrade_evalscope(self.root, private, scratch, self.panel,
+                                                   pilot.plans.SPARK, identity, fresh_reviews=True)
+        self.assertFalse(any(grades))
