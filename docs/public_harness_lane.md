@@ -12,8 +12,10 @@ too small to compare models.
 | Panel | Benchmark | Harness | Items |
 |---|---|---|---|
 | `ifbench-30-v1` | IFBench | EvalScope 1.16.0 | 30 of 300 |
+| `ifbench-300-v1` | IFBench | same | All 300, among them the 30 above |
 | `mmlu-pro-28-v1` | MMLU-Pro | Inspect 0.3.298, inspect-evals 0.30.0 | 2 in each of 14 subjects |
 | `bbeh-mini-46-v1` | BBEH mini | same | 2 in each of 23 tasks |
+| `bbeh-mini-460-v1` | BBEH mini | same | All 460, 20 in each task, among them the 46 above. The published set asks one question in two items with two answer keys. Both are kept |
 | `mmlu-pro-compare-350-v1`, `-700-v1`, `-1000-v1` | MMLU-Pro | same | The first 350, 700 or 1,000 of one fixed order, without the 28 above |
 | `super-gpqa-26-v1` | SuperGPQA | EvalScope 1.16.0 | 2 in each of 13 disciplines |
 | `mrcr-2needle-12-v1` | OpenAI MRCR | EvalScope 1.16.0 | 12 with 2 needles and 16K to 32K tokens |

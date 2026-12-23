@@ -62,13 +62,13 @@ class RealHarnessTests(unittest.TestCase):
         path = Path(request["model"]["path"] + ".requests")
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def run_until_interrupt(self, request, out):
+    def run_until_interrupt(self, request, out, after=8):
         path = Path(request["model"]["path"] + ".requests")
         stopped = threading.Event()
 
         def interrupt():
             while not stopped.wait(0.05):
-                if completed_requests(path) >= 8:
+                if completed_requests(path) >= after:
                     os.kill(os.getpid(), signal.SIGINT)
                     return
 
@@ -195,6 +195,35 @@ class RealHarnessTests(unittest.TestCase):
         self.assertLessEqual(set().union(*sent), allowed)
         regraded = lane.rescore(self.work / "out", self.cache)
         self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] > 0, regraded)
+
+    def test_the_complete_sets_can_be_interrupted_resumed_and_regraded(self):
+        """BBEH mini holds one question twice, with two answer keys. Here the second reply is right for the second item only."""
+        for name, size, behavior in (("bbeh-mini-460-v1", 460, {"answers": "bbeh", "again": "The answer is: ah\u0268ka"}), ("ifbench-300-v1", 300, {})):
+            with self.subTest(name):
+                work, panel = self.work / name, lane.load_panel(name)
+                work.mkdir()
+                request, out = dict(make_request(work, delay=0.02, **behavior), panel=name), work / "out"
+                request["limits"]["wall_seconds"] = 900  # a busy machine is no failure
+                first = self.run_until_interrupt(request, out, after=size // 10)
+                self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "interrupted", None))
+                report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+                self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", size), report["attempts"])
+                self.assertEqual([item["item_id"] for item in report["items"]], panel["item_ids"])
+                kept, asked = report["attempts"][1]["items_already_answered"], [body["messages"][0]["content"] for body in self.requests(request)]
+                self.assertTrue(0 < kept < size // 5, kept)
+                self.assertLessEqual(len(asked), size + 1, "at most the reply being written when it stopped is asked for again")
+                asked = asked[:kept] + asked[kept - size:]  # the harness asks in the panel's own order
+                if "sent_sha256" in panel:
+                    self.assertEqual([hashlib.sha256(question.encode()).hexdigest() for question in asked], panel["sent_sha256"])
+                else:
+                    home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+                    self.assertEqual(asked, [row["prompt"] for row in lane.read_rows(home, panel)])
+                if "again" in behavior:
+                    twice = [item for item, sent in zip(report["items"], panel["sent_sha256"]) if panel["sent_sha256"].count(sent) == 2]
+                    self.assertEqual([item["scores"] for item in twice], [{"correct": 0.0}, {"correct": 1.0}])
+                regraded = lane.rescore(out, self.cache)
+                self.assertTrue(regraded["harness_regrade_identical"], regraded)
+                self.assertEqual(public_harness_compare.load(out), report)
 
     def test_interrupt_resume_regrade_and_one_outcome_per_item(self):
         request = make_request(self.work, delay=0.25)

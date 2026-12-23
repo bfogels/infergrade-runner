@@ -25,9 +25,9 @@ def environment(base: str, home: Path, silent_seconds: int) -> Dict[str, str]:
 
 
 def _options(panel: Mapping[str, Any], logs: Path) -> List[str]:
-    # The whole JSON file is rewritten at each save, so larger panels save less often.
-    buffer = max(1, len(panel["item_ids"]) // 50)
-    return ["--log-dir", str(logs), "--log-buffer", str(buffer), "--display", "none", "--max-connections", "1",
+    # Saved after every reply, also on a large panel. A finished reply that a stop loses is asked again, and a run with
+    # more such replies than stops is not counted. Rewriting the file costs a fraction of a second.
+    return ["--log-dir", str(logs), "--log-buffer", "1", "--display", "none", "--max-connections", "1",
             "--max-samples", "1", "--max-retries", "2"]
 
 
@@ -96,13 +96,17 @@ def settings_problem(path: Optional[Path], model: str, generation: Mapping[str, 
     return None
 
 
-def saved_replies(path: Path) -> Dict[str, Dict[str, Any]]:
-    """Question as sent -> reply as saved, for replaying a finished run."""
-    replies = {}
-    for sample in _finished(_read(path)):
+def saved_replies(path: Path) -> Dict[str, List[Dict[str, Any]]]:
+    """Question as sent -> replies as saved, for replaying a finished run.
+
+    BBEH mini asks one question in two items, with two answer keys. Both replies count, in the order in which the harness asks.
+    """
+    log, replies = _read(path), {}  # type: Dict[str, Any], Dict[str, List[Dict[str, Any]]]
+    order = {item: place for place, item in enumerate(((log.get("eval") or {}).get("dataset") or {}).get("sample_ids") or [])}
+    for sample in sorted(_finished(log), key=lambda sample: order.get(sample["id"], len(order))):
         choice = sample["output"]["choices"][0]
-        replies[_text(sample["messages"][0]["content"])] = {"content": choice["message"].get("content") or "",
-                                                           "stop": choice.get("stop_reason"), "usage": sample["output"].get("usage") or {}}
+        replies.setdefault(_text(sample["messages"][0]["content"]), []).append({
+            "content": choice["message"].get("content") or "", "stop": choice.get("stop_reason"), "usage": sample["output"].get("usage") or {}})
     return replies
 
 

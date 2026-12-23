@@ -1714,15 +1714,20 @@ def _only_question(asked: List[Mapping[str, Any]]) -> Optional[str]:
 
 
 @contextlib.contextmanager
-def _replay(replies: Mapping[str, Mapping[str, Any]], key: Callable[[List[Mapping[str, Any]]], Optional[str]] = _only_question):
-    """A loopback endpoint that can only repeat saved replies to exactly the same questions."""
+def _replay(replies: Mapping[str, Any], key: Callable[[List[Mapping[str, Any]]], Optional[str]] = _only_question):
+    """A loopback endpoint that can only repeat saved replies to exactly the same questions.
+
+    A question that was asked in several items has a list of replies. They are given in turn, and the last one again.
+    """
+    left = {asked: list(saved) if isinstance(saved, list) else [saved] for asked, saved in replies.items()}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
-            reply = replies.get(key(asked))  # type: ignore[arg-type]
-            if reply is None:
+            saved = left.get(key(asked))  # type: ignore[arg-type]
+            if not saved:
                 return self.send_error(404, "no saved reply to this question")
+            reply = saved.pop(0) if len(saved) > 1 else saved[0]
             text, reasoning = _split(reply["content"])
             message = {"role": "assistant", "content": text, **({"reasoning_content": reasoning} if reasoning else {})}
             used = reply["usage"]

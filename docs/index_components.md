@@ -24,10 +24,10 @@ SuperGPQA, is refused unless the rules call it a diagnostic too.
 |---|---|---|---|---|
 | Terminal-Bench 2.1 | Coding | Headline | 30 or 89 tasks, open | By `agent-tasks`, whose reports are not read here yet |
 | SciCode | Coding | Candidate | 65 problems | No |
-| BBEH mini | Reasoning and knowledge | Headline | 460 questions | 46-question screen only |
+| BBEH mini | Reasoning and knowledge | Headline | 460 questions | Yes, all 460 (`bbeh-mini-460-v1`). The rules do not name this panel yet |
 | MMLU-Pro | Reasoning and knowledge | Headline | 1,000 questions | Yes |
 | MRCR | Context and instructions | Candidate | Open | 12-question screen only |
-| IFBench | Context and instructions | Headline | 300 questions | 30-question screen only |
+| IFBench | Context and instructions | Headline | 300 questions | Yes, all 300 (`ifbench-300-v1`). The rules do not name this panel yet |
 | BFCL multi-turn, SuperGPQA, IFStruct | | Diagnostic | | Shown, never counted |
 
 A candidate is measured like a headline component, but no claim may rest on it. Nothing covers

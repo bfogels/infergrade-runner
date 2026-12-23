@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import urllib.error
 
 from infergrade import cli
 from infergrade import public_harness as lane
@@ -213,15 +214,16 @@ class PinTests(unittest.TestCase):
                          {"ifbench-30-v1": 30, "mmlu-pro-28-v1": 28, "bbeh-mini-46-v1": 46, "super-gpqa-26-v1": 26, "mrcr-2needle-12-v1": 12,
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
-                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88})
+                          "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)
             if panel["harness"] != "inspect" or panel["benchmark"] in lane._OWN:
                 continue
             if "compare" not in name:
-                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {2})
-            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"])] * 2)
+                self.assertEqual({panel["strata"].count(stratum) for stratum in panel["strata"]}, {20 if name == "bbeh-mini-460-v1" else 2})
+            repeated = 1 if name == "bbeh-mini-460-v1" else 0  # upstream asks one question twice, with two answer keys
+            self.assertEqual([len(set(panel[key])) for key in ("item_sha256", "sent_sha256")], [len(panel["item_ids"]), len(panel["item_ids"]) - repeated])
             pinned = pins["harnesses"]["inspect"]["datasets"][panel["dataset"]["repository"]]
             self.assertEqual(pinned["revision"], panel["dataset"]["revision"])
 
@@ -230,6 +232,19 @@ class PinTests(unittest.TestCase):
         keys = [str(number) for number in range(panel["dataset"]["rows"])]
         chosen = sorted(keys, key=lambda k: hashlib.sha256(("ifbench-30-v1:" + k).encode()).hexdigest())[:30]
         self.assertEqual(panel["item_ids"], sorted(chosen, key=int))
+
+    def test_the_complete_sets_hold_every_item_once_and_agree_with_their_screens(self):
+        for whole, screen in (("ifbench-300-v1", "ifbench-30-v1"), ("bbeh-mini-460-v1", "bbeh-mini-46-v1")):
+            whole, screen = lane.load_panel(whole), lane.load_panel(screen)
+            self.assertEqual(len(whole["item_ids"]), whole["dataset"]["rows"])
+            self.assertEqual({key: whole[key] for key in whole if key not in ("panel_id", "selection_rule", "item_ids", "strata", "item_sha256", "sent_sha256", "rows_sha256")},
+                             {key: screen[key] for key in screen if key not in ("panel_id", "selection_rule", "item_ids", "strata", "item_sha256", "sent_sha256", "rows_sha256")})
+            places = [whole["item_ids"].index(item) for item in screen["item_ids"]]
+            for key in ("strata", "item_sha256", "sent_sha256"):
+                self.assertEqual([whole[key][place] for place in places] if key in whole else None, screen.get(key))
+        self.assertEqual(lane.load_panel("ifbench-300-v1")["item_ids"], [str(number) for number in range(300)])
+        # A screen's items are in the complete set, so they are no second, independent evidence. MMLU-Pro's are not.
+        self.assertFalse(set(lane.load_panel("mmlu-pro-compare-1000-v1")["item_ids"]) & set(lane.load_panel("mmlu-pro-28-v1")["item_ids"]))
 
     def test_changed_rows_are_refused(self):
         rows = [{"key": "0", "prompt": "a"}, {"key": "1", "prompt": "b"}]
@@ -1208,6 +1223,22 @@ class InspectLogTests(unittest.TestCase):
                 self.assertEqual([item["status"] for item in items], expected)
                 scores = lane.summarize(items, ("correct",))["scores"]
                 self.assertEqual(scores and scores["correct"]["passed"], 1 if expected == ["graded", "graded"] else None)
+
+    def test_a_question_in_two_items_gets_both_replies_back_in_the_order_it_was_asked(self):
+        samples = [self.sample(item, question, reply=reply) for item, question, reply in ((3, "same", "second"), (1, "same", "first"), (2, "other", "alone"))]
+        (self.logs / "a.json").write_text(json.dumps({"eval": {"dataset": {"sample_ids": [1, 2, 3]}}, "samples": samples}))
+        with lane._replay(lane.inspect_log.saved_replies(self.logs / "a.json")) as base:
+            def ask(question):
+                messages = [{"role": "user", "content": "Question: %s Options: x y" % question}]
+                return lane._http_json(base + "/chat/completions", {"messages": messages})["choices"][0]["message"]["content"]
+            self.assertEqual([ask("same"), ask("other"), ask("same"), ask("same"), ask("other")], ["first", "alone", "second", "second", "alone"])
+            with self.assertRaises(urllib.error.HTTPError):
+                ask("unknown")
+
+    def test_every_reply_is_saved_at_once_on_a_panel_of_any_size(self):
+        for name in ("mmlu-pro-28-v1", "bbeh-mini-460-v1", "mmlu-pro-compare-1000-v1"):
+            words = lane.inspect_log._options(lane.load_panel(name), self.logs)
+            self.assertEqual(words[words.index("--log-buffer") + 1], "1", name)
 
     def test_other_questions_answer_keys_and_replies_are_refused(self):
         changed = dict(self.samples[0], target="B")

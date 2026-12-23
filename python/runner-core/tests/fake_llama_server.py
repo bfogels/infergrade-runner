@@ -47,8 +47,15 @@ def clock():
     return "%d.%02d.%03d.%03d" % (now // 60_000_000, now // 1_000_000 % 60, now // 1000 % 1000, now % 1000)
 
 
+ASKED_BEFORE = set()
+
+
 def reply_to(prompt):
     """Shuffled prompt words, the start of a right MRCR answer, or with "answers" a mix of letters, an unreadable reply and an empty one."""
+    if BEHAVIOR.get("again"):  # what it says when this process hears the same question once more
+        if prompt in ASKED_BEFORE:
+            return BEHAVIOR["again"]
+        ASKED_BEFORE.add(prompt)
     if BEHAVIOR.get("replies"):  # [text to find in the question, reply], first match
         return next((reply for text, reply in BEHAVIOR["replies"] if text in prompt), "")
     if BEHAVIOR.get("answers") == "mrcr":
