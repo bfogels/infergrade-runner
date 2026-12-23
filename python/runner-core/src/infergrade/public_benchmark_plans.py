@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -100,10 +103,66 @@ def build_request(panel_id: str, setups: Path) -> Dict[str, Any]:
     return request
 
 
-def plan(panel_id: str, *, setups: Optional[Path] = None, cache: Optional[Path] = None) -> Dict[str, Any]:
+# Packet A's source-checkout entrypoint changes sys.path. Keep that and the archive
+# parser in an isolated process. Never import code or accept a source pin from the archive.
+_PACKET_CHECK = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import server_packet_a as packet
+
+archive = Path(sys.argv[2])
+before = packet.lane._sha256_file(archive)
+files = packet.read_archive(archive)
+verdict = packet._verdict(files, packet.PACKET_A_PREVIEW)
+if not verdict['consistent_with_two_gpu_cuda'] or before != packet.lane._sha256_file(archive):
+    sys.exit(2)
+summary = packet._summary(files['packet.json'])
+assets = summary['stages']['assets']['result']
+print(json.dumps(dict(archive_sha256=before, commit=packet.PACKET_A_PREVIEW,
+                      runtime_id=assets['runtime_id'], binary_sha256=assets['server_sha256'],
+                      beside_binary_sha256=packet._libraries(summary))))
+"""
+
+
+def bind_packet_a(panel_id: str, setups: Path, archive: Path) -> Tuple[dict, dict]:
+    """Match a local private request to a separately verified, unsigned Packet A receipt."""
+    request = build_request(panel_id, setups)
+    binary = Path(request["server"]["binary"])
+    if binary.name != "llama-server" or binary.is_symlink() or not os.access(binary, os.X_OK):
+        raise lane.HarnessError("expected an executable llama-server from Packet A")
+    if archive.is_symlink() or not archive.is_file():
+        raise lane.HarnessError("expected a regular Packet A archive")
+    root = Path(__file__).resolve().parents[4]
+    scripts = root / "scripts"
+    verifier = scripts / "server_packet_a.py"
+    if not verifier.is_file() or verifier.resolve() != verifier or lane._resources() != root / "runtime/public_harness":
+        raise lane.HarnessError("Packet A verification requires the Runner source checkout")
+    try:
+        checked = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", _PACKET_CHECK,
+                                  str(scripts), str(archive.resolve())], cwd=root, env={},
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=60, check=True)
+        receipt = json.loads(checked.stdout)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        raise lane.HarnessError("could not verify the separate pinned two-GPU CUDA Packet A archive") from None
+    if receipt["binary_sha256"] != request["server"]["binary_sha256"] or lane._sha256_file(binary) != receipt["binary_sha256"]:
+        raise lane.HarnessError("the server executable differs from Packet A")
+    libraries = lane._libraries_digest(binary)
+    if libraries == lane._digest([]) or libraries != receipt["beside_binary_sha256"]:
+        raise lane.HarnessError("missing or changed shared libraries beside the Packet A server")
+    return request, receipt
+
+
+def plan(panel_id: str, *, setups: Optional[Path] = None, cache: Optional[Path] = None,
+         packet_a: Optional[Path] = None) -> Dict[str, Any]:
     """Return path-free requested settings. Optional local checks do not establish readiness."""
     result = _definition(panel_id)
-    if setups is not None:
+    if packet_a is not None:
+        if setups is None:
+            raise lane.HarnessError("--packet-a requires --setups")
+        _, result["packet_a"] = bind_packet_a(panel_id, setups, packet_a)
+    elif setups is not None:
         build_request(panel_id, setups)
     result.update(setup_files_checked=setups is not None, dataset_checked=cache is not None)
     if cache is not None:

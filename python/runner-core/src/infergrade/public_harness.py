@@ -1795,6 +1795,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preview = actions.add_parser("plan", help="Preview a private benchmark plan offline. Does not queue or run it.")
     preview.add_argument("--panel", required=True, help="Planned panel ID, currently ifbench-all-pilot-v1.")
     preview.add_argument("--setups", type=Path, help="Check a local experimental setup and its files.")
+    preview.add_argument("--packet-a", type=Path, help="Match the local setup to a verified Packet A CUDA archive.")
     preview.add_argument("--check-data", action="store_true", help="Verify the already prepared dataset.")
     ready = actions.add_parser("prepare", help="Download and verify the pinned harness. The only step that uses the network.")
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
@@ -1829,7 +1830,8 @@ def command(args: argparse.Namespace) -> int:
     try:
         if args.harness_action == "plan":
             from . import public_benchmark_plans
-            preview = public_benchmark_plans.plan(args.panel, setups=args.setups, cache=cache if args.check_data else None)
+            preview = public_benchmark_plans.plan(args.panel, setups=args.setups, packet_a=args.packet_a,
+                                                  cache=cache if args.check_data else None)
             print(json.dumps(preview, indent=2, sort_keys=True))
             return 0
         if args.harness_action == "prepare":

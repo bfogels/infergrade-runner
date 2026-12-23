@@ -671,8 +671,15 @@ confirmation or contribute to a ranking.
 Add `--check-data` to verify the already prepared IFBench file and compute the
 panel digest. Add `--setups FILE` to verify the local experimental setup named
 `spark-x2.6-4b-q4`, including its model and server files. The server digest is
-checked against that local file's declaration only. Neither check establishes
-server compatibility, GPU readiness or observed sampling.
+checked against that local file's declaration by default.
+
+In a Runner source checkout, add `--packet-a /path/to/packet-a.tar.gz` alongside
+`--setups FILE` to check the original two-GPU CUDA receipt. Runner verifies the
+archive against the producer commit `36c9adb809bf2ddc47c5ce84fdbf1563986ebe27`
+in an isolated Python process and matches the executable and adjacent library
+hashes to that receipt. It reads the original archive without unpacking it to
+disk. The receipt is unsigned. The check establishes file consistency only,
+and excludes system libraries outside the server directory.
 
 Planning downloads nothing, launches no model and returns no grades. The nested
 job describes the requested work. Both the worker's paired-only queue and the
@@ -683,7 +690,8 @@ For native staging, `public_benchmark_plans.build_request(panel_id, setups)`
 returns a private validated request, including paths. Keep it local.
 `materialize_panel(panel_id, cache)` returns the resolved harness home, panel
 and source rows for the normal EvalScope adapter. Both regrade readers check
-the raw-file pin again. A plan asks for one slot. It does not verify the
-Packet A b13368 binary and library provenance, GPU assignment, actual slot
-count, context or effective server settings. Generic execution refuses this
-panel even with a valid local request.
+the raw-file pin again. `bind_packet_a(panel_id, setups, archive)` returns
+the private request and a path-free receipt for the matching b13368 runtime.
+A plan asks for one slot. GPU assignment, actual slot count, context and
+effective server settings remain unverified. Generic execution refuses this
+panel even with a matching receipt.

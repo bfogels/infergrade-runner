@@ -174,3 +174,106 @@ class Plans(unittest.TestCase):
                         lane._authors_grades(home, private, scratch, panel, label)
                     with self.assertRaisesRegex(lane.HarnessError, "pin"):
                         lane._regrade_evalscope(home, private, scratch, panel, label, identity)
+
+
+class PacketBinding(unittest.TestCase):
+    """Exercise the real archive writer, verifier and request binder with synthetic files."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.binary = self.root / "llama-server"
+        self.binary.write_bytes(b"fixture, not an executable program")
+        self.binary.chmod(0o700)
+        self.library = self.root / "libggml.so.1"
+        self.library.write_bytes(b"adjacent library")
+        model = self.root / "model"
+        model.write_bytes(b"model")
+        self.setups = self.root / "setups"
+        self.setup = dict(model=dict(label=plans.SPARK, path=str(model), sha256=lane._sha256_file(model)),
+                          server=dict(mode="managed", binary=str(self.binary), binary_sha256=lane._sha256_file(self.binary),
+                                      context_tokens=49152, gpu_layers=99))
+        self.save()
+        pin = patch.object(plans, "MODEL_SHA", self.setup["model"]["sha256"])
+        pin.start()
+        self.addCleanup(pin.stop)
+
+    def save(self):
+        self.setups.write_text(json.dumps({"setups": {plans.SPARK: self.setup}}))
+
+    def archive(self, mode="cuda", commit="36c9adb809bf2ddc47c5ce84fdbf1563986ebe27", historical=True):
+        import test_server_packet_a as fixture
+        case = fixture.PacketTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        # Reconstruct the earlier producer's source hashes only while generating the fixture.
+        blobs = {
+            "public_harness.py": "405fabf77380d9d152e6140c6745f6dc3bcb20e98c0d1d8cc3ab01467ae7eae9",
+            "public_harness_inspect.py": "caf918a93febb0a214e9f97d2bed39dc98cc0ee0fd9d3a7fb83a5868e8c188f6",
+            "endpoint_performance.py": "9a2e6df6f1ae8d75ab04b6acdd19e0971f25470d99c845c04a60884c70d984f1",
+            "card_readings.py": "0bc907453daf6a7624e4b80218d9644df515ca6994400a12c1c6e80676c4a21c",
+        }
+        original = lane._sha256_file
+        libraries = lane._libraries_digest(self.binary)
+
+        def source(path):
+            return blobs[path.name] if historical and path.name in blobs else original(path)
+
+        with patch.object(fixture, "SERVER", original(self.binary)), patch.object(lane, "_sha256_file", source), \
+                patch.object(lane, "_libraries_digest", return_value=libraries):
+            results = fixture.good_results(mode)
+            server = results["panel"]["report"]["identity"]["server"]
+            server["beside_binary_sha256"] = libraries
+            results["panel"] = fixture.panel_result(mode, identity={"server": server})
+            self.assertTrue(case.run_packet(results, mode, commit=commit)["passed"])
+        return case.out / "packet-a.tar.gz"
+
+    def test_cli_packet_binding_is_read_only_and_plan_only(self):
+        archive = self.archive()
+        before = {f: f.read_bytes() for f in [archive, *self.root.iterdir()]}
+        parser = argparse.ArgumentParser()
+        lane.add_arguments(parser)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = lane.command(parser.parse_args(["plan", "--panel", plans.IFBENCH, "--setups", str(self.setups),
+                                                     "--packet-a", str(archive)]))
+        self.assertEqual(result, 0)
+        self.assertNotIn(str(self.root), output.getvalue())
+        self.assertNotIn(str(archive), output.getvalue())
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan["status"], "plan_only")
+        self.assertEqual(plan["packet_a"]["archive_sha256"], lane._sha256_file(archive))
+        self.assertEqual(plan["packet_a"]["runtime_id"], "llama-cpp-b13368-glibc228-x86_64-cuda")
+        self.assertEqual(plan["packet_a"]["beside_binary_sha256"], lane._libraries_digest(self.binary))
+        self.assertEqual(before, {f: f.read_bytes() for f in [archive, *self.root.iterdir()]})
+        with self.assertRaises(jobs.JobError):
+            jobs.validate_job(plan["job"])
+        request, _ = plans.bind_packet_a(plans.IFBENCH, self.setups, archive)
+        with self.assertRaisesRegex(lane.HarnessError, "plan only"):
+            lane.run(request, self.root / "out", self.root)
+
+    def test_bad_or_wrong_packet(self):
+        for change in (dict(mode="cpu"), dict(commit="e" * 40), dict(historical=False)):
+            with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, "could not verify"):
+                plans.bind_packet_a(plans.IFBENCH, self.setups, self.archive(**change))
+        damaged = self.root / "broken.tar.gz"
+        damaged.write_bytes(b"broken")
+        with self.assertRaisesRegex(lane.HarnessError, "could not verify"):
+            plans.bind_packet_a(plans.IFBENCH, self.setups, damaged)
+        with self.assertRaisesRegex(lane.HarnessError, "requires --setups"):
+            plans.plan(plans.IFBENCH, packet_a=damaged)
+
+    def test_mutable_operator_setup_cannot_override_packet(self):
+        archive = self.archive()
+        self.library.write_bytes(b"other")
+        with self.assertRaisesRegex(lane.HarnessError, "libraries"):
+            plans.bind_packet_a(plans.IFBENCH, self.setups, archive)
+        self.library.unlink()
+        with self.assertRaisesRegex(lane.HarnessError, "libraries"):
+            plans.bind_packet_a(plans.IFBENCH, self.setups, archive)
+        self.binary.write_bytes(b"other")
+        self.setup["server"]["binary_sha256"] = lane._sha256_file(self.binary)
+        self.save()
+        with self.assertRaisesRegex(lane.HarnessError, "executable differs"):
+            plans.bind_packet_a(plans.IFBENCH, self.setups, archive)
