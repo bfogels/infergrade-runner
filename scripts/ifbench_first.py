@@ -46,7 +46,19 @@ def first(args):
         return 3
     pilot.require(row["state"] == "complete" and remaining == 0 and row["answered"] == pilot.COUNT
                   and row["regrade"] == "both_identical", "unverified first cell")
+    summary = row["summary"]
+    strict, loose = (summary["scores"][metric]["passed"] for metric in
+                     ("prompt_level_strict", "prompt_level_loose"))
+    capped, empty, reasoning = (summary[key] for key in ("hit_token_cap", "empty_answers", "items_with_reasoning"))
+    seconds, tokens = row["seconds_charged"], row["output_tokens"]
+    pilot.require(summary["graded"] == pilot.COUNT and all(
+        pilot.natural(n) and n <= pilot.COUNT for n in (strict, loose, capped, empty, reasoning))
+        and pilot.natural(seconds) and pilot.natural(tokens), "invalid summary")
     print("Spark pilot verified, 300/300 answered. Later cells unstarted.")
+    print(f"IFBench strict {strict}/300, loose {loose}/300. Both regrades agreed.")
+    print(f"{capped} capped, {empty} empty, {reasoning} with reasoning. Thinking requested on.")
+    print(f"{seconds} s charged across attempts, {seconds / pilot.COUNT:.2f} s/task, "
+          f"{tokens / pilot.COUNT:.1f} output tokens/task.")
     return 0
 
 

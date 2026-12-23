@@ -24,6 +24,10 @@ class First(unittest.TestCase):
                                              cache=str(self.cache), binary=str(self.base / "server"),
                                              models=str(self.cache / "assets"))
         self.row = dict(cell=0, state="complete", answered=300, unfinished=0,
+                        seconds_charged=900, output_tokens=240000,
+                        summary={"graded": 300, "items_with_reasoning": 85, "hit_token_cap": 45,
+                                 "empty_answers": 4, "scores": {"prompt_level_strict": {"passed": 113},
+                                                               "prompt_level_loose": {"passed": 143}}},
                         regrade="both_identical", items=["private-reply"])
         self.rows = [self.row, {"state": "not_started"}, {"state": "not_started"}]
         self.campaign = mock.Mock(return_value={"cells": self.rows})
@@ -56,10 +60,23 @@ class First(unittest.TestCase):
             self.campaign.reset_mock()
             self.ready.reset_mock()
 
+    def test_display_only_verified_aggregates(self):
+        result = self.invoke("verify", status=0)
+        for text in ("strict 113/300", "loose 143/300", "45 capped", "4 empty",
+                     "85 with reasoning", "3.00 s/task", "800.0 output tokens/task"):
+            self.assertIn(text, result)
+        self.row["summary"]["graded"] = 299
+        self.assertNotIn("verified", self.invoke("verify", status=2))
+        self.row["summary"]["graded"] = 300
+        self.row["summary"]["hit_token_cap"] = "private-reply"
+        self.invoke("verify", status=2)
+
     def test_incomplete_no_retry_even_if_all_answered(self):
         for remaining in (200, 0):
             self.row.update(state="incomplete", unfinished=remaining, answered=300 - remaining, regrade=None)
-            self.assertIn(f"{remaining} unanswered", self.invoke("run", status=3))
+            output = self.invoke("run", status=3)
+            self.assertIn(f"{remaining} unanswered", output)
+            self.assertNotIn("strict", output)
             self.campaign.assert_called_once()
             self.campaign.reset_mock()
 
