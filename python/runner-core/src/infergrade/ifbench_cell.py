@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -463,7 +464,10 @@ def _attempt(execute, cell, index, plan_digest, entries, elapsed, replies, req, 
         entry.update(asked=entry["calls"] > 0, logged=lane._without_lengths(lane._server_evidence(private / "server.log")),
                      files=tree(private), seconds=max(1, math.ceil(time.monotonic() - began)))
         save(folder / "receipt.json", entry)
-        save(cell / "checkpoint.json", {"attempts": entries + [entry], "complete": entry["outcome"] == "finished"})
+        state = {"attempts": entries + [entry], "complete": entry["outcome"] == "finished"}
+        if state["complete"]:
+            state["regrade"] = "unstarted"
+        save(cell / "checkpoint.json", state)
 
 
 def audit(cell, index, plan_digest, req, panel, rows):
@@ -471,7 +475,10 @@ def audit(cell, index, plan_digest, req, panel, rows):
     require(req["server"]["mode"] == "managed" and req["server"]["gpu_layers"] == 99,
             "managed CUDA only")
     state = read(cell / "checkpoint.json")
-    require(set(state) == {"complete", "attempts"}, "unfinished checkpoint")
+    fields = {"complete", "attempts"}
+    if state.get("complete") is True:
+        fields.add("regrade")
+    require(set(state) == fields, "unfinished checkpoint or missing grade reservation")
     entries = state["attempts"]
     require(entries and set(p.name for p in cell.iterdir()) ==
             {"checkpoint.json", *("try%d" % i for i in range(1, len(entries) + 1))},
@@ -502,14 +509,20 @@ def audit(cell, index, plan_digest, req, panel, rows):
 
 
 
-def _regrade(home, private, req, panel, items, record):
+def _regrade(home, private, req, panel, items, record, checkpoint):
     """A pending or negative verdict is terminal for this history, even after restart."""
     grades = {m: [float(item["scores"][m]) for item in items] for m in METRICS}
     history = {"state": "pending", "attempt": digest(tree(private)), "original": digest(grades)}
-    if record.exists():
-        same(read(record), dict(history, state="matched", evalscope=digest(grades), authors=digest(grades)),
-             "unresolved regrade")
+    state = read(checkpoint)
+    if state["regrade"] != "unstarted":
+        expected = dict(history, state="matched", evalscope=digest(grades), authors=digest(grades))
+        require(state["regrade"] == digest(expected), "unresolved regrade")
+        same(read(record), expected, "missing or changed verdict")
         return
+    require(not record.exists(), "unbound regrade history")
+    # Reserve before even creating the sidecar. A crash between writes withholds
+    # the score rather than allowing another grading pass on the same answers.
+    save(checkpoint, dict(state, regrade="pending"))
     save(record, history)
     label = req["model"]["label"]
     with tempfile.TemporaryDirectory(prefix="ifbench-regrade-") as temp:
@@ -524,13 +537,17 @@ def _regrade(home, private, req, panel, items, record):
     matched = history["original"] == history["evalscope"] == history["authors"]
     history["state"] = "matched" if matched else "disagreement"
     save(record, history)
+    save(checkpoint, dict(state, regrade=digest(history)))
     require(matched, "regrade disagreement")
 
 
 def _advance(root, req, receipt, home, panel, rows, execute):
     """One locked reservation at most. Internal seam for offline adapter tests only."""
     root.mkdir(mode=0o700, exist_ok=True)
-    require(not root.is_symlink(), "linked output")
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077
+            and hasattr(os, "geteuid") and info.st_uid == os.geteuid(),
+            "expected a private owner-only output directory")
     with file_lock(root / "lock", blocking=False):
         cell = root / "attempts"
         plan = digest(plans.plan(plans.IFBENCH))
@@ -550,7 +567,7 @@ def _advance(root, req, receipt, home, panel, rows, execute):
                       regrade="none")
         if done:
             try:
-                _regrade(home, work, req, panel, items, root / "regrade.json")
+                _regrade(home, work, req, panel, items, root / "regrade.json", cell / "checkpoint.json")
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, lane.HarnessError):
                 result.update(state="refused", regrade="unresolved")
             else:

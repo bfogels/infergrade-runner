@@ -710,3 +710,10 @@ complete 300-answer panel with matching native, fresh EvalScope and author grade
 strict_passed. Incomplete attempts report counts and seconds. Unresolved regrades
 return refused without a score. Ambiguous wire histories fail closed. interrupted_cost returns closed receipt charges
 only for an outstanding draw, without inferring an answer count. Inline tags and separate reasoning are independent counts. No ranking or admission.
+
+For this local Linux adapter, use a private directory owned by the effective user
+with mode 0700. Runner checks POSIX ownership and mode before opening the lock.
+The checkpoint reserves grading before the first sidecar write and stores the
+final verdict digest. A missing, partial or altered verdict cannot trigger another
+pass. Older completed checkpoints without this reservation cannot be resumed.
+This does not detect replacement of the entire unsigned history.

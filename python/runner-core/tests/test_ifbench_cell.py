@@ -65,6 +65,7 @@ def synthetic(folder, req, panel, rows, home, index, prior, expected, deadline, 
     return "finished" if end == 300 else "interrupted"
 
 
+@unittest.skipUnless(hasattr(pilot.os, "geteuid"), "POSIX private output required")
 class Cell(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -171,3 +172,54 @@ class Cell(unittest.TestCase):
             grades = pilot.lane._regrade_evalscope(self.root, private, scratch, self.panel,
                                                    pilot.plans.SPARK, identity, fresh_reviews=True)
         self.assertFalse(any(grades))
+
+    def test_shared_or_foreign_root_never_written(self):
+        home = self.root
+        for mode in (0o755, 0o710, 0o704):
+            self.root = home / str(mode)
+            self.root.mkdir()
+            self.root.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaisesRegex(pilot.Refused, "private"):
+                self.step(lambda *args: synthetic(*args, end=1))
+            self.assertEqual(list(self.root.iterdir()), [])
+        self.root = home / "foreign"
+        self.root.mkdir(mode=0o700)
+        with patch.object(pilot.os, "geteuid", return_value=self.root.stat().st_uid + 1), \
+                self.assertRaisesRegex(pilot.Refused, "private"):
+            self.step(self.fail)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_deleted_disagreement_never_regrades(self):
+        self.authors["prompt_level_strict"][0] = 1.0
+        self.assertEqual(self.step()["state"], "refused")
+        record = self.root / "regrade.json"
+        record.unlink()
+        self.authors["prompt_level_strict"][0] = 0.0
+        result = self.step(self.fail)
+        self.assertEqual(result["state"], "refused")
+        self.assertIsNone(result["strict_passed"])
+        self.assertFalse(record.exists())
+
+    def test_interrupted_before_first_regrade_file(self):
+        original = pilot.save
+        record = self.root / "regrade.json"
+
+        def crash(path, value):
+            if path == record:
+                raise OSError("simulated interruption")
+            original(path, value)
+
+        with patch.object(pilot, "save", side_effect=crash):
+            self.assertEqual(self.step()["state"], "refused")
+        self.assertFalse(record.exists())
+        self.assertEqual(self.step(self.fail)["state"], "refused")
+        self.assertFalse(record.exists())
+
+    def test_completed_score_requires_original_verdict(self):
+        self.assertEqual(self.step()["strict_passed"], 150)
+        record = self.root / "regrade.json"
+        pilot.save(record, dict(pilot.read(record), authors="changed"))
+        self.assertEqual(self.step(self.fail)["state"], "refused")
+        record.unlink()
+        self.assertEqual(self.step(self.fail)["state"], "refused")
+        self.assertFalse(record.exists())
