@@ -1223,7 +1223,7 @@ function renderLocalReadinessChecklist() {
     }
   }
   if (runtimeLlamaStatus) {
-    runtimeLlamaStatus.textContent = llamaRuntimeAvailable ? "Local runtime ready." : "Choose a managed build or a custom binary.";
+    setWords(runtimeLlamaStatus, llamaRuntimeAvailable ? "Local runtime ready." : "Choose a managed build or a custom binary.");
     runtimeLlamaStatus.title = llamaRuntimeReadiness;
   }
   if (containerRuntimeStatus) {
@@ -3402,14 +3402,20 @@ async function startRunner(options = {}) {
 
 const startListening = () => startRunner().catch((error) => appendLog(`Could not start Runner: ${error.message || error}`));
 
-// A pressed button that is off when its work is done has lost the focus. In Settings it then goes to the
-// line that says what came of it.
 const focusLost = () => document.activeElement === document.body || document.activeElement?.matches(":disabled");
-const keepPlace = (button, work) => work.finally(() => {
-  if (!focusLost()) return;
-  if (!button.disabled && !button.hidden) button.focus({ preventScroll: true });
-  else if (button.closest("[data-runner-form]")) focusPairState();
-});
+// A pressed button that is off has lost the focus. In Settings it goes to the line that says what is going
+// on, at once: a download can take minutes. After that the place is the reader's.
+const keepPlace = (button, work) => {
+  let moved = false;
+  const back = () => {
+    if (moved || !focusLost()) return;
+    moved = button.disabled || button.hidden;
+    if (!moved) button.focus({ preventScroll: true });
+    else if (button.closest("[data-runner-form]")) focusPairState();
+  };
+  setTimeout(back);
+  return work.finally(back);
+};
 
 async function beginListening({ confirmStarted = false }) {
   const apiUrl = readApiUrl();
