@@ -354,7 +354,7 @@ export function assignmentFailureRecovery(message = "") {
 }
 
 export function assignmentEventRecovery(payload = {}) {
-  const description = String(payload.description || "").trim();
+  const description = runReason(String(payload.description || "").trim());
   const recoveryKind = String(payload.recovery_kind || "").trim();
   if (recoveryKind === "bundle_upload_failed" || recoveryKind === "run_completion_failed") {
     return hubRecovery(recoveryKind === "run_completion_failed");
@@ -483,6 +483,11 @@ export function endedWithListener({ phase = "", runId = "", asked = false } = {}
 // The worker's own last line when Hub refuses its token. Other output can mention tokens too,
 // and must not make this machine look disconnected.
 export const connectionEndedLine = (line = "") => /^Runner token revoked or expired\. /.test(line);
+
+// The worker can give the same sentence as the reason a run stopped. Its command is for a terminal.
+export const runReason = (text = "") => connectionEndedLine(text)
+  ? "This machine's connection to Hub ended before this benchmark finished. Connect it again, then check the benchmark in Hub."
+  : text;
 
 export function hubAuthenticationFailure(message = "") {
   const text = String(message || "");

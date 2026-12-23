@@ -22,6 +22,7 @@ import {
   desktopReadinessPresentation,
   hubAuthenticationFailure,
   connectionEndedLine,
+  runReason,
   endedWithListener,
   engineFailureMessage,
   hubContactFromLine,
@@ -1005,6 +1006,10 @@ test("only the worker's own sentence ends the connection", () => {
   const failure = hubAuthenticationFailure(line);
   assert.equal(failure.title, "Connection ended");
   assert.doesNotMatch(JSON.stringify(failure), /infergrade pair|revoked|expired/);
+  assert.match(runReason(line), /^This machine's connection to Hub ended/);
+  assert.doesNotMatch(runReason(line), /infergrade pair/);
+  assert.equal(runReason("The model server stopped."), "The model server stopped.");
+  assert.match(assignmentEventRecovery({ description: line, recovery_kind: "worker_execution_failed" }).description, /^This machine's connection to Hub ended/);
   for (const other of [
     "diagnostic: previous runner token expired, new pairing valid",
     "runner_token_revoked seen in an old log",
