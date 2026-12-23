@@ -5,6 +5,13 @@ user-visible changes; full evidence boundaries and validation details live in
 the release PRs and tags. Versions without an entry shipped internal or
 incremental changes only — see the git history.
 
+## 0.3.75 (contract 0.3.43)
+
+- Support reports omit raw local paths and use log counts instead of log
+  contents. Review a report before sharing it.
+- Resuming an interrupted benchmark keeps malformed answers already scored
+  as wrong. Runner can still retry cases interrupted by an engine error.
+
 ## 0.3.74 (contract 0.3.43)
 
 - Runner now waits for confirmation before deleting downloads, clearing the
