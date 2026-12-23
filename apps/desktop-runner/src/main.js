@@ -451,7 +451,9 @@ const stoppedRunOnScreen = () => assignmentOnScreen() && Boolean(currentAssignme
 // Start listening asks Hub about the saved run each time. So it stays on while Hub holds that run,
 // and one press is enough once Hub lets go of it.
 function renderRunnerButtons() {
-  setRunnerButtonsDisabled("start", Boolean(childProcess) || listenerStarting || connecting() || Boolean(pairingAuthFailure?.invalid));
+  // Without a connection there is nothing to listen with. Until it has been read, that is not known.
+  const unconnected = isTauriRuntime() && pairingRead === "known" && !pairedForUi();
+  setRunnerButtonsDisabled("start", Boolean(childProcess) || listenerStarting || connecting() || unconnected || Boolean(pairingAuthFailure?.invalid));
   setRunnerButtonsDisabled("stop", !childProcess || listenerStop.of === childProcess);
   const stopped = stoppedRunOnScreen();
   if (assignmentStartListeningButton) {
@@ -1910,6 +1912,11 @@ async function readTokenState(current) {
       : "Development view does not persist tokens; the app uses the OS credential store.";
   }
 }
+
+// Only a look that worked and found nothing says that nothing is saved. Before it, and when it failed,
+// there can be a connection that works, and nothing removes or replaces that without asking.
+const nothingSaved = () => pairingRead === "known" && !savedTokenAvailable && !runnerProfileAvailable;
+const savedConnectionWords = () => pairingRead === "known" ? "This machine has a saved connection." : "Runner could not read whether this machine has a saved connection.";
 
 function setStatus(status, tone = "idle") {
   if (shouldPreserveObservedRuntimeStatus(currentObservedRunId, status)) {
@@ -3415,10 +3422,11 @@ function hideDevicePairing() {
   return held;
 }
 // A token without the rest, or one that Hub refused. A new connection cannot start while it is saved.
-const savedConnectionIsDead = () => savedTokenAvailable && !childProcess && Boolean(pairingAuthFailure?.invalid || pairingRead === "known" && !runnerProfileAvailable);
+const savedConnectionIsDead = () => !childProcess && !nothingSaved() && Boolean(pairingAuthFailure?.invalid || pairingRead === "known" && savedTokenAvailable && !runnerProfileAvailable);
 
 async function connectRunnerInBrowser({ fromHome = false } = {}) {
   const invoke = await loadTauriInvoke();
+  if (invoke && pairingRead !== "known") await updateTokenState();
   // The saved connection goes before the new one is there, so this machine asks first, and asks where
   // the button was pressed.
   if (invoke && savedConnectionIsDead() && !connecting()) {
@@ -3513,13 +3521,15 @@ async function pairRunner() {
     return;
   }
   // A code that works takes the place of the saved connection. One that does not changes nothing.
-  if (pairedForUi() && !pairingAuthFailure?.invalid) {
+  await updateTokenState();
+  if (!nothingSaved() && !pairingAuthFailure?.invalid) {
     const message = childProcess
       ? "This machine is connected and listening. If the code works, listening stops, a benchmark that is running is interrupted, and the new connection replaces the saved one."
-      : "This machine has a saved connection. If the code works, the new connection replaces it.";
+      : `${savedConnectionWords()} If the code works, the new connection replaces what is saved.`;
     if (!await askFirst({ title: "Replace this machine’s connection?", message, yes: "Replace" })) return;
-    if (connecting()) return;
   }
+  // Another attempt can have begun while this one looked and asked.
+  if (connecting()) return;
 
   codePairing = true;
   renderPairingControls();
@@ -3573,9 +3583,10 @@ async function resetPairing(question = {
       message: `It stops listening, and a benchmark that is running will be interrupted. ${question.after}`,
     });
     if (stopped === false) return false;
-  } else if (savedTokenAvailable || runnerProfileAvailable) {
-    if (!await askFirst({ title, yes, message: `Runner removes the saved connection. ${question.after}` })) return false;
-    // While the question was open, listening can have started or a new connection can have come.
+  } else {
+    await updateTokenState();
+    if (!nothingSaved() && !await askFirst({ title, yes, message: `${savedConnectionWords()} Runner removes what is saved. ${question.after}` })) return false;
+    // Meanwhile listening can have started, or a new connection can have come.
     if (childProcess || connecting()) return false;
   }
   form.elements.pairCode.value = "";

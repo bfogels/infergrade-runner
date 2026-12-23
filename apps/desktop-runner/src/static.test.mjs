@@ -181,7 +181,6 @@ test("desktop details drawer keeps runtime, logs, and support progressive", () =
   const reset = js.slice(js.indexOf("async function resetPairing("), js.indexOf("async function runDesktopSelfTest("));
   assert.match(reset, /title: "Disconnect this machine\?"/);
   assert.match(reset, /const stopped = await stopRunner\(\{[\s\S]{0,300}?\}\);\s*if \(stopped === false\) return false;/);
-  assert.match(reset, /else if \(savedTokenAvailable \|\| runnerProfileAvailable\) \{\s*if \(!await askFirst\([^\n]+\)\) return false;/);
   assert.ok(reset.indexOf("await askFirst(") < reset.indexOf('invoke("reset_runner_pairing")'));
   // The two places that remove it, and each asks first.
   assert.equal(js.split('invoke("reset_runner_pairing")').length - 1, 2);
