@@ -286,6 +286,11 @@ class Cell(unittest.TestCase):
         answer.status = 200
         answer.read.return_value = json.dumps(reply).encode()
         row = self.step(pilot._managed_execute)
+        marker = pilot.read(folder / "wire-progress.json")
+        self.assertEqual(marker["saved_replies"], 1)
+        self.assertFalse(marker["closed"] or marker["resume_authorized"])
+        self.assertEqual(marker["chain_sha256"], pilot.digest([
+            pilot.digest(pilot.read(folder / "start.json")), 0, pilot.sha(folder / "wire/000.json")]))
         self.assertEqual((row["answered"], row["state"]), (1, "incomplete"))
         self.assertEqual(launched[0][0], pilot.lane.server_command(req, 123))
         self.assertEqual(launched[0][1]["CUDA_VISIBLE_DEVICES"], "GPU-test")

@@ -403,10 +403,22 @@ def run_harness(home, folder, req, panel, rows, server, port, stop, deadline, en
     binary, pid = req["server"]["binary"], entry["proof"]["pid"]
     first, work = entry["reservation"]["carried"], folder / "harness"
 
+    # Private crash evidence only. A wire reply can precede the harness flush.
+    # Never treat this marker as a closed receipt or permission to retry.
+    began = time.monotonic()
+    chain = digest(entry["reservation"])
+
     def send(raw):
+        nonlocal chain
         require(owner(server, binary, port) == pid, "server changed")
         data = forward(raw, req, rows, first + entry["calls"], port, folder, stop)
+        index = first + entry["calls"]
         entry["calls"] += 1
+        chain = digest([chain, index, sha(folder / "wire" / ("%03d.json" % index))])
+        save(folder / "wire-progress.json", dict(
+            reservation=entry["reservation"], proof=entry["proof"], chain_sha256=chain,
+            saved_replies=index + 1, harness_seconds_floor=int(time.monotonic() - began),
+            closed=False, resume_authorized=False))
         return data
 
     with Gate(("127.0.0.1", 0), Relay) as gate:

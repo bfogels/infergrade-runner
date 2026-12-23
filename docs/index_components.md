@@ -268,3 +268,14 @@ context, per-call and token limits. At 54 clean replies this leaves 246 possible
 draws. Recheck every carried answer and prior grade, charge startup and failed
 attempts, and require both upstream regrades after 300. Report the extended
 budget separately from any fixed-budget result. No parallel split of this cell.
+
+For future authorized Linux runs, keep the Runner parent in a persistent
+supervisor session independent of SSH, with private file-backed output and
+no automatic restart. Detached child processes alone cannot preserve a lost
+parent. The native relay now saves private wire-progress.json after each
+completed exchange before delivery to the harness. Its hash chain starts
+at the reservation and covers the current attempt's wire files in order.
+The saved count includes carried answers. It can lead native predictions.
+Its timer excludes startup and is a lower bound only. Keep the full budget
+encumbered on unclosed attempts. Never use the marker to authorize replay.
+This does not change historical preview folders.
