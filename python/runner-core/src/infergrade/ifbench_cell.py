@@ -585,9 +585,12 @@ def _regrade(home, private, req, panel, rows, replies, items, record, checkpoint
     require(matched, "regrade disagreement")
 
 
-def _advance(root, req, receipt, home, panel, rows, execute):
+def _advance(root, req, receipt, home, panel, rows, execute, *, component=False):
     """One locked reservation at most. Internal seam for offline adapter tests only."""
-    root.mkdir(mode=0o700, exist_ok=True)
+    if execute is None:
+        require((root / "lock").is_file() and (root / "attempts").is_dir(), "no saved attempts")
+    else:
+        root.mkdir(mode=0o700, exist_ok=True)
     info = root.lstat()
     require(stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077
             and hasattr(os, "geteuid") and info.st_uid == os.geteuid(),
@@ -600,7 +603,7 @@ def _advance(root, req, receipt, home, panel, rows, execute):
         entries, elapsed, replies, server, items, work, done = [], 0, [], None, None, None, False
         if cell.exists():
             entries, elapsed, replies, server, items, work, done = audit(cell, 0, binding, req, panel, rows)
-        if not done:
+        if not done and execute is not None:
             require(not (root / "regrade.json").exists(), "grade history without completion")
             _attempt(execute, cell, 0, binding, entries, elapsed, replies, req, panel, rows, home, work, server)
             entries, elapsed, replies, server, items, work, done = audit(cell, 0, binding, req, panel, rows)
@@ -611,6 +614,8 @@ def _advance(root, req, receipt, home, panel, rows, execute):
                       regrade="none")
         if done:
             try:
+                if execute is None:
+                    require(read(cell / "checkpoint.json")["regrade"] != "unstarted", "no completed regrade")
                 _regrade(home, work, req, panel, rows, replies, items,
                          root / "regrade.json", cell / "checkpoint.json")
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, lane.HarnessError):
@@ -618,16 +623,21 @@ def _advance(root, req, receipt, home, panel, rows, execute):
             else:
                 result.update(state="complete", regrade="matched",
                               strict_passed=sum(int(item["scores"]["prompt_level_strict"]) for item in items))
+        if component and result["state"] == "complete":
+            result.update(version=2, loose_passed=sum(int(item["scores"]["prompt_level_loose"]) for item in items),
+                          cut_off=sum(item["hit_token_cap"] for item in items),
+                          output_tokens=sum(reply[3] for reply in replies))
         return result
 
 
-def advance(root, setups, archive, cache):
+def advance(root, setups, archive, cache, *, inspect_only=False, component=False):
     """Resolve from Runner pins every time. No public admission until reviewed."""
+    executor = None if inspect_only else _admitted_executor()
     req, receipt = plans.bind_packet_a(plans.IFBENCH, setups, archive)
     home, panel, rows = plans.materialize_panel(plans.IFBENCH, cache)
     lane.verify_prepared(home, lane.harness_pins(lane.load_pins(), "evalscope"))
     lane.check_files(req)
-    return _advance(root, req, receipt, home, panel, rows, _admitted_executor())
+    return _advance(root, req, receipt, home, panel, rows, executor, component=component)
 
 
 def _admitted_executor():

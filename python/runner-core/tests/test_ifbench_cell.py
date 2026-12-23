@@ -438,3 +438,45 @@ class Cell(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(pilot.lane.HarnessError):
                 pilot.lane._pilot_author_rows(path)
         self.assertEqual(pilot.lane._jsonl(path), [{"response": "a\u2028b"}])
+
+    def test_component_cli_with_inert_adapter_then_inspect(self):
+        import argparse
+        import contextlib
+        import io
+        parser = argparse.ArgumentParser()
+        pilot.lane.add_arguments(parser)
+        args = ["component", "--panel", pilot.plans.IFBENCH, "--output", str(self.root),
+                "--setups", "local", "--packet-a", "archive"]
+
+        def invoke(extra, expected=0):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(pilot.lane.command(parser.parse_args(args + extra)), expected)
+            return json.loads(out.getvalue()) if out.getvalue() else None
+
+        self.assertIsNone(invoke(["--advance"], 2))
+        self.assertFalse(list(self.root.iterdir()))
+        self.patch(pilot.plans, "bind_packet_a", return_value=(self.req, {}))
+        self.patch(pilot.plans, "materialize_panel", return_value=(self.root, self.panel, ROWS))
+        self.patch(pilot.lane, "verify_prepared")
+        self.patch(pilot.lane, "check_files")
+        self.grades[0]["prompt_level_loose"] = 1.0
+        self.authors["prompt_level_loose"][0] = 1.0
+        def adapter(*args):
+            synthetic(*args)
+            path, = (args[0] / "harness/reviews").rglob("*.jsonl")
+            data = path.read_text().splitlines()
+            row = json.loads(data[0])
+            row["sample_score"]["score"]["value"] = self.grades[0]
+            data[0] = json.dumps(row)
+            path.write_text("\n".join(data))
+            return "finished"
+        self.patch(pilot, "_admitted_executor", return_value=adapter)
+        scorer = self.patch(pilot.lane, "_regrade_evalscope", return_value=self.grades)
+        self.patch(pilot.lane, "_authors_grades", return_value=self.authors)
+        bundle = invoke(["--advance"])
+        self.assertEqual(bundle["result"]["loose_passed"], 151)
+        self.assertEqual(bundle["result"]["strict_passed"], 150)
+        self.assertEqual(bundle, invoke([]))
+        scorer.assert_called_once()
+        self.assertNotIn(SECRET, json.dumps(bundle))

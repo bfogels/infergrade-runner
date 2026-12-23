@@ -1839,6 +1839,12 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     actions = parser.add_subparsers(dest="harness_action", required=True)
+    component = actions.add_parser("component", help="List index coverage, plan a panel or inspect saved results.")
+    component.add_argument("--panel", help="Pinned panel ID. Omit to see the draft and open decisions.")
+    component.add_argument("--output", type=Path, help="Inspect a private Runner output folder.")
+    component.add_argument("--advance", action="store_true", help="Request one attempt, subject to admission.")
+    component.add_argument("--setups", type=Path)
+    component.add_argument("--packet-a", type=Path)
     preview = actions.add_parser("plan", help="Preview a private benchmark plan offline. Does not queue or run it.")
     preview.add_argument("--panel", required=True, help="Planned panel ID, currently ifbench-all-pilot-v1.")
     preview.add_argument("--setups", type=Path, help="Check a local experimental setup and its files.")
@@ -1875,6 +1881,15 @@ def command(args: argparse.Namespace) -> int:
     cache = default_cache()
     say = lambda line: print(line, file=sys.stderr, flush=True)  # noqa: E731 - progress only; results go to stdout
     try:
+        if args.harness_action == "component":
+            from . import public_benchmark_plans
+            try:
+                bundle = public_benchmark_plans.component(args, cache)
+            except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError, HarnessError):
+                print("Component unavailable. Check panel, private inputs and admission. No score exported.", file=sys.stderr)
+                return 2
+            print(json.dumps(bundle, indent=2, sort_keys=True))
+            return 0 if (bundle.get("result") or {}).get("state") not in ("refused", "ambiguous") else 4
         if args.harness_action == "plan":
             from . import public_benchmark_plans
             preview = public_benchmark_plans.plan(args.panel, setups=args.setups, packet_a=args.packet_a,

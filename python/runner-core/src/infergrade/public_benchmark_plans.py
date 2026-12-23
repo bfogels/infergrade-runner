@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import os
 import subprocess
 import sys
@@ -169,3 +171,72 @@ def plan(panel_id: str, *, setups: Optional[Path] = None, cache: Optional[Path] 
         _, panel, _ = materialize_panel(panel_id, cache)
         result["panel_sha256"] = lane._digest(panel)
     return result
+
+
+INSPECT_PANELS = ("mmlu-pro-compare-1000-v1", "bbeh-mini-46-v1")
+
+
+def component_plan(panel_id):
+    if panel_id == IFBENCH:
+        return plan(panel_id)
+    if panel_id not in INSPECT_PANELS:
+        raise lane.HarnessError("no pinned component plan")
+    panel = lane.load_panel(panel_id)
+    harness = lane.harness_pins(lane.load_pins(), "inspect")
+    return dict(status="plan_only", panel=panel_id, panel_sha256=lane._digest(panel),
+                benchmark=panel["benchmark"], items=len(panel["item_ids"]), protocol="reference_v1",
+                task=panel["task"], harness={p["name"]: p["version"] for p in harness["packages"][:2]},
+                screen=panel["benchmark"] == "bbeh_mini")
+
+
+def _coverage():
+    from . import index_components as index
+    draft = index.load_spec()
+    panels = {"ifbench": IFBENCH, **{lane.load_panel(k)["benchmark"]: k for k in INSPECT_PANELS}}
+    return dict(spec=draft["spec_sha256"], state=draft["state"], runnable=False,
+                components=[dict(id=c["id"], status=c["status"], target=c["planned_panel"]["items"],
+                                 available=panels.get(c["id"]), score=c["score"]) for c in draft["components"]],
+                uncovered=index.uncovered(draft),
+                decisions=[q["question"] for q in draft["open_questions"] if q["decision"] is None])
+
+
+def _inspect_result(folder, definition):
+    """Consume only existing managed runs and their bound Inspect replay."""
+    from . import public_harness_compare as compare
+    report, _ = compare.load_with_parity(folder)
+    identity = report["identity"]
+    items = report["items"]
+    observed = identity["harness"]
+    pins = lane.harness_pins(lane.load_pins(), "inspect")
+    if (observed["name"] != pins["name"] or observed["lock_sha256"] != pins["lock_sha256"]
+            or {p["name"]: p["version"] for p in observed["packages"]} != definition["harness"]
+            or not re.fullmatch("[0-9a-f]{64}", identity["model"]["sha256"])
+            or report["evidence_tier"] != "managed_local_run" or identity["panel_id"] != definition["panel"]
+            or identity["panel_sha256"] != definition["panel_sha256"] or identity["protocol"] != "reference_v1"
+            or len(items) != definition["items"]):
+        raise lane.HarnessError("not the requested reference panel")
+    return dict(version=1, scope="pilot_only", state="complete", plan_sha256=lane._digest(definition),
+                answered=len(items), correct=sum(int(item["scores"]["correct"]) for item in items),
+                cut_off=sum(item["hit_token_cap"] for item in items), regrade="harness_only",
+                seconds_charged=math.ceil(math.fsum(compare._attempt_times(report))),
+                reply_limit=identity["limits"]["output_tokens_per_item"], seed=identity["generation"]["seed"],
+                model_sha256=identity["model"]["sha256"])
+
+
+def component(args, cache):
+    """One local interchange for the owner. No queue, publication or index admission."""
+    if not args.panel and not any((args.output, args.advance, args.setups, args.packet_a)):
+        return _coverage()
+    definition = component_plan(args.panel)
+    result = None
+    if args.panel == IFBENCH and args.output:
+        from . import ifbench_cell
+        if not args.setups or not args.packet_a:
+            raise lane.HarnessError("setup and Packet A required")
+        result = ifbench_cell.advance(args.output, args.setups, args.packet_a, cache,
+                                      inspect_only=not args.advance, component=True)
+    elif args.advance or args.setups or args.packet_a:
+        raise lane.HarnessError("no admission")
+    elif args.output:
+        result = _inspect_result(args.output, definition)
+    return {"plan": definition, "result": result}

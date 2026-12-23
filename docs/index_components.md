@@ -189,3 +189,37 @@ The invented abilities are assumptions, so read the directions and not the decim
 
 Intervals are those of [paired difference](paired_difference.md). They cover the choice of
 questions. Run-to-run noise is covered only as far as repeats and seeds show it.
+
+## Private component workflow in the source checkout
+
+From the Runner root, list current coverage and all unresolved decisions, then
+send one component plan to the Hub CLI. Use a Hub Python with API dependencies.
+
+```sh
+export PYTHONPATH=python/runner-core/src
+python3 -m infergrade public-benchmark component
+python3 -m infergrade public-benchmark component --panel ifbench-all-pilot-v1 > plan.json
+```
+
+The new command has three local panels. It never starts a queue job.
+
+| Panel | Saved result input | Interpretation |
+|---|---|---|
+| ifbench-all-pilot-v1 | Native cell with matching --setups and --packet-a | Spark Q4, seed 1, reference_v1. Draft primary is loose. Strict is also reported. Both require per-item agreement with fresh EvalScope and the authors. |
+| mmlu-pro-compare-1000-v1 | Existing managed reference_v1 run and its matching rescore.json | Inspect replay only. Subject balance and final panel choice remain open. |
+| bbeh-mini-46-v1 | Same as MMLU-Pro | Screen only. No independently pinned ordered 460-item panel in this checkout. |
+
+Add `--output DIRECTORY` to inspect an existing result. For IFBench use the
+original setup file, Packet A and prepared local environment. Inspection never
+asks a model or reruns graders. A pending or disagreed regrade yields no score.
+Adding `--advance` requests one IFBench attempt through Runner, currently
+refused before local asset access. The legacy public-benchmark run and rescore
+paths are unchanged. No conversion of the separate server pilot folder.
+Use the new Hub component command on the resulting JSON bundle.
+
+The draft still has nine entries and no tool-use component. Terminal-Bench needs
+the task count, panel and run policy. SciCode needs a protocol and test image.
+MRCR needs lengths and needle counts. BFCL multi-turn, SuperGPQA and IFStruct
+remain diagnostic. The catalog reads the draft each time, including the open
+reply limits, seeds, reruns and statistical decisions. No combined score.
+Desktop packaging still needs the Packet A verifier and Inspect resources.
