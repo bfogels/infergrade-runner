@@ -316,7 +316,7 @@ class GateTests(unittest.TestCase):
             self.assertEqual(gates.summarize(gates.read(kept))["replies_not_finished"], 1)
             for broken in (b'{"end": "answ\n{}\n', b"[]\n", b'{"end": "x"}\n'):
                 kept.write_bytes(broken)
-                self.assertRaises((lane.HarnessError, ValueError), gates.read, kept)
+                self.assertRaises(lane.HarnessError, gates.read, kept)
 
     def entry(self, **change):
         return {"end": "answered", "settings": {}, "other_fields": [], "system_sha256": None, "tools_sha256": None, "client": {}, "seconds": 2, "output_tokens": 5, **change}

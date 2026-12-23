@@ -967,6 +967,17 @@ def question_is_sound(item: Mapping[str, Any], metrics: Sequence[str], cap: int)
         and set(item["scores"]) == set(metrics) and all(score in (0, 1) for score in item["scores"].values()))
 
 
+def is_pinned_harness(said: Any, name: str) -> bool:
+    """Whether a report describes the pinned harness as the lane writes it after checking its files: the name, every
+    package with its version and the number of files that matched, and the lock. The lock alone would let the rest say
+    anything."""
+    pin, packages = lane.load_pins()["harnesses"][name], said.get("packages") if isinstance(said, dict) else None
+    return isinstance(packages, list) and set(said) == {"name", "packages", "lock_sha256"} and (said["name"], said["lock_sha256"]) == (name, pin["lock_sha256"]) \
+        and len(packages) == len(pin["packages"]) and all(
+            isinstance(one, dict) and set(one) == {"name", "version", "files_verified"} and (one["name"], one["version"]) == (wanted["name"], wanted["version"]) and _whole(one["files_verified"], 1)
+            for one, wanted in zip(packages, pin["packages"]))
+
+
 def text_problem(
         name: str, report: Mapping[str, Any], regrade: Mapping[str, Any], accelerator: str,
         server_sha256: Optional[str]) -> Optional[str]:
@@ -978,8 +989,7 @@ def text_problem(
     # Made by the lane itself, so it also names the code files that this panel's run depends on.
     wanted = lane._identity(request, panel, identity["harness"], identity["port"])
     server = {key: value for key, value in identity["server"].items() if key != "beside_binary_sha256"}
-    lock = lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]
-    if identity["runner"] != wanted["runner"] or identity["harness"]["lock_sha256"] != lock:
+    if identity["runner"] != wanted["runner"] or not is_pinned_harness(identity["harness"], panel["harness"]):
         return "another version of the code or the harness wrote this report"
     if {**identity, "server": server} != wanted or report["report_version"] != lane.REPORT_VERSION \
             or report["identity_sha256"] != lane._digest(identity):
@@ -1040,8 +1050,8 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or report["identity_sha256"] != lane._digest(identity):
         return "this is not the run the packet asks for"
     guard = lane._resources() / "agent_tasks/network-guard.yaml"
-    if identity["runner"]["code_sha256"] != [lane._sha256_file(Path(module.__file__)) for module in (agent, lane)] or identity["guard_sha256"] != lane._sha256_file(guard) \
-            or identity["harness"]["lock_sha256"] != lane.load_pins()["harnesses"]["harbor"]["lock_sha256"]:
+    runner = {"version": agent.__version__, "code_sha256": [lane._sha256_file(Path(module.__file__)) for module in (agent, lane)]}
+    if identity["runner"] != runner or identity["guard_sha256"] != lane._sha256_file(guard) or not is_pinned_harness(identity["harness"], "harbor"):
         return "another version of the code or the harness wrote this report"
     problem = first._server_problem(report["reported_server"], accelerator, asked["context_tokens"], 1)
     if problem:

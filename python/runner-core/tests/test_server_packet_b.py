@@ -41,6 +41,12 @@ def seen(accelerator, context):
             "served_model_sha256": "m", "gpu_layers_offloaded": layers, "gpu_layers_total": layers}
 
 
+def checked_harness(name):
+    """What the lane writes of a harness after it has compared every file of it."""
+    pin = lane.load_pins()["harnesses"][name]
+    return {"name": name, "packages": [{"name": package["name"], "version": package["version"], "files_verified": 7} for package in pin["packages"]], "lock_sha256": pin["lock_sha256"]}
+
+
 def asked_by(name, accelerator):
     """The request as a report repeats it: without the two local paths."""
     request = packet.request_for(name, {"server": "/s", "server_sha256": SERVER}, accelerator, Path("/w"))
@@ -53,7 +59,7 @@ def text_report(name, accelerator="cuda", change=lambda report: None, seconds=la
     asked, request = packet.settings(name, accelerator), asked_by(name, accelerator)
     panel = lane.load_panel(asked["panel"])
     metrics, on = lane.METRICS[panel["benchmark"]], name.endswith("native")
-    harness = {"lock_sha256": lane.load_pins()["harnesses"][panel["harness"]]["lock_sha256"]}
+    harness = checked_harness(panel["harness"])
     identity = lane._identity({**request, "model": {**request["model"], "path": "/m"}}, panel, harness, 5000)
     identity["server"]["beside_binary_sha256"] = lane._digest([])
     content = [{"type": "reasoning", "reasoning": "x"}, {"type": "text", "text": "reply"}] if on else "reply"
@@ -101,7 +107,7 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     asked, pins = packet.settings(name, accelerator), agent.load_tasks()
     tasks = agent.chosen_tasks(pins, asked["tasks"])
     identity = {"request": asked_by(name, accelerator), "tasks_sha256": lane._digest(pins), "guard_sha256": lane._sha256_file(lane._resources() / "agent_tasks/network-guard.yaml"),
-                "harness": {"lock_sha256": lane.load_pins()["harnesses"]["harbor"]["lock_sha256"]}, "runner": {"code_sha256": [lane._sha256_file(Path(m.__file__)) for m in (agent, lane)]}}
+                "harness": checked_harness("harbor"), "runner": {"version": agent.__version__, "code_sha256": [lane._sha256_file(Path(m.__file__)) for m in (agent, lane)]}}
     trials = [{"task": task["name"], "trial": 0, "status": "graded", "passed": n % 3 == 0, "ending": "finished", "input_tokens": 9000, "output_tokens": 5000, "turns": 2, "unreadable_replies": 0, "agent_started": True, "context_summaries": 0,
                "agent_seconds": seconds(n), "setup_seconds": 10.0, "test_seconds": 20.0, "server_output_tokens": 6000} for n, task in enumerate(tasks)]
     made = {**dict.fromkeys(packet.AGENT_FIELDS), "agent": dict(agent.TERMINUS), "report_version": agent.REPORT_VERSION, "state": "complete", "evidence_tier": "managed_local_run", "identity": identity,
@@ -2253,7 +2259,7 @@ class LaneTests(PacketCase):
     def test_a_report_the_lane_really_wrote_is_accepted_and_every_edit_of_it_refused(self):
         """Only the lane's own code can show that its reports and the packet's rules have drifted apart. Server and harness are stand-ins."""
         from test_public_harness import FAKE_HARNESS, make_request
-        name, pins = "small-ifbench-standard", lane.load_pins()
+        name = "small-ifbench-standard"
         panel, work = lane.load_panel("ifbench-30-v1"), self.out.parent
         python, fake = work / "home/venv/bin/python", make_request(work, build="b13368-7b923e60", tokens=20)
         python.parent.mkdir(parents=True)
@@ -2271,7 +2277,7 @@ class LaneTests(PacketCase):
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             for patch in (mock.patch.dict(packet.REHEARSAL, model=model), mock.patch.dict(os.environ, INFERGRADE_HARNESS_CACHE_DIR=str(work / "cache")),
                           mock.patch.object(lane, "harness_home", return_value=work / "home"), mock.patch.object(lane, "readiness_problem", return_value=None),
-                          mock.patch.object(lane, "verify_prepared", return_value={"name": "evalscope", "lock_sha256": pins["harnesses"]["evalscope"]["lock_sha256"]}),
+                          mock.patch.object(lane, "verify_prepared", return_value=checked_harness("evalscope")),
                           mock.patch.object(lane, "read_rows", return_value=[{"key": item, "prompt": "ask %s" % item} for item in panel["item_ids"]]),
                           mock.patch.object(lane, "competing_benchmark", return_value=False), mock.patch.object(lane, "_authors_grades", side_effect=authors)):
                 stack.enter_context(patch)
@@ -2838,7 +2844,7 @@ class UnknownSpendTests(PacketCase):
                     (agent, "image_bytes", {"return_value": 10**8}), (agent.Traffic, "new_task", {"new": counted}), (agent, "rated_mbit", {"return_value": 1000})):
                 stack.enter_context(mock.patch.object(target, attribute, **options))
             _ran, (report,) = case.whole_runs(request, [], 1, seen=[{**seen("cuda", packet.settings(name, "cuda")["context_tokens"]), "vllm": None}], docker={"emulated": False, "architecture": "x86_64"},
-                                             machines={"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"]}, prepared={"lock_sha256": lane.load_pins()["harnesses"]["harbor"]["lock_sha256"]})
+                                             machines={"gpus": ["NVIDIA GeForce RTX 4090, 580.1"] * 2, "visible_gpus": packet.SETUPS[name.split("-")[0]]["gpus"]}, prepared=checked_harness("harbor"))
         return json.loads((case.work / "out/report.json").read_text()), report
 
     def test_the_packet_accepts_what_the_lane_really_writes(self):
@@ -2886,6 +2892,19 @@ class UnknownSpendTests(PacketCase):
         self.assertIn("record of the conditions", self.problem(name, rehearsed))
         unseen = agent_report(name, change=lambda report: [row.pop("agent_started") for row in report["trials"]])
         self.assertIn("nothing shows which agent ran", self.problem(name, unseen))
+
+    def test_a_harness_that_was_not_checked_or_is_not_the_pinned_one_is_refused(self):
+        """WD-308: with the right lock digest, a report could name another version, no package or no checked file."""
+        for name in ("strong-agent-native", "strong-ifbench-native", "strong-mmlu-native"):
+            package, said = report_for(name)["identity"]["harness"]["packages"][0], lambda report: report["identity"]["harness"]  # noqa: E731
+            for label, change in (("another version", lambda one: one["packages"].__setitem__(0, {**package, "version": "0.0.1"})), ("another package", lambda one: one["packages"].__setitem__(0, {**package, "name": "x"})),  # noqa: B023
+                                  ("no packages", lambda one: one.update(packages=[])), ("a package more", lambda one: one["packages"].append(package)), ("not a list", lambda one: one.update(packages=None)),  # noqa: B023
+                                  ("no file", lambda one: one["packages"][0].update(files_verified=0)), ("a flag as a number", lambda one: one["packages"][0].update(files_verified=True)), ("no number", lambda one: one["packages"][0].pop("files_verified")),
+                                  ("another name", lambda one: one.update(name="other")), ("a field more", lambda one: one.update(note="x")), ("another lock", lambda one: one.update(lock_sha256="x"))):
+                with self.subTest(name=name, label=label):
+                    self.assertIn("another version of the code or the harness", self.problem(name, report_for(name, change=lambda report: change(said(report)))))  # noqa: B023
+            for path in (("runner", "version"), ("runner", "code_sha256" if "-agent-" in name else "lane_sha256")):
+                self.assertIn("another version of the code or the harness", self.problem(name, report_for(name, change=edit("identity", *path, to="0.0.1"))))
 
     def test_what_a_report_says_of_its_token_limit_follows_from_its_counts(self):
         name = "strong-agent-native"

@@ -467,7 +467,10 @@ def read(log: Path) -> List[Dict[str, Any]]:
         *lines, _cut_off = log.read_bytes().split(b"\n")
     except FileNotFoundError:
         return []
-    entries = [json.loads(line) for line in lines]
+    try:
+        entries = [json.loads(line) for line in lines]
+    except ValueError:  # a full disk can leave a part of a line in the middle
+        entries = [None]
     if not all(isinstance(entry, dict) and entry.get("end") in ENDS for entry in entries):
         raise lane.HarnessError("a gate's record of another shape than Runner writes")
     return entries
