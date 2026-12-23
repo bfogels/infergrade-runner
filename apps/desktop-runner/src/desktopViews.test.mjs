@@ -352,11 +352,25 @@ test("Unconnected Home explains benchmarks, and connected Home shows results", (
 test("A saved connection that cannot be read is not called unconnected", () => {
   const failed = { paired: false, pairingRead: "failed" };
   assert.deepEqual([homePresentation(failed).title, homePresentation(failed).action, homePresentation(failed).target], ["Needs attention", "Try again", "pairing-retry"]);
-  assert.match(homePresentation(failed).sentence, /Could not read this machine's saved connection/);
+  assert.match(homePresentation(failed).sentence, /Could not read this machine’s saved connection\. Allow access/);
   assert.match(homePresentation({ ...failed, pairingRetrying: true }).sentence, /^Checking/);
   assert.equal(homePresentation({ ...failed, paused: true }).target, "pairing-retry");
   assert.equal(homePresentation({ ...failed, privateRunning: true }).target, "run");
   assert.equal(homePresentation({ ...ready, pairingRead: "known" }).title, "Ready");
+});
+test("Home says that connecting is under way, and a failed run does not hide it", () => {
+  const unpaired = { paired: false, pairingRead: "known" };
+  const approval = homePresentation({ ...unpaired, connecting: "approval" }), busy = homePresentation({ ...unpaired, connecting: "busy" });
+  assert.deepEqual([approval.title, approval.action, approval.target], ["Connecting", "Show the code", "connecting"]);
+  assert.match(approval.sentence, /in your browser/);
+  assert.deepEqual([busy.title, busy.target], ["Connecting", "wait"]);
+  // Work that is running is said first.
+  assert.equal(homePresentation({ ...unpaired, connecting: "approval", privateRunning: true }).target, "run");
+  // Without a connection the stopped run is not the next step.
+  for (const stopped of [{ runStopped: true }, { failed: true, hasRun: true }]) {
+    assert.equal(homePresentation({ ...unpaired, ...stopped }).target, "connect");
+    assert.equal(homePresentation({ ...ready, ...stopped }).target, "run");
+  }
 });
 test("Pausing before connecting keeps Connect as the next step", () => {
   const early = homePresentation({ paired: false, paused: true });

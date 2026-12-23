@@ -21,6 +21,21 @@ export function homePresentation(state = {}) {
       action: "View current run",
       target: "run",
     };
+  // Settings shows how far it is. Here it must not look as if nothing had been pressed.
+  if (state.connecting)
+    return state.connecting === "approval"
+      ? {
+          title: "Connecting",
+          sentence: "Approve this machine in your browser. Runner is waiting for it.",
+          action: "Show the code",
+          target: "connecting",
+        }
+      : {
+          title: "Connecting",
+          sentence: "Connecting this machine to InferGrade.",
+          action: "Connecting…",
+          target: "wait",
+        };
   if (state.authFailure)
     return {
       title: "Needs attention",
@@ -101,7 +116,8 @@ export function homePresentation(state = {}) {
       target: "resume",
     };
   // This machine goes on taking work after a failed run, so it is the run that needs a look.
-  if (state.runStopped)
+  // Without a connection, connecting is the next step, whatever failed before.
+  if (state.runStopped && !isUnpaired(state))
     return {
       title: "Needs attention",
       sentence: state.runStopped === "unconfirmed"
@@ -110,8 +126,7 @@ export function homePresentation(state = {}) {
       action: state.runStopped === "unconfirmed" ? "See what to do" : "See why",
       target: "run",
     };
-  // Without a connection, connecting is the next step, whatever failed before.
-  if ((state.failed && (state.paired || state.hasRun)) || state.privateFailed)
+  if ((state.failed && !isUnpaired(state) && (state.paired || state.hasRun)) || state.privateFailed)
     return {
       title: "Needs attention",
       sentence: "This machine needs help before continuing.",
@@ -124,7 +139,7 @@ export function homePresentation(state = {}) {
       title: "Needs attention",
       sentence: state.pairingRetrying
         ? "Checking the saved connection…"
-        : "Could not read this machine's saved connection. Try again, or reconnect in Settings.",
+        : "Could not read this machine’s saved connection. Allow access to this computer’s credential store, then try again.",
       action: "Try again",
       target: "pairing-retry",
     };
@@ -281,7 +296,7 @@ export function renderSettings(state = {}) {
   return `<h1 tabindex="-1">Settings</h1><p class="sub">Changes save automatically.</p>
  <section class="settings-group"><h2>General</h2><div class="settings-list"><div data-slot="startup">${slot(state, "startup")}</div><div data-slot="background">${slot(state, "background")}</div><div data-slot="notifications">${slot(state, "notifications")}</div><div class="setting-row"><strong>Theme</strong><div class="seg" role="group" aria-label="Color theme">${["system", "light", "dark"].map((id) => button('data-theme-choice="' + id + '"', id[0].toUpperCase() + id.slice(1), 'aria-pressed="' + (id === "system") + '"')).join("")}</div></div></div></section>
  <section class="settings-group"><h2>This machine</h2><div class="settings-list"><div data-slot="machine">${slot(state, "machine")}</div><div data-slot="gpu">${slot(state, "gpu")}</div></div></section>
- <section class="settings-group"><h2>Account</h2><div class="settings-list"><form data-runner-form><div class="setting-row"><div><strong data-pair-state role="status">Connect this machine</strong><p class="meta" data-token-state>Tokens are not shown in this browser UI.</p></div><div class="actions">${button("data-browser-pair-runner", "Connect in browser")}${button("data-start-runner", "Start listening")}${button("data-stop-runner", "Stop listening", "disabled")}${button("data-reset-pairing", "Disconnect")}</div></div><div data-device-pairing hidden><strong data-device-user-code></strong><p data-device-expiry></p><div class="actions">${button("data-device-open-browser", "Open connection page")}${button("data-device-cancel", "Stop waiting")}</div></div><details class="pair-code"><summary>Use a pasted code</summary><label>Hub URL<input name="apiUrl" type="url" value="https://api.infergrade.com"></label><label>Pairing code<input name="pairCode" autocomplete="off"></label><label>Machine name<input name="runnerLabel" autocomplete="off"></label><div class="actions">${button("data-pair-runner", "Connect with code")}${button('data-open-hub data-hub-target="setup"', "Get a code in Hub")}</div></details></form></div></section>
+ <section class="settings-group"><h2>Account</h2><div class="settings-list"><form data-runner-form><div class="setting-row"><div><strong data-pair-state role="status">Connect this machine</strong><p class="meta" data-token-state></p></div><div class="actions">${button("data-browser-pair-runner", "Connect in browser")}${button("data-start-runner", "Start listening")}${button("data-stop-runner", "Stop listening", "disabled")}${button("data-reset-pairing", "Disconnect")}</div></div><div class="actions" data-connected-next hidden>${button('data-open-hub data-hub-target="build"', "Choose a benchmark in Hub")}</div><div data-device-pairing hidden><strong data-device-user-code></strong><p data-device-expiry></p><div class="actions">${button("data-device-open-browser", "Open connection page")}${button("data-device-cancel", "Stop waiting")}</div></div><details class="pair-code"><summary>Use a pasted code</summary><label>Hub URL<input name="apiUrl" type="url" value="https://api.infergrade.com"></label><label>Pairing code<input name="pairCode" autocomplete="off"></label><label>Machine name<input name="runnerLabel" autocomplete="off"></label><div class="actions">${button("data-pair-runner", "Connect with code")}${button('data-open-hub data-hub-target="setup"', "Get a code in Hub")}</div></details></form></div></section>
  <section class="settings-group"><h2>Hugging Face</h2><div class="settings-list" data-slot="hf">${slot(state, "hf")}</div></section>
  <details class="settings-group advanced" data-support-details><summary>Advanced</summary><div class="settings-list"><section data-runtime-tools><h2>Runtime</h2><p data-runtime-llama-status role="status"></p><div class="actions">${button("data-readiness-check", "Make ready")}${button("data-runtime-install-managed", "Make runtime ready")}${button("data-runtime-plan", "Inspect plan")}${button("data-runtime-remove-selected", "Remove runtime")}${button("data-runner-self-test", "Run self-test")}</div><label>Managed build<select name="runtimeId"><option value="">Runner-pinned default</option></select></label>${button("data-runtime-reinstall-managed", "Use selected build")}<label>Reviewed build<select name="runtimeCatalogTarget" disabled><option value="">Load catalog first</option></select></label><p data-runtime-catalog-status role="status"></p>${button("data-runtime-catalog-install", "Install selected build", "disabled")}${button("data-runtime-catalog-refresh", "Retry catalog", "hidden")}<label>Custom llama-cli<input name="firstRunRuntimePath" placeholder="/path/to/llama-cli"></label>${button("data-runtime-browse-existing", "Choose file")}${button("data-runtime-select-existing", "Use this binary")}</section>
  <div class="setting-row"><strong>Local endpoint</strong>${button("data-settings-endpoint", "Check local endpoint")}</div><div class="setting-row"><strong>Logs & support</strong><div class="actions">${button("data-settings-logs", "Open logs")}${button("data-copy-support-summary", "Copy support summary")}</div></div><div class="setting-row"><div><strong>Updates <span data-app-version></span></strong><p data-update-channel>Update status unknown</p><p data-update-status role="status"></p></div>${button("data-check-update", "Check for updates")}</div><div data-update-actions hidden><strong data-update-available></strong><p data-update-detail></p>${button("data-install-update", "Install update")}${button("data-relaunch-update", "Relaunch", "hidden")}</div>
@@ -345,7 +360,7 @@ function stageState(id, assignment) {
 
 function statusIcon(hero) {
   const paths =
-    ["Running", "Setting up", "Starting", "Checking"].includes(hero.title)
+    ["Running", "Connecting", "Setting up", "Starting", "Checking"].includes(hero.title)
       ? '<path d="M20 12a8 8 0 1 1-8-8"/>'
       : hero.title === "Ready"
         ? '<path d="m5 12 4 4L19 6"/>'

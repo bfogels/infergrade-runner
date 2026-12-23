@@ -534,6 +534,7 @@ p {
   color: var(--muted);
 }
 .mark[data-state="running"],
+.mark[data-state="connecting"],
 .mark[data-state="setting-up"],
 .mark[data-state="starting"],
 .mark[data-state="checking"] {
@@ -1004,6 +1005,7 @@ pre {
   color: var(--muted);
 }
 .mark[data-state="running"] svg,
+.mark[data-state="connecting"] svg,
 .mark[data-state="setting-up"] svg,
 .mark[data-state="starting"] svg,
 .mark[data-state="checking"] svg {

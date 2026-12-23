@@ -44,8 +44,9 @@ import {
   shouldClearCompletedHandoff,
   shouldAppendAssignmentEventLog,
   userSafeStartFailure,
+  connectingFailure,
+  connectionLines,
   userSafeUpdateFailure,
-  userSafeTokenFailure,
   runtimeUpdateNotice,
   serialTasks,
   assignmentUnderWay,
@@ -728,28 +729,46 @@ test("rejects first-run handoffs from unexpected URL schemes", () => {
   assert.equal(rejected[0], "unexpected first-run handoff URL scheme");
 });
 
-test("maps noisy update and token storage failures to recoverable UI copy", () => {
+test("maps noisy update failures to recoverable UI copy", () => {
   assert.equal(
     userSafeUpdateFailure("invalid release JSON"),
     "Update status is unavailable. You can still pair and start the Runner."
-  );
-  assert.equal(
-    userSafeTokenFailure("keychain user canceled"),
-    "Credential storage was canceled. You can retry, reset pairing, or paste a fresh code."
-  );
-  assert.equal(
-    userSafeTokenFailure("keychain item already exists"),
-    "Credential storage needs to replace the saved token. Try Reset Pairing, then pair again."
   );
 });
 
 test("a start that fails after connecting says what is left to do, without asking for a new code", () => {
   assert.match(userSafeStartFailure("Packaged Runner core is unavailable"), /the Runner core is not available\. Run the self-test in Settings, under Advanced\.$/);
-  assert.match(userSafeStartFailure("Could not reach Hub endpoint: timed out"), /^InferGrade did not answer/);
-  assert.match(userSafeStartFailure("Hub request failed with HTTP 503: busy"), /^InferGrade did not answer/);
-  assert.match(userSafeStartFailure("something else"), /Home shows the next step, and the reason is in Activity, under Live Runner logs\.$/);
-  for (const reason of ["Packaged Runner core is unavailable", "Hub request failed with HTTP 503: busy", "something else"])
+  assert.match(userSafeStartFailure("something else"), /could not start\. The reason is in Activity, under Live Runner logs\.$/);
+  for (const reason of ["Packaged Runner core is unavailable", "something else"])
     assert.doesNotMatch(userSafeStartFailure(reason), /code|pair/i);
+});
+
+test("Settings says what is known about the connection now", () => {
+  const connected = { pairingRead: "known", paired: true, connectedBefore: true, label: "Mac" };
+  const line = (state) => connectionLines({ ...connected, ...state })[0], below = (state) => connectionLines({ ...connected, ...state })[1];
+  assert.equal(line({ listening: true }), "Connected and listening for Hub runs.");
+  assert.equal(below({ listening: true }), "Connected to your Hub as Mac.");
+  // Only a listener that is up and has Hub is called listening.
+  for (const other of [{}, { starting: true }, { starting: true, listening: true }, { installing: true, starting: true }, { listening: true, offline: "unreachable" }, { offline: "unreachable" }, { offline: "unanswered" },
+    { listenerEnded: "start", trouble: "Listening could not start." }, { listenerEnded: "later" }, { engineFailure: "llama.cpp could not be downloaded." }, { held: true }, { refused: true }, { refused: true, listening: true }, { paired: false }, { paired: false, connectedBefore: false }])
+    assert.doesNotMatch(line(other), /listening for Hub runs\.$(?<!Not listening for Hub runs\.)/, JSON.stringify(other));
+  // A refusal ends the connection, whatever else is known. Each trouble says what to do about it.
+  assert.match(line({ refused: true, listening: true }), /has ended/);
+  assert.match(below({ refused: true }), /Connect in browser/);
+  for (const trouble of [{ offline: "unreachable" }, { offline: "unanswered" }, { listenerEnded: "start" }, { listenerEnded: "later" }, { engineFailure: "No." }]) assert.match(below(trouble), /choose Start listening\.$/);
+  assert.equal(line({ listenerEnded: "start", trouble: "Why." }), "Connected. Why.");
+  // Nobody is told that nothing is saved before that is known.
+  const none = { paired: false, connectedBefore: false };
+  assert.match(line({ ...none, pairingRead: "pending" }), /^Checking/);
+  assert.match(line({ ...none, pairingRead: "failed" }), /^Could not read/);
+  assert.equal(line(none), "Connect this machine");
+  assert.match(line({ paired: false }), /cannot use this machine’s saved connection/);
+});
+
+test("the native side's words about its credential store become a next step", () => {
+  for (const raw of ["could not load runner token: User canceled the operation.", "could not replace runner token after x: y", "could not open OS credential store: no", "could not save Runner profile: denied"])
+    assert.match(connectingFailure(raw), /^This computer did not let Runner use its credential store.*then try again\.$/, raw);
+  for (const plain of ["This machine is already connected. Disconnect it before connecting another account.", "Could not reach Hub. Check your connection and try again."]) assert.equal(connectingFailure(plain), plain);
 });
 
 test("trouble with Hub is told apart from everything else that can go wrong", () => {

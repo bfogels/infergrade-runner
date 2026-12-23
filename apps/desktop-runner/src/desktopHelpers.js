@@ -502,8 +502,12 @@ export function endedWithListener({ phase = "", runId = "", asked = false } = {}
 
 // Python's own words for a connection that failed. They do not say to what, except while a result is
 // being sent: then only Hub is asked.
+const CONNECTION_FAILED = /^(?:<urlopen error |(?:\[(?:Errno|WinError) -?\d+\] )?(?:connection (?:reset|refused|aborted)|network is (?:unreachable|down)|no route to host|remote end closed connection|an existing connection was forcibly closed)|EOF occurred in violation of protocol|IncompleteRead\()/i;
+// These can also be about a program on this machine.
+const CUT_WHILE_SENDING = /^(?:\[(?:Errno|WinError) -?\d+\] )?(?:broken pipe|(?:the (?:read|write) operation |operation )?timed out)/i;
 export function connectionFailure(message = "", { sending = false } = {}) {
-  if (!/^<urlopen error /.test(String(message || "").trim())) return null;
+  const text = String(message || "").trim();
+  if (!CONNECTION_FAILED.test(text) && !(sending && CUT_WHILE_SENDING.test(text))) return null;
   return sending
     ? { ...hubRecovery(false), description: "InferGrade could not be reached while the result was being sent. Keep any local files, and check this benchmark in Hub before you start it again." }
     : { kind: "unknown", description: "A connection failed, and this benchmark stopped. The details are in Activity, under Live Runner logs.", checkName: "", requiredRuntime: null };
@@ -616,7 +620,14 @@ export function hubRunState(runId = "", result = null) {
 // begun. It promises a claim only when Hub has said the run is waiting.
 // `state` is Hub's answer, "failed" when it could not be asked, "none" when Hub
 // had nothing for this machine to claim, or "" while the question is open.
-export function savedRunPanel({ listening = false, state = "" } = {}) {
+export function savedRunPanel({ listening = false, state = "", connected = true } = {}) {
+  if (!connected) {
+    return {
+      phase: "Listening paused",
+      description: "This run comes from Hub. Connect this machine first; then it claims the run if Hub has it waiting for this machine.",
+      checkName: "Waiting for you",
+    };
+  }
   if (!listening) {
     return {
       phase: "Listening paused",
@@ -892,25 +903,50 @@ export function isCredentialCanceled(message = "") {
   return /cancelled|canceled|user interaction|user.*cancel/i.test(String(message || ""));
 }
 
-export function userSafeTokenFailure(message = "") {
-  if (isCredentialCanceled(message)) {
-    return "Credential storage was canceled. You can retry, reset pairing, or paste a fresh code.";
-  }
-  if (/already exists|duplicate|ambiguous/i.test(String(message || ""))) {
-    return "Credential storage needs to replace the saved token. Try Reset Pairing, then pair again.";
-  }
-  return "Credential storage is unavailable. You can retry, reset pairing, or paste a fresh code.";
-}
-
-// Follows "Connected. ", so it says what is left to do and where.
+// Why listening could not start, when Hub was not the reason.
 export function userSafeStartFailure(message = "") {
   const text = String(message || "");
-  if (hubTrouble(text)) return "InferGrade did not answer, so listening could not start. Home offers to try again.";
   if (/runner core|runner-core|packaged runner|infergrade.*not found|not found on PATH/i.test(text)) {
     return "Listening could not start, because the Runner core is not available. Run the self-test in Settings, under Advanced.";
   }
-  return "Listening could not start. Home shows the next step, and the reason is in Activity, under Live Runner logs.";
+  return "Listening could not start. The reason is in Activity, under Live Runner logs.";
 }
+
+// What Settings says about this machine's connection: a line, and one below it. Both come from what is
+// known now, so neither can outlast the reason for it.
+export function connectionLines({
+  pairingRead = "pending", paired = false, connectedBefore = false, refused = false, listening = false, starting = false,
+  installing = false, engineFailure = "", offline = "", listenerEnded = "", trouble = "", held = false, label = "",
+} = {}) {
+  const reconnect = "To use this machine again, choose Connect in browser.";
+  if (refused) return ["This machine’s connection to InferGrade has ended.", reconnect];
+  if (!paired) {
+    if (pairingRead === "pending") return ["Checking the saved connection…", ""];
+    if (pairingRead === "failed") return ["Could not read this machine’s saved connection.", "Allow access to this computer’s credential store, then try again on Home."];
+    if (connectedBefore) return ["Runner cannot use this machine’s saved connection.", reconnect];
+    return ["Connect this machine", "You approve it in your browser."];
+  }
+  const name = label ? `Connected to your Hub as ${label}.` : "Connected to your Hub.";
+  const retry = "To try again, choose Start listening.";
+  if (installing) return ["Connected. Downloading llama.cpp, which runs the models. This happens once and can take a few minutes.", name];
+  if (starting) return ["Connected. Starting to listen…", name];
+  if (listening) return offline
+    ? ["Connected, but InferGrade cannot be reached. Runner keeps trying, and goes on by itself when it can.", name]
+    : ["Connected and listening for Hub runs.", name];
+  if (engineFailure) return [`Connected. ${engineFailure}`, retry];
+  if (offline) return [offline === "unanswered"
+    ? "Connected, but InferGrade is having trouble. Nothing is wrong on this machine."
+    : "Connected, but InferGrade could not be reached. Check your internet connection.", retry];
+  if (listenerEnded === "start") return [`Connected. ${trouble || userSafeStartFailure()}`, retry];
+  if (listenerEnded) return ["Connected. Listening stopped by itself. The reason is in Activity, under Live Runner logs.", "To listen again, choose Start listening."];
+  if (held) return ["Connected. The run on Home needs a decision in Hub before this machine can listen.", name];
+  return ["Connected. Not listening for Hub runs.", name];
+}
+
+// The native side's own words can end up in the line above.
+export const connectingFailure = (message = "") => /could not (?:load|save|replace|clear) runner token|credential stor(?:e|age)|runner profile/i.test(String(message))
+  ? "This computer did not let Runner use its credential store, so this machine was not connected. Allow access, then try again."
+  : String(message);
 
 // A run that stopped without completing: the worker reports "Needs attention"
 // for a failure and "Interrupted" when it was cut off. Either way it is no

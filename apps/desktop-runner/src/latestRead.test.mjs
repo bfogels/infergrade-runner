@@ -21,13 +21,12 @@ function app() {
     pageState: (id) => pages[id], setPageState: (id, next) => Object.assign(pages[id], next),
     updateHome: (next) => Object.assign(pages.home, next),
     setDesktopConnectionKey: (key) => keys.push(key), loadTauriInvoke: async () => invoke, isTauriRuntime: () => true,
-    formatBytes: String, displayCacheArtifactName: (name) => name, userSafeTokenFailure: () => "unavailable", appendLog() {}, keepFocus() {},
+    formatBytes: String, displayCacheArtifactName: (name) => name, appendLog() {}, keepFocus() {},
     tokenState: {}, pairState: {}, pairingReadinessStatus: null, modelCachePayload: null, modelCacheStatus: null, refreshModelCacheButton: null,
     savedTokenAvailable: false, runnerProfileAvailable: false, hubConnectionVerified: false,
-    connectingNow: false, connectingTrouble: false, said: [],
+    childProcess: null, connectionLabel: "",
   });
-  vm.runInContext(`const connecting = () => connectingNow, sayPairing = (line) => said.push(line);
-    function pairedForUi() { return savedTokenAvailable && runnerProfileAvailable; }
+  vm.runInContext(`function pairedForUi() { return savedTokenAvailable && runnerProfileAvailable; }
     function renderPrimaryReadiness() { updateHome({ paired: pairedForUi(), pairingRead, pairingRetrying, connectedBefore: savedTokenAvailable || runnerProfileAvailable }); }
     const renderLocalReadinessChecklist = renderPrimaryReadiness;
     ${section('let pairingRead = "pending"', "let desktopActivity")}
@@ -35,9 +34,8 @@ function app() {
     ${section("function renderModelCache(", "// A control loses focus while it is off")}`, page);
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   return {
-    pages, keys, settle, said: page.said,
-    connecting(now) { page.connectingNow = now; },
-    trouble(now) { page.connectingTrouble = now; },
+    pages, keys, settle,
+    listening(now) { page.childProcess = now ? {} : null; },
     // Starts a call, and returns it with the request it made.
     async ask(name) {
       const done = page[name]().then(() => "done", () => "failed");
@@ -78,24 +76,27 @@ test("A saved connection that cannot be read asks to try again, and clears what 
   await read.done;
   assert.equal(showsSteps(pages.home), true);
 });
-test("A look at the connection leaves the words about a connection that is being made", async () => {
-  const { ask, said, connecting, trouble } = app();
-  connecting(true);
-  let read = await ask("updateTokenState");
-  read.resolve(saved(true));
-  await read.done;
-  assert.deepEqual([...said], []);
-  connecting(false);
-  trouble(true);
-  read = await ask("updateTokenState");
-  read.resolve(saved(true));
-  await read.done;
-  assert.deepEqual([...said], []);
-  trouble(false);
-  read = await ask("updateTokenState");
-  read.resolve(saved(true));
-  await read.done;
-  assert.deepEqual([...said], ["Connected machine"]);
+test("A look that fails or finds less does not end the connection of a listener at work", async () => {
+  for (const vain of [(read) => read.reject(new Error("locked")), (read) => read.resolve({ token: { status: "missing" }, profile: saved(true).profile })]) {
+    const { pages, keys, ask, listening } = app();
+    let read = await ask("updateTokenState");
+    read.resolve(saved(true));
+    await read.done;
+    listening(true);
+    read = await ask("updateTokenState");
+    vain(read);
+    await read.done;
+    assert.equal(pages.home.paired, true);
+    assert.deepEqual(keys, ["r|u"]);
+    // It was not a good look, so there is another one once the listener is gone, and that one counts.
+    assert.equal(pages.home.pairingRead, "failed");
+    listening(false);
+    read = await ask("updateTokenState");
+    vain(read);
+    await read.done;
+    assert.equal(pages.home.paired, false);
+    assert.equal(keys.at(-1), "");
+  }
 });
 for (const late of ["resolve", "reject"]) test(`A late answer about the connection is ignored: ${late}`, async () => {
   const { pages, keys, ask, settle } = app();

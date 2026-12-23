@@ -54,7 +54,7 @@ test("the app's own question names the action on its button, and reads the answe
 test("every question goes through askFirst and is waited for", () => {
   const folder = new URL("./", import.meta.url);
   const sources = readdirSync(folder).filter((name) => name.endsWith(".js"));
-  let asked = 0;
+  let asked = 0, askedKnowing = 0;
   for (const name of sources) {
     const text = readFileSync(new URL(name, folder), "utf8");
     if (name === "askFirst.js") continue;
@@ -64,8 +64,13 @@ test("every question goes through askFirst and is waited for", () => {
       asked += 1;
       assert.match(before, /await $|=> ?$/, name + " uses askFirst without waiting");
     }
+    // This one asks through askFirst, in words that fit whether Runner is listening.
+    for (const [, before] of text.matchAll(/(.{0,16})\baskKnowingListener\((?!\{ title, yes \}, message\))/g)) {
+      askedKnowing += 1;
+      assert.match(before, /await $/, name + " uses askKnowingListener without waiting");
+    }
   }
-  assert.equal(asked, 7);
+  assert.deepEqual([asked, askedKnowing], [5, 4]);
 });
 
 test("the main window may show the question", () => {
