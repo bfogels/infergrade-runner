@@ -199,16 +199,36 @@ def _check_log(req, evidence, data, calls):
             and not re.search(r"truncated\s*=\s*1\b", data), "hidden retry or truncation")
     if calls:
         require(not lane.evidence_problem(req, evidence, []), "server sampler mismatch")
-        require(evidence["sampler_chains"] == ["logits -> top-k -> top-p -> temp-ext -> dist"]
-                or evidence["sampler_chains"] == ["logits -> top-p -> temp-ext -> dist"], "unreviewed sampler chain")
+        chains = evidence["sampler_chains"]
+        require(len(chains) == 1, "inconsistent sampler chains")
         expected = lane.sampler(req)
         expected["temp"] = expected.pop("temperature")
+        # b13368 prints disabled stages with a '?' and their parameters on
+        # continuation lines. Pin even inactive values until separately reviewed.
+        full = ("logits -> ?penalties -> ?dry -> ?top-n-sigma -> ?top-k -> ?typical"
+                " -> top-p -> ?min-p -> ?xtc -> temp-ext -> dist")
+        if chains[0] == full:
+            expected.update(dry_base=1.75, dry_allowed_length=2, dry_penalty_last_n=64,
+                            xtc_threshold=0.1, typical_p=1.0, top_n_sigma=-1,
+                            mirostat_lr=0.1, mirostat_ent=5.0, adaptive_target=-1, adaptive_decay=0.9)
+        else:
+            require(chains[0] in ("logits -> top-k -> top-p -> temp-ext -> dist",
+                                  "logits -> top-p -> temp-ext -> dist"), "unreviewed sampler chain")
         for block in re.findall(r"sampler params:([^|]*)", data):
+            # The next timestamped record starts before its first pipe.
+            lines = block.splitlines()
+            if len(lines) > 1 and re.match(r"^\d+\.\d+\.\d+\.\d+ [A-Z] slot ", lines[-1]):
+                lines.pop()
             values = {}
-            for pair in block.strip().split(","):
-                key, value = map(str.strip, pair.split("="))
-                require(key not in values, "duplicate sampler")
-                values[key] = float(value)
+            for line in lines:
+                if not line.strip():
+                    continue
+                for pair in line.split(","):
+                    key, sep, value = pair.partition("=")
+                    key = key.strip()
+                    require(sep and key not in values and re.fullmatch(r"-?\d+(?:\.\d+)?", value.strip()),
+                            "invalid or duplicate sampler")
+                    values[key] = float(value)
             require(values == expected, "unreviewed sampler settings")
 
 

@@ -717,3 +717,11 @@ The checkpoint reserves grading before the first sidecar write and stores the
 final verdict digest. A missing, partial or altered verdict cannot trigger another
 pass. Older completed checkpoints without this reservation cannot be resumed.
 This does not detect replacement of the entire unsigned history.
+
+Offline compatibility checks use the checked-in b13368 LFM3 one-reply trace
+as a negative control. The positive multiline Spark case changes its settings
+and chain synthetically. It does not establish how the Spark build logs disabled
+stages. The author output fields follow the pinned evaluation_lib.py OutputExample.
+Physical Spark logs and parity with both pinned scorers still require independent
+validation before opening admission. A retry requires more than 60 seconds
+remaining and an unused attempt. An interruption preserves the previous charges.

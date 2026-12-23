@@ -344,8 +344,10 @@ class Cell(unittest.TestCase):
                 (scratch / "official").mkdir()
                 for name in ("loose", "strict"):
                     path = scratch / "official" / f"replies-eval_results_{name}.jsonl"
-                    path.write_text("".join(json.dumps(dict(prompt=row["prompt"], follow_all_instructions=bool(i % 2)))
-                                            + "\n" for i, row in enumerate(ROWS)))
+                    path.write_text("".join(json.dumps(dict(
+                        prompt=row["prompt"], response=SECRET, instruction_id_list=row["instruction_id_list"],
+                        follow_instruction_list=[bool(i % 2)], follow_all_instructions=bool(i % 2)))
+                        + "\n" for i, row in enumerate(ROWS)))
 
         with patch.object(pilot.lane, "_offline", side_effect=offline), \
                 patch.object(pilot.lane, "read_rows", return_value=ROWS), \
@@ -357,3 +359,55 @@ class Cell(unittest.TestCase):
             self.assertEqual(refused["state"], "refused")
         self.assertEqual(stages, ["evalscope", "authors", "evalscope"])
         self.assertEqual(result["strict_passed"], 150)
+
+    def test_retry_budget_after_49_replies(self):
+        parent = self.root
+        for elapsed in (14339, 14340, 14355):
+            self.root = parent / str(elapsed)
+            with patch.object(pilot.time, "monotonic", side_effect=[0, elapsed]):
+                report = self.step(lambda *args: synthetic(*args, end=49))
+            self.assertEqual((report["answered"], report["seconds_charged"]), (49, elapsed))
+            if elapsed == 14339:
+                with patch.object(pilot.time, "monotonic", side_effect=[0, 1]):
+                    report = self.step(lambda *args: synthetic(*args, end=50))
+                self.assertEqual((report["answered"], report["seconds_charged"]), (50, elapsed + 1))
+            else:
+                with self.assertRaisesRegex(pilot.Refused, "no retry"):
+                    self.step(self.fail)
+                self.assertFalse((self.root / "attempts/try2").exists())
+
+    def test_b13368_layout_with_synthetic_reference_values(self):
+        original = Path(__file__).with_name("llama_server_b13368_one_reply.txt").read_text()
+        log = self.root / "server.log"
+
+        def check(text):
+            log.write_text(text)
+            pilot._check_log(self.req, pilot.lane._server_evidence(log), text, 1)
+
+        # Actual saved LFM3 greedy settings must not be accepted for Spark.
+        with self.assertRaises(pilot.Refused):
+            check(original)
+        reference = original.replace("repeat_penalty = 1.100", "repeat_penalty = 1.000")
+        reference = reference.replace("top_k = 50", "top_k = 0").replace("min_p = 0.050", "min_p = 0.000")
+        reference = reference.replace("temp = 0.000", "temp = 1.000").replace("-> greedy", "-> dist")
+        for name in ("penalties", "top-k", "min-p"):
+            reference = reference.replace("-> " + name, "-> ?" + name)
+        check(reference)
+        for before, after in (("typical_p = 1.000", "typical_p = 0.500"),
+                              ("?typical", "typical"), ("?dry", "?unknown"),
+                              ("dry_base = 1.750", "dry_base = 1.750, typ_p = 0.5"),
+                              ("adaptive_target = -1.000", "adaptive_target = 0.2"),
+                              ("temp = 1.000", "temp = 2.000, temp = 1.000"),
+                              ("truncated = 0", "truncated = 1")):
+            with self.subTest(before=before), self.assertRaises(pilot.Refused):
+                check(reference.replace(before, after))
+
+    def test_authors_output_is_bound_to_answer_and_rules(self):
+        output = dict(prompt=ROWS[0]["prompt"], instruction_id_list=["rule"], response=SECRET,
+                      follow_instruction_list=[False], follow_all_instructions=False)
+        pilot.lane._check_author_output(output, ROWS[0], SECRET)
+        for change in (dict(response="other"), dict(instruction_id_list=["other"]),
+                       dict(follow_instruction_list=[0]), dict(follow_instruction_list=[]),
+                       dict(follow_all_instructions=0), dict(follow_all_instructions=True)):
+            with self.subTest(change=change), self.assertRaises(pilot.lane.HarnessError):
+                pilot.lane._check_author_output(dict(output, **change), ROWS[0], SECRET)

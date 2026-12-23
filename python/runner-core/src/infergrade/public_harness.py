@@ -1776,6 +1776,17 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 
+def _check_author_output(output: dict, row: dict, answer: str) -> None:
+    """Bind the pinned IFBench OutputExample to the exact answer and ordered rules."""
+    flags = output.get("follow_instruction_list")
+    rules = row.get("instruction_id_list")
+    if (output.get("response") != answer or not isinstance(rules, list) or not rules
+            or output.get("instruction_id_list") != rules or not isinstance(flags, list)
+            or len(flags) != len(rules) or any(type(flag) is not bool for flag in flags)
+            or output.get("follow_all_instructions") is not all(flags)):
+        raise HarnessError("invalid IFBench author grade")
+
+
 def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str) -> Dict[str, List[float]]:
     """IFBench only: Ai2's own evaluation script, unchanged, on the same replies."""
     scorer = home / "scorers" / panel["benchmark"]
@@ -1792,8 +1803,9 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
         graded = _jsonl(scratch / "official" / ("replies-eval_results_%s.jsonl" % name))
         if [row["prompt"] for row in graded] != [row["prompt"] for row in rows]:
             raise HarnessError("the authors' scorer did not return every item")
-        if panel.get("panel_id") == IFBENCH_PILOT and any(type(row.get("follow_all_instructions")) is not bool for row in graded):
-            raise HarnessError("invalid IFBench author grade")
+        if panel.get("panel_id") == IFBENCH_PILOT:
+            for i, output in enumerate(graded):
+                _check_author_output(output, rows[i], _reply(saved[i])[0])
         grades[metric] = [float(row["follow_all_instructions"]) for row in graded]
     return grades
 

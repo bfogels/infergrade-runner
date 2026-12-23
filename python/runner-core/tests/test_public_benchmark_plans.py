@@ -106,7 +106,7 @@ class Plans(unittest.TestCase):
                                      context_tokens=49152, gpu_layers=99))
             setups.write_text(json.dumps({"setups": {label: setup}}))
             short, pins = lane.load_panel("ifbench-30-v1"), lane.load_pins()
-            rows = [dict(key=str(i), prompt=str(i)) for i in range(300)]
+            rows = [dict(key=str(i), prompt=str(i), instruction_id_list=["rule"]) for i in range(300)]
             short["rows_sha256"] = hashlib.sha256("".join(lane._canonical_row(rows[int(k)])
                                                          for k in short["item_ids"]).encode()).hexdigest()
             raw = "".join(map(lane._canonical_row, reversed(rows))).encode()
@@ -163,8 +163,10 @@ class Plans(unittest.TestCase):
                     (folder / "official").mkdir()
                     for name in ("strict", "loose"):
                         path = folder / "official" / ("replies-eval_results_%s.jsonl" % name)
-                        path.write_text("".join(lane._canonical_row(dict(prompt=r["prompt"], follow_all_instructions=False))
-                                                for r in ordered))
+                        path.write_text("".join(lane._canonical_row(dict(
+                            prompt=r["prompt"], response=str(i), instruction_id_list=["rule"],
+                            follow_instruction_list=[False], follow_all_instructions=False))
+                            for i, r in enumerate(ordered)))
 
                 with patch.object(lane, "_offline", side_effect=offline), patch.object(lane, "_closed_base", return_value="http://127.0.0.1:9/v1"):
                     self.assertEqual(lane._regrade_evalscope(home, private, scratch, panel, label, identity), [values] * 300)
