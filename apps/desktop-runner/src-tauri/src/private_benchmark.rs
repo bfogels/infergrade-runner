@@ -129,6 +129,29 @@ fn completed_receipt(value: &Value) -> bool {
         && value["uploaded"] == false
         && value["id"].as_str().is_some_and(valid_id)
 }
+/// What is told about a process that has ended. Somebody who stopped it does not need to hear of a fault.
+fn ended(pid: u32, receipt: Option<Value>, stopping: bool) -> Value {
+    let (status, phase) = match (&receipt, stopping) {
+        (Some(_), _) => ("completed", "Finished · private"),
+        (None, true) => ("stopped", "Stopped before it finished."),
+        (None, false) => (
+            "failed",
+            "Did not finish. Refresh private history for the local report.",
+        ),
+    };
+    json!({"status": status, "pid": pid, "phase": phase, "receipt": receipt})
+}
+/// The phase that the process names itself. Its last lines come after a stop too, and do not take that back.
+fn hear_phase(snapshot: &mut Value, text: &str) {
+    if snapshot["stopping"] == true {
+        return;
+    }
+    // Only Runner's fixed phase/count lines are displayed. No
+    // evaluator text, local paths or arbitrary errors cross here.
+    if let Some(phase) = text.lines().rev().find_map(progress_phase) {
+        snapshot["phase"] = json!(phase);
+    }
+}
 #[tauri::command]
 pub(crate) fn desktop_private_benchmark_status(
     state: State<'_, PrivateProcess>,
@@ -203,21 +226,15 @@ pub(crate) fn start_desktop_private_benchmark(
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
-                    // Only Runner's fixed phase/count lines are displayed. No
-                    // evaluator text, local paths or arbitrary errors cross here.
-                    let text = String::from_utf8_lossy(&bytes);
-                    for line in text.lines() {
-                        if let Some(phase) = progress_phase(line) {
-                            process.snapshot["phase"] = json!(phase);
-                        }
-                    }
+                    hear_phase(&mut process.snapshot, &String::from_utf8_lossy(&bytes));
                 }
                 CommandEvent::Terminated(payload) => {
                     let receipt = serde_json::from_slice::<Value>(&stdout)
                         .ok()
                         .filter(completed_receipt);
                     let complete = payload.code == Some(0) && !invalid_output && receipt.is_some();
-                    process.snapshot = json!({"status":if complete{"completed"}else{"failed"},"pid":pid,"phase":if complete{"Finished · private"}else{"Did not finish. Refresh private history for the local report."},"receipt":receipt.filter(|_|complete)});
+                    let stopping = process.snapshot["stopping"] == true;
+                    process.snapshot = ended(pid, receipt.filter(|_| complete), stopping);
                     process.child = None;
                     process.work = None;
                     return;
@@ -276,7 +293,7 @@ pub(crate) fn stop_desktop_private_benchmark(
     state: State<'_, PrivateProcess>,
     expected_pid: u32,
 ) -> Result<Value, String> {
-    let process = state
+    let mut process = state
         .state
         .lock()
         .map_err(|_| "Private benchmark state is unavailable.")?;
@@ -287,6 +304,9 @@ pub(crate) fn stop_desktop_private_benchmark(
         return Err("The private benchmark changed. No other process was stopped.".into());
     }
     interrupt(expected_pid)?;
+    // The lock is still held, so the end of the process is heard after this.
+    process.snapshot["stopping"] = json!(true);
+    process.snapshot["phase"] = json!("Stop requested. Waiting for process cleanup.");
     Ok(json!({"status":"stop_requested","pid":expected_pid}))
 }
 /// Ask one of our own processes to end. On Windows this ends its whole tree by force.
@@ -436,6 +456,35 @@ mod tests {
             &json!({"schema_version":"infergrade.private_benchmark.v1","status":"completed","uploaded":true,"id":"private_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
         ));
         assert!(!valid_id("../outside"));
+    }
+    #[test]
+    fn a_benchmark_that_was_stopped_is_not_told_as_a_fault() {
+        let receipt = Some(json!({"id": "private_a"}));
+        assert_eq!(ended(7, None, true)["status"], "stopped");
+        assert_eq!(ended(7, None, true)["phase"], "Stopped before it finished.");
+        assert_eq!(ended(7, None, false)["status"], "failed");
+        // It had finished before the stop reached it.
+        assert_eq!(ended(7, receipt.clone(), true)["status"], "completed");
+        assert_eq!(ended(7, receipt, true)["receipt"]["id"], "private_a");
+        assert_eq!(ended(7, None, true)["stopping"], Value::Null);
+    }
+    #[test]
+    fn late_progress_does_not_take_back_a_stop() {
+        let mut snapshot = json!({"status": "running", "pid": 7, "phase": "Starting"});
+        hear_phase(
+            &mut snapshot,
+            "Capturing environment...\nCapability benchmark IFEval 2/25 cases.\nprivate text\n",
+        );
+        assert_eq!(snapshot["phase"], "Capability benchmark IFEval 2/25 cases.");
+        hear_phase(&mut snapshot, "private text");
+        assert_eq!(snapshot["phase"], "Capability benchmark IFEval 2/25 cases.");
+        snapshot["stopping"] = json!(true);
+        snapshot["phase"] = json!("Stop requested. Waiting for process cleanup.");
+        hear_phase(&mut snapshot, "Capability benchmark IFEval 3/25 cases.");
+        assert_eq!(
+            snapshot["phase"],
+            "Stop requested. Waiting for process cleanup."
+        );
     }
     #[test]
     fn private_environment_excludes_credentials_and_proxy_injection() {

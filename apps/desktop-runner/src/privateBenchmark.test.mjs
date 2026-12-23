@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createPrivateBenchmarkController, renderPrivateRunning} from './privateBenchmark.js';
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
 const setup=overrides=>{const renders=[];const controller=createPrivateBenchmarkController({start:async()=>({status:'running',pid:42}),stop:async()=>({status:'stop_requested'}),status:async()=>({status:'idle',pid:null}),history:async()=>({schema_version:'infergrade.private_history.v1',results:[],unreadable_count:0}),openReport:async()=>{},render:value=>renders.push(value),...overrides});return{controller,renders};};
@@ -68,4 +69,35 @@ test('delayed status confirmation after a lost start acknowledgement restores pr
   await controller.refresh();
   assert.match(renderPrivateRunning(renders.at(-1)), /role="status">Scoring</);
   assert.equal(await controller.start({}), false);
+});
+
+test('a benchmark that was stopped here ends as stopped, and its report list is read again', async () => {
+  let ended = false, reads = 0;
+  const {controller, renders} = setup({
+    status: async () => ended ? {status:'stopped', pid:42, phase:'Stopped before it finished.'} : {status:'running', pid:42, phase:'Stop requested. Waiting for process cleanup.'},
+    history: async () => { reads++; return {schema_version:'infergrade.private_history.v1', results:[{id:'private_a', status:'failed'}], unreadable_count:0}; },
+  });
+  await controller.start({});
+  await controller.stop();
+  await controller.refresh();
+  assert.match(renderPrivateRunning(renders.at(-1)), /role="status">Stop requested/);
+  ended = true;
+  await controller.refresh();
+  assert.equal(renders.at(-1).current.status, 'stopped');
+  assert.equal(renders.at(-1).error, null);
+  assert.equal(controller.isRunning(), false);
+  assert.equal(reads, 1);
+  assert.match(renderPrivateRunning(renders.at(-1)), /role="status">Stopped before it finished\.</);
+  assert.match(renderPrivateRunning(renders.at(-1)), /data-private-stop disabled/);
+  assert.equal(await controller.start({}), true);
+});
+
+test('Home names a fault only for a benchmark that failed, and each state that the app can tell is known here', () => {
+  const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
+  const page = read('./privateBenchmark.js'), native = read('../src-tauri/src/private_benchmark.rs');
+  assert.match(page, /privateFailed: state\.current\.status === "failed"/);
+  const told = [...native.slice(native.indexOf('fn ended('), native.indexOf('fn hear_phase(')).matchAll(/=> \(\s*"([a-z]+)"/g)].map(([, name]) => name);
+  assert.deepEqual(told, ['completed', 'stopped', 'failed']);
+  const known = page.match(/const STATUSES = \[(.*)\]/)[1];
+  for (const name of [...told, 'idle', 'running']) assert.ok(known.includes(`"${name}"`), name);
 });

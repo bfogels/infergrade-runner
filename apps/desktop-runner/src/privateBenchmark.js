@@ -8,6 +8,8 @@ const componentLabels = {
   coding_static_repair_v1: "Static code repair",
   reasoning_exact_answer_v1: "Exact reasoning answers",
 };
+// "stopped" is a benchmark that somebody ended here. It needs no attention.
+const STATUSES = ["idle", "running", "completed", "failed", "stopped"];
 export function createPrivateBenchmarkController({
   start,
   stop,
@@ -68,8 +70,7 @@ export function createPrivateBenchmarkController({
     const own = generation;
     try {
       const value = await status();
-      if (!["idle", "running", "completed", "failed"].includes(value?.status))
-        throw new Error();
+      if (!STATUSES.includes(value?.status)) throw new Error();
       if (own !== generation) return;
       statusError = null;
       const was = current.status;
@@ -117,12 +118,7 @@ export function createPrivateBenchmarkController({
               "Could not start a private benchmark. Check the installed runtime and stop listening.";
         try {
           const confirmed = await status();
-          if (
-            !["idle", "running", "completed", "failed"].includes(
-              confirmed?.status,
-            )
-          )
-            throw new Error();
+          if (!STATUSES.includes(confirmed?.status)) throw new Error();
           current = confirmed;
           if (confirmed.status === "running") {
             started = true;
