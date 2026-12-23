@@ -154,11 +154,11 @@ def before_the_tests(gate: Mapping[str, Any], tests_began_at: Optional[float]) -
 
     Both times are this machine's. The handover can be of anything the server sent, also an error or an empty comment
     line; `any_reply_passed_on` is about the model's own words. Null if nothing was handed over, if no tests are known,
-    or if the gate's times ended with a killed Runner. Zero or less means that something was handed over during the tests.
+    or if the gate's times ended with a killed Runner, which can also have kept its last request from being written down. Zero or less means that something was handed over during the tests.
     """
     known, last = "last_reply_at" in gate, gate.get("last_reply_at")
     return {**{name: value for name, value in gate.items() if name != "last_reply_at"}, "anything_passed_on": last is not None if known else None,
-            "any_reply_passed_on": gate["replies_begun"] > 0, "last_reply_seconds_before_the_tests": None if last is None or tests_began_at is None else round(tests_began_at - last, 3)}
+            "any_reply_passed_on": gate["replies_begun"] > 0 or (False if known else None), "last_reply_seconds_before_the_tests": None if last is None or tests_began_at is None else round(tests_began_at - last, 3)}
 
 
 def replies_during_the_tests(gate: Mapping[str, Any]) -> Optional[bool]:

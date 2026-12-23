@@ -66,13 +66,17 @@ If you forget, the run stops within seconds and prints these two commands with y
   permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
   the step stops, and nothing more runs in it until the files can be read.
 - A task that the model answered gets no second answer, whatever then took its grade: a deadline, a network that failed
-  under its tests, or a lost result file. The step then has no score in this folder. One case is different: a task that a
-  stop, a limit or a kill cut off while the agent still worked starts again from the beginning, as with Harbor's own
-  resume. The report counts these in `cut_short_after_replies`. Harbor (read from its source at
-  v0.30.0, not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
-  task's container, so a process the agent leaves running could delete its test listing, which costs the grade, or write
+  under its tests, or a lost result file. The step then has no score in this folder. One case is different: a task
+  that was cut off while the agent still worked starts again from the beginning, as with Harbor's own resume. That is after
+  your Ctrl-C, when the packet's hours run out, when the server exits, or when memory or disk space runs low. The report
+  counts these in `cut_short_after_replies`. After a kill in the middle of a task the traffic is unknown, and after the
+  step's own limit (5 hours, tokens or traffic) nothing is left to spend. Then the step cannot go on in this folder.
+- The tests run in the agent's own container, and Harbor 0.30.0 (read from its source) copies their results out when they
+  are over. A program the agent leaves running could delete the test listing before that, which costs the grade, or write
   the reward itself; that is Harbor's shared-verifier design, upstream of this packet. Keep the packet's
   folder private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
+- The agent steps need `ps`, which lists the running programs. If it cannot, they do not start, because nothing would show
+  that no other model server ran beside them.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
 

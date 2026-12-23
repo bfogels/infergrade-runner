@@ -116,6 +116,10 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
             "set_aside": list(set_aside), "attempts": 1, "wall_seconds": sum(30.0 + (seconds(n) or 0) for n in range(len(tasks))) + 12 * len(tasks)}
     change(made)
     made["trials"] = [row for row in made["trials"] if row]
+    for row in made["trials"]:
+        if row["status"] == "graded":  # the lane takes these from the same facts as the grade and the ending
+            for key, value in (("harbor_wrote", int(bool(row["passed"]))), ("agent_out_of_time", row["ending"] == "out_of_time")):
+                row.setdefault(key, value)
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
     unfinished = sum(row.get("ending") != "finished" for row in [*counted, *made["set_aside"]])
     made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0,
@@ -124,6 +128,10 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
     made["identity_sha256"] = lane._digest(made["identity"])
     write_the_conditions(made)
     return made
+
+
+# What the lane leaves of a try that the model never answered. Only such a try is ever set aside and run once more.
+UNANSWERED = {"status": "ungraded", "passed": None, "ending": "error:RuntimeError", "harbor_wrote": None, "agent_out_of_time": None, "agent_started": True, "input_tokens": 0, "output_tokens": 0, "turns": 0, "server_output_tokens": 0}
 
 
 def interrupted(report, task, seconds, tokens, reason="wall_time_limit", name="strong-agent-native"):
@@ -150,11 +158,11 @@ def write_the_conditions(report):
                                                report["trials"], report["set_aside"], agent.MAX_TRIES, report["summary"], False)
 
 
-def count_the_log(summary, limits):
-    """The log's own total, equal to the tries' total, and what follows for the token limit."""
+def count_the_log(summary, limits, short=False):
+    """The log's own total, equal to the tries' total, and what follows for the token limit. `short`: an agent counted more than the log."""
     logged = summary["server_output_tokens"]
     over, reserved = logged is not None and logged > limits["total_output_tokens"], summary["unlogged_tokens_at_most"]
-    summary.update(server_log_output_tokens=logged, token_limit_kept=False if over else True if logged is not None and logged + reserved <= limits["total_output_tokens"] else None)
+    summary.update(server_log_output_tokens=logged, token_limit_kept=False if over else True if logged is not None and not short and logged + reserved <= limits["total_output_tokens"] else None)
 
 
 def report_for(name, accelerator="cuda", **options):
@@ -494,7 +502,7 @@ class PacketTests(PacketCase):
 
     def test_a_recorded_retry_counts_once_against_cost_forecast_and_budget(self):
         name = "strong-agent-native"
-        first = dict(agent_report(name)["trials"][0], status="ungraded", passed=None, ending="no_result", agent_seconds=100.0)
+        first = dict(agent_report(name)["trials"][0], **UNANSWERED, agent_seconds=100.0)
         allowance = packet.AGENT["output_tokens_per_reply"]
 
         def retried(**changes):
@@ -504,26 +512,33 @@ class PacketTests(PacketCase):
 
         report = retried()
         self.assertEqual(self.problem(name, report), "accepted")
-        self.assertEqual(report["summary"]["server_output_tokens"], 78000)
+        self.assertEqual(report["summary"]["server_output_tokens"], 72000)
         cost = packet.cost(name, report)
-        self.assertEqual((cost["seconds_per_task"]["total"], cost["output_tokens_per_task"]["total"]), (4750.0, 78000))
+        self.assertEqual((cost["seconds_per_task"]["total"], cost["output_tokens_per_task"]["total"]), (4750.0, 72000))
         forecast = packet.forecast_agent(name, report)
         self.assertEqual(forecast["hours"]["expected"], round(report["wall_seconds"] * 30 / 12 / 3600, 2))
-        self.assertEqual(forecast["output_tokens"]["expected"], 195000)
+        self.assertEqual(forecast["output_tokens"]["expected"], 180000)
 
         left = packet.AGENT["total_output_tokens"] - 72000 - allowance
-        boundary = retried(server_output_tokens=left)
+
+        def cut(tokens):  # an interrupted try is the one kind of try beside a grade that can hold an answer
+            return interrupted(agent_report(name, change=edit("attempts", to=2)), first["task"], 130.0, tokens)
+        boundary = cut(left)
         self.assertEqual(self.problem(name, boundary), "accepted")
         boundary["summary"]["unlogged_tokens_at_most"] = 0
         self.assertIn("unfinished", self.problem(name, boundary))
         missing_usage = retried()
         del missing_usage["set_aside"][0]["server_output_tokens"]
-        self.assertIn("measurements", self.problem(name, missing_usage))
-        self.assertIn("more output tokens", self.problem(name, retried(server_output_tokens=left + 1)))
+        self.assertIn("should have counted", self.problem(name, missing_usage))
+        self.assertIn("more output tokens", self.problem(name, cut(left + 1)))
+        for answered in ({"server_output_tokens": 6000}, {"output_tokens": 5000, "server_output_tokens": 5000}, {"agent_out_of_time": True}, {"ending": agent.AFTER_ITS_WORK, "server_output_tokens": 1},
+                         {"ending": "tests_did_not_start", "harbor_wrote": 0, "turns": 5}, {"ending": "out_of_time", "agent_out_of_time": True, "never_asked": True, "turns": 3}, {"input_tokens": 10}):
+            with self.subTest(answered=answered):  # its task was answered twice, and the second answer took the place of the first
+                self.assertEqual(self.problem(name, retried(**answered)), "a try was set aside that should have counted")
         for change in ({"server_output_tokens": None}, {"server_output_tokens": -1}, {"server_output_tokens": True},
-                       {"server_output_tokens": 1}, {"agent_seconds": -1}, {"turns": -1}, {"passed": False}):
+                       {"output_tokens": 2, "server_output_tokens": 1}, {"unreadable_replies": -1}, {"harbor_wrote": 0.5}, {"ending": "no_result", "harbor_wrote": 1}, {"server_output_tokens_at_least": -1}, {"agent_seconds": -1}, {"turns": -1}, {"passed": False}):
             with self.subTest(change=change):
-                self.assertIn("measurements", self.problem(name, retried(**change)))
+                self.assertRegex(self.problem(name, retried(**change)), "no valid measurements|set aside that should have counted")
         self.assertIn("times do not add up", self.problem(name, retried(agent_seconds=1000.0)))
         missing = retried(test_seconds=None)
         self.assertEqual(self.problem(name, missing), "accepted")
@@ -961,7 +976,7 @@ class PacketTests(PacketCase):
 
     def test_a_partial_forecast_counts_retries_and_checks_the_ungraded_attempt(self):
         name = "strong-agent-native"
-        first = dict(agent_report(name)["trials"][0], status="ungraded", passed=None, ending="no_result", agent_seconds=100.0)
+        first = dict(agent_report(name)["trials"][0], **UNANSWERED, agent_seconds=100.0)
 
         def six(report):
             report["trials"][6:] = []
@@ -974,10 +989,10 @@ class PacketTests(PacketCase):
         self.assertFalse(result["passed"])
         cost, projected = result["cost"][name], result["forecast"]["strong"]
         self.assertEqual((cost["tasks"], projected["from_tasks"]), (5, 5))
-        self.assertEqual(cost["output_tokens_per_task"]["total"], 36000)
+        self.assertEqual(cost["output_tokens_per_task"]["total"], 30000)
         self.assertEqual(cost["seconds_per_task"]["total"], 1880.0)
         ungraded = report["trials"][-1]  # the sixth try has no grade, but its spend is known and charged once
-        self.assertEqual(projected["output_tokens"]["expected"], 216000 + ungraded["server_output_tokens"])
+        self.assertEqual(projected["output_tokens"]["expected"], 180000 + ungraded["server_output_tokens"])
         extra = ungraded["setup_seconds"] + ungraded["agent_seconds"] + ungraded["test_seconds"]
         self.assertEqual(projected["hours"]["expected"], round((1880 * 6 + extra) / 3600, 2))
         report["summary"]["interrupted_tries"] = 1
@@ -2545,22 +2560,25 @@ class UnmatchedTryTests(PacketCase):
     def five(self, where, seconds=900.0):
         name = "strong-agent-native"
         sixth = dict(agent_report(name)["trials"][5], status="ungraded", passed=None, ending="error:RuntimeError", server_output_tokens=30000, agent_seconds=seconds)
+        silent = {**sixth, **UNANSWERED}
 
         def partial(report):
             report["trials"][5:] = [sixth] if where == "trial" else []
-            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=2300.0 + (930.0 if where != "none" else 0))
-        report = agent_report(name, change=partial, set_aside=[sixth] if where == "set_aside" else [])
+            report.update(state="incomplete", stopped_by="server_exited", wall_seconds=2300.0 + (930.0 if where in ("trial", "retry") else 0))
+        report = agent_report(name, change=partial, set_aside=[silent] if where == "retry" else [])
+        if where == "interrupted":
+            report = interrupted(report, sixth["task"], 930.0, 30000)
         part = packet.finished_tasks(name, {"devices": placed(name)[0], "gpu_memory_added_mb": placed(name)[1]}, report, "cuda", SERVER)
         return packet.forecast_finished(name, part)
 
     def test_every_try_without_a_grade_is_charged_once(self):
         base = self.five("none")
-        for where in ("trial", "set_aside"):
+        for where, tokens in (("trial", 30000), ("interrupted", 30000), ("retry", 0)):
             with self.subTest(where=where):
                 found = self.five(where)
-                self.assertEqual(found["output_tokens"]["expected"] - base["output_tokens"]["expected"], 30000)
+                self.assertEqual(found["output_tokens"]["expected"] - base["output_tokens"]["expected"], tokens)
                 self.assertAlmostEqual(found["hours"]["expected"] - base["hours"]["expected"], (900 + 30) / 3600, delta=0.011)
-        self.assertEqual(self.five("set_aside", seconds=None), {"withheld": "a try without a grade has no known time or token count"})
+        self.assertEqual(self.five("retry", seconds=None), {"withheld": "a try without a grade has no known time or token count"})
 
 
 class NoNetworkTests(PacketCase):
@@ -2671,6 +2689,7 @@ class UnprovenShapeTests(PacketCase):
                                [{**row, "passed": bool(row["passed"])} if row["status"] == "graded" else row for row in made["trials"]],
                                12, made["set_aside"]).items() if key in ("run_again", "server_output_tokens", "output_tokens", "input_tokens", "turns")}}
         made["summary"]["unlogged_tokens_at_most"] = sum(row.get("ending") != "finished" for row in [*made["trials"], *made["set_aside"]]) * 16384
+        count_the_log(made["summary"], packet.settings(name, "cuda")["limits"], short=shape == "lane")
         return name, made
 
     def test_the_lanes_unproven_row_keeps_the_proven_tasks_cost(self):
@@ -2891,7 +2910,20 @@ class UnknownSpendTests(PacketCase):
         self.assertTrue(rehearsed["protocol"]["rehearsal"])
         self.assertIn("record of the conditions", self.problem(name, rehearsed))
         unseen = agent_report(name, change=lambda report: [row.pop("agent_started") for row in report["trials"]])
-        self.assertIn("nothing shows which agent ran", self.problem(name, unseen))
+        self.assertIn("no valid measurements", self.problem(name, unseen))
+
+        def nobody(report):
+            report["trials"][:] = [{**report["trials"][0], **UNANSWERED, "agent_started": None}]
+            report.update(state="incomplete", stopped_by="server_exited")
+        nameless = agent_report(name, change=nobody)
+        self.assertIn("nothing shows which agent ran", packet.agent_problem(name, nameless, "cuda", SERVER, cut_off=True))
+
+        def silent(report):
+            for row in report["trials"]:
+                row.update(ending="out_of_time", passed=False, server_output_tokens=0, output_tokens=None, input_tokens=None, turns=1)
+        unread = agent_report(name, change=silent)  # every task ran out of time before the log could show a sampler
+        self.assertIsNone(unread["protocol"]["sampler"]["seen_in_the_servers_log"])
+        self.assertIn("nothing shows which agent ran, or with which sampler", self.problem(name, unread))
 
     def test_a_harness_that_was_not_checked_or_is_not_the_pinned_one_is_refused(self):
         """WD-308: with the right lock digest, a report could name another version, no package or no checked file."""
@@ -2905,6 +2937,32 @@ class UnknownSpendTests(PacketCase):
                     self.assertIn("another version of the code or the harness", self.problem(name, report_for(name, change=lambda report: change(said(report)))))  # noqa: B023
             for path in (("runner", "version"), ("runner", "code_sha256" if "-agent-" in name else "lane_sha256")):
                 self.assertIn("another version of the code or the harness", self.problem(name, report_for(name, change=edit("identity", *path, to="0.0.1"))))
+
+    def test_a_task_that_contradicts_itself_or_shows_another_agent_is_refused(self):
+        name, wrong = "strong-agent-native", "no valid measurements"
+        for change, said in (({"harbor_wrote": 0}, wrong), ({"harbor_wrote": True}, wrong), ({"harbor_wrote": None}, wrong), ({"agent_started": None}, wrong), ({"agent_started": 1}, wrong), ({"agent_out_of_time": True}, wrong), ({"agent_out_of_time": None}, wrong),
+                             ({"tests_lost_to": "package_lock"}, wrong), ({"never_asked": True}, wrong), ({"unreadable_replies": -1}, wrong), ({"unreadable_replies": None}, "accepted"),
+                             ({"harbor_wrote": 1.0}, "accepted"), ({"context_summaries": None}, "accepted"), ({"context_summaries": -1}, "a shape the lane does not write"),
+                             *(({key: None}, "a shape the lane does not write") for key in ("gate", "failed_replies", "last_stop_reason", "last_reply_empty", "late_replies", "tests_began_at"))):
+            with self.subTest(change=change):
+                self.assertIn(said, self.problem(name, agent_report(name, change=lambda report: report["trials"][0].update(change))))  # noqa: B023
+
+    def test_a_run_that_was_stopped_right_after_its_last_grade_has_no_score_and_is_still_read(self):
+        name = "strong-agent-native"
+        report = agent_report(name, change=lambda made: made.update(state="incomplete", stopped_by="wall_time_limit"))
+        self.assertIsNotNone(report["summary"]["rate"])
+        self.assertIsNotNone(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True), "the lane writes no score for it")
+        report["summary"].update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
+        self.assertIsNone(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True))
+
+    def test_an_agent_step_does_not_start_if_the_running_programs_cannot_be_listed(self):
+        """Its report would say that nobody knows whether another server ran, and that is refused after hours of work."""
+        work, spent = self.out.parent / "steps", []
+        work.mkdir()
+        with mock.patch.object(lane, "competing_benchmark", return_value=None), mock.patch.object(agent, "run", side_effect=lambda *_args, **_more: spent.append(1)), \
+                self.assertRaisesRegex(packet.PacketError, r"running programs \(ps\)"):
+            packet.measure(work, "strong-agent-native", {"server": "x", "server_sha256": SERVER, **{setup: "x" for setup in packet.SETUPS}}, "cuda", {"timed_out": False})
+        self.assertEqual(spent, [])
 
     def test_what_a_report_says_of_its_token_limit_follows_from_its_counts(self):
         name = "strong-agent-native"

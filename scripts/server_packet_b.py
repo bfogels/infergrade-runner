@@ -872,6 +872,8 @@ def measure(work: Path, name: str, found: Mapping[str, str], accelerator: str, c
                               "its checkpoint is kept, and it can only be measured again in a new folder")
         if state is None:
             first.set_aside(folder)
+        if suite == "agent" and lane.competing_benchmark() is None:  # said before hours are spent: `agent_problem` accepts no such run
+            raise PacketError("the list of running programs (ps) cannot be read, so nothing would show that no other model server runs beside this step")
         with Watch(work / (name + ".gpu.json"), fresh=state is None):
             report = first.on_gpus(devices, lambda: module.run(  # noqa: B023 - called at once
                 request, folder, lane.default_cache(), resume=state is not None,
@@ -1013,9 +1015,12 @@ def text_problem(
 
 
 def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
-    """One graded task with real measurements. The server cannot have written less than the agent received."""
+    """One graded task with real measurements. The server cannot have written less than the agent received, and what the
+    row says of its grade, its agent and its deadline has to agree: the lane takes each pair from the same fact."""
     return (type(row["passed"]) is bool and row["ending"] in ("finished", "out_of_time") and _whole(row["turns"], 1) and row["turns"] <= turns
-            and all(row[part] is None or _whole(row[part]) for part in ("input_tokens", "output_tokens")) and _whole(row["unreadable_replies"])
+            and type(row.get("harbor_wrote")) in (int, float) and row["harbor_wrote"] == int(row["passed"]) and row.get("agent_started") is True
+            and row.get("agent_out_of_time") is (row["ending"] == "out_of_time") and "tests_lost_to" not in row and "never_asked" not in row
+            and all(row[part] is None or _whole(row[part]) for part in ("input_tokens", "output_tokens", "unreadable_replies"))
             and _whole(row["server_output_tokens"], 0 if row["ending"] == "out_of_time" else 1) and row["server_output_tokens"] >= (row["output_tokens"] or 0)
             and all(row[part] is None or (type(row[part]) in (int, float) and row[part] >= 0) for part in ("agent_seconds", "setup_seconds", "test_seconds")))
 
@@ -1029,7 +1034,9 @@ def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """A failed try can be missing Harbor metrics. The managed server still counted its tokens."""
     return (row["status"] == "ungraded" and row["passed"] is None and _whole(row["trial"]) and _whole(row.get("server_output_tokens"))
             and isinstance(row.get("ending"), str) and bool(row["ending"])
+            and (row.get("harbor_wrote") is None or row["ending"] != "no_result" and type(row["harbor_wrote"]) in (int, float) and row["harbor_wrote"] in (0, 1))
             and all(row.get(key) is None or _whole(row[key]) for key in ("input_tokens", "output_tokens", "turns", "unreadable_replies"))
+            and all(_whole(value) for key, value in row.items() if key.endswith("_at_least"))
             and row["server_output_tokens"] >= (row.get("output_tokens") or 0) and (row.get("turns") or 0) <= turns
             and all(row.get(key) is None or (type(row[key]) in (int, float) and 0 <= row[key] < math.inf)
                     for key in ("agent_seconds", "setup_seconds", "test_seconds")))
@@ -1096,6 +1103,10 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or any(row.get("server_output_tokens") or (not row.get("interrupted") and agent._agent_worked(row))
                    for row in rows if row.get("no_network_seen")):
         return "its traffic was not counted, or was more than allowed"
+    # What only Pi's gate and session can say has no place in a run of Terminus 2.
+    if any({"gate", "failed_replies", "last_stop_reason", "last_reply_empty", "late_replies", "tests_began_at"} & set(row)
+           or not (row.get("context_summaries") is None or _whole(row["context_summaries"])) for row in rows):
+        return "a try is recorded in a shape the lane does not write"
     # Each kind of row in the one shape the lane writes. An unproven grade: in `set_aside` only, graded, never
     # interrupted, with one of the lane's reasons, which also stopped this cut-off run; at most one, for a try
     # without a counted grade. An interrupted try: without a grade, ended "interrupted:<reason>". A first try
@@ -1113,8 +1124,9 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     again = [(row["task"], row["trial"]) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row]
     every = {(row["task"], row["trial"]) for row in report["set_aside"]}
     if any(row["status"] == "graded" and "unproven" not in row for row in report["set_aside"]) or not every <= scheduled \
-            or len(set(again)) != len(again):
-        return "a try was set aside that should have counted"
+            or len(set(again)) != len(again) \
+            or not all(agent.never_answered(row) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row):
+        return "a try was set aside that should have counted"  # also one that the model had answered: its task got a second answer
     ungraded = [row for row in trials if row["status"] != "graded"]
     if not all(unproven_is_sound(row, limits["turns_per_task"]) for row in unproven):
         return "an unproven try has no valid measurements"
@@ -1124,6 +1136,8 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
     expected = agent.summarize(trials, asked["items"], report["set_aside"], interrupted_tries=extra["interrupted_tries"])
+    if cut_off:  # the lane gives an unfinished run no score, also if its last task was graded in the second it stopped
+        expected.update(passed=None, passed_in_time=None, rate=None, wilson_95=None)
     log_total = {key: summary[key] for key in ("server_log_output_tokens",) if key in summary}
     if any(value is not None and (type(value) is not int or value < 0) for value in log_total.values()):
         return "the summary does not match its tasks"
@@ -1141,7 +1155,8 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "more output tokens were used than allowed"
     # What the report says of its limit has to follow from its counts, as the lane works it out. Null: nobody knows.
     logged = log_total.get("server_log_output_tokens")
-    kept = agent.limit_kept(logged, max(logged or 0, expected["server_output_tokens_at_least"], expected["output_tokens_at_least"]), extra["unlogged_tokens_at_most"], limits["total_output_tokens"])
+    known, short = agent.output_known(attempts)
+    kept = agent.limit_kept(None if short else logged, max(logged or 0, known), extra["unlogged_tokens_at_most"], limits["total_output_tokens"])
     if summary.get("token_limit_kept", "missing") is not kept:
         return "the summary does not match its tasks"
     known_seconds = sum(row.get(key) or 0 for row in attempts for key in ("setup_seconds", "agent_seconds", "test_seconds"))

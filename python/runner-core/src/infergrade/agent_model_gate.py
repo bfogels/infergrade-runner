@@ -35,7 +35,8 @@ from . import public_harness as lane
 PATH = "/v1/chat/completions"
 CLOSED = "the time for this task is over"
 READY = "/ready"  # asked by the relay's health check, before the agent starts: the whole way to the gate is open
-MAX_REQUEST = 64 << 20
+MAX_REQUEST = 8 << 20  # far more than a context of a million tokens. Reading 60 MB of brackets took 1.6 GB and stopped Runner for two seconds
+MOST_NOTED = 20000  # requests of one try, and refusals. An agent on a local model sends some hundreds; only a flood gets here
 _LINE = 1 << 20  # the longest line of a streamed reply that is looked at for its token counts
 # Only numbers, switches and these words are written down. Anything else becomes OTHER: a task or a model could have
 # put any text there.
@@ -72,7 +73,8 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def process_request(self, request: Any, client_address: Any) -> None:
         """Idle connections must not use up Runner's open files. The oldest one that never sent a whole request goes
-        first, so that they cannot keep the agent out either."""
+        first. A program that floods the gate, or holds all its places with the try's key, can still keep the agent out:
+        then the try ends without a grade."""
         with self.gate.lock:
             if len(self.waiting) >= WAITING:
                 oldest = next(iter(self.waiting))
@@ -146,13 +148,16 @@ class _Handler(BaseHTTPRequestHandler):
             body = b""
         if len(body) != int(length):
             return self._refuse(400, "the request ended early")
-        try:
-            asked = json.loads(body)
-        except (ValueError, RecursionError):
-            asked = None
-        if not isinstance(asked, dict) or not isinstance(asked.get("messages"), list):
+        with gate.parsing:  # one at a time: nothing else of Runner goes on meanwhile. The parsed form can be 30 times as large
+            try:
+                asked = json.loads(body)
+                found = facts(asked) if isinstance(asked, dict) and isinstance(asked.get("messages"), list) else None
+            except (ValueError, RecursionError):  # nested too deep for the one or the other
+                asked = found = None
+            model, asked = asked.get("model") if found else None, None
+        if found is None:
             return self._refuse(400, "not a chat completion")
-        if asked.get("model") != gate.model:
+        if model != gate.model:
             return self._refuse(404, "only this run's model is passed on")
         self.server.no_longer_waiting(self.connection)
         no_entry = gate.enter()
@@ -162,7 +167,7 @@ class _Handler(BaseHTTPRequestHandler):
         if no_entry:
             return self._refuse(429, no_entry)
         sent = {name: (self.headers.get(header), pattern) for name, (header, pattern) in _CLIENT.items()}
-        entry = {**facts(asked), "client": {name: (re.fullmatch(pattern, value) or {1: OTHER})[1] for name, (value, pattern) in sent.items() if value},
+        entry = {**found, "client": {name: (re.fullmatch(pattern, value) or {1: OTHER})[1] for name, (value, pattern) in sent.items() if value},
                  "reached_the_server": False, "request_bytes": len(body), "at_seconds": gate.since_start()}
         started = time.monotonic()
         try:
@@ -203,10 +208,10 @@ class _Handler(BaseHTTPRequestHandler):
                 reading.see(part)
                 if not gate.still_open():  # asked for each part, because the tests can begin at any time
                     raise OSError("closed")
-                if reading.began:
+                if reading.said:
                     entry.setdefault("first_byte_seconds", round(time.monotonic() - started, 3))
                 self._hand_over(b"%x\r\n%s\r\n" % (len(part), part))
-                handed_over = reading.last
+                handed_over = reading.last and not reading.failed
             if reply.length:  # it promised more than it sent
                 raise http.client.IncompleteRead(b"")
             self._hand_over(b"0\r\n\r\n")
@@ -223,6 +228,10 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             if reading is not None:  # also for a reply that broke off: what is known of it was spent
                 entry.update(reading.found())
+                if reading.failed:
+                    entry["error_inside"] = True
+                if reading.began():
+                    entry.setdefault("first_byte_seconds", round(time.monotonic() - started, 3))
             finished.set()
             gate.watch(both, False)
             server.close()
@@ -279,41 +288,51 @@ def facts(asked: Mapping[str, Any]) -> Dict[str, Any]:
 class Reading:
     """Finds the token counts in a reply that passes by. It never holds the reply back and never changes it.
 
-    `began` says that something of the reply itself came by. llama-server sends an empty comment line every 30 seconds
-    while it still reads the prompt.
+    `said` says that something of the reply itself came by. llama-server sends an empty comment line every 30 seconds
+    while it still reads the prompt. A server that fails after that can only say so inside the stream: an error is no
+    word of the model either. A reply with an error in it is never whole, whatever else came before or after it.
     """
 
     def __init__(self, content_type: str) -> None:
-        self.began = False
+        self.said = self.failed = False
         self.streamed, self.rest, self.last, self.reason, self.usage, self.skipping = "event-stream" in content_type, b"", False, None, None, False
 
     def see(self, part: bytes) -> None:
         self.rest += part
         if not self.streamed:
-            self.began, self.rest = True, self.rest[:MAX_REQUEST]
+            self.said, self.rest = True, self.rest[:MAX_REQUEST]
             return
         *lines, self.rest = self.rest.split(b"\n")
-        self.began = self.began or any(line.strip() and not line.startswith(b":") for line in (*lines, self.rest))  # an unfinished line too
         for line in lines:
             if not self.skipping:
                 self._line(line)
             self.skipping = False
         if len(self.rest) > _LINE:
-            self.rest, self.skipping = b"", True
+            self.rest, self.skipping, self.said = b"", True, True
+
+    def began(self) -> bool:
+        """Asked once the reply is over: its last line can have been cut, and may then have been anything."""
+        rest, self.rest = (self.rest, b"") if self.streamed else (b"", self.rest)
+        self._line(rest)
+        return self.said
 
     def _line(self, line: bytes) -> None:
         if not line.startswith(b"data:"):
+            self.said = self.said or bool(line.strip()) and not line.startswith((b":", b"event:", b"id:", b"retry:"))
             return
-        data = line[5:].strip()
+        data, part = line[5:].strip(), None
         if data == b"[DONE]":
-            self.last = True
-        else:
-            with contextlib.suppress(ValueError, RecursionError):
-                self._part(json.loads(data))
+            self.last, self.said = True, self.said or not self.failed
+            return
+        with contextlib.suppress(ValueError, RecursionError):
+            part = json.loads(data)
+        self._part(part)
+        self.said = self.said or not (isinstance(part, dict) and part.get("error") and not part.get("choices"))
 
     def _part(self, part: Any) -> None:
         if not isinstance(part, dict):
             return
+        self.failed = self.failed or bool(part.get("error"))
         if isinstance(part.get("usage"), dict):
             self.usage = part["usage"]
         for choice in part.get("choices") if isinstance(part.get("choices"), list) else ():
@@ -325,7 +344,7 @@ class Reading:
         if not self.streamed and self.reason is None:
             with contextlib.suppress(ValueError, RecursionError):
                 self._part(json.loads(self.rest))
-        return self.reason is not None or (self.streamed and self.last)
+        return not self.failed and (self.reason is not None or (self.streamed and self.last))
 
     def found(self) -> Dict[str, Any]:
         self.whole()
@@ -361,6 +380,7 @@ class ModelGate:
         self.over, self.last_reply_at = over, None  # type: ignore[var-annotated]
         self.lock, self._passing, self._timer = threading.RLock(), set(), None  # type: ignore[var-annotated]
         self.crowded_out = self.underway = 0
+        self.parsing, self._refusals, self._not_listed = threading.Lock(), 0, {}  # type: ignore[var-annotated]
         self._left = threading.Condition(self.lock)
 
     def __enter__(self) -> "ModelGate":
@@ -437,8 +457,17 @@ class ModelGate:
             return self.open
 
     def note(self, entry: Dict[str, Any]) -> None:
+        """Every request that was let in is written down. Nobody may fill Runner's memory or its disk with them: after
+        `MOST_NOTED` the route closes, and of as many refusals the rest is only counted."""
         with self.lock:
+            if "settings" not in entry:
+                self._refusals += 1
+                if self._refusals > MOST_NOTED:
+                    self._not_listed[entry["end"]] = self._not_listed.get(entry["end"], 0) + 1
+                    return
             self.entries.append(entry)
+            if len(self.entries) - min(self._refusals, MOST_NOTED) >= MOST_NOTED and self.open:
+                self.close_route("too_many_requests")
             if self.log is not None:
                 try:
                     with open(self.log, "a", encoding="utf-8") as handle:
@@ -449,6 +478,7 @@ class ModelGate:
     def summary(self) -> Dict[str, Any]:
         with self.lock:
             found = summarize(self.entries, self.broken, self.closed_because)
+            found.update({end: found[end] + more for end, more in self._not_listed.items()})
             return {**found, "replies_not_finished": found["replies_not_finished"] + self.underway, "connections_closed_for_room": self.crowded_out, "last_reply_at": self.last_reply_at}
 
 
@@ -489,15 +519,16 @@ def summarize(entries: List[Mapping[str, Any]], broken: bool = False, closed_bec
     def different(name: str, values: Any) -> List[Any]:
         kept: List[Any] = []
         for value in values:
-            if value not in kept:
+            if len(kept) <= SHOWN and value not in kept:  # one more than is shown says that there were more
                 kept.append(value)
         if len(kept) > SHOWN:
             more.append(name)
         return kept[:SHOWN]
     found: Dict[str, Any] = {"requests": len(asked), "reached_the_server": len(reached), **{end: sum(entry["end"] == end for entry in entries) for end in ENDS}}
     for name in ("input_tokens", "output_tokens", "cached_tokens"):
-        counts = [entry.get(name) for entry in reached]
-        found[name], found[name + "_at_least"] = None if None in counts else sum(counts), sum(count or 0 for count in counts)
+        counts = [entry.get(name) for entry in reached]  # beside an error a count is only what the server had said until then
+        whole = None not in counts and not any(entry.get("error_inside") for entry in reached)
+        found[name], found[name + "_at_least"] = sum(counts) if whole else None, sum(count or 0 for count in counts)
     found.update({
         # Any of these can have cost up to one whole reply, which no server log shows. An error has another status.
         "replies_not_finished": sum(entry["end"] != "answered" and entry.get("status") in (None, 200) for entry in reached),

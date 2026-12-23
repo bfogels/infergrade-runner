@@ -47,6 +47,7 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
     A start that finds one is refused, so False says that all of them looked, and None that one could not."""
     seen, limits, managed = server or {}, request["limits"], request["server"]["mode"] == "managed"
     tries, own = [*rows, *set_aside], _AGENTS[agent["name"]]
+    pending = summary.get("pending_tries", 0)  # one that nobody could read yet: with it no total is one
     gates = [row["gate"] for row in tries if row.get("gate")]
     settings = lane.sampler({"protocol": request["protocol"], **({"sampler": request["sampler"]} if "sampler" in request else {})})
     set_by = "each_request" if own["sampler_sent_by_the_agent"] else "server_default"
@@ -85,12 +86,12 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
                       "earlier_reasoning_by_the_agents_source": own["earlier_reasoning"],
                       "earlier_replies_sent": max((gate["earlier_replies"] for gate in gates), default=None), "earlier_replies_sent_with_reasoning": max((gate["earlier_replies_with_reasoning"] for gate in gates), default=None)},
         "context": {"summarizes_below_free_tokens": room + limits["output_tokens_per_reply"] if own["room_beside_one_reply"] else room,  # of the server's whole context
-                     "summaries": _total(tries, "context_summaries"), "reply_limit_asked": limits["output_tokens_per_reply"],
+                     "summaries": None if pending else _total(tries, "context_summaries"), "reply_limit_asked": limits["output_tokens_per_reply"],
                     "reply_limits_sent": _different(limit for gate in gates for limit in gate["reply_limit_sent"])},
-        "turns": {"limit": limits.get("turns_per_task"), "taken": _total(tries, "turns")},
-        "retries": {"by_harbor": 0, "by_the_agent_in_a_row_at_most": own["own_retries_in_a_row_at_most"], "failed_replies": _total(tries, "failed_replies"),
+        "turns": {"limit": limits.get("turns_per_task"), "taken": None if pending else _total(tries, "turns")},
+        "retries": {"by_harbor": 0, "by_the_agent_in_a_row_at_most": own["own_retries_in_a_row_at_most"], "failed_replies": None if pending else _total(tries, "failed_replies"),
                     "ended_tries_per_trial_at_most": max_tries, "after_an_ending_without_a_grade": "again_once_if_the_model_never_answered", "after_an_interruption": "again_from_scratch",
-                    "tries_started": len(tries) + summary["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in set_aside),
+                    "tries_started": len(tries) + pending + summary["interrupted_tries"] - sum(bool(row.get("interrupted")) for row in set_aside),
                     "interrupted_tries": summary["interrupted_tries"], "cut_short_after_replies": summary["cut_short_after_replies"]},
         "network": {"internet": "open", "private_addresses": "refused", "guard_sha256": identity["guard_sha256"],
                     "model_route": "gate_and_relay" if own["goes_on_after_its_deadline"] else "from_harbors_process", "relay_sha256": identity.get("relay_sha256"),

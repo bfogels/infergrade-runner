@@ -47,10 +47,11 @@ _HARBOR_VERIFIER = {"environment_mode": "shared"}
 TERMINUS = {"name": "terminus-2", "version": "2.0.0"}  # what runs if a request names no agent. The pinned Harbor fixes the version
 NO_REPLY = "no_reply_on_record"  # the agent ended by itself, and neither it nor the server's log shows a reply
 NOT_IN_ITS_RECORD = "the_agent_recorded_no_reply"  # the same, but the server's log shows one, or could not be read
-CANCELLED, TESTS_CUT = "error:CancelledError", "stopped_during_its_tests"
+CANCELLED = "error:CancelledError"
+AFTER_ITS_WORK = "stopped_after_the_agents_work"  # by a stop or a kill, before or during the tests: the answer was given
 REMOVED = "its_containers_were_removed"  # by a stop, before the try had ended. Harbor names whatever failed next
 # How a try ends that was stopped before its answer was whole. Harbor's own resume runs exactly these again. A try that
-# was stopped during its tests is stricter here: Harbor would run it again, but its answer was given.
+# was stopped after its agent's work is stricter here: Harbor would run it again, but its answer was given.
 CUT_SHORT = ("no_result", CANCELLED, REMOVED)
 GATE_LOG = "gate.jsonl"  # in a Pi try's folder: what the gate wrote down of each request
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
@@ -618,7 +619,8 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
 
 
 def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozenset(), answered: bool = False,
-                 job: str = "job", at_once: bool = False, asked: Optional[str] = None, removed_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
+                 job: str = "job", at_once: bool = False, asked: Optional[str] = None,
+                 removed_at: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """What Harbor left in one try's folder: the outcome of its one result, or None when listings prove it left none.
 
     The one reader of a try, for the first read and after a kill alike. Every folder is listed with a call that
@@ -648,7 +650,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         return None  # Harbor never started here: nothing can have been graded
     if not _is_folder(inside[job]):
         raise lane.HarnessError("the trial's job is not a folder")
-    outcome, trials, testing = None, 0, False
+    outcome, trials, over, started = None, 0, False, None
     for run_name, run_info in sorted(_entries(folder / job).items()):
         if not _is_folder(run_info):
             continue
@@ -656,7 +658,8 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
         run = folder / job / run_name
         files = _entries(run)
         if "result.json" not in files:
-            testing = testing or _tests_began(run, files)
+            went_on, started = _went_on(run, files)
+            over = over or went_on
             continue  # no result yet: Harbor writes it last
         if outcome is not None:
             raise lane.HarnessError("more than one result for one try")
@@ -678,14 +681,14 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
             outcome = grade(result, lock, listing, task, session, answered, requests)
             if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
                 outcome["tests_lost_to"] = "package_lock"
-        if outcome["status"] != "graded" and (outcome["ending"] == CANCELLED or _ended_after(result, removed_at)):
-            outcome["ending"] = TESTS_CUT if _tests_began(run, files) else REMOVED if outcome["ending"] != CANCELLED else CANCELLED
+        if outcome["status"] != "graded":
+            outcome["ending"] = _after_a_stop(result, outcome["ending"], removed_at, _written_error(run, files))
     if not trials and ("trial" in seen or answered):
         raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
     if outcome is None and "result" in seen:
         raise lane.HarnessError("the try's result was there and was not read")
-    if outcome is None and testing:
-        return {"status": "ungraded", "passed": None, "ending": TESTS_CUT, "agent_started": True}
+    if outcome is None and over:
+        return {"status": "ungraded", "passed": None, "ending": AFTER_ITS_WORK, "agent_started": started}
     return outcome
 
 
@@ -700,21 +703,51 @@ def _job_settings(folder: Path, asked: Optional[str]) -> Mapping[str, Any]:
     return settings
 
 
-def _ended_after(result: Mapping[str, Any], removed_at: Optional[float]) -> bool:
-    """Whether the try was still going when a stop removed its containers.
+def _after_a_stop(result: Mapping[str, Any], ending: str, removed_at: Optional[float], written: str) -> str:
+    """The ending of a try without a grade, once a stop or a kill is counted in. `written` is its exception.txt.
 
-    The next command into a container that is gone fails, and Harbor keeps that as the reason, not the stop. So the
-    times decide: its error and the end of the agent's work must both be later. A try that had missed its deadline, or
-    whose agent was done, had ended. A time that cannot be read shows nothing.
+    The next command into a container that is gone fails, and Harbor keeps that as the reason, not the stop. So the times
+    decide: the try was cut short if both its error and the end of the agent's work came after the removal. Harbor can
+    then still have begun the tests, so those say nothing yet. If only the error came later, the answer had been given.
+
+    A try that Harbor calls cancelled can have been anywhere, and a kill or a signal to every process leaves no time to
+    compare with. There Harbor's own traceback says whether the agent was still at work.
     """
-    times = [written for written in ((result.get("exception_info") or {}).get("occurred_at"), (result.get("agent_execution") or {}).get("finished_at")) if written is not None]
-    moments = [agent_pi.moment(written) for written in times]
-    return removed_at is not None and bool(moments) and None not in moments and min(moments) >= removed_at
+    error, agent = (result.get(name) or {} for name in ("exception_info", "agent_execution"))
+    failed, done = agent_pi.moment(error.get("occurred_at")), agent_pi.moment(agent.get("finished_at"))
+    late = removed_at is not None and failed is not None and failed >= removed_at
+    if removed_at is not None and done is not None and done >= removed_at and error.get("occurred_at") is None:
+        return REMOVED  # the agent can take the loss of its container for its own end
+    if late and (done >= removed_at if done is not None else agent.get("finished_at") is None):
+        return CANCELLED if ending == CANCELLED else REMOVED
+    if ending == CANCELLED:
+        return AFTER_ITS_WORK if result.get("verifier") or _was_past_the_agent("%s\n%s" % (error.get("exception_traceback") or "", written)) else CANCELLED
+    return AFTER_ITS_WORK if late and done is not None else ending
 
 
-def _tests_began(run: Path, files: Mapping[str, os.stat_result]) -> bool:
-    """Whether Harbor had started the task's tests: their output goes to this file from the first second."""
-    return "verifier" in files and _is_folder(files["verifier"]) and "test-stdout.txt" in _entries(run / "verifier")
+def _was_past_the_agent(traceback: str) -> bool:
+    """Whether a trial was cancelled between the end of the agent's work and the end of the tests: in `_run` of Harbor
+    0.30.0, and not in the part of it that waits for the agent. A traceback without either shows nothing."""
+    return "in _run\n" in traceback and "in _run_agent_phase\n" not in traceback
+
+
+def _written_error(run: Path, files: Mapping[str, os.stat_result]) -> str:
+    return _read_bytes(run / "exception.txt", files["exception.txt"]).decode("utf-8", "replace") if "exception.txt" in files else ""
+
+
+def _went_on(run: Path, files: Mapping[str, os.stat_result]) -> Tuple[bool, Optional[bool]]:
+    """Whether Harbor had gone on from the agent's work in a trial without a result, and whether the agent had started.
+
+    Harbor 0.30.0 keeps the tests' output in the container until they are over. What it writes on this machine is
+    `exception.txt`, right after a deadline, an error or a cancel, and the list of artifacts, right after the agent's work
+    and before the tests. A cancelled trial gets that list too, so there only the traceback decides.
+    """
+    error = _written_error(run, files)
+    last = next((line for line in reversed(error.split("\n")) if line.strip()), "")
+    if last.startswith(("asyncio.exceptions.CancelledError", "KeyboardInterrupt")):
+        return _was_past_the_agent(error), True if "in _run\n" in error else None
+    there = "artifacts" in files and _is_folder(files["artifacts"]) and "manifest.json" in _entries(run / "artifacts")
+    return there or "exception.txt" in files, True if "AgentTimeoutError" in last or there and "exception.txt" not in files else None
 
 
 def _added(found: Mapping[str, Any], asked: Mapping[str, Any]) -> Optional[str]:
@@ -792,8 +825,10 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
     late, reward = error == "AgentTimeoutError", rewards["reward"] if set(rewards) == {"reward"} and rewards["reward"] in (0, 1) else None
     # Whether Harbor started the agent at all, and the reward it wrote, also where that is no grade here.
     row.update(agent_started=bool(result.get("agent_execution") or result.get("agent_result")), harbor_wrote=reward)
+    if requests is not None:  # also without a session file: Pi can miss its deadline before it wrote one
+        row["tests_began_at"] = agent_pi.moment((result.get("verifier") or {}).get("started_at"))
     if session is not None:
-        row.update(tests_began_at=agent_pi.moment((result.get("verifier") or {}).get("started_at")), turns=session["turns"], context_summaries=session["compactions"], failed_replies=session["failed_replies"],
+        row.update(turns=session["turns"], context_summaries=session["compactions"], failed_replies=session["failed_replies"],
                    last_stop_reason=session["last_stop_reason"], last_reply_empty=session["last_reply_empty"], late_replies=session["late_replies"])
         if error is None and session["last_stop_reason"] not in (None, *agent_pi.ENDED) and (session["turns"] or answered):
             row["ending"] = agent_pi.FAILED
@@ -802,6 +837,8 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
     # turn needs a reply. A deadline without a reply is different if the model was asked: it had all the time left.
     replied = bool(session["turns"]) if session is not None else bool(row["turns"] and (row["turns"] > 1 or row["output_tokens"] or answered))
     was_asked = bool(row["turns"] if requests is None else requests)
+    if late and not replied and not answered and (row["turns"] if requests is None else requests) == 0:
+        row["never_asked"] = True  # the whole time went by before the first request, so the model had no turn
     if error is None and not replied:
         row["ending"] = NOT_IN_ITS_RECORD if answered else NO_REPLY
         return row
@@ -890,8 +927,21 @@ def _own_count(row: Mapping[str, Any], name: str) -> Optional[int]:
 
 def _may_have_been_answered(row: Mapping[str, Any]) -> bool:
     """An interrupted try in which the model had begun to answer, or may have. The server logs no reply that was cut."""
-    asked = row["gate"]["reached_the_server"] if row.get("gate") else row.get("agent_started") is not False
+    gate = row.get("gate")  # one that ended with its Runner can miss the last request, so there a 0 shows nothing
+    asked = gate["reached_the_server"] or (gate["anything_passed_on"] is None and row.get("agent_started") is not False) if gate else row.get("agent_started") is not False
     return bool(row.get("interrupted")) and bool(asked or row.get("server_output_tokens"))
+
+
+def output_known(rows: Any) -> Tuple[int, bool]:
+    """(output tokens that are known for certain, whether the server's log misses some of them) over all tries.
+
+    Each of the two counts of a try can miss replies, so the larger one is what is known. An agent that counted more than
+    the log shows that the log is short, and then nobody has a full count."""
+    least, short = 0, False
+    for row in rows:
+        logged, own = (max(row.get(name) or 0, row.get(name + "_at_least") or 0) for name in ("server_output_tokens", "output_tokens"))
+        least, short = least + max(logged, own), short or (row.get("server_output_tokens") is not None and own > logged)
+    return least, short
 
 
 def limit_kept(used: Optional[int], at_least: int, reserved: int, limit: int) -> Optional[bool]:
@@ -970,8 +1020,12 @@ def _model_route(request: Mapping[str, Any], task: Mapping[str, Any], base: str,
 
 
 def _agent_ended(jobs: Path) -> bool:
-    """Whether Harbor has gone on from the agent: it writes the agent's trajectory right after it, and the tests' output next."""
-    return any(any(jobs.glob("job/*/" + name)) for name in ("agent/trajectory.json", "verifier/test-stdout.txt"))
+    """Whether Harbor has gone on from the agent. It writes these next: what went wrong, the agent's trajectory if Pi took
+    a step, and the list of artifacts. All come before the tests. A look that fails says no, and the next one follows soon."""
+    try:
+        return any(os.path.lexists(jobs / "job" / name / written) for name in os.listdir(jobs / "job") for written in ("exception.txt", "agent/trajectory.json", "artifacts/manifest.json"))
+    except OSError:  # most often: Harbor has not made the job's folder yet
+        return False
 
 
 def run(payload: Any, output: Path, cache: Path, resume: bool = False, say: Callable[[str], None] = lambda line: None, rehearsal: bool = False) -> Dict[str, Any]:
@@ -1057,12 +1111,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             write_json_atomic(str(output / "run.json"), record)
     summary = summarize(record["trials"], schedule, record["set_aside"], interrupted_tries=record["interrupted_tries"])
     summary.update(interrupted_tries=record["interrupted_tries"], unlogged_tokens_at_most=record["unlogged_tokens"])
+    if record["trying"]:  # a try nobody could read yet is in no list, so no total is one
+        summary.update(dict.fromkeys(("server_output_tokens", "turns", "unreadable_replies", "input_tokens", "output_tokens")), pending_tries=1)
     if managed:
         # The log's own total beside the rows' total, so that a reader sees when they differ (None: not readable).
         summary["server_log_output_tokens"] = logged
     # Runner counts an attached server's tokens from the agent alone, which can always miss some.
-    used = (logged if managed else summary["output_tokens"]) if not (record["tokens_unknown"] or record["trying"]) else None
-    summary["token_limit_kept"] = limit_kept(used, max(logged or 0, summary["server_output_tokens_at_least"], summary["output_tokens_at_least"]), record["unlogged_tokens"], request["limits"]["total_output_tokens"])
+    known, short = output_known([*record["trials"], *record["set_aside"]])
+    used = (logged if managed else summary["output_tokens"]) if not (record["tokens_unknown"] or record["trying"] or short) else None
+    summary["token_limit_kept"] = limit_kept(used, max(logged or 0, known), record["unlogged_tokens"], request["limits"]["total_output_tokens"])
     reason = reason or ("rehearsal" if rehearsal else None)
     complete = reason is None and summary["graded"] == schedule
     if not complete:
@@ -1177,7 +1234,9 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     by_name = {task["name"]: task for task in chosen_tasks(pins, request["tasks"])}
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         trying = record["trying"]
-        logged_for_try = None if logged_now is None or "output_tokens" not in trying else logged_now - trying["output_tokens"]
+        # A log that lost lines no longer shows what was already counted from it for this try. That much is still known.
+        lost_lines = logged_now is not None and logged_now < record["output_tokens"]
+        logged_for_try = None if logged_now is None or "output_tokens" not in trying else (record["output_tokens"] if lost_lines else logged_now) - trying["output_tokens"]
         # Tries already on record were read and proven when they ended: they are not judged again.
         answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try,
                                     skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {}, request=request)
@@ -1188,7 +1247,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         if not found and trying.get("graded"):
             return "a_graded_try_cannot_be_found"  # its grade was read once; it may never run again
         logged = logged_now if managed else None
-        tokens = None if logged is None or "wall_seconds" not in trying else logged - trying["output_tokens"]
+        tokens = None if logged is None or "wall_seconds" not in trying or lost_lines else logged - trying["output_tokens"]
         if found:  # killed after Harbor wrote a grade: kept, never run again
             record["set_aside"].append(unproven_row(found, trying["task"], trying["trial"], tokens, "a_graded_try_was_not_proven"))
         elif ended:  # killed after it had ended without a grade. That is how it counts, so its answer is not replaced
@@ -1202,6 +1261,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
             record["last_try"] = ["trials", len(record["trials"]) - 1]
         elif "wall_seconds" in trying or found:
             record["last_try"] = ["set_aside", len(record["set_aside"]) - 1]
+        if lost_lines and logged_for_try is not None:
+            _last_try(record)["server_output_tokens_at_least"] = logged_for_try
         record["tokens_unknown"] = record["tokens_unknown"] or not managed
         lost = _recovered_gate(private / trying["folder"], request) if trying.get("folder") else None
         # One reply can have been on its way at the kill, and nothing shows it. Pi can have lost others before.
@@ -1209,7 +1270,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         record["trying"] = None
         if trying.get("folder"):
             record.setdefault("folders", []).append(trying["folder"])
-        if logged_now is not None and logged_now < record["output_tokens"]:
+        if lost_lines:
             record["tokens_unknown"] = True  # the log is shorter than what was already counted from it
         elif logged_now is not None:
             record["output_tokens"] = logged_now  # the killed try took everything logged since its start
@@ -1245,6 +1306,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         return traffic.over()
     if record["complete"]:  # nothing is left, and every limit already held
         return None
+    if time.monotonic() > deadline:  # said in a report like any other stop. A server would only fail to get ready in no time
+        return "wall_time_limit"
 
     def save() -> None:
         record["wall_seconds"] = spent + time.monotonic() - started
@@ -1393,7 +1456,8 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     with _model_route(request, task, base, jobs) as (gate, route), \
                             lane.leashed([str(home / "venv/bin/harbor"), "run", "-c", str(jobs / "job.json"), "--yes"], {**env, **route}, jobs / "harbor.log", private) as child, \
                             TrafficWatch(traffic, record["run_id"]) as watch:
-                        while child.poll() is None and reason is None:
+                        code = child.poll()
+                        while code is None and reason is None:
                             time.sleep(1.0)
                             if saw(jobs):  # what was once there can never again count as never there
                                 save()
@@ -1401,7 +1465,11 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                                 gate.still_open()
                             reason = watch.reason or over(process, stop)
                             save()
-                        if reason:  # from here on, what fails in the try is this stop's doing
+                            code = child.poll()
+                        if code is not None and not watch.removed_at:
+                            record["trying"]["ended_by_itself"] = True  # a stop that came with it did not cut this try short
+                            save()
+                        elif reason or watch.removed_at:  # from here on, what fails in the try is this stop's doing
                             record["trying"]["removed_at"] = watch.removed_at or time.time()
                             save()
                         # Removed while the watch still reads, so that the network's last moment is charged too.
@@ -1455,7 +1523,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     else:
                         record["output_tokens"] += outcome["output_tokens"]
                 # A stop can come in the second in which a try ended. An ended one is recorded as what it is.
-                interrupted = reason and outcome["ending"] in CUT_SHORT
+                interrupted = reason and outcome["ending"] in CUT_SHORT and not (outcome["ending"] == "no_result" and record["trying"].get("ended_by_itself"))
                 # Without a network no task could move anything. But a try in which the agent worked, or which the
                 # server answered, had one that was never counted. The row keeps the mark, for replies logged later.
                 no_network = {"no_network_seen": True} if traffic.limit and traffic.bridge is None else {}
@@ -1465,7 +1533,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     record["interrupted_tries"] += 1
                     record["set_aside"].append({**interrupted_row(task["name"], trial, record["wall_seconds"] - started_at,
                                                                   record["output_tokens"] - tokens_before if managed else None, reason, outcome.get("agent_started"),
-                                                                  agent_pi.before_the_tests(gate.summary(), None) if gate else None), **no_network})
+                                                                  agent_pi.before_the_tests(gate.summary(), None) if gate else None, outcome), **no_network})
                     unread_log(record["set_aside"][-1])
                     record["last_try"], record["trying"] = ["set_aside", len(record["set_aside"]) - 1], None
                     record.setdefault("folders", []).append(jobs.name)  # this try is on record: never scanned again
@@ -1602,6 +1670,9 @@ def earlier_try(private: Path, task: Mapping[str, Any], trial: int, trying: Opti
                 found = outcome
             elif outcome and outcome["ending"] not in CUT_SHORT:
                 ended = outcome
+            elif not outcome and mine and known.get("ended_by_itself"):  # Harbor's own end without a result, and no stop
+                tried = "job" in _entries(private / name) and any(_is_folder(entry) for entry in _entries(private / name / "job").values())
+                ended = {"status": "ungraded", "passed": None, "ending": "no_result", "agent_started": None if tried else False}
     except Exception as error:  # noqa: BLE001 - every failure means the answer is not known
         return UNKNOWN, "%s: %s" % (type(error).__name__, error)
     return (GRADED, found) if found else (ENDED, ended) if ended else (EMPTY, None)
@@ -1629,11 +1700,14 @@ def unproven_row(outcome: Mapping[str, Any], task: str, trial: int, tokens: Opti
     return {**outcome, "task": task, "trial": trial, "status": "graded", "server_output_tokens": tokens, "unproven": reason}
 
 
-def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str], started: Optional[bool] = None, gate: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def interrupted_row(task: str, trial: int, seconds: float, tokens: Optional[int], reason: Optional[str], started: Optional[bool] = None, gate: Optional[Mapping[str, Any]] = None,
+                    known: Mapping[str, Any] = {}) -> Dict[str, Any]:
     """An interrupted try, so that its time and tokens are charged. It is no try in the sense of MAX_TRIES.
 
-    `started` says whether Harbor had started the agent, and None that nobody knows. `gate` is what a Pi try's gate counted."""
-    return {"task": task, "trial": trial, "status": "ungraded", "passed": None, "interrupted": True, "ending": "interrupted:%s" % (reason or "unknown"),
+    `started` says whether Harbor had started the agent, and None that nobody knows. `gate` is what a Pi try's gate counted.
+    `known` is what Harbor counted before the stop: no total, but the least that it was."""
+    least = {name + "_at_least": known[name] for name in ("turns", "input_tokens", "output_tokens") if known.get(name)}
+    return {**least, "task": task, "trial": trial, "status": "ungraded", "passed": None, "interrupted": True, "ending": "interrupted:%s" % (reason or "unknown"),
             "agent_seconds": round(max(0.0, seconds), 1), "setup_seconds": 0.0, "test_seconds": 0.0, "server_output_tokens": tokens,
             "input_tokens": None, "output_tokens": None, "turns": None, "unreadable_replies": None, "agent_started": started, **({"gate": gate} if gate else {})}
 
@@ -1644,7 +1718,12 @@ def tries(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) -> int:
 
 def _reply_seen(row: Mapping[str, Any]) -> bool:
     """Whether anything shows a reply in this try, also one that broke off, or the model had all its time."""
-    return bool(row.get("output_tokens") or row.get("server_output_tokens") or row.get("agent_out_of_time") or row.get("interrupted") or (row.get("gate") or {}).get("replies_begun"))
+    gate, own = row.get("gate") or {}, row.get("turns") or 0
+    # Terminus 2 counts a turn before it asks, so a second one needs a reply. Pi's session counts replies. A log that shows
+    # none beside them has a gap, or one of the two is wrong: that is no proof that the model never answered.
+    counted = own >= (1 if "failed_replies" in row else 2) or bool(row.get("input_tokens") or row.get("output_tokens"))
+    unknown = gate.get("any_reply_passed_on", False) is None and row.get("agent_started") is not False  # its last request may be missing
+    return bool(counted or row.get("server_output_tokens") or (row.get("agent_out_of_time") and (own or not row.get("never_asked"))) or row.get("interrupted") or gate.get("replies_begun") or unknown)
 
 
 def never_answered(row: Mapping[str, Any]) -> bool:
@@ -1663,7 +1742,7 @@ def may_run_again(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) ->
     An attached server has no log here. Then an error and the agent's own record have to show it: no token, and no
     second turn. That is weaker, because Terminus 2 does not count a reply that was cut at the length limit.
     """
-    silent = never_answered(row) or (not _reply_seen(row) and row["ending"].startswith("error") and row.get("output_tokens") == 0 and (row.get("turns") or 0) <= 1)
+    silent = never_answered(row) or (not _reply_seen(row) and (row["ending"].startswith("error") or row["ending"] == AFTER_ITS_WORK) and row.get("output_tokens") == 0 and (row.get("turns") or 0) <= 1)
     return row["status"] != "graded" and silent and tries(row, set_aside) + 1 < MAX_TRIES
 
 

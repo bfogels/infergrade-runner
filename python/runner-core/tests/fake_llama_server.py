@@ -26,6 +26,11 @@ if os.path.exists(BUILD):
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
+# What a request gets that names no value of its own, as Pi's requests do.
+LAUNCHED = {name: json.loads(option(flag)) for name, flag in (
+    ("temperature", "--temp"), ("top_k", "--top-k"), ("top_p", "--top-p"), ("min_p", "--min-p"), ("repeat_penalty", "--repeat-penalty"), ("repeat_last_n", "--repeat-last-n"),
+    ("presence_penalty", "--presence-penalty"), ("frequency_penalty", "--frequency-penalty"), ("dry_multiplier", "--dry-multiplier"),
+    ("xtc_probability", "--xtc-probability"), ("mirostat", "--mirostat")) if flag in sys.argv}
 STARTED = time.monotonic()
 FREE_SLOTS = queue.Queue()
 for number in range(SLOTS):
@@ -132,10 +137,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_generation(self, body, tokens, slot=0):
         # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
-                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
-        chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
+                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05, "temperature": 1, **LAUNCHED}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
+        chain = "logits -> temp-ext -> greedy" if sampler["temperature"] == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
             "top_k", "top_p", "min_p", "repeat_last_n")}))
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
@@ -144,12 +149,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         print("%s I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot), flush=True)
 
     def stream(self, body):
-        """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
+        """Server-sent events on a fixed schedule: [seconds, field, text], then usage.
+
+        "conversation" gives one reply after another instead, by the number of replies that the request already holds:
+        [tool, arguments] for a call in two parts, or [null, text]. The first "breaks_off" replies end in the middle.
+        """
         if BEHAVIOR.get("dies_after") is not None:
             BEHAVIOR["dies_after"] -= 1
             if BEHAVIOR["dies_after"] < 0:
                 os._exit(1)
         started, script = time.perf_counter(), BEHAVIOR.get("stream", [[0.02, "content", "Blue "], [0.04, "content", "sky."]])
+        if "conversation" in BEHAVIOR:
+            step = sum(message["role"] == "assistant" for message in body["messages"])
+            tool, given = BEHAVIOR["conversation"][min(step, len(BEHAVIOR["conversation"]) - 1)]
+            text = given if tool is None else json.dumps(given)
+            script = [[0, "content", text]] if tool is None else [
+                [0, "tool_calls", [{"index": 0, "id": "call-%d" % step, "type": "function", "function": {"name": tool, "arguments": text[:9]}}]],
+                [0, "tool_calls", [{"index": 0, "function": {"arguments": text[9:]}}]]]
         self.log_generation(body, len(script))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -166,10 +182,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             send([{"index": 0, "delta": {field: text}, "finish_reason": None}])
         if BEHAVIOR.get("cut"):  # ends cleanly, but without saying it finished
             return
+        if BEHAVIOR.get("breaks_off"):
+            BEHAVIOR["breaks_off"] -= 1
+            return
         if BEHAVIOR.get("stalls"):
             time.sleep(BEHAVIOR["stalls"])
-        send([{"index": 0, "delta": {}, "finish_reason": "stop"}])
-        thinking = sum(field != "content" for _, field, _ in script)
+        send([{"index": 0, "delta": {}, "finish_reason": "tool_calls" if script and script[-1][1] == "tool_calls" else "stop"}])
+        thinking = sum(field not in ("content", "tool_calls") for _, field, _ in script)
         send([], usage={"prompt_tokens": 5, "completion_tokens": len(script), "total_tokens": 5 + len(script),
                         "completion_tokens_details": {"reasoning_tokens": thinking}})
         self.wfile.write(b"data: [DONE]\n\n")

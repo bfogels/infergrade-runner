@@ -348,7 +348,7 @@ class ReadinessTests(unittest.TestCase):
 
     def test_a_process_list_that_cannot_be_read_is_not_an_idle_machine(self):
         """It says so, and does not stop a run: a small container image may have no `ps`."""
-        for listed, found in ((["", ""], None), (["COMM", "ARGS"], False), (["", "ARGS"], False), (["COMM", ""], False)):
+        for listed, found in ((["", ""], None), (["COMM", "ARGS"], False), (["", "ARGS"], None), (["COMM", ""], None), (["", "ARGS\nollama runner -m x"], True), (["COMM\n/x/llama-server", ""], True)):  # half a list can show one, and never that there is none
             with self.subTest(listed=listed), mock.patch.object(lane, "_output", side_effect=listed):
                 self.assertIs(lane.competing_benchmark(), found)
         self.assertIsNone(lane.readiness_problem({"system": "Linux", "pressure_level": 0}, None))

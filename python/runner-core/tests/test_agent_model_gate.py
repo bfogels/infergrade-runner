@@ -63,6 +63,8 @@ class Answer(BaseHTTPRequestHandler):
             if plan == "slow":  # it still reads the prompt
                 self.wfile.write(b"3\r\n:\n\n\r\n")
                 time.sleep(0.5)
+            if plan == "fails late":
+                parts = [b":\n\n", b"event: error\n" + line({"error": {"code": 500, "message": "SECRET"}}), b"\ndata: [DONE]\n\n"]
             for part in parts[:1] if plan in ("breaks", "endless") else parts:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
             if plan == "breaks":
@@ -199,6 +201,24 @@ class GateTests(unittest.TestCase):
             found = self.settled(gate)
             self.assertEqual((found["server_lost"], found["reached_the_server"], found["output_tokens"]), (1, 0, 0), "nothing was asked, so nothing was spent")
 
+    def test_a_runner_with_more_than_a_thousand_open_files_still_hands_replies_over(self):
+        try:
+            import resource
+        except ImportError:
+            self.skipTest("this system has no such limit")
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 1500:
+            self.skipTest("this user may not open that many files")
+        if soft != resource.RLIM_INFINITY and soft < 1500:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1500, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        with open(os.devnull, "rb") as nothing:
+            for _ in range(1100):
+                self.addCleanup(os.close, os.dup(nothing.fileno()))
+        with self.way("slow") as (gate, _server):  # slow enough for the gate to look whether the agent is still there
+            self.assertEqual(self.ask(gate)[0], 200)
+            self.assertEqual((self.settled(gate)["answered"], gate.summary()["left_by_the_agent"]), (1, 0))
+
     def test_an_agent_that_leaves_stops_the_servers_reply(self):
         with self.way("endless") as (gate, server):
             client = self.connect(gate)
@@ -272,7 +292,32 @@ class GateTests(unittest.TestCase):
             reading = gates.Reading("text/event-stream")
             for part in parts:
                 reading.see(part)
-            self.assertIs(reading.began, began, parts)
+            self.assertIs(reading.began(), began, parts)
+
+    def test_an_error_inside_a_stream_is_no_word_of_the_model(self):
+        """The status went out with the first empty comment line, so a server that fails later can only say so in the stream."""
+        failed, word = line({"error": {"code": 500, "message": "SECRET"}}), line({"choices": [{"delta": {"content": "SECRET"}}]})
+        for parts, began in (((b":\n\n", failed), False), ((failed[:9], failed[9:]), False), ((word, failed), True), ((line({"error": None, "choices": [{"delta": {}}]}),), True),
+                             ((b'data: {"error": {"co',), True), ((b'data: "error"\n',), True)):
+            with self.subTest(parts=parts):  # a line that was cut can have been anything, so it counts as begun
+                reading = gates.Reading("text/event-stream")
+                for part in parts:
+                    reading.see(part)
+                self.assertIs(reading.began(), began)
+        stop, done, counts = line({"choices": [{"finish_reason": "stop"}]}), b"data: [DONE]\n\n", line({"choices": [], "usage": USAGE})
+        # WD-315: a reply with an error in it is never whole, and every word of the model in it still counts as one.
+        for parts, whole, began in (((failed, done), False, False), ((failed, word, done), False, True), ((failed, stop, done), False, True), ((word, stop, failed, done), False, True), ((word, stop, done, failed), False, True),
+                                    ((word, failed, done), False, True), ((word, stop, counts, done), True, True), ((done,), True, True), ((line({"error": {"code": 1}, "choices": [{"delta": {}}]}), done), False, True)):
+            with self.subTest(parts=parts):
+                reading = gates.Reading("text/event-stream")
+                reading.see(b"".join(parts))
+                self.assertEqual((reading.whole(), reading.began()), (whole, began))
+        found = gates.summarize([self.entry(status=200), self.entry(status=200, end="server_lost", error_inside=True, output_tokens=7)])
+        self.assertEqual((found["output_tokens"], found["output_tokens_at_least"], found["replies_not_finished"]), (None, 12, 1), "a count beside an error is no total")
+        with self.way("fails late") as (gate, _server):
+            self.ask(gate)
+            found = self.settled(gate)
+        self.assertEqual((found["replies_begun"], found["answered"], found["server_lost"], found["replies_not_finished"]), (0, 0, 1, 1), "what it wrote before the error can have been paid for")
 
     def test_a_handover_that_was_cut_counts_with_its_time(self):
         """The agent reads late, so the gate waits in the middle of a part. Then the tests begin."""
@@ -337,6 +382,71 @@ class GateTests(unittest.TestCase):
             self.assertEqual((len(found["sampler_sent"]), found["more_values_than_shown"]), (shown, more))
         found = gates.summarize([self.entry(settings={"temperature": 0.7}), self.entry(settings={"temperature": 0.7}), self.entry(end="server_lost")])
         self.assertEqual((found["sampler_sent"], found["requests"], found["answered"]), ([{"temperature": 0.7}, {}], 3, 2))
+
+    def test_many_different_requests_do_not_take_quadratic_time(self):
+        """A program in the task can send as many as it likes. 17,822 of them once took four seconds for each summary."""
+        compared = []
+
+        class Limit(int):
+            def __eq__(self, other):
+                compared.append(1)
+                return int(self) == int(other)
+            __hash__ = int.__hash__
+        found = gates.summarize([self.entry(settings={"max_completion_tokens": Limit(step)}) for step in range(3000)])
+        self.assertEqual((len(found["reply_limit_sent"]), found["requests"], found["more_values_than_shown"]), (20, 3000, ["reply_limit_sent"]))
+        self.assertLess(len(compared), 3000 * 25)
+
+    def test_a_flood_closes_the_route_and_loses_no_count(self):
+        with mock.patch.object(gates, "MOST_NOTED", 5), self.way("whole") as (gate, server):
+            for number in range(1, 9):
+                self.ask(gate, key="wrong")
+                self.settled(gate, min(number, 5))
+            self.assertEqual((self.refused(gate, 8), len(gate.entries), gate.open), (8, 5, True), "refusals alone close nothing, and only some are listed")
+            self.assertEqual([self.ask(gate)[0] for _ in range(4)], [200] * 4)
+            self.settled(gate, 9)
+            self.assertTrue(gate.open)
+            self.ask(gate)
+            found = self.settled(gate, 10)
+            self.assertEqual((found["answered"], found["output_tokens"], found["closed_because"], gate.open), (5, 35, "too_many_requests", False))
+            self.assertNotEqual(self.ask(gate)[0], 200)
+            self.assertEqual((len(server.got), len(gate.entries)), (5, 10))
+
+    def refused(self, gate, count):
+        deadline = time.monotonic() + 10
+        while gate.summary()["refused"] < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return gate.summary()["refused"]
+
+    def test_a_request_that_cannot_be_examined_is_refused_and_breaks_nothing(self):
+        """Python 3.11 reads deeper nesting than it can write again, so the second step can fail where the first did not."""
+        with self.way() as (gate, server):
+            for number in range(1, gates.AT_ONCE + 2):
+                with mock.patch.object(gates, "facts", side_effect=RecursionError):
+                    self.assertEqual(self.ask(gate)[0], 400)
+                self.assertEqual(self.settled(gate, number)["refused"], number)
+            self.assertEqual((gate.broken, server.got), (False, []))
+            self.assertEqual(self.ask(gate)[0], 200, "none of them kept a place")
+
+    def test_large_requests_are_read_one_at_a_time_and_have_a_limit(self):
+        """60 MB of brackets took 1.6 GB, and Runner could do nothing else for two seconds."""
+        self.assertLessEqual(gates.MAX_REQUEST, 8 << 20)
+        self.assertGreater(gates.MAX_REQUEST, 4 * 1024 * 1024, "a context of a million tokens still fits")
+        inside, most, real = [], [], gates.facts
+
+        def watched(asked):
+            inside.append(1)
+            most.append(len(inside))
+            time.sleep(0.05)
+            inside.pop()
+            return real(asked)
+        with mock.patch.object(gates, "facts", watched), self.way() as (gate, _server):
+            clients = [threading.Thread(target=self.ask, args=(gate,)) for _ in range(6)]
+            for client in clients:
+                client.start()
+            for client in clients:
+                client.join(20)
+            self.settled(gate, 6)
+        self.assertEqual((len(most), max(most)), (6, 1))
 
     def test_no_text_is_kept_of_a_request(self):
         """Not even a short word in a field that is written down: nobody knows who put it there."""
