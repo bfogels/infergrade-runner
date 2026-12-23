@@ -25,7 +25,10 @@ class Integrity(unittest.TestCase):
     def test_wd332(self):
         first = receipt(1, 100)
         records = [first, receipt(2, 200, pilot.digest(first))]
-        validate = lambda a, b: pilot.validate_attempts(a, b, 0, "p")
+
+        def validate(a, b):
+            return pilot.validate_attempts(a, b, 0, "p")
+
         self.assertEqual(validate(records, records), (2, 300))
         for bad in (records[1:], records[:1], records[::-1], records + records):
             with self.assertRaises(pilot.Refused):
