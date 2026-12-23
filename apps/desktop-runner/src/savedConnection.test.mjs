@@ -71,6 +71,12 @@ for (const [way, { press, removes }] of Object.entries(WAYS)) test(`${way}: a ye
     assert.ok(calls.indexOf("question") < calls.indexOf(removes));
   }
 });
+test("a pasted code takes the place of a refused connection without a question only where a look shows that it is that one", async () => {
+  const pressed = async (saved, read) => { const { page, calls } = app(saved, { read, refused: true }); await vm.runInContext("pairRunner()", page); return calls; };
+  assert.deepEqual(await pressed(SAVED["token only"], true), ["redeem_runner_pairing"]);
+  assert.deepEqual(await pressed(SAVED.whole, true), ["question"]);
+  for (const saved of Object.values(SAVED)) assert.deepEqual(await pressed(saved, false), ["question"]);
+});
 test("Connect in browser removes only a connection that cannot work, and asks first", async () => {
   const pressed = async (saved, options) => { const { page, calls } = app(saved, options); await vm.runInContext("connectRunnerInBrowser()", page); return calls; };
   // One that may work is left to the native side, which refuses a second one.
@@ -83,4 +89,25 @@ test("Connect in browser removes only a connection that cannot work, and asks fi
     assert.deepEqual(await pressed(SAVED.whole, { refused: true, read }), ["question"]);
     assert.deepEqual(await pressed(SAVED.whole, { refused: true, read, yes: true }), ["question", "reset_runner_pairing", "begin"]);
   }
+});
+test("starting to listen twice at once starts one listener, and a failed start can be tried again", async () => {
+  let started = 0, fail = null;
+  const page = vm.createContext({
+    childProcess: null, listenerStarting: false, listenerEnded: "", connectingTrouble: false, HUB_AWAY: "", pairingAuthFailure: null,
+    setStatus: () => {}, appendLog: () => {}, renderRunnerButtons: () => {}, renderPrimaryReadiness: () => {}, setHubReached: () => {}, applyHubAuthenticationFailure: () => false, hubTrouble: () => "",
+    beginListening: () => new Promise((resolve, reject) => { started += 1; fail = reject; }),
+  });
+  vm.runInContext(section("async function startRunner(", "\n}\n") + "\n}", page);
+  const first = page.startRunner();
+  await page.startRunner();
+  assert.equal(started, 1);
+  fail(new Error("no"));
+  await assert.rejects(first);
+  assert.equal(page.listenerEnded, "start");
+  page.startRunner();
+  assert.equal(started, 2);
+});
+test("what connecting says is read out", () => {
+  const views = readFileSync(new URL("./desktopViews.js", import.meta.url), "utf8");
+  assert.match(views, /<[^>]*data-pair-state[^>]*role="status"/);
 });

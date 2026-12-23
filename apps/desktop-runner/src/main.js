@@ -288,8 +288,6 @@ const HUB_AWAY = "Cannot reach InferGrade";
 function setHubReached(reached, trouble = "unreachable") {
   const offline = reached ? "" : trouble;
   if ((pageState("home").offline || "") !== offline) setPageState("home", { offline });
-  // The words about a failed try end with the trouble they were about.
-  if (reached && currentStatus === HUB_AWAY) setStatus(childProcess ? "Ready" : "Ready to listen", "good");
 }
 let lastFirstRunPayload = null;
 let localFirstRunAttempted = false;
@@ -327,7 +325,6 @@ let currentObservedApiUrl = "";
 let observedRuntimeCheckRunning = false;
 let previewStateApplied = false;
 let pairingAuthFailure = null;
-let currentStatus = "";
 let currentStatusTone = "idle";
 // The stopped run on screen may have sent its result.
 let currentAssignmentUnconfirmedResult = false;
@@ -1922,7 +1919,6 @@ function setStatus(status, tone = "idle") {
   if (shouldPreserveObservedRuntimeStatus(currentObservedRunId, status)) {
     return;
   }
-  currentStatus = status;
   currentStatusTone = tone;
   if (statusText) {
     statusText.textContent = status;
@@ -3522,7 +3518,9 @@ async function pairRunner() {
   }
   // A code that works takes the place of the saved connection. One that does not changes nothing.
   await updateTokenState();
-  if (!nothingSaved() && !pairingAuthFailure?.invalid) {
+  // After Hub refused a connection only its token is left. A whole one can have come since then.
+  const refused = pairingAuthFailure?.invalid && pairingRead === "known" && !runnerProfileAvailable;
+  if (!nothingSaved() && !refused) {
     const message = childProcess
       ? "This machine is connected and listening. If the code works, listening stops, a benchmark that is running is interrupted, and the new connection replaces the saved one."
       : `${savedConnectionWords()} If the code works, the new connection replaces what is saved.`;

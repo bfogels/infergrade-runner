@@ -467,6 +467,8 @@ test("a token saved while listening says when it counts", async () => {
   const { renderHf } = await import("./hfCredentials.js");
   assert.match(renderHf({ state: { saved: true }, notYet: true }), /Saved\. To use it, stop listening and start again\./);
   assert.doesNotMatch(renderHf({ state: { saved: true } }), /stop listening/);
+  // A token from the environment is used instead, and starting again does not change that.
+  assert.doesNotMatch(renderHf({ state: { saved: true, environment_override: true }, notYet: true }), /stop listening/);
   assert.match(renderHf({ state: { saved: true }, notYet: true, error: "Read failed" }), /Read failed/);
 });
 
