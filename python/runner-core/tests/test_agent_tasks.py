@@ -1690,6 +1690,77 @@ class AccountingTests(unittest.TestCase):
                                      ("ungraded", None, agents.NO_PASS_SHOWN, 1, listed(0), bool(ending), 5))
         self.assertFalse(agents.may_run_again({"status": "ungraded", "ending": agents.NO_PASS_SHOWN, "agent_started": False, "server_output_tokens": 0, "task": "t", "trial": 0}, []))
 
+    def test_replies_lost_in_a_log_that_could_not_be_read_are_charged_once_it_can(self):
+        """The same try with a log that is readable all along, and with one that is not when the try ends, gives the same last report."""
+        log, real = lambda: self.work / "out/private/server.log", self.trial_into
+        cut = {"rewards": None, **SILENT}
+        cases = {"no turn beside a request": ([(1, [])], [{**cut, "error": "VerifierTimeoutError", "turns": 0}], 10000, None, (1, 0, 1, 512)),
+                 "no turn before the deadline": ([(1, [])], [{**cut, "error": "AgentTimeoutError", "rewards": {"reward": 0}, "turns": 0}], 10000, None, (1, 0, 1, 512)),
+                 "four lost, the limit used up": ([(4, [])], [{**cut, "error": "APIConnectionError", "turns": 1}], 1500, None, (1, 0, 4, 2048)),
+                 "finished without a reward": ([(3, [5])], [{"rewards": None, "turns": 1}], 10000, None, (1, 5, 2, 1024)),
+                 "stopped": ([(4, [5])], [{"result": False}], 1500, [None, None], (1, 5, 3, 1536)),
+                 "nothing lost": ([(1, [5])], [{"rewards": None, "turns": 1}], 10000, None, (1, 5, None, 0))}
+        for name, (tries, endings, limit, polls, wanted) in cases.items():
+            for locked in (False, True):
+                with self.subTest(name, locked=locked), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    request = agent_request(self.work, limits={"total_output_tokens": limit})
+
+                    def trial(job, **ending):
+                        real(job, **ending)
+                        if locked:  # noqa: B023
+                            log().chmod(0)
+                    if polls and not locked:  # something else stops the try whose log can be read
+                        polls = [None, -9]
+                    with mock.patch.object(agents.time, "sleep"), mock.patch.object(self, "trial_into", trial):
+                        ran, (first,) = self.logged(tries, list(endings), request, polls=polls and list(polls))
+                    self.assertEqual(first["stopped_by"] == "server_log_could_not_be_read", locked)
+                    self.assertIsNot(first["summary"]["token_limit_kept"], locked)
+                    log().chmod(0o600)
+                    again, (report,) = self.logged([(1, [5])], [{}], request, resumed=True)
+                    (row,) = [row for row in [*report["set_aside"], *report["trials"]] if row["ending"] != "finished" or row["status"] != "graded"]
+                    self.assertNotIn("server_output_tokens_at_least", row)
+                    self.assertNotIn("unread_try", lane._load(self.work / "out/run.json"))
+                    self.assertEqual((len(ran), row["server_output_tokens"], row.get("replies_without_an_end"), report["summary"]["unlogged_tokens_at_most"]), wanted)
+                    self.assertNotIn("never_asked", row)
+                    self.assertEqual((len(again), report["summary"]["passed"]), (0, None), "no second answer")
+                    self.assertIs(report["summary"]["token_limit_kept"], None if limit == 1500 else True)
+
+    def test_a_charge_waits_for_the_log_and_is_made_once(self):
+        request, record = agent_request(self.work), {"output_tokens": 5, "unlogged_tokens": 512, "last_try": ["trials", 0], "trials": [{"never_asked": True}], "set_aside": [],
+                                                     "unread_try": {"log_offset": 0, "charged": 1, "longest_reply": 512}}
+        panel, log = agents._as_panel(request), self.work / "out/private/server.log"
+        log.parent.mkdir(parents=True)
+        self.assertEqual((agents.settle_requests(record, log, panel), record["unlogged_tokens"]), ("server_log_could_not_be_read", 512))
+        self.begun(3)
+        self.assertEqual([(agents.settle_requests(record, log, panel), record["unlogged_tokens"], record["trials"]) for _ in range(2)], [(None, 512 * 3, [{"replies_without_an_end": 3}])] * 2)
+        # A log that writes no beginnings says nothing of them, and holds nothing up.
+        log.unlink()
+        self.generate(request, 5)
+        record.update(trials=[{"never_asked": True}], unread_try={"log_offset": 0, "charged": 1, "longest_reply": 512})
+        self.assertEqual((agents.settle_requests(record, log, panel), record["unlogged_tokens"], record["trials"], "unread_try" in record), (None, 512 * 3, [{"never_asked": True}], False))
+        record["unread_try"] = {"log_offset": log.stat().st_size + 1, "charged": 1, "longest_reply": 512}
+        self.assertEqual(agents.settle_requests(record, log, panel), "server_log_could_not_be_read", "a log that shrank")
+
+    def test_the_late_end_of_the_try_before_is_no_answer(self):
+        """The server finishes the first try's reply when the second one has begun, and the second one never asks."""
+        hung = {"rewards": {"reward": 0}, **SILENT, "turns": 1}
+        for name, second, killed, ending in (("until its deadline", {**hung, "error": "AgentTimeoutError"}, False, "out_of_time"), ("and ends by itself", hung, False, agents.NO_REPLY),
+                                             ("and Runner is killed", {**hung, "error": "AgentTimeoutError"}, True, "out_of_time")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                request, late = dict(agent_request(self.work), trials=2), {**SILENT, "error": "AgentTimeoutError", "rewards": {"reward": 0}, "turns": 2}
+                if killed:
+                    real = agents.read_trial
+                    with mock.patch.object(agents, "read_trial", side_effect=lambda job, *args: real(job, *args) if "-0/" in str(job) else sys.exit(1)), self.assertRaises(SystemExit):  # noqa: B023
+                        self.logged([(1, []), (0, [5])], [late, second], request)
+                else:
+                    self.logged([(1, []), (0, [5])], [late, second], request)
+                ran, (report,) = self.logged([(1, [5])], [{}], request, resumed=True)
+                row = report["trials"][1]
+                self.assertEqual((len(ran), row["status"], row["ending"], row["passed"], row["server_output_tokens"]), (0, "ungraded", ending, None, 5))
+                self.assertEqual((report["state"], report["summary"]["graded"]), ("incomplete", 1))
+
     def test_a_log_that_cannot_tell_says_nothing_of_requests(self):
         log = self.work / "log"
         self.assertIsNone(agents.log_requests(log, 0), "no log")

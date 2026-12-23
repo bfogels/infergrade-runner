@@ -1040,7 +1040,7 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
 def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """Its grade stands unproven, and the server's count may be short of the agent's: that is why it is unproven."""
     ungraded = {key: value for key, value in row.items() if key not in ("test_counts", "test_rows")}
-    return counts_are_sound(row) and retry_is_sound({**ungraded, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
+    return type(row["passed"]) is bool and row.get("harbor_wrote") == int(row["passed"]) and counts_are_sound(row) and retry_is_sound({**ungraded, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
 
 
 # How the lane ends a try that it does not grade, beside an error by its name.
@@ -1168,7 +1168,7 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     every = {(row["task"], row["trial"]) for row in report["set_aside"]}
     if any(row["status"] == "graded" and "unproven" not in row for row in report["set_aside"]) or not every <= scheduled \
             or len(set(again)) != len(again) \
-            or not all(agent.never_answered(row) and row["ending"] != "finished" for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row):
+            or not all(agent.never_answered(row) and row["ending"] not in ("finished", agent.NO_PASS_SHOWN) for row in report["set_aside"] if not row.get("interrupted") and "unproven" not in row):
         return "a try was set aside that should have counted"  # also one that the model had answered: its task got a second answer
     ungraded = [row for row in trials if row["status"] != "graded"]
     if not all(unproven_is_sound(row, limits["turns_per_task"]) for row in unproven):

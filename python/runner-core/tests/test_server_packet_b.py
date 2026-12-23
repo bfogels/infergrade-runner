@@ -2717,6 +2717,11 @@ class UnprovenShapeTests(PacketCase):
         self.assertEqual(len(part["trials"]), 5)
         found = packet.forecast_finished(name, part)
         self.assertEqual(found["from_tasks"], 5)
+        for passed, wrote, counted, sound in ((False, 0, False, True), (True, 1, True, True), (True, 0, False, False), (True, None, True, False), (False, 1, True, False), (None, 0, False, False), (True, 1, False, False)):
+            with self.subTest(passed=passed, wrote=wrote, counted=counted):
+                name, report = self.report("lane")
+                report["set_aside"][-1].update(passed=passed, harbor_wrote=wrote, test_counts=test_counts(counted), test_rows=test_counts(counted))
+                self.assertIs(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True) is None, sound)
         name, whole = self.report("lane", cut=False)
         self.assertIsNotNone(packet.agent_problem(name, whole, "cuda", SERVER), "only a cut-off step can hold one")
 
@@ -3055,6 +3060,12 @@ class UnknownSpendTests(PacketCase):
                              ({"agent_started": False}, wrong), ({"agent_started": False, "turns": None, "agent_seconds": None}, "accepted"), ({"replies_without_an_end": 0}, "allowance"), ({"turns": 1, "replies_without_an_end": 2}, "allowance")):
             with self.subTest(change=change):
                 self.assertIn(said, self.problem(name, agent_report(name, set_aside=[{**first, **change}])))
+        # Its tests were over, so the lane never runs such a task again.
+        for more in ({}, {"agent_out_of_time": None}, {"agent_started": False, "turns": None, "agent_seconds": None}):
+            for counts in (test_counts(False), dict.fromkeys(test_counts(True), 0)):
+                with self.subTest(no_pass=more, counts=counts):
+                    shown = {**first, "ending": agent.NO_PASS_SHOWN, "harbor_wrote": 1, "agent_out_of_time": False, "test_counts": counts, "test_rows": counts, **more}
+                    self.assertEqual(self.problem(name, agent_report(name, set_aside=[shown])), "a try was set aside that should have counted")
         for change, said in (({}, "accepted"), ({"turns_at_least": 3}, "accepted"), ({"harbor_wrote": 1}, wrong), ({"agent_out_of_time": True}, wrong), ({"never_asked": True}, wrong), ({"tests_lost_to": "package_lock"}, wrong)):
             with self.subTest(interrupted=change):
                 report = interrupted(agent_report(name), first["task"], 60.0, 0)
