@@ -1216,13 +1216,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     summary.update(interrupted_tries=record["interrupted_tries"], unlogged_tokens_at_most=record["unlogged_tokens"])
     if record["trying"]:  # a try nobody could read yet is in no list, so no total is one
         summary.update(dict.fromkeys(("server_output_tokens", "turns", "unreadable_replies", "input_tokens", "output_tokens", "unlogged_tokens_at_most")), pending_tries=1)
+    if record.get("unread_try"):  # how many replies the last try lost is still unread, so nobody knows the whole
+        summary.update(output_tokens=None, unlogged_tokens_at_most=None)
     if managed:
         # The log's own total beside the rows' total, so that a reader sees when they differ (None: not readable).
         summary["server_log_output_tokens"] = logged
     # Runner counts an attached server's tokens from the agent alone, which can always miss some.
     rows = [*record["trials"], *record["set_aside"]]
     short = output_known(rows)[1]
-    used = (logged if managed else summary["output_tokens"]) if not (record["tokens_unknown"] or record["trying"] or short) else None
+    used = (logged if managed else summary["output_tokens"]) if not (record["tokens_unknown"] or record["trying"] or record.get("unread_try") or short) else None
     summary["token_limit_kept"] = limit_kept(used, least_spent(logged, rows), record["unlogged_tokens"], request["limits"]["total_output_tokens"])
     reason = reason or ("rehearsal" if rehearsal else None)
     complete = reason is None and summary["graded"] == schedule
@@ -1294,11 +1296,15 @@ def log_requests(log: Path, start: Optional[int]) -> Optional[Dict[str, int]]:
         return None
 
 
+class _ShorterLog(OSError):
+    """The server's log holds less than was already read from it, so lines are gone for good."""
+
+
 def _read_requests(log: Path, start: int) -> Optional[Dict[str, int]]:
     """`log_requests` for a log that has to be readable. None then means that this server does not write such lines."""
     with open(log, "rb") as handle:
         if os.fstat(handle.fileno()).st_size < start:
-            raise OSError("the log is shorter than it was")
+            raise _ShorterLog("the log is shorter than it was")
         parts = handle.read(start), handle.read()
     tells, shown, matched, waiting = False, 0, 0, collections.Counter()  # `waiting` holds (in this part, number)
     for own, part in enumerate(parts):
@@ -1350,12 +1356,14 @@ def settle_requests(record: Dict[str, Any], log: Path, panel: Mapping[str, Any])
         return None
     try:
         requests, sampler = _read_requests(log, unread["log_offset"]), _another_sampler(panel, log, unread["log_offset"])
+    except _ShorterLog:
+        record["tokens_unknown"] = True
+        return "output_tokens_unknown"
     except (OSError, ValueError, lane.HarnessError):
         return "server_log_could_not_be_read"
     row.update({**sampler, **_broken_off(requests)})
+    _asked_after_all(row, requests)
     if requests:
-        if requests["begun"]:
-            row.pop("never_asked", None)  # the log shows a request
         record["unlogged_tokens"] += unread["longest_reply"] * max(0, requests["begun"] - requests["finished"] - unread["charged"])
     del record["unread_try"]
     return None
@@ -1419,13 +1427,20 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
     if record["trying"]:  # Runner was killed during a try, so nothing else recorded it
         trying = record["trying"]
         # A log that lost lines no longer shows what was already counted from it for this try. That much is still known.
-        lost_lines = logged_now is not None and logged_now < record["output_tokens"]
+        lost_lines, requests = logged_now is not None and logged_now < record["output_tokens"], None
+        if managed and trying.get("log_offset") is not None:
+            try:
+                requests = _read_requests(log, trying["log_offset"])
+            except _ShorterLog:
+                lost_lines = True
+            except OSError:  # like the count above: nothing is changed, and the same read happens on the next resume
+                return "server_log_could_not_be_read"
+        intact = None if lost_lines else requests  # lines that are gone could have shown a request
         logged_for_try = None if logged_now is None or "output_tokens" not in trying else (record["output_tokens"] if lost_lines else logged_now) - trying["output_tokens"]
-        requests = log_requests(log, trying.get("log_offset")) if managed else None
         # Tries already on record were read and proven when they ended: they are not judged again.
-        answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try if _own_answer(requests) else 0,
+        answer, found = earlier_try(private, by_name[trying["task"]], trying["trial"], trying, logged_for_try if _own_answer(intact) else 0,
                                     skip=frozenset(record.get("folders") or ()), asked=record.get("job_files") or {}, request=request,
-                                    begun=_begun(managed, requests))
+                                    begun=_begun(managed, intact))
         if answer == UNKNOWN:  # a grade may be there: nothing may run until it can be read, and nothing is changed
             # A run whose traffic is already unknown for good keeps saying so; it stays stopped either way.
             return "traffic_cannot_be_counted" if traffic_was_unknown else "a_trial_could_not_be_read"
@@ -1456,8 +1471,6 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
         # One reply can have been on its way at the kill. The agent can have lost others before.
         lost_replies = 1 + (lost["replies_not_finished"] if lost else 0)
         record["unlogged_tokens"] += _longest_reply(request, lost) * max(lost_replies, requests["begun"] - requests["finished"] if requests else 0)
-        if managed and requests is None and "log_offset" in trying and _last_try(record):
-            record["unread_try"] = {"log_offset": trying["log_offset"], "charged": lost_replies, "longest_reply": _longest_reply(request, lost)}
         record["trying"] = None
         if trying.get("folder"):
             record.setdefault("folders", []).append(trying["folder"])
@@ -1712,6 +1725,7 @@ def _run_trials(request: Mapping[str, Any], record: Dict[str, Any], pins: Mappin
                     # The server never logs the length of a reply that broke off, so charge the most it can have been. Both
                     # agents can ask again after one. Pi's gate counts each, and the log shows each request that has no end.
                     counted, requests = gate.summary() if gate else None, log_requests(log, offset)
+                    _asked_after_all(outcome, requests)
                     lost_replies = counted["replies_not_finished"] if counted else int(outcome["ending"] != "finished")
                     record["unlogged_tokens"] += _longest_reply(request, counted) * max(lost_replies, requests["begun"] - requests["finished"] if requests else 0)
                     if requests is None:  # the first good read of the log charges the rest
@@ -1972,6 +1986,13 @@ def _another_sampler(panel: Mapping[str, Any], log: Path, start: int) -> Dict[st
     evidence = lane._server_evidence(log, start)
     problem = lane.evidence_problem(panel, evidence, []) if evidence["lengths"] else None
     return {"another_sampler": problem} if problem in agent_protocol.ANOTHER_SAMPLER else {}
+
+
+def _asked_after_all(row: Dict[str, Any], requests: Optional[Mapping[str, int]]) -> None:
+    """A try was judged before its part of the log could be read. If that shows a request, the model was asked."""
+    if requests and requests["begun"]:
+        row.pop("never_asked", None)
+        row.pop("requests_begun", None)
 
 
 def _own_answer(requests: Optional[Mapping[str, int]]) -> bool:

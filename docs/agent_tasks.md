@@ -242,7 +242,7 @@ closed terminal they can stay behind until you run `--resume`.
   broke off. So each request that the server's log shows as begun and not as ended is charged, and with Pi each one that
   the gate saw. A prompt that the server refused as too long has ended. An end without its own beginning is charged too,
   because then lines are missing from the log. If the log cannot be read when a try ends, all this is made up for at the
-  first good read. A reply of an earlier try that the server finishes during the next one is no answer to that next task.
+  first good read. Until then `output_tokens`, `unlogged_tokens_at_most` and `token_limit_kept` are null. A reply of an earlier try that the server finishes during the next one is no answer to that next task.
   Its tokens stay with the later try, which then gets no grade and no second try if it never asked anything itself. After a kill one more is added, because the gate could not write down the last one. A program in the task's
   container can ask Pi's gate for a longer reply than the run's limit. Then the longest one that was asked for is charged,
   up to the server's context. This counts toward `total_output_tokens`.

@@ -1740,7 +1740,60 @@ class AccountingTests(unittest.TestCase):
         record.update(trials=[{"never_asked": True}], unread_try={"log_offset": 0, "charged": 1, "longest_reply": 512})
         self.assertEqual((agents.settle_requests(record, log, panel), record["unlogged_tokens"], record["trials"], "unread_try" in record), (None, 512 * 3, [{"never_asked": True}], False))
         record["unread_try"] = {"log_offset": log.stat().st_size + 1, "charged": 1, "longest_reply": 512}
-        self.assertEqual(agents.settle_requests(record, log, panel), "server_log_could_not_be_read", "a log that shrank")
+        self.assertEqual((agents.settle_requests(record, log, panel), record["tokens_unknown"], "unread_try" in record), ("output_tokens_unknown", True, True), "a log that shrank")
+
+    def test_no_total_is_given_while_the_requests_of_a_try_are_unread(self):
+        """WD-327. Its tokens can be read, and its requests cannot."""
+        read = agents._read_requests
+        request = dict(agent_request(self.work, limits={"total_output_tokens": 1500}), trials=2)
+        with mock.patch.object(agents, "_read_requests", side_effect=lambda log, start: read(log, start) if not start else (_ for _ in ()).throw(OSError(5, "read"))):
+            ran, (first,) = self.logged([(1, [5]), (5, [5])], [{}, {}], request)
+        names = ("output_tokens", "unlogged_tokens_at_most", "token_limit_kept")
+        self.assertEqual((len(ran), first["state"], first["stopped_by"], [first["summary"][name] for name in names]), (2, "incomplete", "server_log_could_not_be_read", [None] * 3))
+        again, (last,) = self.logged([(1, [5])], [{}], request, resumed=True)
+        self.assertEqual((len(again), [last["summary"][name] for name in names]), (0, [None, 2048, None]))
+
+    def test_one_failed_read_of_the_log_gives_no_second_answer(self):
+        """The agent counted no turn before its deadline, and the log shows a request. Each read of the requests fails once."""
+        read, hung = agents._read_requests, {**SILENT, "error": "AgentTimeoutError", "rewards": {"reward": 0}, "turns": 0}
+        for killed in (False, "after it ended"):
+            for failing in (None, 0, 1):
+                with self.subTest(killed=killed, failing=failing), tempfile.TemporaryDirectory() as folder:
+                    self.work, calls = Path(folder), []
+
+                    def once(log, start):
+                        calls.append(start)
+                        if len(calls) - 1 == failing:  # noqa: B023
+                            raise OSError(5, "read")
+                        return read(log, start)
+                    if killed:
+                        with self.assertRaises(SystemExit):
+                            self.logged([(1, [])], [hung], killed=killed)
+                    with mock.patch.object(agents, "_read_requests", side_effect=once):
+                        ran, _reports = self.logged([(1, [])], [hung], resumed=bool(killed))
+                    again, (last,) = self.logged([(1, [5])], [{}], resumed=True)
+                    (row,) = last["trials"]
+                    self.assertEqual((len(ran) + len(again), last["state"], row["status"], row["replies_without_an_end"], "never_asked" in row), (int(not killed), "incomplete", "ungraded", 1, False))
+                    self.assertEqual(last["summary"]["unlogged_tokens_at_most"], 512)
+
+    def test_a_log_that_lost_lines_does_not_show_that_nothing_was_asked(self):
+        """After a power loss `run.json` can hold a count that the log no longer shows."""
+        for cut in (0, 1):  # back to the start of the try, and one byte further
+            with self.subTest(cut=cut), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                self.server_start = "0.00.362.968 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192\n"
+                self.addCleanup(self.__dict__.pop, "server_start", None)
+                with self.assertRaises(SystemExit):
+                    self.logged([(1, [5])], [{**SILENT, "error": "AgentTimeoutError", "rewards": {"reward": 0}, "turns": 1}], killed="after it ended")
+                path, log = self.work / "out/run.json", self.work / "out/private/server.log"
+                record = lane._load(path)
+                offset = record["trying"]["log_offset"]
+                path.write_text(json.dumps(dict(record, output_tokens=5)))
+                os.truncate(log, offset - cut)
+                ran, (report,) = self.logged([(1, [5])], [{}], resumed=True)
+                (row,) = report["set_aside"]
+                self.assertEqual((len(ran), report["stopped_by"], row["status"], row["unproven"], "never_asked" in row, row["server_output_tokens_at_least"]), (0, "output_tokens_unknown", "graded", "a_graded_try_was_not_proven", False, 5))
+                self.assertIsNone(report["summary"]["token_limit_kept"])
 
     def test_the_late_end_of_the_try_before_is_no_answer(self):
         """The server finishes the first try's reply when the second one has begun, and the second one never asks."""

@@ -3002,6 +3002,18 @@ class UnknownSpendTests(PacketCase):
             with self.subTest(withheld=wrong):
                 self.assertIsNotNone(withheld(**wrong))
 
+    def test_a_step_with_unread_requests_gives_no_partial_evidence(self):
+        """WD-327. The lane names no totals then, and nothing can be forecast from it."""
+        name = "strong-agent-native"
+
+        def cut(made):
+            made["trials"][5:] = []
+            made.update(state="incomplete", stopped_by="server_log_could_not_be_read")
+        report = agent_report(name, change=cut)
+        self.assertIsNone(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True))
+        report["summary"].update(output_tokens=None, unlogged_tokens_at_most=None, token_limit_kept=None)
+        self.assertEqual(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True), "the summary does not match its tasks")
+
     def test_a_task_has_no_more_tries_than_there_were_starts(self):
         name = "strong-agent-native"
         first = agent_report(name)["trials"][0]
