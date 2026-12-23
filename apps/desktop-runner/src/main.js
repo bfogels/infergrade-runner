@@ -3387,7 +3387,8 @@ async function startRunner(options = {}) {
       const authFailure = applyHubAuthenticationFailure(error);
       const trouble = authFailure ? "" : hubTrouble(text);
       if (trouble) setHubReached(false, trouble);
-      else if (!authFailure) {
+      // Missing llama.cpp has its own words, for as long as it is missing.
+      else if (!authFailure && (llamaRuntimeAvailable || !engineFailure)) {
         listenerTrouble = userSafeStartFailure(text);
         listeningEnded("start");
       }

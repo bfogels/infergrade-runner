@@ -171,6 +171,7 @@ test("starting to listen twice at once starts one listener, and a failed start c
   let started = 0, fail = null;
   const page = vm.createContext({
     childProcess: null, listenerStarting: false, listenerEnded: "", listenerTrouble: "", removingConnection: false, HUB_AWAY: "", pairingAuthFailure: null,
+    llamaRuntimeAvailable: true, engineFailure: "",
     userSafeStartFailure: () => "why", listeningEnded: (how) => { page.listenerEnded = how; },
     setStatus: () => {}, appendLog: () => {}, renderRunnerButtons: () => {}, renderPrimaryReadiness: () => {}, setHubReached: () => {}, applyHubAuthenticationFailure: () => false, hubTrouble: () => "",
     beginListening: () => new Promise((resolve, reject) => { started += 1; fail = reject; }),
@@ -183,9 +184,16 @@ test("starting to listen twice at once starts one listener, and a failed start c
   await assert.rejects(first);
   assert.equal(page.listenerEnded, "start");
   assert.equal(page.listenerTrouble, "why");
-  page.startRunner();
+  page.startRunner().catch(() => {});
   assert.equal(started, 2);
   assert.equal(page.listenerTrouble, "");
+  // llama.cpp that is not there is said in its own words, which go when it is there.
+  page.llamaRuntimeAvailable = false;
+  page.engineFailure = "no download";
+  const third = [page.listenerEnded, page.listenerTrouble];
+  fail(new Error("no engine"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([page.listenerEnded, page.listenerTrouble], third);
   // Not while the connection it would use is being removed.
   page.listenerStarting = false;
   page.removingConnection = true;
