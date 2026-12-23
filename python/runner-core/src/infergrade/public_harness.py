@@ -1843,6 +1843,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     recovery.add_argument("--frozen", type=Path, required=True)
     recovery.add_argument("--packet-a", type=Path, required=True)
     recovery.add_argument("--dataset", type=Path, required=True, help="Separate copy of the pinned IFBench_test.jsonl")
+    recovery.add_argument("--propose-extra-seconds", type=int, help="Preview an explicit extension without granting it.")
     component = actions.add_parser("component", help="List index coverage, plan a panel or inspect saved results.")
     component.add_argument("--panel", help="Pinned panel ID. Omit to see the draft and open decisions.")
     component.add_argument("--output", type=Path, help="Inspect a private Runner output folder.")
@@ -1889,6 +1890,8 @@ def command(args: argparse.Namespace) -> int:
             from . import ifbench_recovery
             try:
                 result = ifbench_recovery.inspect(args.frozen, args.packet_a, args.dataset)
+                if args.propose_extra_seconds is not None:
+                    result["proposal"] = ifbench_recovery.proposal(result, args.propose_extra_seconds)
             except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
                 print("Frozen evidence did not reconcile. Preserve all files. Do not retry.", file=sys.stderr)
                 return 2

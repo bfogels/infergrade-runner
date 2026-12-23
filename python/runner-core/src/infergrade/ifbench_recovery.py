@@ -134,3 +134,77 @@ def inspect(root: Path, archive: Path, dataset: Path):
                 completed_output_tokens=sum(reply[3] for reply in replies),
                 remaining_draws=None if ambiguous else cell.COUNT-len(replies),
                 score=None, continuation_authorized=False, additional_seconds=0)
+
+
+def proposal(report, extra_seconds):
+    """Describe a possible single extension. No new reservation or authorization."""
+    require(cell.natural(extra_seconds) and extra_seconds > 0, "explicit positive increment required")
+    if (report["ambiguous_draw"] or report["protocol_review"] or report["attempts"] >= cell.TRIES
+            or not 0 < report["completed_prefix"] < cell.COUNT):
+        return None
+    ceiling = cell.WALL + extra_seconds
+    available = ceiling - report["seconds_charged"]
+    if available <= 60:
+        return None
+    return dict(parent_sha256=report["evidence_sha256"], first_unasked=report["completed_prefix"] + 1,
+                max_new_calls=report["remaining_draws"], previous_seconds=report["seconds_charged"],
+                requested_extra_seconds=extra_seconds, cumulative_limit_seconds=ceiling,
+                generation_window_seconds=available - 45, cleanup_seconds=45, authorized=False)
+
+
+def _authorize_extension(request, destination):
+    """Separate gate. Opening the ordinary native lane must never approve extensions."""
+    raise cell.Refused("no additional time authorized")
+
+
+def continue_once(root, archive, dataset, setups, cache, coordinator, request):
+    """One closed-gate continuation into a coordinator-owned private copy, never the pilot."""
+    import os
+    import shutil
+
+    report = inspect(root, archive, dataset)
+    expected = proposal(report, request["requested_extra_seconds"])
+    require(expected is not None, "no clean continuation")
+    same(request, expected, "stale proposal")
+    plan = read(root / "plan.json")
+    destination = coordinator / plan["pilot_id"]
+    require(root.resolve() not in (destination.resolve(), *destination.resolve().parents), "overlapping output")
+    require(root.resolve() not in (cache.resolve(), *cache.resolve().parents), "cache overlaps evidence")
+    executor = _authorize_extension(request, destination)
+    require(not coordinator.is_symlink() and coordinator.is_dir() and coordinator.stat().st_uid == os.geteuid()
+            and not coordinator.stat().st_mode & 0o077, "private coordinator required")
+    req, receipt = plans.bind_packet_a(plans.IFBENCH, setups, archive)
+    runtime = plan["packet_a"]
+    same([receipt["archive_sha256"], receipt["binary_sha256"], receipt["beside_binary_sha256"]],
+         [runtime["archive"], runtime["binary"], runtime["libraries"]], "runtime changed")
+    home, panel, rows = plans.materialize_panel(plans.IFBENCH, cache)
+    same(panel, plan["panel"], "panel changed")
+    same(lane.verify_prepared(home, lane.harness_pins(lane.load_pins(), "evalscope")),
+         plan["harness"], "harness changed")
+    lane.check_files(req)
+    binding = digest(plan)
+    limit = request["cumulative_limit_seconds"]
+    with cell.file_lock(cache / "benchmark.lock", blocking=False):
+        # Exclusive creation consumes the slot for this pilot, including failed or killed launches.
+        destination.mkdir(mode=0o700)
+        cell.save(destination / "reservation.json", dict(proposal=request, plan_sha256=binding))
+        attempts = destination / "attempts"
+        shutil.copytree(root / "cell0", attempts, symlinks=True)
+        same(digest(cell.tree(root)), request["parent_sha256"], "parent changed")
+        same(cell.tree(attempts), cell.tree(root / "cell0"), "copy changed")
+        entries, elapsed, replies, server, _, prior, done = cell.audit(attempts, 0, binding, req, panel, rows)
+        require(not done and len(replies) == report["completed_prefix"] and elapsed == report["seconds_charged"],
+                "prefix changed")
+        cell._attempt(executor, attempts, 0, binding, entries, elapsed, replies, req, panel, rows,
+                      home, prior, server, wall_limit=limit)
+        records, charged, answers, _, items, work, finished = cell.audit(
+            attempts, 0, binding, req, panel, rows, wall_limit=limit)
+        result = dict(scope="extended_pilot_only", attempts=len(records), answered=len(answers),
+                      seconds_charged=charged, gpu_seconds_charged=charged, prior_seconds=elapsed,
+                      additional_seconds=request["requested_extra_seconds"], score=None)
+        if finished:
+            cell._regrade(home, work, req, panel, rows, answers, items,
+                          destination / "regrade.json", attempts / "checkpoint.json")
+            result["score"] = {m: sum(int(item["scores"][m]) for item in items) for m in cell.METRICS}
+        cell.save(destination / "result.json", result)
+        return result

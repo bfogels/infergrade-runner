@@ -63,7 +63,7 @@ def read(path):
     return _decode(path.read_bytes())
 
 
-def validate_attempts(records, receipts, index, plan_digest):
+def validate_attempts(records, receipts, index, plan_digest, *, wall_limit=WALL):
     """Reconcile every checkpoint with the independently retained attempt and its predecessor."""
     require(0 < len(records) == len(receipts) <= TRIES, "missing or extra attempts")
     elapsed = calls = 0
@@ -85,7 +85,7 @@ def validate_attempts(records, receipts, index, plan_digest):
         require(natural(entry["seconds"]) and entry["seconds"] > 0, "unknown elapsed time")
         elapsed += entry["seconds"]
         calls += count
-        require(elapsed <= WALL and calls <= COUNT, "cumulative budget exceeded")
+        require(elapsed <= wall_limit and calls <= COUNT, "cumulative budget exceeded")
         previous = digest(entry)
     return elapsed, calls
 
@@ -479,8 +479,9 @@ def _managed_execute(folder, req, panel, rows, home, index, prior, expected, dea
                                (folder / "harness").exists())
 
 
-def _attempt(execute, cell, index, plan_digest, entries, elapsed, replies, req, panel, rows, home, prior, server):
-    require(len(entries) < TRIES and elapsed + 60 < WALL, "no retry or time budget")
+def _attempt(execute, cell, index, plan_digest, entries, elapsed, replies, req, panel, rows, home, prior, server,
+             *, wall_limit=WALL):
+    require(len(entries) < TRIES and elapsed + 60 < wall_limit, "no retry or time budget")
     number = len(entries) + 1
     folder = cell / ("try%d" % number)
     private = folder / "private"
@@ -494,7 +495,7 @@ def _attempt(execute, cell, index, plan_digest, entries, elapsed, replies, req, 
     began = time.monotonic()
     try:
         entry["outcome"] = execute(private, req, panel, rows, home, index, prior, server,
-                                   began + WALL - elapsed - 45, entry)
+                                   began + wall_limit - elapsed - 45, entry)
     except Deadline:
         entry["outcome"] = "deadline"
     except (OSError, ValueError, RuntimeError, lane.HarnessError):
@@ -510,7 +511,7 @@ def _attempt(execute, cell, index, plan_digest, entries, elapsed, replies, req, 
         save(cell / "checkpoint.json", state)
 
 
-def audit(cell, index, plan_digest, req, panel, rows):
+def audit(cell, index, plan_digest, req, panel, rows, *, wall_limit=WALL):
     """Read only. Verify on every continuation, before scoring and on export."""
     require(req["server"]["mode"] == "managed" and req["server"]["gpu_layers"] == 99,
             "managed CUDA only")
@@ -524,7 +525,8 @@ def audit(cell, index, plan_digest, req, panel, rows):
             {"checkpoint.json", *("try%d" % i for i in range(1, len(entries) + 1))},
             "missing or orphan attempt")
     folders = [cell / ("try%d" % i) for i in range(1, len(entries) + 1)]
-    elapsed, calls = validate_attempts(entries, [read(f / "receipt.json") for f in folders], index, plan_digest)
+    elapsed, calls = validate_attempts(entries, [read(f / "receipt.json") for f in folders], index, plan_digest,
+                                      wall_limit=wall_limit)
     replies, server, items, work = [], None, None, None
     for folder, entry in zip(folders, entries):
         require(set(p.name for p in folder.iterdir()) == {"receipt.json", "private"}, "unknown attempt files")

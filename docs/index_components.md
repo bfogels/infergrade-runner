@@ -245,7 +245,13 @@ prefix needs further checking before reuse. The result counts matching saved
 answers, never awards a score, and never runs a model or grader. The hashes
 check consistency of an unsigned copy, not authenticity or the live machine.
 
-**Additional time is a design only.** A future continuation needs explicit
+**Additional time is disabled.** Add `--propose-extra-seconds N` for a
+read-only projection. A null proposal means no clean continuation. The command
+cannot spend time or write a reservation. The internal continuation gate
+always refuses and is replaced only in synthetic tests. A live coordinator
+would need a single stable private reservation directory shared by all workers.
+Removing or changing that directory defeats local single-use accounting.
+A future continuation needs explicit
 approval of a positive number of extra seconds bound to this exact evidence
 digest, the original plan, and one new private destination. Keep a single
 durable reservation per parent in a separate coordinator ledger. Atomically

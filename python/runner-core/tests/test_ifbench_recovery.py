@@ -42,7 +42,7 @@ class Frozen(unittest.TestCase):
                          panel=self.panel, pins_sha256=cell.digest(spec), harness=spec)
         cell.save(self.root / "plan.json", self.plan)
         definition = plans.plan(plans.IFBENCH)
-        self.req = dict(definition["job"], model={"label": plans.SPARK}, sampler=definition["sampler"], seed=1)
+        self.req = dict(definition["job"], server={"mode": "managed", "gpu_layers": 99}, model={"label": plans.SPARK}, sampler=definition["sampler"], seed=1)
 
     def freeze(self, tail=False):
         def adapter(*args):
@@ -57,11 +57,11 @@ class Frozen(unittest.TestCase):
                           ROWS, self.root, None, None)
         cell.save(self.root / "ledger.json", [cell.sha(base / "checkpoint.json")])
 
-    def inspect(self, status):
+    def inspect(self, status, *extra):
         parser = argparse.ArgumentParser()
         lane.add_arguments(parser)
         args = parser.parse_args(["recover-prefix", "--frozen", str(self.root), "--packet-a", "fixture",
-                                  "--dataset", str(self.dataset)])
+                                  "--dataset", str(self.dataset), *extra])
         before = cell.tree(self.root)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
@@ -99,3 +99,75 @@ class Frozen(unittest.TestCase):
         self.freeze()
         cell.save(self.root / "plan.json", dict(self.plan, code=["different"]))
         self.inspect(2)
+
+    def extension(self, proposal):
+        return recovery.continue_once(self.root, self.root.parent / "archive", self.dataset,
+                                      self.root.parent / "setups", self.root.parent, self.root.parent, proposal)
+
+    def test_extension_is_explicit_and_single_use(self):
+        self.freeze()
+        report = self.inspect(0)
+        self.assertIsNone(recovery.proposal(report, 15))
+        with self.assertRaises(cell.Refused):
+            recovery.proposal(report, 0)
+        request = recovery.proposal(report, 3600)
+        self.assertEqual((request["first_unasked"], request["max_new_calls"]), (55, 246))
+        self.assertEqual(request["generation_window_seconds"], 3600)
+        preview = self.inspect(0, "--propose-extra-seconds", "3600")
+        self.assertEqual(preview["proposal"], request)
+        self.assertFalse(preview["proposal"]["authorized"])
+        with self.assertRaisesRegex(cell.Refused, "no additional time"):
+            self.extension(request)
+        with self.assertRaisesRegex(cell.Refused, "stale"):
+            self.extension(dict(request, previous_seconds=0))
+        self.assertFalse((self.root.parent / self.plan["pilot_id"]).exists())
+        launches = []
+
+        def run(*args):
+            folder, _, _, _, _, _, prior, _, deadline, entry = args
+            launches.append(entry["reservation"]["carried"])
+            self.assertEqual(deadline, 3600)
+            self.assertTrue((prior / "wire/053.json").exists())
+            synthetic(*args, end=55)
+            self.assertEqual([p.name for p in (folder / "wire").iterdir()], ["054.json"])
+            return "interrupted"
+
+        before = cell.tree(self.root)
+        self.allow_fixture(run)
+        with patch.object(cell.time, "monotonic", side_effect=[0, 120]):
+            result = self.extension(request)
+        self.assertEqual((result["answered"], result["seconds_charged"], result["gpu_seconds_charged"]),
+                         (55, 14475, 14475))
+        self.assertIsNone(result["score"])
+        with self.assertRaises(FileExistsError):
+            self.extension(recovery.proposal(report, 7200))
+        self.assertEqual(launches, [54])
+        self.assertEqual(before, cell.tree(self.root))
+
+    def allow_fixture(self, execute):
+        self.enterContext(patch.object(recovery, "_authorize_extension", return_value=execute))
+        self.enterContext(patch.object(plans, "bind_packet_a", return_value=(self.req, plans.packet_receipt(None))))
+        self.enterContext(patch.object(plans, "materialize_panel", return_value=(self.root.parent, self.panel, ROWS)))
+        self.enterContext(patch.object(lane, "verify_prepared", return_value=self.plan["harness"]))
+        self.enterContext(patch.object(lane, "check_files"))
+
+    def test_ambiguous_never_reserves(self):
+        self.freeze(tail=True)
+        self.assertIsNone(recovery.proposal(self.inspect(3), 3600))
+        with patch.object(recovery, "_authorize_extension", side_effect=AssertionError):
+            with self.assertRaisesRegex(cell.Refused, "no clean continuation"):
+                self.extension({"requested_extra_seconds": 3600})
+
+    def test_full_extension_regrades_all_answers(self):
+        self.freeze()
+        request = recovery.proposal(self.inspect(0), 3600)
+        self.allow_fixture(synthetic)
+        grades = [{m: float(i % 2) for m in cell.METRICS} for i in range(300)]
+        with patch.object(lane, "_regrade_evalscope", return_value=grades) as replay, \
+                patch.object(lane, "_authors_grades", return_value={m: [g[m] for g in grades] for m in cell.METRICS}):
+            result = self.extension(request)
+        replay.assert_called_once()
+        self.assertEqual(result["answered"], 300)
+        self.assertEqual(result["score"], dict.fromkeys(cell.METRICS, 150))
+        folder = self.root.parent / self.plan["pilot_id"] / "attempts/try2/private/wire"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [f"{i:03}.json" for i in range(54, 300)])
