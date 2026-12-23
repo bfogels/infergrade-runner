@@ -8,6 +8,7 @@ server settings, and counts outcomes.
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 from datetime import datetime
 import json
@@ -54,6 +55,8 @@ REMOVED = "its_containers_were_removed"  # by a stop, before the try had ended. 
 # How a try ends that was stopped before its answer was whole. Harbor's own resume runs exactly these again. A try that
 # was stopped after its agent's work is stricter here: Harbor would run it again, but its answer was given.
 CUT_SHORT = ("no_result", CANCELLED, REMOVED)
+NO_PASS_SHOWN = "the_tests_show_no_pass"  # Harbor wrote 1, and the task's own test listing shows a failure, or no test that passed
+TEST_COUNTS = ("tests", "passed", "failed", "skipped", "pending", "other")  # as the tests' own listing names them
 GATE_LOG = "gate.jsonl"  # in a Pi try's folder: what the gate wrote down of each request
 MAX_TRIES = 2  # for a trial that ended without a grade. A graded one is never run again.
 # In the output of the tests' own setup: an install that the agent left running still holds the package manager.
@@ -649,6 +652,8 @@ def _test_listing(run: Path, files: Mapping[str, os.stat_result], seen: frozense
     summary = summary.get("summary") if isinstance(summary, dict) else None
     if not isinstance(summary, dict) or type(summary.get("tests")) is not int:
         raise lane.HarnessError("a test listing of a shape Harbor does not write")
+    if any(summary[name] is not None and _count(summary[name]) is None for name in TEST_COUNTS if name in summary):
+        raise lane.HarnessError("a test listing with counts that are none")
     return listing
 
 
@@ -716,7 +721,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
             outcome = grade(result, lock, listing, task, session, replied, requests, begun)
             if listing is None and _package_lock_held(run / "verifier/test-stdout.txt"):
                 outcome["tests_lost_to"] = "package_lock"
-        if outcome["status"] != "graded":
+        if outcome["status"] != "graded" and outcome["ending"] != NO_PASS_SHOWN:  # its tests were over
             outcome["ending"] = _after_a_stop(result, outcome["ending"], removed_at, _written_error(run, files))
     if not trials and ("trial" in seen or answered):
         raise lane.HarnessError("the try's trial folder was there, or the server answered it, and is gone")
@@ -903,10 +908,13 @@ def grade(result: Any, lock: Any, listing: Any, task: Mapping[str, Any], session
         row["ending"] = NOT_IN_ITS_RECORD if answered else NO_REPLY
         return row
     if error in _SCORED_ENDINGS and reward is not None and (replied or late and was_asked):
-        if _tests_ran(listing):
-            row.update(status="graded", passed=bool(rewards["reward"]))
-        else:
+        counts = _test_counts(listing)
+        if counts is None:
             row["ending"] = "tests_did_not_start"
+        elif reward and not shows_a_pass(counts):
+            row.update(ending=NO_PASS_SHOWN, test_counts=counts)
+        else:
+            row.update(status="graded", passed=bool(reward), test_counts=counts)
     return row
 
 
@@ -915,14 +923,24 @@ def _count(value: Any) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
 
 
-def _tests_ran(listing: Any) -> bool:
-    """Every task installs its test tools first and writes 0 if even that fails. Its test listing tells the two apart.
+def _test_counts(listing: Any) -> Optional[Dict[str, Optional[int]]]:
+    """The test listing's own counts, or None if the tests never ran. Every task installs its test tools first and writes
+    0 if even that fails. Its test listing tells the two apart.
 
-    The listing is there even if the tests could not be read, for example because the agent broke a file they import.
+    The listing is there, with 0 tests, even if the tests could not be read, for example because the agent broke a file
+    they import. That is a failed task.
     """
     with contextlib.suppress(KeyError, TypeError):
-        return type(listing["results"]["summary"]["tests"]) is int
-    return False
+        summary = listing["results"]["summary"]
+        if _count(summary["tests"]) is not None:
+            return {name: _count(summary.get(name)) for name in TEST_COUNTS}
+    return None
+
+
+def shows_a_pass(counts: Mapping[str, Any]) -> bool:
+    """Whether the listing bears out a reward of 1. The pinned tasks write 1 only if pytest ends without a failure, and
+    pytest never does so without a test. Nothing is scored here: a reward that the listing contradicts is no grade."""
+    return bool(counts["tests"] and counts["passed"] and counts["failed"] == 0 and counts["passed"] <= counts["tests"])
 
 
 def _seconds(span: Optional[Mapping[str, str]]) -> Optional[float]:
@@ -1211,11 +1229,13 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
 _TIMING = rb"print_timing: [^\n]*\| +eval time = +[\d.]+ ms / +(\d+) tokens"
 
 
-_BEGUN = rb"slot +launch_slot_: id +\d+ \| task +\d+ \| processing task"
-# Written for each slot before the first request, at a level that also shows every beginning.
-_READY = rb"slot +\w+: id +\d+ \| task +-1 \| new slot, n_ctx"
+# What llama-server says of one request, by its number: that it begins, that its reply is finished, or that its prompt was
+# too long for the context. And the start of each slot, before the first request, at a level that also shows every beginning.
+_STEP = re.compile(rb"slot +launch_slot_: id +\d+ \| task +(?P<begins>\d+) \| processing task"
+                   rb"|print_timing: (?:id +\d+ \| task +(?P<ends>\d+) )?[^\n]*\| +eval time = +[\d.]+ ms / +\d+ tokens"
+                   rb"|srv +send_error: task id = +(?P<refused>\d+), error: request \(\d+ tokens\) exceeds the available context size"
+                   rb"|slot +\w+: id +\d+ \| task +-1 \| (?P<starts>new slot), n_ctx")
 CANNOT_TELL = "cannot tell"
-_REFUSED = rb"srv +send_error: task id = +\d+, error: request \(\d+ tokens\) exceeds the available context size"
 
 
 def log_count(log: Path, asked: bool, kept: Optional[Dict[str, int]] = None) -> Optional[int]:
@@ -1245,12 +1265,15 @@ def log_count(log: Path, asked: bool, kept: Optional[Dict[str, int]] = None) -> 
 
 
 def log_requests(log: Path, start: Optional[int]) -> Optional[Dict[str, int]]:
-    """How many requests the server began in this part of its log, and how many of those it finished. None if it cannot tell.
+    """How many requests this part of the server's log shows, and how many of those have both their beginning and their end.
+    None if it cannot tell.
 
     llama-server says when it begins a request, before the first word, and only for a finished one how long it took. It also
     begins one whose prompt is too long for its context and then refuses it. That one ended too, without a word.
-    Its start already shows that it writes these lines, so the first task's log can say that nothing was asked.
-    A log without any such line, or with more ends than beginnings, is another server's or has a gap: it shows nothing.
+    An end belongs only to a beginning before it with the same number. Any other end shows that lines are missing. It is
+    counted as one more request without both, so that nobody takes the log's tokens for all there were.
+    The server's start already shows that it writes these lines, so the first task's log can say that nothing was asked.
+    A log that names no beginning anywhere is another server's.
     """
     if start is None:
         return None
@@ -1258,13 +1281,28 @@ def log_requests(log: Path, start: Optional[int]) -> Optional[Dict[str, int]]:
         with open(log, "rb") as handle:
             if os.fstat(handle.fileno()).st_size < start:
                 return None
-            before = handle.read(start)
-            data = handle.read()
+            parts = handle.read(start), handle.read()
     except OSError:
         return None
-    begun, finished, refused = (len(re.findall(pattern, data)) for pattern in (_BEGUN, _TIMING, _REFUSED))
-    finished += refused
-    return {"begun": begun, "finished": finished} if begun >= finished and (begun or re.search(_BEGUN + b"|" + _READY, before)) else None
+    tells, shown, matched, waiting = False, 0, 0, collections.Counter()  # `waiting` holds (in this part, number)
+    for own, part in enumerate(parts):
+        for step in _STEP.finditer(part):
+            kind, number = step.lastgroup, step.group(step.lastgroup) if step.lastgroup else None
+            if kind == "starts":
+                tells = True
+                waiting.clear()  # another server, which counts from 0 again
+            elif kind == "begins":
+                tells = True
+                waiting[own, number] += 1
+                shown += own
+            elif waiting[own, number]:
+                waiting[own, number] -= 1
+                matched += own
+            elif own and waiting[0, number]:  # the late end of a request from before
+                waiting[0, number] -= 1
+            else:
+                shown += own
+    return {"begun": shown, "finished": matched} if tells else None
 
 
 def _begun(managed: bool, requests: Optional[Mapping[str, int]]) -> Union[int, str, None]:
@@ -1876,7 +1914,7 @@ def may_run_again(row: Mapping[str, Any], set_aside: List[Mapping[str, Any]]) ->
     second turn. That is weaker, because Terminus 2 does not count a reply that was cut at the length limit.
     """
     silent = never_answered(row) or (not _reply_seen(row) and (row["ending"].startswith("error") or row["ending"] == AFTER_ITS_WORK) and row.get("output_tokens") == 0 and (row.get("turns") or 0) <= 1)
-    return row["status"] != "graded" and silent and tries(row, set_aside) + 1 < MAX_TRIES
+    return row["status"] != "graded" and row["ending"] != NO_PASS_SHOWN and silent and tries(row, set_aside) + 1 < MAX_TRIES
 
 
 def _agent_worked(outcome: Mapping[str, Any]) -> bool:

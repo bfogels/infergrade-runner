@@ -103,6 +103,13 @@ def traffic_record(name, accelerator, moved=3 * 10**9, rated=None):
     return {"bytes": moved, "longest_gap_seconds": 0.8, "rated_mbit": rated, "stop_at_bytes": allowance - agent.overshoot_bytes(rated)}
 
 
+def test_counts(passed):
+    return {"tests": 4, "passed": 4 if passed else 3, "failed": 0 if passed else 1, "skipped": 0, "pending": 0, "other": 0}
+
+
+test_counts.__test__ = False
+
+
 def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda report: None, seconds=lambda n: 300.0 + 10 * n, set_aside=()):
     asked, pins = packet.settings(name, accelerator), agent.load_tasks()
     tasks = agent.chosen_tasks(pins, asked["tasks"])
@@ -122,6 +129,11 @@ def agent_report(name="strong-agent-native", accelerator="cuda", change=lambda r
         if row["status"] == "graded":  # the lane takes these from the same facts as the grade and the ending
             for key, value in (("harbor_wrote", int(bool(row["passed"]))), ("agent_out_of_time", row["ending"] == "out_of_time")):
                 row.setdefault(key, value)
+    for row in (*made["trials"], *made["set_aside"]):
+        if row["status"] == "graded":
+            row.setdefault("test_counts", test_counts(row["passed"]))
+        elif row.get("ending") != agent.NO_PASS_SHOWN:  # a try made from a graded one has no listing that was read
+            row.pop("test_counts", None)
     counted = [{**row, "passed": bool(row["passed"])} for row in made["trials"]]
     unfinished = sum(row.get("ending") != "finished" for row in [*counted, *made["set_aside"]])
     made["summary"] = {**agent.summarize(counted, len(tasks), made["set_aside"]), "interrupted_tries": 0,
@@ -2950,6 +2962,29 @@ class UnknownSpendTests(PacketCase):
                              *(({key: None}, "a shape the lane does not write") for key in ("gate", "failed_replies", "last_stop_reason", "last_reply_empty", "late_replies", "tests_began_at"))):
             with self.subTest(change=change):
                 self.assertIn(said, self.problem(name, agent_report(name, change=lambda report: report["trials"][0].update(change))))  # noqa: B023
+
+    def test_a_grade_that_its_tests_do_not_bear_out_is_refused(self):
+        """WD-321. The lane gives none, and shows the try with what Harbor wrote and what the tests listed."""
+        name, listed = "strong-agent-native", test_counts(True)
+        for counts, said in ((listed, "accepted"), ({**listed, "tests": 5, "skipped": 1}, "accepted"), (None, "contradict"), ({"tests": 4}, "contradict"), ({**listed, "tests": 0, "passed": 0}, "contradict"),
+                             ({**listed, "passed": 3, "failed": 1}, "contradict"), ({**listed, "passed": 0, "skipped": 4}, "contradict"), ({**listed, "tests": -1}, "contradict"), ({**listed, "passed": True}, "contradict")):
+            with self.subTest(passed=counts):
+                self.assertIn(said, self.problem(name, agent_report(name, change=edit("trials", 0, "test_counts", to=counts))))
+        for counts, said in ((dict.fromkeys(listed, 0), "accepted"), ({**dict.fromkeys(listed), "tests": 0}, "accepted"), (dict.fromkeys(listed), "contradict")):
+            with self.subTest(failed=counts):
+                self.assertIn(said, self.problem(name, agent_report(name, change=edit("trials", 1, "test_counts", to=counts))))
+
+        def withheld(**changed):
+            def cut(made):
+                made["trials"][5:] = [{**made["trials"][5], "status": "ungraded", "passed": None, "ending": agent.NO_PASS_SHOWN, "harbor_wrote": 1, "agent_out_of_time": False,
+                                       "test_counts": dict.fromkeys(listed, 0), **changed}]
+                made.update(state="incomplete", stopped_by="server_exited", wall_seconds=2300.0)
+            return packet.agent_problem(name, agent_report(name, change=cut), "cuda", SERVER, cut_off=True)
+        self.assertIsNone(withheld())
+        self.assertIsNone(withheld(agent_out_of_time=True))
+        for wrong in ({"test_counts": listed}, {"harbor_wrote": 0}, {"harbor_wrote": None}, {"test_counts": None}):
+            with self.subTest(withheld=wrong):
+                self.assertIsNotNone(withheld(**wrong))
 
     def test_a_task_has_no_more_tries_than_there_were_starts(self):
         name = "strong-agent-native"

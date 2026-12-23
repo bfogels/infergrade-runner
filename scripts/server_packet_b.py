@@ -1015,10 +1015,20 @@ def text_problem(
     return first.regrade_problem(report, regrade)
 
 
+def counts_are_sound(row: Mapping[str, Any]) -> bool:
+    """What the row says of its tests, as the lane writes it: beside each grade, and beside a 1 that the tests do not bear out."""
+    counts = row.get("test_counts")
+    if row["status"] != "graded" and row["ending"] != agent.NO_PASS_SHOWN:
+        return "test_counts" not in row
+    return (isinstance(counts, dict) and set(counts) == set(agent.TEST_COUNTS) and _whole(counts["tests"])
+            and all(value is None or _whole(value) for value in counts.values())
+            and (row.get("harbor_wrote") == 0 or agent.shows_a_pass(counts) is (row["status"] == "graded")))
+
+
 def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """One graded task with real measurements. The server cannot have written less than the agent received, and what the
     row says of its grade, its agent and its deadline has to agree: the lane takes each pair from the same fact."""
-    return (type(row["passed"]) is bool and row["ending"] in ("finished", "out_of_time") and _whole(row["turns"], 1) and row["turns"] <= turns
+    return (type(row["passed"]) is bool and counts_are_sound(row) and row["ending"] in ("finished", "out_of_time") and _whole(row["turns"], 1) and row["turns"] <= turns
             and type(row.get("harbor_wrote")) in (int, float) and row["harbor_wrote"] == int(row["passed"]) and row.get("agent_started") is True
             and row.get("agent_out_of_time") is (row["ending"] == "out_of_time") and not {"tests_lost_to", "never_asked", "requests_begun"} & set(row)
             and all(row[part] is None or _whole(row[part]) for part in ("input_tokens", "output_tokens", "unreadable_replies"))
@@ -1028,11 +1038,12 @@ def task_is_sound(row: Mapping[str, Any], turns: int) -> bool:
 
 def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
     """Its grade stands unproven, and the server's count may be short of the agent's: that is why it is unproven."""
-    return retry_is_sound({**row, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
+    ungraded = {key: value for key, value in row.items() if key != "test_counts"}
+    return counts_are_sound(row) and retry_is_sound({**ungraded, "status": "ungraded", "passed": None, "output_tokens": None}, turns)
 
 
 # How the lane ends a try that it does not grade, beside an error by its name.
-_ENDINGS = ("finished", "out_of_time", "no_result", "tests_did_not_start", agent.NO_REPLY, agent.NOT_IN_ITS_RECORD, agent.AFTER_ITS_WORK, agent.REMOVED)
+_ENDINGS = ("finished", "out_of_time", "no_result", "tests_did_not_start", agent.NO_REPLY, agent.NOT_IN_ITS_RECORD, agent.AFTER_ITS_WORK, agent.REMOVED, agent.NO_PASS_SHOWN)
 
 
 def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
@@ -1042,7 +1053,8 @@ def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
         agrees = {key for key in row if not key.endswith("_at_least")} <= {*agent.interrupted_row("", 0, 0, 0, ""), "no_network_seen", "another_sampler", "replies_without_an_end"}
     else:
         late, started, asked = row.get("agent_out_of_time") is True, row.get("agent_started"), row.get("requests_begun", 1)
-        agrees = ((late or row["ending"] != "out_of_time") and (not late or row["ending"] in ("out_of_time", "tests_did_not_start", agent.AFTER_ITS_WORK))
+        agrees = ((late or row["ending"] != "out_of_time") and (not late or row["ending"] in ("out_of_time", "tests_did_not_start", agent.AFTER_ITS_WORK, agent.NO_PASS_SHOWN))
+                  and counts_are_sound(row) and (row["ending"] != agent.NO_PASS_SHOWN or row.get("harbor_wrote") == 1)
                   and (not str(row["ending"]).startswith("error") or row.get("agent_out_of_time") is None) and (row["ending"] in _ENDINGS or re.fullmatch(r"error(:[^\W\d]\w*)?", str(row["ending"])) is not None)
                   and ("never_asked" not in row or row["never_asked"] is True and late and "replies_without_an_end" not in row and (not row.get("turns") or row["turns"] == 1 and asked == 0))
                   and ("requests_begun" not in row or type(asked) is int and asked == 0 and "never_asked" in row)

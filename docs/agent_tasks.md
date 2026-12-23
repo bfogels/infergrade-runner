@@ -153,9 +153,10 @@ blocks those, tasks do not start.
 
 | Ending | Counts as |
 |---|---|
-| Tests ran after the agent finished or used all its turns | Passed or not passed |
+| Tests ran after the agent finished or used all its turns | Passed or not passed, as Harbor wrote it, with the listing's own `test_counts`. A 0 stands also with 0 tests, because an agent can break a file that the tests import |
 | Tests ran after the agent ran out of time, and it had asked the model | Passed or not passed, shown as `out_of_time` |
 | `out_of_time` without any request to the model (`never_asked`) | `ungraded`: nothing of the model was tested. It gets its one more try, unless the server's log shows a request (`replies_without_an_end`): then one of the two records is wrong, and nothing runs again. `requests_begun: 0` says that Terminus 2 had counted a turn and then hung before it asked. If the log cannot tell, a counted turn alone brings neither a grade nor another try |
+| `the_tests_show_no_pass`: Harbor wrote 1, but the task's own test listing shows a failed test, or none that passed | `ungraded`, with its `test_counts`. Nothing runs again. The pinned tasks write 1 only if pytest ends without a failure, so somebody has to look at the files |
 | `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here. `tests_lost_to: package_lock` says that a package install was still running, most likely the agent's own |
 | `no_reply_on_record`: the agent ended by itself, and nothing shows a reply | `ungraded`, whatever Harbor wrote (`harbor_wrote`) |
 | `the_agent_recorded_no_reply`: the same, but the server's log shows a reply, or cannot be read | `ungraded`. No second try, unless the log can be read later and shows no reply |
@@ -238,8 +239,9 @@ closed terminal they can stay behind until you run `--resume`.
 - **What is charged for replies without a count.** A server that Runner started handles one request at a time, and
   Terminus 2 has one request on its way. So each of its tries that did not finish normally (a timeout, a stop, a kill, a
   failed container) is charged one reply of the maximum length. Both agents can ask again by themselves after a reply that
-  broke off. So each request that the server's log shows as begun and not as ended is charged (a prompt that it refused as too long has ended), and with Pi each one that
-  the gate saw. After a kill one more is added, because the gate could not write down the last one. A program in the task's
+  broke off. So each request that the server's log shows as begun and not as ended is charged, and with Pi each one that
+  the gate saw. A prompt that the server refused as too long has ended. An end without its own beginning is charged too,
+  because then lines are missing from the log. After a kill one more is added, because the gate could not write down the last one. A program in the task's
   container can ask Pi's gate for a longer reply than the run's limit. Then the longest one that was asked for is charged,
   up to the server's context. This counts toward `total_output_tokens`.
 - With Terminus 2, the client timeout for one reply is at least two hours

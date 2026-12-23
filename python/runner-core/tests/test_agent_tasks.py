@@ -60,6 +60,14 @@ def harbor_records(settings, digest):
     return lock, {"name": agent["name"], "version": agent["kwargs"].get("version", "2.0.0"), "model_info": {"name": name, "provider": provider}}
 
 
+def listed(tests, passed=True):
+    """The counts of a test listing, as every pinned task writes them. With `passed` False, one test fails."""
+    if type(tests) is not int:
+        return tests if isinstance(tests, dict) else {"tests": tests}
+    failed = 0 if passed else min(1, tests)
+    return {"tests": tests, "passed": tests - failed, "failed": failed, "skipped": 0, "pending": 0, "other": 0}
+
+
 class AccountingTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -94,7 +102,7 @@ class AccountingTests(unittest.TestCase):
             if error:
                 (folder / "exception.txt").write_text(trace)
             if tests is not None:
-                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": {"tests": tests}}}))
+                (folder / "verifier/ctrf.json").write_text(json.dumps({"results": {"summary": listed(tests, bool((rewards or {}).get("reward")))}}))
             if printed is not None:
                 (folder / "verifier/test-stdout.txt").write_bytes(printed)
             (folder / "lock.json").write_text(json.dumps(lock))
@@ -117,7 +125,14 @@ class AccountingTests(unittest.TestCase):
                 ({"rewards": {"reward": 0.5}}, "ungraded", None, "finished"), ({"rewards": {"reward": 1, "x": 1}}, "ungraded", None, "finished"),
                 ({"turns": 0}, "ungraded", None, "no_reply_on_record"), ({"turns": None, "tokens": 0, "error": "AgentTimeoutError", "rewards": {"reward": 0}}, "ungraded", None, "out_of_time"), ({"turns": 1, "tokens": 0}, "ungraded", None, "no_reply_on_record"),
                 ({"turns": 1, "tokens": 0, "error": "AgentTimeoutError", "rewards": {"reward": 0}}, "graded", False, "out_of_time"), ({"turns": 2, "tokens": 0}, "graded", True, "finished"), ({"copies": 0}, "ungraded", None, "no_result"),
-                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "graded", True, "finished"),
+                ({"rewards": {"reward": 0}, "tests": None}, "ungraded", None, "tests_did_not_start"), ({"tests": 0}, "ungraded", None, "the_tests_show_no_pass"),
+                # WD-321: a 1 that the listing contradicts is no grade. A 0 needs no more than a listing, also if the tests could not be read.
+                ({"tests": 0, "rewards": {"reward": 0}}, "graded", False, "finished"), ({"tests": {**listed(4), "passed": 0, "failed": 4}}, "ungraded", None, "the_tests_show_no_pass"),
+                ({"tests": {**listed(4), "passed": 0, "skipped": 4}}, "ungraded", None, "the_tests_show_no_pass"), ({"tests": {**listed(4), "passed": 3, "failed": 1}}, "ungraded", None, "the_tests_show_no_pass"),
+                ({"tests": {**listed(4), "passed": 3, "skipped": 1}}, "graded", True, "finished"), ({"tests": {**listed(4), "passed": 5}}, "ungraded", None, "the_tests_show_no_pass"),
+                ({"tests": {"tests": 4}}, "ungraded", None, "the_tests_show_no_pass"), ({"tests": {"tests": 4}, "rewards": {"reward": 0}}, "graded", False, "finished"),
+                ({"tests": {**listed(4), "failed": None}}, "ungraded", None, "the_tests_show_no_pass"), ({"tests": listed(4), "rewards": {"reward": 0}}, "graded", False, "finished"),
+                ({"tests": 0, "error": "AgentTimeoutError"}, "ungraded", None, "the_tests_show_no_pass"),
                 # A result that can earn no grade needs no test listing, whatever shape that has.
                 ({"error": "VerifierTimeoutError", "tests": "x"}, "ungraded", None, "error:VerifierTimeoutError"), ({"turns": 0, "tests": "x"}, "ungraded", None, "no_reply_on_record")):
             with self.subTest(change=change):
@@ -125,9 +140,13 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual((row["status"], row["passed"], row["ending"]), (status, passed, ending))
                 self.assertNotIn("srv", json.dumps(row))
         # Not known is never "no result" and never "the tests did not start": a rerun could replace a grade that is there.
-        for change, why in (({"tests": "x"}, "test listing of a shape"), ({"copies": 2}, "more than one result")):
+        for change, why in (({"tests": "x"}, "test listing of a shape"), ({"tests": True}, "test listing of a shape"), ({"tests": -1}, "counts that are none"),
+                            ({"tests": {**listed(4), "failed": True}}, "counts that are none"), ({"tests": {**listed(4), "passed": 4.0}}, "counts that are none"), ({"copies": 2}, "more than one result")):
             with self.subTest(change=change), self.assertRaisesRegex(lane.HarnessError, why):
                 self.trial(**change)
+        self.assertEqual(self.trial()["test_counts"], listed(4))
+        self.assertEqual(self.trial(tests=0)["test_counts"], listed(0))
+        self.assertNotIn("test_counts", self.trial(rewards={"reward": 0}, tests=None))
         row = self.trial()
         self.assertEqual((row["agent_seconds"], row["setup_seconds"], row["test_seconds"]), (90.5, 10.0, None))
         with self.assertRaisesRegex(lane.HarnessError, "other files"):
@@ -582,7 +601,7 @@ class AccountingTests(unittest.TestCase):
         log = self.work / "out/private/server.log"
         settings = {("temp" if name == "temperature" else name): value for name, value in lane.sampler(agents._as_panel(request)).items()}
         with log.open("a") as handle:
-            handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id 0 | eval time = 1.0 ms / %d tokens\n" % (
+            handle.write("sampler chain: logits -> greedy\nsampler params: %s |\nslot print_timing: id  0 | task 7 | eval time = 1.0 ms / %d tokens\n" % (
                 ", ".join("%s = %s" % item for item in settings.items()), tokens))
 
     def answered(self, endings, tokens, times=1, request=None, **options):
@@ -1633,13 +1652,43 @@ class AccountingTests(unittest.TestCase):
         saved = Path(__file__).with_name("llama_server_b13368_one_reply.txt")
         self.assertEqual((agents.log_requests(saved, 0), agents.log_requests(saved, saved.stat().st_size)), ({"begun": 1, "finished": 1}, {"begun": 0, "finished": 0}), "a real server's log")
 
+    def test_a_success_that_the_tests_do_not_bear_out_is_no_grade_and_no_second_try(self):
+        """WD-321. What Harbor wrote stays, the cost stays, and the task is not done again, also after a kill and after a deadline."""
+        for ending in ({}, {"error": "AgentTimeoutError"}):
+            for killed in (None, "after it ended"):
+                with self.subTest(ending=ending, killed=killed), tempfile.TemporaryDirectory() as folder:
+                    self.work = Path(folder)
+                    with contextlib.suppress(SystemExit):
+                        self.logged([(1, [5])], [{**ending, "tests": 0}], killed=killed)
+                    ran, (report,) = self.logged([(1, [5])], [{}], resumed=True)
+                    (row,) = report["trials"]
+                    self.assertEqual((len(ran), report["state"], report["summary"]["graded"], report["summary"]["passed"], report["summary"]["tries_used_up"]), (0, "incomplete", 0, None, 1))
+                    self.assertEqual((row["status"], row["passed"], row["ending"], row["harbor_wrote"], row["test_counts"], row["agent_out_of_time"], row["server_output_tokens"]),
+                                     ("ungraded", None, agents.NO_PASS_SHOWN, 1, listed(0), bool(ending), 5))
+        self.assertFalse(agents.may_run_again({"status": "ungraded", "ending": agents.NO_PASS_SHOWN, "agent_started": False, "server_output_tokens": 0, "task": "t", "trial": 0}, []))
+
     def test_a_log_that_cannot_tell_says_nothing_of_requests(self):
         log = self.work / "log"
         self.assertIsNone(agents.log_requests(log, 0), "no log")
-        one, end = "slot launch_slot_: id  0 | task 7 | processing task, is_child = 0\n", "slot print_timing: id 0 | eval time = 1.0 ms / 5 tokens\n"
+        def line(number, text="processing task, is_child = 0", name="launch_slot_"):
+            return "0.01.070.921 I slot %12s: id  0 | task %d | %s\n" % (name, number, text)
+
+        def ended(number):
+            return line(number, "prompt eval time =      68.03 ms /    15 tokens", "print_timing") + line(number, "       eval time =     121.52 ms /    12 tokens", "print_timing")
+
+        def refused(number):
+            return "0.01.070.938 E srv    send_error: task id = %d, error: request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it\n" % number
+        one, end = line(7), ended(7)
         ready = "0.00.362.968 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192\n"
         self.assertIn(ready, Path(__file__).with_name("llama_server_b13368_kv_cache.txt").read_text(), "a real server's log")
-        for before, after, wanted in ((one, "", (0, 0)), ("", "", None), ("", one, (1, 0)), (end, end, None), (one, end, None), (one, one + one + end, (2, 1)), (ready, "", (0, 0)), (ready, end, None), (ready + one + end, "", (0, 0))):
+        for before, after, wanted in ((one, "", (0, 0)), ("", "", None), ("", one, (1, 0)), (end, end, None), (one, one + one + end, (2, 1)), (ready, "", (0, 0)), (ready + one + end, "", (0, 0)),
+                                      (one, end, (0, 0)),  # the late end of an earlier request
+                                      (ready, end, (1, 0)), (ready, one + end + end, (2, 1)), (one + ready, end, (1, 0)),  # an end without a beginning: lines are missing
+                                      # WD-324: a refusal ends its own request and no other
+                                      ("", one + end + line(8), (2, 1)), ("", one + end + line(8) + refused(8), (2, 2)), ("", one + end + line(8) + refused(9), (3, 1)),
+                                      ("", one + end + line(8) + refused(7), (3, 1)), ("", one + end + refused(8) + line(8), (3, 1)),
+                                      ("", one + end + line(8) + refused(8) + line(9) + refused(8), (4, 2)), ("", one + end + line(8) + ended(9), (3, 1)),
+                                      ("", one + line(8) + ended(8) + end, (2, 2)), (line(8), one + end + refused(8), (1, 1))):
             log.write_text(before + after)
             self.assertEqual(agents.log_requests(log, len(before)), wanted and dict(zip(("begun", "finished"), wanted)), (before, after))
         self.assertIsNone(agents.log_requests(log, log.stat().st_size + 1), "a log that shrank")
