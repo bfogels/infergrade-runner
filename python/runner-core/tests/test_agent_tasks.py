@@ -42,6 +42,7 @@ def agent_request(work, tasks="log-summary-date-ranges", trials=1, limits=None, 
 
 # A container that did not start: the model was never asked, so this trial may run once more.
 NOT_STARTED = {"error": "RuntimeError", "rewards": None, "agent": False, "tests": None}
+SILENT = {"tokens": 0, "read": 0}  # Harbor counted nothing, in or out: the model never answered
 GUARD = lane._resources() / "agent_tasks/network-guard.yaml"
 
 
@@ -73,7 +74,7 @@ class AccountingTests(unittest.TestCase):
         self.trial_into(self.work / "job", digest, error, rewards, turns, copies, tests, tokens, printed=printed)
         return agents.read_trial(self.work / "job", TASK)
 
-    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, agent=True, printed=None, done=None, failed=None, where="_run_agent_phase", began=None, result=True):
+    def trial_into(self, job, digest=TASK["digest"], error=None, rewards=({"reward": 1.0}), turns=3, copies=1, tests=4, tokens=5, read=10, agent=True, printed=None, done=None, failed=None, where="_run_agent_phase", began=None, result=True):
         """What Harbor leaves for one job. `agent=False`: the task failed in setup, before the agent was installed.
         `done` and `failed` are when the agent stopped and when the error came, in seconds from now, or as Harbor wrote it.
         `where` is the part of Harbor's trial that the error passed through, and `began` whether the tests had begun.
@@ -99,7 +100,7 @@ class AccountingTests(unittest.TestCase):
             (folder / "lock.json").write_text(json.dumps(lock))
             (folder / "result.json").write_text(json.dumps({"agent_info": info,
                 "exception_info": error and {"exception_type": error, "exception_message": "secret /srv/x", "exception_traceback": trace, "occurred_at": when(failed) or "2026-12-19T10:01:31Z"}, "verifier_result": {"rewards": rewards},
-                "agent_result": {"n_input_tokens": 10 if tokens else 0, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}} if agent else None,
+                "agent_result": {"n_input_tokens": read, "n_output_tokens": tokens, "metadata": {"n_episodes": turns, "summarization_count": 0}} if agent else None,
                 "environment_setup": {"started_at": "2026-12-19T09:59:50Z", "finished_at": "2026-12-19T09:59:57Z"},
                 "agent_setup": {"started_at": "2026-12-19T09:59:57Z", "finished_at": "2026-12-19T10:00:00Z"} if agent else None,
                 "agent_execution": {"started_at": "2026-12-19T10:00:00Z", "finished_at": when(done) or "2026-12-19T10:01:30.5Z"} if agent else None, "verifier": {"started_at": when(failed) or "2026-12-19T10:01:31Z"} if began else None}))
@@ -159,7 +160,7 @@ class AccountingTests(unittest.TestCase):
                 ("late", {**lost, "error": "AgentTimeoutError"}, 1, 1), ("lock", {**lost, "printed": LOCKED}, 1, 0), ("tests had no network", lost, 1, 0),
                 ("tests out of time", {"error": "VerifierTimeoutError", "rewards": None}, 1, 0), ("no reward file", no_result, 1, 0), ("server lost midway", {**no_result, "error": "APIConnectionError"}, 1, 0),
                 # The model was never asked, or nothing shows a reply: one more try, and it counts.
-                ("container did not start", NOT_STARTED, 2, 0), ("server lost before a reply", {**no_result, "error": "APIConnectionError", "tokens": 0, "turns": 1}, 2, 0)):
+                ("container did not start", NOT_STARTED, 2, 0), ("server lost before a reply", {**no_result, "error": "APIConnectionError", **SILENT, "turns": 1}, 2, 0)):
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 ran, reports = self.whole_runs(self.attached(), [ending, {}], 2)
@@ -467,7 +468,7 @@ class AccountingTests(unittest.TestCase):
         return dict(agent_request(self.work, limits=limits), server={"mode": "attach", "url": "http://127.0.0.1:1/v1", "model_name": "m"}, model={"label": "m"})
 
     def test_an_ungraded_trial_gets_one_more_try_and_never_a_made_up_grade(self):
-        for ending in (NOT_STARTED, {"error": "APIConnectionError", "rewards": None, "tokens": 0, "turns": 1}):
+        for ending in (NOT_STARTED, {"error": "APIConnectionError", "rewards": None, **SILENT, "turns": 1}):
             with self.subTest(ending=ending), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
                 ran, reports = self.whole_runs(self.attached(), [ending] * 5, 4)
@@ -1256,7 +1257,7 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual(ran, more)
 
     def test_a_deadline_that_passed_before_the_first_request_is_no_turn_of_the_model(self):
-        late = {"error": "AgentTimeoutError", "rewards": {"reward": 0}, "tokens": 0}
+        late = {"error": "AgentTimeoutError", "rewards": {"reward": 0}, **SILENT}
         for turns, tokens, tries, marked in ((0, 0, 2, True), (None, 0, 1, False), (0, 5, 1, False)):
             with self.subTest(turns=turns, tokens=tokens), tempfile.TemporaryDirectory() as folder:
                 self.work = Path(folder)
@@ -1309,10 +1310,11 @@ class AccountingTests(unittest.TestCase):
                               ({"ending": "out_of_time", "agent_out_of_time": True}, False), ({"turns": 1, "failed_replies": 0}, False), ({"turns": 0, "failed_replies": 4}, True)):
             with self.subTest(change=change):
                 self.assertIs(agents.may_run_again({**row, **change}, []), again)
-        with tempfile.TemporaryDirectory() as folder:
-            self.work = Path(folder)
-            ran, reports = self.answered([{"rewards": {"reward": 0}, "tests": None, "turns": 5, "tokens": 0}] * 2, 0, 3)
-            self.assertEqual((len(ran), reports[-1]["state"], reports[-1]["trials"][0]["ending"]), (1, "incomplete", "tests_did_not_start"))
+        for change, tries, ending in (({"turns": 1}, 2, "no_reply_on_record"), ({"turns": 5}, 1, "tests_did_not_start"), ({"turns": 1, "read": 10}, 1, "no_reply_on_record")):
+            with self.subTest(whole_run=change), tempfile.TemporaryDirectory() as folder:
+                self.work = Path(folder)
+                ran, reports = self.answered([{"rewards": {"reward": 0}, "tests": None, **SILENT, **change}] * 2, 0, 3)
+                self.assertEqual((len(ran), reports[-1]["state"], reports[-1]["trials"][0]["ending"]), (tries, "incomplete", ending))
 
     def test_a_stop_after_an_agent_that_got_no_reply_leaves_the_one_more_try(self):
         """An attached server has no log here, so an error and the agent's own record have to show it."""
@@ -1332,7 +1334,7 @@ class AccountingTests(unittest.TestCase):
                 # The model was never asked: one more try, and it counts.
                 ("container did not start", NOT_STARTED, 0, 1, "error:RuntimeError"),
                 # Cut while the agent worked. Harbor's own resume runs it again as well. The report says that it happened.
-                ("stopped while it worked", {"error": "CancelledError", **none}, 60, 1, None), ("stopped before a reply", {"error": "CancelledError", **none, "turns": 1, "tokens": 0}, 0, 1, None)):
+                ("stopped while it worked", {"error": "CancelledError", **none}, 60, 1, None), ("stopped before a reply", {"error": "CancelledError", **none, "turns": 1, **SILENT}, 0, 1, None)):
             for killed in (None, "after it ended"):
                 with self.subTest(label, killed=killed), tempfile.TemporaryDirectory() as folder:
                     self.work = Path(folder)

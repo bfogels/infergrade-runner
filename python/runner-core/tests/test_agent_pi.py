@@ -199,7 +199,7 @@ class RunTests(unittest.TestCase):
                     raw += part
         return int(raw.split()[1])
 
-    def trial_into(self, job, asks=2, said=None, change=None, sessions=1, tested=0.0, lost=0, program=gate_tests.PI, counted=7, **options):
+    def trial_into(self, job, asks=2, said=None, change=None, sessions=1, tested=0.0, lost=0, program=gate_tests.PI, counted=7, read=10, **options):
         """Harbor's stand-in: the agent asks `asks` times, and `said` is the session file that Pi leaves. The tests begin
         `tested` seconds after that, by Harbor's clock. Before that, `lost` replies break off, which no log shows."""
         for _ in range(lost):
@@ -208,7 +208,7 @@ class RunTests(unittest.TestCase):
         for _ in range(asks):
             self.ask(self.routes[-1][1], **{"User-Agent": program})
             self.generate(json.loads(json.dumps(self.request)), 7)
-        lane_tests.AccountingTests.trial_into(self, job, turns=None, tokens=counted * asks, **options)
+        lane_tests.AccountingTests.trial_into(self, job, turns=None, tokens=counted * asks, read=read * asks, **options)
         folder = job / "trial-0/agent/pi/sessions"
         folder.mkdir(parents=True)
         for number in range(sessions):
@@ -294,7 +294,7 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, self.world() as server:
             self.work, server.plan = Path(folder), "error"
             with mock.patch.object(self, "generate"):  # an error of the server is no answer
-                ran, reports = self.go(*[{**failed, "asks": 2, "counted": 0}] * 2, times=2)
+                ran, reports = self.go(*[{**failed, "asks": 2, "counted": 0, "read": 0}] * 2, times=2)
         self.assertEqual((len(ran), reports[1]["summary"]["run_again"], reports[1]["trials"][0]["gate"]["any_reply_passed_on"], reports[1]["trials"][0]["gate"]["anything_passed_on"]), (2, 1, False, True))
 
     def test_replies_that_only_the_server_shows_are_not_called_no_reply(self):
