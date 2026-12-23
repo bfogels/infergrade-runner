@@ -798,6 +798,8 @@ def observe_server(base: str, request: Mapping[str, Any], log: Optional[Path], l
             seen["chat_template_sha256"] = hashlib.sha256(props["chat_template"].encode()).hexdigest()
     with contextlib.suppress(Exception):
         served = [{"id": model["id"], "meta": model.get("meta")} for model in _http_json(root + "/v1/models")["data"]]
+        if request.get("panel") == IFBENCH_PILOT and [m["id"] for m in served] != [request["model"]["label"]]:
+            served = []
         seen["served_model_sha256"] = _digest(served) if served else None
     with contextlib.suppress(Exception):
         def rendered(**switch: Any) -> Any:
@@ -1752,7 +1754,8 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
 
 def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str,
-                       identity: Mapping[str, Any], *, fresh_reviews: bool = False) -> List[Dict[str, Any]]:
+                       identity: Mapping[str, Any], *, fresh_reviews: bool = False,
+                       validate_reviews: Optional[Callable[[Path], None]] = None) -> List[Dict[str, Any]]:
     work, dataset, rows = scratch / "harness", scratch / "dataset", read_rows(home, panel)
     if fresh_reviews:
         shutil.copytree(private / "harness/predictions", work / "predictions")
@@ -1768,6 +1771,8 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
         raise HarnessError("regrading changed the saved replies")
+    if validate_reviews is not None:
+        validate_reviews(work)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
 
 

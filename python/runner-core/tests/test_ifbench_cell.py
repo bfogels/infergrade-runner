@@ -223,3 +223,137 @@ class Cell(unittest.TestCase):
         record.unlink()
         self.assertEqual(self.step(self.fail)["state"], "refused")
         self.assertFalse(record.exists())
+
+    def patch(self, obj, key, **options):
+        patcher = patch.object(obj, key, **options)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_execute_interrupted_on_first_delivery_without_opening_sockets(self):
+        # Exercise actual booking, launch arguments, observation, relay, flush, exit and resume.
+        from test_public_harness_saved_log import log_of
+        import contextlib
+        from unittest import mock
+        proof, startup = hardware(0)
+        req = self.req
+        req["server"].update(binary="/inert/server", context_tokens=49152)
+        req["model"]["path"] = "/inert/model"
+        self.panel["panel_id"] = pilot.plans.IFBENCH
+        body, reply = exchange(req, ROWS[0])
+        folder = self.root / "attempts" / "try1/private"
+        launched = []
+
+        def launch(cmd, env, log, cwd):
+            launched.append((cmd, env))
+            log.write_text(startup if len(launched) == 1 else "harness")
+            return contextlib.nullcontext(mock.Mock(poll=lambda: None))
+
+        def deliver():
+            used = pilot.lane.sampler(req)
+            used["temp"] = used.pop("temperature")
+            log = log_of([3], chain="logits -> top-p -> temp-ext -> dist", **used)
+            (folder / "server.log").write_text(startup + log)
+            self.assertEqual(gate.forward(json.dumps(body).encode()), answer.read.return_value)
+            pred = folder / "harness/predictions" / req["model"]["label"] / "ifbench_default.jsonl"
+            pred.parent.mkdir(parents=True)
+            choice = {"message": {"content": [{"type": "reasoning", "reasoning": "hidden"},
+                                              {"type": "text", "text": SECRET}]}, "stop_reason": "stop"}
+            output = {"choices": [choice], "usage": {"input_tokens": 5, "output_tokens": 3}, "time": 0.001}
+            pred.write_text(json.dumps({"index": 0, "messages": body["messages"], "metadata": ROWS[0],
+                                        "model_output": output}) + "\n")
+            stop.reason = "interrupted"
+
+        stop = mock.Mock(reason=None)
+        gate = mock.Mock(server_port=321, handle_request=deliver)
+        self.patch(pilot, "Gate", return_value=contextlib.nullcontext(gate))
+        self.patch(pilot.lane, "_Stop", return_value=contextlib.nullcontext(stop))
+        self.patch(pilot.lane, "_free_port", return_value=123)
+        self.patch(pilot.lane, "check_files")
+        self.patch(pilot.lane, "competing_benchmark", return_value=False)
+        self.patch(pilot, "cards", return_value={"0": "GPU-test"})
+        self.patch(pilot, "gpu_memory", return_value=proof["added_mb"])
+        self.patch(pilot, "owner", return_value=123)
+        self.patch(pilot.lane, "_wait_ready")
+        self.patch(pilot, "room")
+        self.patch(pilot.lane, "leashed", side_effect=launch)
+        self.patch(pilot.lane, "_http_json", side_effect=[
+            {"build_info": "b13368-test", "total_slots": 1, "chat_template": "test",
+             "default_generation_settings": {"n_ctx": 49152}},
+            {"data": [{"id": pilot.plans.SPARK}]},
+            {"prompt": "off"}, {"prompt": "on"}, {"prompt": "on"},
+            {"prompt": "x"}, {"tokens": [0] * 5}])
+        answer = self.patch(pilot.http.client, "HTTPConnection").return_value.getresponse.return_value
+        answer.status = 200
+        answer.read.return_value = json.dumps(reply).encode()
+        row = self.step(pilot._managed_execute)
+        self.assertEqual((row["answered"], row["state"]), (1, "incomplete"))
+        self.assertEqual(launched[0][0], pilot.lane.server_command(req, 123))
+        self.assertEqual(launched[0][1]["CUDA_VISIBLE_DEVICES"], "GPU-test")
+        cmd = launched[1][0]
+        self.assertEqual(json.loads(cmd[cmd.index("--generation-config") + 1]), pilot.lane.generation_config(req))
+        self.assertNotIn("--use-cache", cmd)
+        self.assertEqual(row["separate_reasoning"], 1)
+
+    def test_foreign_or_extra_model_not_accepted(self):
+        for labels in (["other"], [pilot.plans.SPARK, "other"]):
+            with patch.object(pilot.lane, "_http_json", side_effect=[
+                    {}, {"data": [{"id": label} for label in labels]}]):
+                seen = pilot.lane.observe_server("unused", self.req, None)
+            self.assertIsNone(seen["served_model_sha256"])
+        _, reply = exchange(self.req, ROWS[0])
+        with self.assertRaisesRegex(pilot.Refused, "response model"):
+            pilot.response(dict(reply, model="other"))
+
+    def test_duplicate_key_or_oversize_never_sent(self):
+        body, _ = exchange(self.req, ROWS[0])
+        raw = json.dumps(body).encode()
+        (self.root / "wire").mkdir()
+        with patch.object(pilot.http.client, "HTTPConnection") as client, \
+                patch.object(pilot.lane, "_http_json", side_effect=[{"prompt": "x"}, {"tokens": [0] * 16385}]):
+            for request in (b'{"seed":42,' + raw[1:], raw):
+                with self.assertRaises(pilot.Refused):
+                    pilot.forward(request, self.req, ROWS, 0, 123, self.root)
+            client.assert_not_called()
+            self.assertFalse(list((self.root / "wire").iterdir()))
+
+    def test_offline_regrade_commands_on_saved_predictions(self):
+        # Exercise both real command builders and readers. Only child outputs are simulated.
+        self.panel["panel_id"] = pilot.plans.IFBENCH
+        stages = []
+
+        def offline(command, env, scratch, failure):
+            if "--rerun-review" in command:
+                stages.append("evalscope")
+                saved = scratch / "harness"
+                self.assertFalse((saved / "reviews").exists())
+                pred, = (saved / "predictions").rglob("*.jsonl")
+                reviews = saved / "reviews" / pilot.plans.SPARK / pred.name
+                reviews.parent.mkdir(parents=True)
+                with reviews.open("w") as stream:
+                    for i, row in enumerate(pilot.lane._jsonl(pred)):
+                        score = dict(status="success", value=self.grades[i])
+                        metadata = dict(ROWS[i], kwargs=[]) if corrupt else ROWS[i]
+                        record = dict(index=i, messages=row["messages"],
+                                      sample_score=dict(sample_metadata=metadata, score=score))
+                        stream.write(json.dumps(record) + "\n")
+            else:
+                stages.append("authors")
+                self.assertIn("run_eval.py", command[1])
+                self.assertEqual(pilot.lane._jsonl(scratch / "replies.jsonl"),
+                                 [dict(prompt=row["prompt"], response=SECRET) for row in ROWS])
+                (scratch / "official").mkdir()
+                for name in ("loose", "strict"):
+                    path = scratch / "official" / f"replies-eval_results_{name}.jsonl"
+                    path.write_text("".join(json.dumps(dict(prompt=row["prompt"], follow_all_instructions=bool(i % 2)))
+                                            + "\n" for i, row in enumerate(ROWS)))
+
+        with patch.object(pilot.lane, "_offline", side_effect=offline), \
+                patch.object(pilot.lane, "read_rows", return_value=ROWS), \
+                patch.object(pilot.lane, "_closed_base", return_value="http://127.0.0.1:9/v1"):
+            corrupt = False
+            result = pilot._advance(self.root, self.req, {}, self.root, self.panel, ROWS, synthetic)
+            corrupt = True
+            refused = pilot._advance(self.root / "bad", self.req, {}, self.root, self.panel, ROWS, synthetic)
+            self.assertEqual(refused["state"], "refused")
+        self.assertEqual(stages, ["evalscope", "authors", "evalscope"])
+        self.assertEqual(result["strict_passed"], 150)

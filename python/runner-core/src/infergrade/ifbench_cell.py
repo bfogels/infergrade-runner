@@ -50,8 +50,17 @@ def save(path, value):
     write_json_atomic(str(path), value, durable=True)
 
 
+def _decode(raw):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "duplicate JSON key")
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def read(path):
-    return json.loads(path.read_bytes())
+    return _decode(path.read_bytes())
 
 
 def validate_attempts(records, receipts, index, plan_digest):
@@ -126,6 +135,7 @@ def check_body(body, req, row):
 
 
 def response(raw):
+    require("model" not in raw or raw["model"] == plans.SPARK, "wrong response model")
     choice, = raw["choices"]
     usage = raw["usage"]
     n, m = usage["prompt_tokens"], usage["completion_tokens"]
@@ -138,13 +148,12 @@ def response(raw):
             "max_tokens" if choice["finish_reason"] == "length" else "stop")
 
 
-def native(folder, req, panel, rows, replies, complete):
-    """EvalScope indices must be an ordered prefix, and bind to the actual HTTP exchanges."""
-    work, label = folder / "harness", req["model"]["label"]
-    for kind in ("predictions", "reviews"):
+def _validate_logs(work, label, rows, replies, complete, kinds):
+    """Check original and fresh grade logs against the same pinned answer keys."""
+    for kind in kinds:
         paths = lane._native_files(work, kind, label, "ifbench")
         require(len(paths) <= 1, "extra native log")
-        entries = [json.loads(b) for path in paths for b in path.read_bytes().split(b"\n") if b.strip()]
+        entries = [_decode(b) for path in paths for b in path.read_bytes().split(b"\n") if b.strip()]
         require(len(entries) <= len(replies) and (len(entries) == len(replies)
                 or (kind == "reviews" and not complete)), "missing or extra native records")
         for i, entry in enumerate(entries):
@@ -160,6 +169,12 @@ def native(folder, req, panel, rows, replies, complete):
                     same(meta.get(field), rows[i][field], "answer key changed")
             if kind == "predictions":
                 same(lane._reply(entry), replies[i][:2], "native answer changed")
+
+
+def native(folder, req, panel, rows, replies, complete):
+    """EvalScope indices must be an ordered prefix, and bind to the actual HTTP exchanges."""
+    work, label = folder / "harness", req["model"]["label"]
+    _validate_logs(work, label, rows, replies, complete, ("predictions", "reviews"))
     items = lane.ingest(work, label, panel, rows, REPLY)
     for item, reply in zip(items, replies):
         same([item["input_tokens"], item["output_tokens"], item["finish_reason"]], reply[2:], "usage changed")
@@ -176,6 +191,25 @@ def tree(folder):
     paths = list(folder.rglob("*"))
     require(not any(p.is_symlink() for p in paths), "linked evidence")
     return {str(p.relative_to(folder)): sha(p) for p in paths if p.is_file()}
+
+
+def _check_log(req, evidence, data, calls):
+    require(evidence["generations"] == calls, "generation count mismatch")
+    require(data.count("sampler params:") == data.count("sampler chain:") == calls
+            and not re.search(r"truncated\s*=\s*1\b", data), "hidden retry or truncation")
+    if calls:
+        require(not lane.evidence_problem(req, evidence, []), "server sampler mismatch")
+        require(evidence["sampler_chains"] == ["logits -> top-k -> top-p -> temp-ext -> dist"]
+                or evidence["sampler_chains"] == ["logits -> top-p -> temp-ext -> dist"], "unreviewed sampler chain")
+        expected = lane.sampler(req)
+        expected["temp"] = expected.pop("temperature")
+        for block in re.findall(r"sampler params:([^|]*)", data):
+            values = {}
+            for pair in block.strip().split(","):
+                key, value = map(str.strip, pair.split("="))
+                require(key not in values, "duplicate sampler")
+                values[key] = float(value)
+            require(values == expected, "unreviewed sampler settings")
 
 
 def audit_attempt(folder, entry, index, req, panel, rows, replies):
@@ -197,21 +231,7 @@ def audit_attempt(folder, entry, index, req, panel, rows, replies):
     require(log.is_file(), "server log missing")
     data = log.read_text(errors="replace")
     check_cuda(index, proof, data)
-    require(data.count("sampler params:") == data.count("sampler chain:") == calls
-            and not re.search(r"truncated\s*=\s*1\b", data), "hidden retry or truncation")
-    if calls:
-        require(not lane.evidence_problem(req, evidence, []), "server sampler mismatch")
-        require(evidence["sampler_chains"] == ["logits -> top-k -> top-p -> temp-ext -> dist"]
-                or evidence["sampler_chains"] == ["logits -> top-p -> temp-ext -> dist"], "unreviewed sampler chain")
-        expected = lane.sampler(req)
-        expected["temp"] = expected.pop("temperature")
-        for block in re.findall(r"sampler params:([^|]*)", data):
-            values = {}
-            for pair in block.strip().split(","):
-                key, value = map(str.strip, pair.split("="))
-                require(key not in values, "duplicate sampler")
-                values[key] = float(value)
-            require(values == expected, "unreviewed sampler settings")
+    _check_log(req, evidence, data, calls)
     for size in evidence["lengths"]:
         i = len(replies)
         exchange = read(folder / "wire" / ("%03d.json" % i))
@@ -331,7 +351,7 @@ def forward(raw, req, rows, i, port, folder, stop=None):
     if stop is not None and stop.reason:
         raise StopBeforeGeneration()
     require(i < COUNT, "generation ceiling")
-    body = json.loads(raw)
+    body = _decode(raw)
     check_body(body, req, rows[i])
     path = folder / "wire" / ("%03d.json" % i)
     require(not path.exists(), "duplicate generation")
@@ -340,7 +360,7 @@ def forward(raw, req, rows, i, port, folder, stop=None):
                                                          "chat_template_kwargs": body["chat_template_kwargs"]})
     tokens = lane._http_json(base + "/tokenize", {"content": rendered["prompt"], "add_special": True,
                                                   "parse_special": True})["tokens"]
-    require(isinstance(tokens, list) and 0 < len(tokens) <= CONTEXT - REPLY, "insufficient reply headroom")
+    require(isinstance(tokens, list) and all(map(natural, tokens)) and 0 < len(tokens) <= CONTEXT - REPLY, "insufficient reply headroom")
     # A stop can arrive while reading the request or waiting for template/token probes.
     # Once reserved, finish the exchange so resume never replaces an ambiguous draw.
     if stop is not None and stop.reason:
@@ -353,7 +373,7 @@ def forward(raw, req, rows, i, port, folder, stop=None):
         require(answer.status == 200, "server failed")
         data = answer.read(4 * 1024**2 + 1)
         require(len(data) <= 4 * 1024**2, "oversize reply")
-    reply = json.loads(data)
+    reply = _decode(data)
     require(response(reply)[2] == len(tokens), "template token mismatch")
     save(path, {"body": body, "reply": reply, "template_tokens": len(tokens)})
     return data
@@ -392,7 +412,7 @@ def run_harness(home, folder, req, panel, rows, server, port, stop, deadline, en
                     inspected = before
                     if before:
                         evidence = lane._server_evidence(folder / "server.log")
-                        require(not lane.early_problem(req, evidence), "unconfirmed generation")
+                        _check_log(req, evidence, (folder / "server.log").read_text(errors="replace"), before)
                 with until(min(deadline, last + STALL, now + PER_CALL)):
                     try:
                         gate.handle_request()
@@ -509,7 +529,7 @@ def audit(cell, index, plan_digest, req, panel, rows):
 
 
 
-def _regrade(home, private, req, panel, items, record, checkpoint):
+def _regrade(home, private, req, panel, rows, replies, items, record, checkpoint):
     """A pending or negative verdict is terminal for this history, even after restart."""
     grades = {m: [float(item["scores"][m]) for item in items] for m in METRICS}
     history = {"state": "pending", "attempt": digest(tree(private)), "original": digest(grades)}
@@ -527,8 +547,12 @@ def _regrade(home, private, req, panel, items, record, checkpoint):
     label = req["model"]["label"]
     with tempfile.TemporaryDirectory(prefix="ifbench-regrade-") as temp:
         scratch = Path(temp)
+        def check_reviews(work):
+            _validate_logs(work, label, rows, replies, True, ("reviews",))
+
         again = lane._regrade_evalscope(home, private, scratch, panel, label,
-                                        dict(req, generation=lane.generation_config(req)), fresh_reviews=True)
+                                        dict(req, generation=lane.generation_config(req)),
+                                        fresh_reviews=True, validate_reviews=check_reviews)
         require(len(again) == COUNT and all(type(item[m]) in (int, float) and item[m] in (0, 1)
                                             for item in again for m in METRICS), "incomplete regrade")
         history["evalscope"] = digest({m: [float(item[m]) for item in again] for m in METRICS})
@@ -567,7 +591,8 @@ def _advance(root, req, receipt, home, panel, rows, execute):
                       regrade="none")
         if done:
             try:
-                _regrade(home, work, req, panel, items, root / "regrade.json", cell / "checkpoint.json")
+                _regrade(home, work, req, panel, rows, replies, items,
+                         root / "regrade.json", cell / "checkpoint.json")
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, lane.HarnessError):
                 result.update(state="refused", regrade="unresolved")
             else:
