@@ -122,6 +122,8 @@ def read_session(data: bytes, until: Optional[float] = None) -> Dict[str, Any]:
             continue
         try:
             event = json.loads(line)
+        except RecursionError:
+            raise lane.HarnessError("a session file of a shape Pi does not write") from None
         except ValueError:
             if number == len(lines) - 1:  # cut while it was written, when Pi was stopped, perhaps inside a letter
                 break

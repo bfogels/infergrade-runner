@@ -1044,7 +1044,7 @@ def unproven_is_sound(row: Mapping[str, Any], turns: int) -> bool:
 
 
 # How the lane ends a try that it does not grade, beside an error by its name.
-_ENDINGS = ("finished", "out_of_time", "no_result", "tests_did_not_start", agent.NO_REPLY, agent.NOT_IN_ITS_RECORD, agent.AFTER_ITS_WORK, agent.REMOVED, agent.NO_PASS_SHOWN)
+_ENDINGS = ("finished", "out_of_time", "no_result", "tests_did_not_start", agent.NO_REPLY, agent.NOT_IN_ITS_RECORD, agent.AFTER_ITS_WORK, agent.REMOVED, agent.NO_PASS_SHOWN, agent.TIME_RAN_ON)
 
 
 def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
@@ -1054,7 +1054,8 @@ def retry_is_sound(row: Mapping[str, Any], turns: int) -> bool:
         agrees = {key for key in row if not key.endswith("_at_least")} <= {*agent.interrupted_row("", 0, 0, 0, ""), "no_network_seen", "another_sampler", "replies_without_an_end"}
     else:
         late, started, asked = row.get("agent_out_of_time") is True, row.get("agent_started"), row.get("requests_begun", 1)
-        agrees = ((late or row["ending"] != "out_of_time") and (not late or row["ending"] in ("out_of_time", "tests_did_not_start", agent.AFTER_ITS_WORK, agent.NO_PASS_SHOWN))
+        agrees = ((late or row["ending"] not in ("out_of_time", agent.TIME_RAN_ON)) and (not late or row["ending"] in ("out_of_time", "tests_did_not_start", agent.AFTER_ITS_WORK, agent.NO_PASS_SHOWN, agent.TIME_RAN_ON))
+                  and (row["ending"] != agent.TIME_RAN_ON or row.get("harbor_wrote") in (0, 1))
                   and counts_are_sound(row) and (row["ending"] != agent.NO_PASS_SHOWN or row.get("harbor_wrote") == 1)
                   and (not str(row["ending"]).startswith("error") or row.get("agent_out_of_time") is None) and (row["ending"] in _ENDINGS or re.fullmatch(r"error(:[^\W\d]\w*)?", str(row["ending"])) is not None)
                   and ("never_asked" not in row or row["never_asked"] is True and late and "replies_without_an_end" not in row and (not row.get("turns") or row["turns"] == 1 and asked == 0))
@@ -1093,7 +1094,7 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
             or report["identity_sha256"] != lane._digest(identity):
         return "this is not the run the packet asks for"
     guard = lane._resources() / "agent_tasks/network-guard.yaml"
-    runner = {"version": agent.__version__, "code_sha256": [lane._sha256_file(Path(module.__file__)) for module in (agent, lane)]}
+    runner = {"version": agent.__version__, "code_sha256": agent.code_digests()}
     if identity["runner"] != runner or identity["guard_sha256"] != lane._sha256_file(guard) or not is_pinned_harness(identity["harness"], "harbor"):
         return "another version of the code or the harness wrote this report"
     problem = first._server_problem(report["reported_server"], accelerator, asked["context_tokens"], 1)
@@ -1175,7 +1176,9 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
         return "an unproven try has no valid measurements"
     if not all(retry_is_sound(row, limits["turns_per_task"]) for row in [*report["set_aside"], *ungraded] if "unproven" not in row):
         return "an ungraded try has no valid measurements, or they contradict each other"
-    if not all(task_is_sound(row, limits["turns_per_task"]) for row in graded):
+    by_name = {task["name"]: task for task in agent.chosen_tasks(pins, asked["tasks"])}
+    if not all(task_is_sound(row, limits["turns_per_task"]) for row in graded) \
+            or any(row["ending"] == "out_of_time" and agent.time_ran_on(row, by_name[row["task"]], limits["time_multiplier"]) for row in graded):
         return "a task has no valid measurements, or they contradict each other"
     extra = {key: summary[key] for key in ("interrupted_tries", "unlogged_tokens_at_most")}
     expected = agent.summarize(trials, asked["items"], report["set_aside"], interrupted_tries=extra["interrupted_tries"])
@@ -1211,7 +1214,7 @@ def agent_problem(name: str, report: Mapping[str, Any], accelerator: str, server
     # The conditions once more, from the pinned request, this code and the recorded tries. The report's own record has to
     # say exactly this: another agent, task list, limit, network or number of retries is another experiment.
     conditions = agent_protocol.record(identity["request"], agent.TERMINUS, agent.chosen_tasks(pins, asked["tasks"]), pins, identity, report["reported_server"], trials,
-                                       report["set_aside"], agent.MAX_TRIES, summary, False)
+                                       report["set_aside"], agent.MAX_TRIES, summary, False, report["machine"], report["docker"])
     if "rehearsal" in identity or not first._same(conditions, report["protocol"]):
         return "its record of the conditions does not match the run"
     if conditions["agent"]["version_seen"] is None or (not cut_off and conditions["sampler"]["seen_in_the_servers_log"] is not True):

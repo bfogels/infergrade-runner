@@ -42,10 +42,12 @@ def _during_the_tests(tries: List[Mapping[str, Any]]) -> Optional[bool]:
 
 
 def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Mapping[str, Any]], pins: Mapping[str, Any], identity: Mapping[str, Any], server: Optional[Mapping[str, Any]],
-           rows: List[Mapping[str, Any]], set_aside: List[Mapping[str, Any]], max_tries: int, summary: Mapping[str, Any], other_benchmark: Optional[bool]) -> Dict[str, Any]:
+           rows: List[Mapping[str, Any]], set_aside: List[Mapping[str, Any]], max_tries: int, summary: Mapping[str, Any], other_benchmark: Optional[bool],
+           machine: Optional[Mapping[str, Any]] = None, docker: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """`summary` is the report's own, and `other_benchmark` what the looks before every start found.
     A start that finds one is refused, so False says that all of them looked, and None that one could not."""
     seen, limits, managed = server or {}, request["limits"], request["server"]["mode"] == "managed"
+    machine, docker = machine or {}, docker or {}
     tries, own = [*rows, *set_aside], _AGENTS[agent["name"]]
     pending = summary.get("pending_tries", 0)  # one that nobody could read yet: with it no total is one
     gates = [row["gate"] for row in tries if row.get("gate")]
@@ -62,7 +64,7 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
         "record_version": VERSION, "rehearsal": bool(identity.get("rehearsal")), "for_rankings": False,
         "benchmark": {"name": pins["benchmark"], "repository": pins["source"]["repository"], "commit": pins["source"]["commit"], "tasks_sha256": identity["tasks_sha256"], "time_multiplier": multiplier,
                       # The guard gives a task another network and takes raw packets away. No task file, test or prompt is changed.
-                      "changed_by_runner": ["network", "container_capabilities"] + (["agent_deadline"] if multiplier != 1 else []),
+                      "changed_by_runner": ["network", "container_capabilities"] + (["agent_deadline"] if multiplier != 1 else []), "trials_per_task": request["trials"],
                       "tasks": [{"name": task["name"], "digest": task["digest"], "image": task["image"], "image_digest": task["image_digest"], "cpus": task["cpus"], "memory_mb": task["memory_mb"],
                                  "agent_deadline_seconds": task["agent_seconds"] * multiplier, "tests_deadline_seconds": task["verifier_seconds"]} for task in tasks]},
         "harness": {"name": "harbor", "installed": identity["harness"], "retries": 0},
@@ -73,10 +75,14 @@ def record(request: Mapping[str, Any], agent: Mapping[str, str], tasks: List[Map
                   **{name: own[name] for name in ("runs", "installed", "not_pinned")}, "prompt_changed_by_runner": False,
                   "client_seen": _different(client for gate in gates for client in gate["client"]),
                   "system_prompts_seen": _different(digest for gate in gates for digest in gate["system_sha256"]), "tool_lists_seen": _different(digest for gate in gates for digest in gate["tools_sha256"])},
-        "model": {"label": request["model"]["label"], "sha256": request["model"].get("sha256"), "name_the_agent_sees": request.get("agent", {}).get("shown_model_name", request["model"]["label"] if managed else None)},
-        "engine": {"mode": request["server"]["mode"], "build": seen.get("build"), "binary_sha256": request["server"].get("binary_sha256"), "chat_template_sha256": seen.get("chat_template_sha256"),
+        "model": {"label": request["model"]["label"], "sha256": request["model"].get("sha256"), "sha256_the_server_names": seen.get("served_model_sha256"),
+                  # An attached server answers to any name. Its label is only what the request says.
+                  "listed_by_the_server": seen.get("lists_the_named_model"), "name_the_agent_sees": request.get("agent", {}).get("shown_model_name", request["model"]["label"] if managed else None)},
+        "engine": {"mode": request["server"]["mode"], "build": seen.get("build"), "binary_sha256": request["server"].get("binary_sha256"), "libraries_sha256": identity.get("beside_binary_sha256"), "chat_template_sha256": seen.get("chat_template_sha256"),
                    "context_tokens_asked": request["server"].get("context_tokens"), "context_tokens_seen": seen.get("context_tokens_for_the_agent"), "slots": seen.get("slots"),
                    "gpu_layers_offloaded": seen.get("gpu_layers_offloaded"), "prompt_cache": True if managed else None},
+        # They decide speed, and with it how many tasks run out of time.
+        "machine": {**{name: machine.get(name) for name in ("system", "architecture", "cpus", "chip", "gpus", "visible_gpus")}, "docker_architecture": docker.get("architecture"), "docker_emulated": docker.get("emulated")},
         "sampler": {"asked": settings, "seed": request.get("seed", lane.SEED), "set_by": set_by, "seen_in_the_servers_log": shown,
                     "sent_by_the_agent": _different(sent for gate in gates for sent in gate["sampler_sent"])},
         "reasoning": {"asked": lane.THINKING_REQUESTED[thinking], "set_by": "server_default" if thinking is None else set_by, "template_has_a_switch": seen.get("thinking_switch"),

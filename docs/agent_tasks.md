@@ -131,7 +131,9 @@ Docker, not with a container.
 - **A program that the agent leaves running can change what the tests report.** The tests run in the agent's own
   container (Harbor's shared verifier). They write to `/logs/verifier` there, and Harbor copies that folder out once they
   are over. Until then such a program could delete `ctrf.json`, which costs the grade, or write `reward.txt` and
-  `ctrf.json` itself. That is upstream of this lane: the lane reads what Harbor copied and cannot tell who wrote it. For
+  `ctrf.json` itself. Nothing has to be left running for this: files, tools and settings that the agent changed in its
+  container stay as they are for the tests. Harbor removes only the two reward files first. A `ctrf.json` from before the
+  tests is copied out too, and is taken for theirs. So the agent can change a result in both directions. That is upstream of this lane: the lane reads what Harbor copied and cannot tell who wrote it. For
   the same reason the Runner never waits for a pipe or follows a link in these folders.
 - **`result.json` is not open to the container.** Nothing of the trial's folder is mounted, and Harbor writes this file
   once, after the environment has stopped.
@@ -153,8 +155,9 @@ blocks those, tasks do not start.
 
 | Ending | Counts as |
 |---|---|
-| Tests ran after the agent finished or used all its turns | Passed or not passed, as Harbor wrote it, with the test listing's own `test_counts` and the same counted from its rows, `test_rows`. A 0 stands also with 0 tests, because an agent can break a file that the tests import |
+| Tests ran after the agent finished or used all its turns | Passed or not passed, as Harbor wrote it, with the test listing's own `test_counts` and the same counted from its rows, `test_rows`. A 0 stands also with 0 tests, because an agent can break a file that the tests import. `terminal_was_gone` says that the agent ended only because its terminal was gone. The model can have closed it, or one Docker command failed at the start of a turn. Nothing tells the two apart, so the grade stands |
 | Tests ran after the agent ran out of time, and it had asked the model | Passed or not passed, shown as `out_of_time` |
+| `time_ran_on_without_the_agent`: the same, but the agent's time is 30 seconds or more over its limit | `ungraded`, whatever Harbor wrote. Harbor's clock runs on while the machine sleeps, so the agent had less than its time. A clock that jumped or a Docker that needed that long to stop the agent looks the same. Nothing runs again |
 | `out_of_time` without any request to the model (`never_asked`) | `ungraded`: nothing of the model was tested. It gets its one more try, unless the server's log shows a request (`replies_without_an_end`): then one of the two records is wrong, and nothing runs again. `requests_begun: 0` says that Terminus 2 had counted a turn and then hung before it asked. If the log cannot tell, a counted turn alone brings neither a grade nor another try |
 | `the_tests_show_no_pass`: Harbor wrote 1, but the task's own test listing shows a failed test, or none that passed, or its counts and rows disagree | `ungraded`, with `test_counts` and `test_rows`. Nothing runs again. The pinned tasks write 1 only if pytest ends without a failure, so somebody has to look at the files |
 | `tests_did_not_start`: the test tools could not be installed | `ungraded`. The benchmark itself writes 0 here. `tests_lost_to: package_lock` says that a package install was still running, most likely the agent's own |
@@ -185,6 +188,7 @@ There is no score unless every scheduled task was graded. Nothing is retried wit
   Then the list of artifacts or a written error shows that the agent was done, because Harbor writes them after its work.
   An error from the setup of the container shows that no agent began, and an error that the agent's part wrote after the removal
   is the removal's doing. If the program that holds Harbor was killed itself, the run stops as `harness_failed`.
+  The task's own commands can cause a stop too, by filling the disk or the memory.
   **A cut try gives the model a new attempt at that task.** `cut_short_after_replies` says how often, and two runs are
   comparable only if you look at it. After the run's own time or token limit nothing is left for a new attempt.
 - **A try that could not be read yet** is in neither list. The summary then says `pending_tries: 1`, and its totals are
@@ -205,13 +209,15 @@ trial counts on its own. It covers waiting for replies, thinking, commands and r
 It leaves out setup (`setup_seconds`) and tests (`test_seconds`), which each trial lists. A
 first try that had to be run again counts toward its task. So does a try that you, a limit, a kill
 or a lost server interrupted, with its whole time, setup included, because nothing else is known of it.
-Only if a try's time was not recorded does the report mark `time_per_task.partial` true and leave
+Nothing is saved while Runner carries out a stop, which can take half a minute. If Runner is killed in that time, the try has
+no time, and `wall_seconds` is too low by these seconds. Only if a try's time was not recorded does the report mark `time_per_task.partial` true and leave
 `total_seconds` empty. Then use the times only to describe the recorded tries. A task without a time shows up
 in `without_a_time`, and then there is no total. `passed_in_time` counts the passed tasks whose agent finished before
 the task's time limit, which `time_multiplier` stretches.
 
 `unreadable_replies` counts replies the agent could not parse. A high number points at
-the model's output format more than at its skill.
+the model's output format more than at its skill. It is only a hint: it comes from the agent's trajectory files, and the task's
+container can add or replace files in that folder. No grade depends on it. It is null if Harbor broke off.
 
 Ctrl-C or a reached limit stops the run and removes its containers. After a kill or a
 closed terminal they can stay behind until you run `--resume`.
@@ -231,11 +237,19 @@ closed terminal they can stay behind until you run `--resume`.
   model and chat template, as llama-server does. vLLM and SGLang do not, so finish such
   a run in one go. A change that the server reports ends the run. A model swapped under
   the same name without any sign of it cannot be noticed, so do not touch the server.
+  The label is only what your request says. `lists_the_named_model` in `reported_server` says whether the server's own
+  list has the name you gave. False means that another model may have answered. Null means that the list could not be read.
+- **Keep the machine awake.** Runner does not prevent sleep. A deadline that passed meanwhile costs the grade, and so the
+  run its score.
+- **A server that hangs looks like a slow model.** Runner sees at once if the server that it started ends. It does not see
+  one that stays open and answers nothing, for example after a fault of the graphics driver. The task then counts as not
+  passed. So look at each `out_of_time` with `replies_without_an_end`.
+- A run goes on only with the same Runner code. Do not update Runner between a stop and `--resume`.
 - **Three counts, and none is complete.** `server_output_tokens` comes from the server's log and is the best number. It
   leaves out a reply that broke off. `output_tokens` is the agent's own count, which also leaves out replies cut at the
   length limit. It is a total only if both counts agree in every try, no try missed its deadline and no reply broke off.
   Otherwise, and with an attached server once an agent has started, it is null. `unlogged_tokens_at_most` is the most that replies without
-  a count can have been.
+  a count can have been. It is null where nobody knows that: with an attached server once an agent has started, and for good if the server's log lost lines.
 - **What is charged for replies without a count.** A server that Runner started handles one request at a time, and
   Terminus 2 has one request on its way. So each of its tries that did not finish normally (a timeout, a stop, a kill, a
   failed container) is charged one reply of the maximum length. Both agents can ask again by themselves after a reply that
@@ -307,7 +321,7 @@ Terminus 2 run as if only the model differed.
 
 ## The conditions of a run in one place
 
-The report's `protocol` names the benchmark and its digests, harness, agent, engine, model, sampler, thinking, context,
+The report's `protocol` names the benchmark and its digests, harness, agent, engine, model, machine, trials per task, sampler, thinking, context,
 turns, retries, network and load, each as asked for or as seen. Null means unknown or not observed. It never means zero,
 off or as asked. For example, nobody can see whether a model obeyed the thinking switch, and Harbor only repeats which
 version of Pi it was asked for. `another_benchmark_at_the_start` covers every start of the run: a start that finds one is
