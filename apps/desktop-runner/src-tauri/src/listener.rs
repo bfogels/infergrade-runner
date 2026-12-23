@@ -55,14 +55,16 @@ fn subject_of(payload: &Value) -> Option<Subject> {
         "assignment_update" | "assignment_idle" => Some(Subject::Work),
         "stdout" | "stderr" => {
             let line = payload["line"].as_str()?;
-            [
-                "✓ Runner connected",
-                "✓ Hub connection restored.",
-                "Hub connection interrupted: ",
-            ]
-            .iter()
-            .any(|start| line.starts_with(start))
-            .then_some(Subject::Contact)
+            // Where the computer's own text encoding has no ✓, as on Windows,
+            // Python writes something else in its place.
+            let marked = line
+                .split_once(' ')
+                .filter(|(mark, _)| mark.chars().count() <= 6)
+                .is_some_and(|(_, words)| {
+                    words.starts_with("Runner connected")
+                        || words.starts_with("Hub connection restored.")
+                });
+            (marked || line.starts_with("Hub connection interrupted: ")).then_some(Subject::Contact)
         }
         _ => None,
     }
@@ -87,14 +89,19 @@ impl ListenerTold {
 }
 
 /// Keeps when this listener first spoke of the run, so that a new page does not
-/// count its time from zero.
+/// count its time from zero, and that the run ended while its result was being
+/// sent. Hub may have the result then.
 fn assignment_to_keep(last: Option<&Value>, payload: &Value, now_ms: u64) -> Value {
+    let last =
+        last.filter(|last| last["run_id"].is_string() && last["run_id"] == payload["run_id"]);
     let first_seen = last
-        .filter(|last| last["run_id"].is_string() && last["run_id"] == payload["run_id"])
         .and_then(|last| last["first_seen_ms"].as_u64())
         .unwrap_or(now_ms);
     let mut kept = payload.clone();
     kept["first_seen_ms"] = json!(first_seen);
+    if last.is_some_and(|last| last["phase"] == "Uploading") && kept["phase"] != "Uploading" {
+        kept["while_sending"] = json!(true);
+    }
     kept
 }
 
@@ -328,11 +335,12 @@ pub(crate) fn start_runner_listener(
         .spawn()
         .map_err(|error| format!("could not start Runner listener: {error}"))?;
     let pid = child.pid();
+    let connection = profile
+        .as_ref()
+        .map(|saved| json!({"runner_id": saved["runner_id"], "api_url": saved["api_url"]}));
     if let Ok(mut told) = state.told.lock() {
         *told = ListenerTold {
-            connection: profile
-                .as_ref()
-                .map(|saved| json!({"runner_id": saved["runner_id"], "api_url": saved["api_url"]})),
+            connection: connection.clone(),
             last_words: Vec::new(),
         };
     }
@@ -388,6 +396,7 @@ pub(crate) fn start_runner_listener(
     Ok(json!({
         "status": "started",
         "pid": pid,
+        "connection": connection,
         "plan": plan,
         "credential_warning": if hf_warning { Some("The optional Hugging Face credential could not be read. Public and cached models can still run; check Hugging Face Settings for gated downloads.") } else { None },
     }))
@@ -554,6 +563,10 @@ mod tests {
         assert_eq!(kept(&[connected, idle]), [connected, "assignment_idle"]);
         assert_eq!(kept(&[connected, idle, lost]), ["assignment_idle", lost]);
         assert_eq!(kept(&[idle, lost, back, idle]), [back, "assignment_idle"]);
+        // Windows writes the ✓ in its own way.
+        let windows = "\\u2713 Runner connected \u{fffd} waiting for benchmarks from Hub.";
+        assert_eq!(kept(&[lost, idle, windows]), ["assignment_idle", windows]);
+        assert_eq!(kept(&["Another Runner connected"]), Vec::<String>::new());
         // Other lines and events say nothing about either.
         let paused = "INFERGRADE_DESKTOP_EVENT {\"type\": \"admission_status\", \"paused\": true}";
         assert_eq!(kept(&["Claimed run run_1.", paused]), Vec::<String>::new());
@@ -614,6 +627,23 @@ mod tests {
             assert_eq!(kept["first_seen_ms"], json!(expected));
         }
         assert_eq!(first["progress"], json!(5));
+    }
+
+    #[test]
+    fn a_run_that_ended_while_its_result_was_being_sent_is_remembered_as_one() {
+        let word = |run: &str, phase: &str| json!({"run_id": run, "phase": phase});
+        let sending = assignment_to_keep(None, &word("run_a", "Uploading"), 1_000);
+        let after = |payload| assignment_to_keep(Some(&sending), &payload, 2_000);
+        let ended = after(word("run_a", "Needs attention"));
+        assert_eq!(ended["while_sending"], true);
+        for other in [
+            after(word("run_a", "Uploading")),
+            after(word("run_b", "Needs attention")),
+            // A later try of the same run speaks for itself.
+            assignment_to_keep(Some(&ended), &word("run_a", "Needs attention"), 3_000),
+        ] {
+            assert!(other["while_sending"].is_null());
+        }
     }
 
     #[test]

@@ -218,8 +218,9 @@ test("a page that loads again takes over the listener that is there, with what i
     Object.assign(page, { childProcess: null, listenerStarting: false, listenerStopAsked: true, desktopConnectionKey: "r|u", listenerEnded: "later", ...state });
     return page.takeOverListener(status);
   };
-  let settled = 0;
-  page.desktopMachineSettings = { settle: () => { settled += 1; } };
+  let settled = 0, replaced = false;
+  const given = [], part = { setConnectionKey: (key) => given.push(key), settle: () => { settled += 1; } };
+  Object.assign(page, { connectionReplaced: () => replaced, savedConnectionKey: "r|u", homeResults: part, finishNotifications: part, desktopActivity: part, desktopMachineSettings: part });
   page.onListenerEvent = (payload) => heard.push(payload);
   vm.runInContext(section("let endedListener = null;", "async function findListener() {"), page);
   const last = { type: "assignment_update", run_id: "run_1", phase: "Running" }, lost = { type: "stderr", line: "Hub connection interrupted: x Retrying quietly." };
@@ -232,10 +233,16 @@ test("a page that loads again takes over the listener that is there, with what i
   over({ pid: 7, last_words: [lost] });
   assert.equal(page.listenerStarting, false);
   // It can be on its way to its end, and listen with another connection than the saved one.
+  assert.equal(settled, 0);
+  replaced = true;
   over({ pid: 7, stopping: true, connection: { runner_id: "old", api_url: "u" }, last_words: [last] });
   assert.deepEqual([page.listenerStopAsked, page.childProcess.connectionKey, page.desktopConnectionKey], [true, "old|u", "old|u"]);
   // The machine name is one of the saved connection, so it hears of it.
-  assert.equal(settled, 4);
+  assert.deepEqual([settled, given], [1, []]);
+  // Found before the saved connection was read, the rest of the page goes by the listener's own.
+  replaced = false;
+  over({ pid: 7, connection: { runner_id: "old", api_url: "u" }, last_words: [last] }, { savedConnectionKey: "" });
+  assert.deepEqual([settled, given], [1, ["old|u", "old|u", "old|u", "old|u"]]);
   // One that has said nothing yet is still starting.
   over({ pid: 7, last_words: [] });
   assert.equal(page.listenerStarting, true);
@@ -317,9 +324,9 @@ test("while an update is installed no local check begins, no panel offers to lis
   });
   vm.runInContext([section("const heldBack =", "\n"), section("async function runNativeFirstRun() {", "const runtimePath = readFirstRunRuntimePath();") + "}", section("async function runObservedRuntimeCheck() {", "  if (!endpoint) {") + '  throw new Error("it began"); }'].join("\n"), page);
   await page.runNativeFirstRun();
-  assert.match(said.join(), /^An update is being installed\. Start this again once Runner is open again\.$/);
-  await assert.rejects(page.runObservedRuntimeCheck(), /An update is being installed/);
-  assert.match(spoken.textContent, /An update is being installed/);
+  assert.match(said.join(), /^Not started, because an update was being installed\. Try again if Runner is still open\.$/);
+  await assert.rejects(page.runObservedRuntimeCheck(), /an update was being installed/);
+  assert.match(spoken.textContent, /an update was being installed/);
   page.closingForUpdate = false;
   await assert.rejects(page.runNativeFirstRun(), /it began/);
   await assert.rejects(page.runObservedRuntimeCheck(), /it began/);
@@ -343,4 +350,24 @@ test("the name that Hub gave is remembered for its own connection only", () => {
   page.desktopConnectionKey = "r2|u";
   assert.equal(page.name(), "");
   for (kept of [null, "", "\nx"]) { page.desktopConnectionKey = ""; assert.equal(page.name(), ""); }
+});
+test("the update waits for its yes, and then also stops a listener that was just being started", async () => {
+  for (const yes of [false, true]) {
+    let begun;
+    const calls = [], page = vm.createContext({
+      childProcess: null, listenerStarting: true, listenerSpawn: new Promise((resolve) => { begun = resolve; }), pageState: () => ({}), updateStatus: {}, setUpdateStatus() {},
+      askKnowingListener: async () => { calls.push("question"); return yes; }, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
+    });
+    vm.runInContext(section("async function endsWorkForUpdate(", "async function relaunchAfterUpdate("), page);
+    const answer = page.endsWorkForUpdate("Install", () => calls.push("yes"));
+    await new Promise(setImmediate);
+    page.childProcess = {};
+    begun();
+    assert.equal(await answer, yes);
+    assert.deepEqual(calls, yes ? ["question", "yes", "stop"] : ["question"]);
+  }
+});
+test("the native side says which connection a listener began with, also when it has only just begun", () => {
+  const native = readFileSync(new URL("../src-tauri/src/listener.rs", import.meta.url), "utf8");
+  assert.match(native, /"status": "started",\s+"pid": pid,\s+"connection": connection,/);
 });

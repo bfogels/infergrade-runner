@@ -38,6 +38,34 @@ export function showDesktopPage(id, { focus = true } = {}) {
   if (focus) pages.get(id).querySelector("h1")?.focus({ preventScroll: true });
   document.querySelector("[data-desktop-content]")?.scrollTo(0, 0);
 }
+// For a press that asks for the log. The list of jobs above it can arrive a moment later and push it out of the
+// window, so it is brought back into view once more, unless the reader has done something by then.
+export function keepLogInView() {
+  const log = document.querySelector("[data-log-output]"), acts = ["wheel", "touchstart", "pointerdown", "keydown"];
+  const show = () => log.scrollIntoView({ block: "nearest" });
+  let height = null;
+  const grows = new ResizeObserver(([jobs]) => {
+    const before = height;
+    height = jobs.contentRect.height;
+    if (before === null || before === height) return;
+    done();
+    if (height) show();
+  });
+  const done = () => {
+    grows.disconnect();
+    for (const act of acts) removeEventListener(act, done, true);
+  };
+  for (const act of acts) addEventListener(act, done, true);
+  grows.observe(document.querySelector('[data-slot="activity"]'));
+  show();
+}
+export function showLog() {
+  showDesktopPage("activity", { focus: false });
+  document.querySelector(".log-disclosure").open = true;
+  // The arrow keys move what has the keyboard.
+  document.querySelector("[data-log-output]").focus({ preventScroll: true });
+  keepLogInView();
+}
 export function openModelCheck() {
   showDesktopPage("models");
   const panel = document.querySelector("[data-check-panel]");
@@ -97,17 +125,13 @@ export function initDesktopNavigation() {
     title.focus();
     title.scrollIntoView({block:"nearest"});
   };
-  frame.querySelector("[data-settings-logs]").onclick = () => {
-    showDesktopPage("activity");
-    document.querySelector(".log-disclosure").open = true;
-    document.querySelector("[data-log-output]").scrollIntoView({ block: "nearest" });
-  };
+  frame.querySelector("[data-settings-logs]").onclick = showLog;
   frame.querySelector("[data-copy-logs]").onclick = () =>
     navigator.clipboard
       .writeText(document.querySelector("[data-log-output]").textContent)
-      .catch(() => {
-        document.querySelector("[data-log-output]").textContent +=
-          "\nCould not copy logs; select the text to copy it.";
+      .then(() => "", () => "Could not copy the logs. Select the text to copy it.")
+      .then((words) => {
+        frame.querySelector("[data-copy-status]").textContent = words;
       });
   for (const button of frame.querySelectorAll("[data-check-use-case]"))
     button.onclick = () => {

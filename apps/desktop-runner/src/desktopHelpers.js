@@ -445,10 +445,11 @@ export function hubTrouble(message = "") {
 export const hubLacksRun = (message = "") => /^Hub request failed with HTTP 40[34]\b/.test(String(message || ""));
 
 // What the worker says while it listens: true when it lost Hub, false when it has it again,
-// undefined when the line is about something else.
+// undefined when the line is about something else. Where the computer's own text encoding has no ✓, as on
+// Windows, something else stands in its place.
 export function hubContactFromLine(line = "") {
   if (/^Hub connection interrupted: /.test(line)) return false;
-  if (/^✓ (?:Hub connection restored\.|Runner connected\b)/.test(line)) return true;
+  if (/^\S{1,6} (?:Hub connection restored\.|Runner connected\b)/.test(line)) return true;
   return undefined;
 }
 
@@ -917,10 +918,11 @@ export function userSafeStartFailure(message = "") {
 export function connectionLines({
   pairingRead = "pending", paired = false, connectedBefore = false, refused = false, listening = false, starting = false,
   installing = false, engineFailure = "", offline = "", listenerEnded = "", trouble = "", held = false, label = "",
-  stopping = false, paused = false, replaced = false,
+  stopping = false, stopFailed = false, paused = false, replaced = false,
 } = {}) {
   const reconnect = "To use this machine again, choose Connect in browser.";
   if (stopping) return ["Stopping listening. This can take up to half a minute.", ""];
+  if (stopFailed) return ["Listening did not stop yet. Try again in a moment. The reason is in Activity, under Live Runner logs.", ""];
   if (refused) return ["This machine’s connection to InferGrade has ended.", reconnect];
   if (!paired) {
     if (pairingRead === "pending") return ["Checking the saved connection…", ""];
@@ -932,7 +934,7 @@ export function connectionLines({
   const retry = "To try again, choose Start listening.";
   if (installing) return ["Connected. Downloading llama.cpp, which runs the models. This happens once and can take a few minutes.", name];
   if (starting) return ["Connected. Starting to listen…", name];
-  if (listening && replaced) return ["Listening with the connection it began with. Another program has saved a different one since.", "To use that one, choose Stop listening, then Start listening."];
+  if (listening && replaced) return ["Listening with the connection it began with. A different one has been saved since.", "To use the new one, choose Stop listening, then Start listening."];
   if (listening) return offline
     ? ["Connected, but InferGrade cannot be reached. Runner keeps trying, and goes on by itself when it can.", name]
     : [paused ? "Connected and listening. New benchmarks are paused." : "Connected and listening for Hub runs.", name];

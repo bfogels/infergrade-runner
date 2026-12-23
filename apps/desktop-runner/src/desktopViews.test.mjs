@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   renderHome,
   renderModels,
@@ -44,6 +45,8 @@ test("Home represents every execution source and prioritizes connection recovery
   // Another saved connection waits for the benchmark under way, and comes before a next one or a pause.
   assert.equal(homePresentation({ ...ready, running: true, replaced: true }).title, "Running");
   for (const state of [{}, { paused: true }]) assert.match(homePresentation({ ...ready, ...state, replaced: true }).sentence, /^Runner still listens with an earlier connection/);
+  // Both lead to the line and the button that they are about.
+  for (const state of [{ replaced: true }, { stopFailed: true }]) assert.equal(homePresentation({ ...ready, ...state }).target, "connection");
   assert.equal(homePresentation({ ...ready, paused: true }).target, "resume");
   assert.equal(
     homePresentation({ ...ready, paused: true, authFailure: true }).target,
@@ -546,4 +549,13 @@ test("Home says what somebody has just asked for, for as long as it takes", () =
   }
   const updating = homePresentation({ paired: true, updating: true });
   assert.deepEqual([updating.title, updating.target], ["Updating", "wait"]);
+});
+test("every next step that Home can offer is one that its button knows", () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8"), main = read("./main.js");
+  const button = main.slice(main.indexOf("document.querySelector('[data-home-primary]').onclick"), main.indexOf("const privateBenchmark="));
+  const targets = new Set([...read("./desktopViews.js").matchAll(/^\s+target: (.*),$/gm)].flatMap(([, value]) => [...value.replace(/^.*\?/, "").matchAll(/"([a-z-]+)"/g)].map(([, name]) => name)));
+  assert.ok(targets.size > 10 && targets.has("settings"));
+  // What is left over is the run on Home.
+  targets.delete("run");
+  for (const target of targets) assert.ok(button.includes(`action==='${target}'`), target);
 });

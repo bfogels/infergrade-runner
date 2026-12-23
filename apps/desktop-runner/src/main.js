@@ -17,7 +17,7 @@ import { createHubRun } from "./hubRun.js";
 import "./styles.css";
 import {pageState,setPageState} from "./desktopState.js";
 import {devicePairingController} from "./devicePairing.js";
-import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck} from "./desktopNavigation.js";
+import {initDesktopNavigation,showDesktopPage,updateHome,openModelCheck,showLog,keepLogInView} from "./desktopNavigation.js";
 import { canClearDownloads, modelDisplayName, modelSource } from './desktopViews.js';
 import { createLatestRead } from './latestRead.js';
 initDesktopNavigation();
@@ -92,7 +92,7 @@ let updateClosesApp = false;
 // From the press on Install until the app closes, where the installation closes it. Nothing starts meanwhile.
 let closingForUpdate = false;
 // Why nothing can begin on this machine now, or nothing.
-const heldBack = () => closingForUpdate ? "An update is being installed. Start this again once Runner is open again." : "";
+const heldBack = () => closingForUpdate ? "Not started, because an update was being installed. Try again if Runner is still open." : "";
 let nativeFirstRunBusy = false;
 
 const UPDATE_STATUS = "Open the signed desktop app to check for verified updates.";
@@ -563,9 +563,9 @@ function renderConnection() {
     pairingRead, paired, connectedBefore: savedTokenAvailable || runnerProfileAvailable, refused, listening, starting: listenerStarting,
     installing: llamaRuntimeInstalling && !llamaRuntimeAvailable, engineFailure: llamaRuntimeAvailable ? "" : engineFailure, offline,
     listenerEnded, trouble: listenerTrouble, held: savedRunOnScreen() === "hub", label: machineName || nameFromHub() || connectionLabel,
-    stopping: listenerStopping(), paused, replaced,
+    stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced,
   });
-  const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerEnded, offline, paused, replaced].join();
+  const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerNotStopped(), listenerEnded, offline, paused, replaced].join();
   if (!pairingWordsFor) pairingWordsFor = known;
   if (!connecting() && pairingWordsFor !== known) pairingWords = "";
   setWords(pairState, pairingWords || line);
@@ -1775,22 +1775,6 @@ async function openHub(target = "home") {
   await openExternalUrl(url);
 }
 
-function showLogs() {
-  showDesktopPage("activity");
-  showDesktopPage("activity");
-  if (supportDetails) {
-    supportDetails.open = true;
-    supportDetails.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }
-  if (logDisclosure) {
-    logDisclosure.open = true;
-  }
-  window.setTimeout(() => {
-    logOutput?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    logOutput?.focus?.();
-  }, 80);
-}
-
 function chooseThemeMode(mode) {
   const themeMode = mode === "dark" || mode === "light" || mode === "system" ? mode : "system";
   window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
@@ -1880,7 +1864,10 @@ function takeOverListener({ pid = null, stopping = false, connection = null, las
   // The saved connection can be another one by now.
   if (connection?.runner_id) desktopConnectionKey = `${connection.runner_id}|${connection.api_url}`;
   childProcess = { rustManaged: true, pid, connectionKey: desktopConnectionKey };
-  desktopMachineSettings?.settle();
+  // The machine name is one of the saved connection.
+  if (connectionReplaced()) desktopMachineSettings?.settle();
+  // Where the saved connection is not known yet, the listener's own is the one to go by.
+  else if (!savedConnectionKey) for (const part of [homeResults, finishNotifications, desktopActivity, desktopMachineSettings]) part?.setConnectionKey(desktopConnectionKey);
   setStatus("Listening", "good");
   for (const words of said) onListenerEvent({ ...words, replayed: true });
   renderLocalReadinessChecklist();
@@ -1896,19 +1883,22 @@ async function findListener() {
 
 function onListenerEvent(payload) {
     if (!listenerEventMatches(payload,childProcess)) return;
+    // The log gives each line the present time.
+    const said = payload.replayed ? "Said earlier: " : "";
     if (["assignment_update", "assignment_idle", "stdout", "stderr"].includes(payload.type) && childProcess?.connectionKey && !listenerConnectionMatches(childProcess,desktopConnectionKey)) return;
     if (payload.type === "assignment_update" || payload.type === "assignment_idle") {
       hubConnectionVerified = true;
       listenerStarting = false;
       // A benchmark goes on without Hub. Only taking work, finishing it and finding none need an answer.
-      if (payload.type === "assignment_idle" || ["Preparing", "Complete"].includes(payload.phase)) setHubReached(true);
+      // Of what was said before this page loaded, the order tells: a lost contact that still counts comes after this.
+      if (payload.replayed || payload.type === "assignment_idle" || ["Preparing", "Complete"].includes(payload.phase)) setHubReached(true);
       renderAssignmentFromListenerEvent(payload);
       renderLocalReadinessChecklist();
       if (shouldAppendAssignmentEventLog(lastAssignmentEventType, payload.type)) {
         appendLog(
           payload.type === "assignment_idle"
             ? "No Hub assignment is currently queued for this Runner."
-            : `Hub assignment ${payload.phase || "update"}: ${payload.description || payload.run_id || "work updated"}.`
+            : `${said}Hub assignment ${payload.phase || "update"}: ${payload.description || payload.run_id || "work updated"}.`
         );
       }
       lastAssignmentEventType = payload.type;
@@ -1932,7 +1922,7 @@ function onListenerEvent(payload) {
         if (runnerStartupLines.length > 8) {
           runnerStartupLines.shift();
         }
-        appendLog(line);
+        appendLog(said + line);
       }
       return;
     }
@@ -2012,7 +2002,7 @@ async function readTokenState(current) {
   // A listener at work has a connection. A look that fails, or that somebody refuses, does not end that,
   // and does not take its benchmark off the screen. When it ends, there is another look.
   const lookedInVain = () => {
-    if (!childProcess || !pairedForUi()) return false;
+    if (!childProcess || !(pairedForUi() || childProcess.connectionKey)) return false;
     pairingRead = "failed";
     pairingRetrying = false;
     renderLocalReadinessChecklist();
@@ -2259,7 +2249,7 @@ function renderAssignmentFromListenerEvent(payload = {}) {
   const phase = payload.phase || "Running";
   const runId = payload.run_id || payload.runId || "";
   renderModelPreflightFromAssignment(payload);
-  const sending = currentAssignmentPhase === "Uploading" && currentAssignmentRunId === runId;
+  const sending = payload.while_sending === true || currentAssignmentPhase === "Uploading" && currentAssignmentRunId === runId;
   const reported = String(payload.check_name || payload.checkName || payload.stage || "");
   const recovery = phase === "Needs attention" ? connectionFailure(payload.description, { sending }) || assignmentEventRecovery(payload)
     // The benchmark was done. Only its result is unconfirmed.
@@ -3610,7 +3600,10 @@ async function beginListening({ confirmStarted = false }) {
     `Runner start plan: ${plan.execution_mode || "default mode"} using ${credentialSourceLabel(plan.credential_source)}${runner}.`
   );
   listenerStopAsked = false;
-  childProcess = { rustManaged: true, pid: output?.pid || null, connectionKey: listenerConnectionKey };
+  // The native side reads the saved connection itself. Another program can have saved a different one meanwhile.
+  const began = output?.connection?.runner_id ? `${output.connection.runner_id}|${output.connection.api_url}` : listenerConnectionKey;
+  if (began !== listenerConnectionKey) setDesktopConnectionKey(began);
+  childProcess = { rustManaged: true, pid: output?.pid || null, connectionKey: began };
   setStatus("Listening", "good");
   renderLocalReadinessChecklist();
   const saved = currentFirstRunUploadRunId();
@@ -3768,13 +3761,15 @@ function showField(name) {
   field.closest("details").open = true;
   field.focus({ preventScroll: true });
   field.scrollIntoView({ block: "center" });
+  // Why is said above it, and is no use out of view.
+  pairState.scrollIntoView({ block: "nearest" });
 }
 const connectInBrowser=options=>connectRunnerInBrowser(options).catch(error=>{
   appendLog(`Could not connect in the browser: ${error.message||error}`);
   // Said where it can be seen, also when the button was on Home.
   if(options?.fromHome)showConnection();
-  if(error.field)showField(error.field);
   sayPairing(error.unasked?error.message:"Runner could not remove the saved connection. Try again. The reason is in Activity, under Live Runner logs.");
+  if(error.field)showField(error.field);
 });
 document.querySelector('[data-browser-pair-runner]').onclick=()=>connectInBrowser();
 document.querySelector('[data-device-open-browser]').onclick=()=>browserPairing?.open().catch(()=>sayPairing('Could not open your browser. Check your default browser and try again.'));
@@ -3891,6 +3886,8 @@ async function changeConnection(work) {
 // What listens stops first, and nothing starts to listen meanwhile.
 async function removeConnection(invoke) {
   removingConnection = true;
+  // What was said before was about the connection as it was, or about a field that has been corrected since.
+  pairingWords = "";
   renderPairingControls();
   try {
     await changeConnection(async () => {
@@ -4076,7 +4073,7 @@ async function endListening() {
       await invoke("stop_runner_listener");
     } catch (error) {
       // It was asked to stop and is only slow. When it ends, that is no surprise.
-      if (!/has not confirmed that listening stopped/.test(String(error.message || error))) listenerStopAsked = false;
+      if (!/has not confirmed that listening stopped|stop request is already in progress/.test(String(error.message || error))) listenerStopAsked = false;
       throw error;
     }
   } else if (typeof childProcess.kill === "function") {
@@ -4118,8 +4115,8 @@ repairPairingButton?.addEventListener("click", () => {
     .then(() => resetPairing({ title: "Reconnect this machine?", yes: "Reconnect", after: "Then you approve this machine again in your browser. Until you do, it is not connected." }))
     .then((removed) => { if (removed) return connectInBrowser({ fromHome: true }); })
     .catch((error) => {
-      if (error.field) showField(error.field);
       sayPairing(error.unasked ? error.message : "Disconnecting did not finish. Try Disconnect again. The reason is in Activity, under Live Runner logs.");
+      if (error.field) showField(error.field);
       appendLog(`Could not prepare pairing recovery: ${error.message || error}`);
     });
 });
@@ -4145,7 +4142,7 @@ if (logOutput) {
 // In a low window the last lines, with the reason, would be below the edge. Only the press that opens the log
 // moves the page: on a later visit it may stand open below what the reader came for.
 logDisclosure?.querySelector("summary")?.addEventListener("click", () => {
-  if (!logDisclosure.open) logDisclosure.addEventListener("toggle", () => logOutput?.scrollIntoView({ block: "nearest" }), { once: true });
+  if (!logDisclosure.open) logDisclosure.addEventListener("toggle", keepLogInView, { once: true });
 });
 
 clearLogsButton.addEventListener("click", () => {
@@ -4470,7 +4467,7 @@ openHubButtons.forEach((button) => {
   });
 });
 
-viewLogsButton?.addEventListener("click", showLogs);
+viewLogsButton?.addEventListener("click", showLog);
 
 initTheme();
 initFirstRunDeepLinkHandoff().catch((error) => appendLog(`Could not initialize first-run handoff: ${error.message || error}`));
@@ -4508,6 +4505,7 @@ document.querySelector('[data-home-primary]').onclick=()=>{
  else if(action==='listen')startListening();
  else if(action==='models')showDesktopPage('models');
  else if(action==='token'){showDesktopPage('settings');document.querySelector('[data-slot="hf"] details').open=true;}
+ else if(action==='connection')showConnection();
  else if(action==='settings'){showDesktopPage('settings');supportDetails.open=true;}
  else if(action==='ready')readinessCheckButton?.click();
  else if(pageState('home').privateRunning||pageState('home').privateFailed){const panel=document.querySelector('[data-slot="private-running"]');panel.scrollIntoView({block:'nearest'});const title=panel.querySelector('h2');title.tabIndex=-1;title.focus();}

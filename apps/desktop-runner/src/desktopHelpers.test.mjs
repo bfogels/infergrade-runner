@@ -756,6 +756,9 @@ test("Settings says what is known about the connection now", () => {
   for (const before of [{ listening: true }, { listening: true, offline: "unreachable" }, { listening: true, refused: true }, { listening: true, starting: true }]) assert.match(line({ ...before, stopping: true }), /^Stopping listening\./);
   assert.equal(line({ listening: true, paused: true }), "Connected and listening. New benchmarks are paused.");
   assert.match(line({ listening: true, replaced: true }), /^Listening with the connection it began with\./);
+  // Home sends somebody here to try the stop again.
+  for (const state of [{}, { paused: true }, { replaced: true }, { offline: "unreachable" }]) assert.match(line({ listening: true, stopFailed: true, ...state }), /^Listening did not stop yet\. Try again in a moment\./);
+  assert.match(line({ listening: true, stopFailed: true, stopping: true }), /^Stopping listening\./);
   assert.match(below({ listening: true, replaced: true }), /choose Stop listening, then Start listening\.$/);
   // A refusal ends the connection, whatever else is known. Each trouble says what to do about it.
   assert.match(line({ refused: true, listening: true }), /has ended/);
@@ -1062,7 +1065,9 @@ test("the worker says when it lost Hub and when it is back", () => {
   assert.equal(hubContactFromLine("Hub connection interrupted: Hub returned HTTP 502. Retrying quietly."), false);
   assert.equal(hubContactFromLine("✓ Hub connection restored."), true);
   assert.equal(hubContactFromLine("✓ Runner connected · waiting for benchmarks from InferGrade Hub."), true);
-  for (const line of ["Claimed run run_1.", "note: Hub connection interrupted: x", ""]) assert.equal(hubContactFromLine(line), undefined, line);
+  // Windows writes the ✓ in its own way.
+  for (const mark of ["\\u2713", "\ufffd", "?"]) for (const words of ["Hub connection restored.", "Runner connected \ufffd waiting"]) assert.equal(hubContactFromLine(`${mark} ${words}`), true);
+  for (const line of ["Claimed run run_1.", "note: Hub connection interrupted: x", "Another Runner connected", "Runner connected", ""]) assert.equal(hubContactFromLine(line), undefined, line);
 });
 
 test("a pasted code that did not work says why, and is never repeated", () => {

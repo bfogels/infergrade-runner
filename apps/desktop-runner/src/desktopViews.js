@@ -34,7 +34,7 @@ export function homePresentation(state = {}) {
       title: "Needs attention",
       sentence: "Listening did not stop yet. Try again in a moment.",
       action: "Open Settings",
-      target: "settings",
+      target: "connection",
     };
   if (state.running || state.privateRunning)
     return {
@@ -132,9 +132,9 @@ export function homePresentation(state = {}) {
   if (state.replaced)
     return {
       title: "Needs attention",
-      sentence: "Runner still listens with an earlier connection. Another program has saved a different one since.",
+      sentence: "Runner still listens with an earlier connection. A different one has been saved since.",
       action: "Open Settings",
-      target: "settings",
+      target: "connection",
     };
   // Before connecting, pausing is a choice about later. Connecting is still the next step.
   if (state.paused && state.paired)
@@ -319,7 +319,7 @@ function renderEndpoint() {
   return `<section data-observed-runtime-panel><h2>Check a local model endpoint</h2><label>Local API URL<input name="observedRuntimeEndpoint" type="url" placeholder="http://127.0.0.1:8000/v1"></label><p class="meta">The address and full responses stay on this machine.</p>${button("data-observed-runtime-start", "Run endpoint check", "disabled")}${button('data-observed-runtime-open-hub data-open-hub data-hub-target="build"', "View in Hub", "hidden")}<p data-observed-runtime-status role="status">Choose an endpoint check in Hub to begin.</p></section>`;
 }
 export function renderActivity(state = {}) {
-  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div></details>`;
+  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div><p class="meta" data-copy-status role="status"></p></details>`;
 }
 export function renderSettings(state = {}) {
   return `<h1 tabindex="-1">Settings</h1><p class="sub">Changes save automatically.</p>
