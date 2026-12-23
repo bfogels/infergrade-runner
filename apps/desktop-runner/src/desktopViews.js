@@ -14,6 +14,28 @@ const slot = (state, key) =>
 const button = (attribute, label, extra = "") =>
   `<button type="button" ${attribute} ${extra}>${label}</button>`;
 export function homePresentation(state = {}) {
+  // What somebody has just asked for, for as long as it takes.
+  if (state.stopping)
+    return {
+      title: "Stopping",
+      sentence: "Listening is being stopped. This can take up to half a minute.",
+      action: "Stopping…",
+      target: "wait",
+    };
+  if (state.updating)
+    return {
+      title: "Updating",
+      sentence: "Installing the update. Runner closes when it is ready.",
+      action: "Updating…",
+      target: "wait",
+    };
+  if (state.stopFailed)
+    return {
+      title: "Needs attention",
+      sentence: "Listening did not stop yet. Try again in a moment.",
+      action: "Open Settings",
+      target: "connection",
+    };
   if (state.running || state.privateRunning)
     return {
       title: "Running",
@@ -21,12 +43,50 @@ export function homePresentation(state = {}) {
       action: "View current run",
       target: "run",
     };
+  // Settings shows how far it is. Here it must not look as if nothing had been pressed.
+  if (state.connecting)
+    return state.connecting === "approval"
+      ? {
+          title: "Connecting",
+          sentence: "Approve this machine in your browser. Runner is waiting for it.",
+          action: "Show the code",
+          target: "connecting",
+        }
+      : {
+          title: "Connecting",
+          sentence: "Connecting this machine to InferGrade.",
+          action: "Connecting…",
+          target: "wait",
+        };
   if (state.authFailure)
     return {
       title: "Needs attention",
-      sentence: "Reconnect this machine to continue.",
+      sentence: "This machine’s connection to InferGrade has ended. Reconnect it to take benchmarks.",
       action: "Reconnect in browser",
       target: "connect",
+    };
+  // What is under way comes before what was wrong when it began.
+  // Setting up comes by itself after connecting, and nothing here can speed it up.
+  if (state.paired && !state.runtimeAvailable && state.runtimeInstalling)
+    return {
+      title: "Setting up",
+      sentence: "Downloading llama.cpp, which runs the models. This happens once and can take a few minutes.",
+      action: "Setting up…",
+      target: "wait",
+    };
+  if (state.starting && state.paired)
+    return {
+      title: "Starting",
+      sentence: "Starting to listen for benchmarks from Hub.",
+      action: "Starting…",
+      target: "wait",
+    };
+  if (state.checking && state.paired)
+    return {
+      title: "Checking",
+      sentence: "Checking this machine and its connection to InferGrade.",
+      action: "Checking…",
+      target: "wait",
     };
   if (state.lowDisk)
     return {
@@ -43,12 +103,23 @@ export function homePresentation(state = {}) {
       action: "Add Hugging Face token",
       target: "token",
     };
-  if (state.offline)
+  // Without any answer this machine cannot tell which side is down. An answer that says so can.
+  if (state.offline && state.paired)
     return {
       title: "Needs attention",
-      sentence:
-        "Hub is offline; local checks and saved results are still available.",
+      sentence: state.listening
+        ? "Cannot reach InferGrade. Runner keeps trying, and goes on by itself when it can."
+        : state.offline === "unanswered"
+          ? "InferGrade is having trouble, and nothing is wrong on this machine. Try again in a few minutes."
+          : "Could not reach InferGrade. Check your internet connection, then try again.",
       action: "Check connection",
+      target: "ready",
+    };
+  if (state.paired && !state.runtimeAvailable && state.engineFailure)
+    return {
+      title: "Needs attention",
+      sentence: escapeHtml(state.engineFailure),
+      action: "Try again",
       target: "ready",
     };
   if (state.admissionError && state.paired)
@@ -57,6 +128,13 @@ export function homePresentation(state = {}) {
       sentence: "Could not confirm whether new benchmarks are paused.",
       action: "Check pause setting",
       target: "pause-retry",
+    };
+  if (state.replaced)
+    return {
+      title: "Needs attention",
+      sentence: "Runner still listens with an earlier connection. A different one has been saved since.",
+      action: "Open Settings",
+      target: "connection",
     };
   // Before connecting, pausing is a choice about later. Connecting is still the next step.
   if (state.paused && state.paired)
@@ -67,29 +145,22 @@ export function homePresentation(state = {}) {
       target: "resume",
     };
   // This machine goes on taking work after a failed run, so it is the run that needs a look.
-  if (state.runStopped)
+  // Without a connection, connecting is the next step, whatever failed before.
+  if (state.runStopped && !isUnpaired(state))
     return {
       title: "Needs attention",
-      sentence: "The last benchmark did not finish. The reason is below.",
-      action: "See why",
+      sentence: state.runStopped === "unconfirmed"
+        ? "InferGrade may not have the result of the last benchmark. What to do is below."
+        : "The last benchmark did not finish. The reason is below.",
+      action: state.runStopped === "unconfirmed" ? "See what to do" : "See why",
       target: "run",
     };
-  if (state.failed || state.privateFailed || state.authFailure)
+  if ((state.failed && !isUnpaired(state) && (state.paired || state.hasRun)) || state.privateFailed)
     return {
       title: "Needs attention",
-      sentence: state.authFailure
-        ? "Reconnect this machine to continue."
-        : "This machine needs help before continuing.",
-      action: state.authFailure
-        ? "Reconnect in browser"
-        : state.hasRun || state.privateFailed
-          ? "Review current run"
-          : "Review settings",
-      target: state.authFailure
-        ? "connect"
-        : state.hasRun || state.privateFailed
-          ? "run"
-          : "settings",
+      sentence: "This machine needs help before continuing.",
+      action: state.hasRun || state.privateFailed ? "Review current run" : "Review settings",
+      target: state.hasRun || state.privateFailed ? "run" : "settings",
     };
   // Not being able to look is not the same as not being connected.
   if (!state.paired && state.pairingRead === "failed")
@@ -97,9 +168,17 @@ export function homePresentation(state = {}) {
       title: "Needs attention",
       sentence: state.pairingRetrying
         ? "Checking the saved connection…"
-        : "Could not read this machine's saved connection. Try again, or reconnect in Settings.",
+        : "Could not read this machine’s saved connection. Allow access to this computer’s credential store, then try again.",
       action: "Try again",
       target: "pairing-retry",
+    };
+  // Part of a saved connection is no connection, but it is not a new machine either.
+  if (!state.paired && state.connectedBefore)
+    return {
+      title: "Needs attention",
+      sentence: "Runner cannot use this machine’s saved connection. Reconnect it to take benchmarks.",
+      action: "Reconnect in browser",
+      target: "connect",
     };
   if (!state.paired)
     return {
@@ -110,19 +189,21 @@ export function homePresentation(state = {}) {
       action: "Connect in browser",
       target: "connect",
     };
-  if (!state.runtimeAvailable)
+  if (!state.runtimeAvailable && state.runtimeRead)
     return {
       title: "Needs attention",
       sentence: "Set up the local runtime to run benchmarks on this machine.",
       action: "Make ready",
       target: "ready",
     };
-  if (!state.verified)
+  if (state.listenerEnded)
     return {
       title: "Needs attention",
-      sentence: "Check the connection before receiving your next benchmark.",
-      action: "Check connection",
-      target: "ready",
+      sentence: state.listenerEnded === "start"
+        ? "Listening could not start. The reason is in Activity, under Live Runner logs."
+        : "Listening stopped by itself. The reason is in Activity, under Live Runner logs.",
+      action: state.listenerEnded === "start" ? "Try again" : "Start listening",
+      target: "listen",
     };
   // A run is already on screen. Sending the reader to Hub to choose one would be wrong, and so would
   // calling it queued before Hub has said so.
@@ -132,6 +213,21 @@ export function homePresentation(state = {}) {
       sentence: "The run shown here needs a decision in Hub before this machine can start it.",
       action: "View current run",
       target: "run",
+    };
+  // Starting to listen checks everything else by itself.
+  if (!state.verified && !state.listening)
+    return {
+      title: "Not listening",
+      sentence: "Start listening to take benchmarks from Hub.",
+      action: "Start listening",
+      target: "listen",
+    };
+  if (!state.verified)
+    return {
+      title: "Needs attention",
+      sentence: "Check the connection before receiving your next benchmark.",
+      action: "Check connection",
+      target: "ready",
     };
   if (state.savedRun === "unconfirmed" && state.listening)
     return {
@@ -175,7 +271,7 @@ export const isUnpaired = (state = {}) => state.paired === false && state.pairin
 export const showsSteps = (state = {}) => isUnpaired(state) && !state.authFailure && !state.connectedBefore;
 export function renderHome(state = {}) {
   const hero = homePresentation(state);
-  return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"')}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
+  return `<header class="hero"><div class="mark" data-ready-mark data-state="${hero.title.toLowerCase().replaceAll(" ", "-")}" aria-hidden="true">${statusIcon(hero)}</div><div><p class="eyebrow">This machine</p><h1 tabindex="-1" data-primary-state-title>${hero.title}</h1><p class="sub" data-primary-state-message role="status">${hero.sentence}</p><div class="actions">${button("data-home-primary", hero.action, 'class="primary" data-action="' + hero.target + '"' + (hero.target === "wait" ? ' aria-disabled="true"' : ""))}${button("data-open-check", "Check a model offline", 'class="ghost"')}</div><div data-home-runtime-update ${state.runtimeUpdate ? "" : "hidden"}><p class="hint" role="status">${escapeHtml(state.runtimeUpdate)}</p>${button("data-install-runtime-update", "Update llama.cpp", state.running || state.privateRunning || state.runtimeInstalling ? 'class="ghost" disabled' : 'class="ghost"')}</div></div></header>
  <section class="assignment-panel card" data-assignment-panel data-state="${escapeHtml(state.assignment?.state || "idle")}" aria-label="Current run" ${!state.assignment || state.assignment.state === "idle" ? "hidden" : ""}>
  <p class="eyebrow" data-assignment-kicker>Current run</p><h2 tabindex="-1" data-assignment-title>${escapeHtml(state.assignment?.title || "No current run")}</h2><p class="sub" data-assignment-description>${escapeHtml(state.assignment?.description)}</p>
  <div data-assignment-progress-wrap ${state.assignment ? "" : "hidden"}><div class="progress-meta"><span data-assignment-phase role="status">${escapeHtml(state.assignment?.phase)}</span><span data-assignment-time>${escapeHtml(state.assignment?.time)}</span></div><div class="progress-bar" aria-hidden="true"><span data-assignment-progress-bar style="width:${Math.max(0, Math.min(100, Number(state.assignment?.progress) || 0))}%"></span></div><ol class="assignment-stages" aria-label="Benchmark stages">${[
@@ -223,13 +319,13 @@ function renderEndpoint() {
   return `<section data-observed-runtime-panel><h2>Check a local model endpoint</h2><label>Local API URL<input name="observedRuntimeEndpoint" type="url" placeholder="http://127.0.0.1:8000/v1"></label><p class="meta">The address and full responses stay on this machine.</p>${button("data-observed-runtime-start", "Run endpoint check", "disabled")}${button('data-observed-runtime-open-hub data-open-hub data-hub-target="build"', "View in Hub", "hidden")}<p data-observed-runtime-status role="status">Choose an endpoint check in Hub to begin.</p></section>`;
 }
 export function renderActivity(state = {}) {
-  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div></details>`;
+  return `<h1 tabindex="-1">Activity</h1><p class="sub">Queue and results for this machine.</p><div data-slot="activity">${slot(state, "activity")}</div><div data-slot="private-history">${slot(state, "private-history")}</div><details class="card log-disclosure"><summary>Live Runner logs</summary><pre data-log-output tabindex="0" role="region" aria-label="Live Runner logs">Waiting for Runner output…</pre><div class="actions">${button("data-clear-logs", "Clear logs")}${button("data-copy-logs", "Copy logs")}</div><p class="meta" data-copy-status role="status"></p></details>`;
 }
 export function renderSettings(state = {}) {
   return `<h1 tabindex="-1">Settings</h1><p class="sub">Changes save automatically.</p>
  <section class="settings-group"><h2>General</h2><div class="settings-list"><div data-slot="startup">${slot(state, "startup")}</div><div data-slot="background">${slot(state, "background")}</div><div data-slot="notifications">${slot(state, "notifications")}</div><div class="setting-row"><strong>Theme</strong><div class="seg" role="group" aria-label="Color theme">${["system", "light", "dark"].map((id) => button('data-theme-choice="' + id + '"', id[0].toUpperCase() + id.slice(1), 'aria-pressed="' + (id === "system") + '"')).join("")}</div></div></div></section>
  <section class="settings-group"><h2>This machine</h2><div class="settings-list"><div data-slot="machine">${slot(state, "machine")}</div><div data-slot="gpu">${slot(state, "gpu")}</div></div></section>
- <section class="settings-group"><h2>Account</h2><div class="settings-list"><form data-runner-form><div class="setting-row"><div><strong data-pair-state>Connect this machine</strong><p class="meta" data-token-state>Tokens are not shown in this browser UI.</p></div><div class="actions">${button("data-browser-pair-runner", "Connect in browser")}${button("data-start-runner", "Start listening")}${button("data-stop-runner", "Stop listening", "disabled")}${button("data-reset-pairing", "Disconnect")}</div></div><div data-device-pairing hidden><strong data-device-user-code></strong><p data-device-expiry></p>${button("data-device-open-browser", "Open connection page")}${button("data-device-cancel", "Stop waiting")}</div><details class="pair-code"><summary>Use a pasted code</summary><label>Hub URL<input name="apiUrl" type="url" value="https://api.infergrade.com"></label><label>Pairing code<input name="pairCode" autocomplete="off"></label><label>Machine name<input name="runnerLabel" autocomplete="off"></label>${button("data-pair-runner", "Connect with code")}${button('data-open-hub data-hub-target="setup"', "Get a code in Hub")}</details></form></div></section>
+ <section class="settings-group"><h2>Account</h2><div class="settings-list"><form data-runner-form><div class="setting-row"><div><strong data-pair-state role="status">Connect this machine</strong><p class="meta" data-token-state></p></div><div class="actions">${button("data-browser-pair-runner", "Connect in browser")}${button("data-start-runner", "Start listening")}${button("data-stop-runner", "Stop listening", "disabled")}${button("data-reset-pairing", "Disconnect")}</div></div><div class="actions" data-connected-next hidden>${button('data-open-hub data-hub-target="build"', "Choose a benchmark in Hub")}</div><div data-device-pairing hidden><strong data-device-user-code></strong><p data-device-expiry></p><div class="actions">${button("data-device-open-browser", "Open connection page")}${button("data-device-cancel", "Stop waiting")}</div></div><details class="pair-code"><summary>Use a pasted code</summary><label>Hub URL<input name="apiUrl" type="url" value="https://api.infergrade.com"></label><label>Pairing code<input name="pairCode" autocomplete="off"></label><label>Machine name<input name="runnerLabel" autocomplete="off"></label><div class="actions">${button("data-pair-runner", "Connect with code")}${button('data-open-hub data-hub-target="setup"', "Get a code in Hub")}</div></details></form></div></section>
  <section class="settings-group"><h2>Hugging Face</h2><div class="settings-list" data-slot="hf">${slot(state, "hf")}</div></section>
  <details class="settings-group advanced" data-support-details><summary>Advanced</summary><div class="settings-list"><section data-runtime-tools><h2>Runtime</h2><p data-runtime-llama-status role="status"></p><div class="actions">${button("data-readiness-check", "Make ready")}${button("data-runtime-install-managed", "Make runtime ready")}${button("data-runtime-plan", "Inspect plan")}${button("data-runtime-remove-selected", "Remove runtime")}${button("data-runner-self-test", "Run self-test")}</div><label>Managed build<select name="runtimeId"><option value="">Runner-pinned default</option></select></label>${button("data-runtime-reinstall-managed", "Use selected build")}<label>Reviewed build<select name="runtimeCatalogTarget" disabled><option value="">Load catalog first</option></select></label><p data-runtime-catalog-status role="status"></p>${button("data-runtime-catalog-install", "Install selected build", "disabled")}${button("data-runtime-catalog-refresh", "Retry catalog", "hidden")}<label>Custom llama-cli<input name="firstRunRuntimePath" placeholder="/path/to/llama-cli"></label>${button("data-runtime-browse-existing", "Choose file")}${button("data-runtime-select-existing", "Use this binary")}</section>
  <div class="setting-row"><strong>Local endpoint</strong>${button("data-settings-endpoint", "Check local endpoint")}</div><div class="setting-row"><strong>Logs & support</strong><div class="actions">${button("data-settings-logs", "Open logs")}${button("data-copy-support-summary", "Copy support summary")}</div></div><div class="setting-row"><div><strong>Updates <span data-app-version></span></strong><p data-update-channel>Update status unknown</p><p data-update-status role="status"></p></div>${button("data-check-update", "Check for updates")}</div><div data-update-actions hidden><strong data-update-available></strong><p data-update-detail></p>${button("data-install-update", "Install update")}${button("data-relaunch-update", "Relaunch", "hidden")}</div>
@@ -293,7 +389,7 @@ function stageState(id, assignment) {
 
 function statusIcon(hero) {
   const paths =
-    hero.title === "Running"
+    ["Running", "Connecting", "Setting up", "Starting", "Checking"].includes(hero.title)
       ? '<path d="M20 12a8 8 0 1 1-8-8"/>'
       : hero.title === "Ready"
         ? '<path d="m5 12 4 4L19 6"/>'

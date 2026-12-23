@@ -3,12 +3,13 @@ import {escapeHtml as e} from './desktopViews.js';
 export function listenerConnectionMatches(child,key){return Boolean(key)&&child?.connectionKey===key;}
 import {createResultLoader} from './activityResults.js';
 export function createHomeResultController({fetchResults,render}){
- let connection='',runId='',data=null,error=false,busy=false,generation=0;
- const snapshot=()=>({runId,data,error,busy,connected:Boolean(connection)});
+ let connection='',runId='',data=null,error=false,busy=false,quietly=false,generation=0;
+ const snapshot=()=>({runId,data,error,busy:busy&&!quietly,connected:Boolean(connection)});
  const loader=createResultLoader({fetchResults,apply:(id,value)=>{if(id!==runId)return;data=value;error=false;render(snapshot());},onError:id=>{if(id!==runId)return;data=null;error=true;render(snapshot());}});
  const reset=()=>{++generation;data=null;error=false;busy=false;loader.setConnectionKey(connection&&runId?`${connection}|${runId}`:'');render(snapshot());};
  return {setConnectionKey(next){if(connection===next)return;connection=next||'';runId='';reset();},setRun(next){if(next===runId)return;runId=/^[-a-zA-Z0-9_]+$/.test(next||'')?next:'';reset();},
- async refresh(){if(!connection||!runId||busy)return;const own=generation,id=runId;busy=true;render(snapshot());await loader.load(id);if(generation===own&&runId===id){busy=false;render(snapshot());}},isCurrent(id){return Boolean(connection)&&runId===id;}};
+ // Asked on every poll: quietly, so that a line that is there is not said again, and not once the results are here.
+ async refresh({quiet=false}={}){if(!connection||!runId||busy||quiet&&data?.results?.length)return;const own=generation,id=runId;busy=true;quietly=quiet&&Boolean(data||error);render(snapshot());await loader.load(id);if(generation===own&&runId===id){busy=false;render(snapshot());}},isCurrent(id){return Boolean(connection)&&runId===id;}};
 }
 
 export function renderHomeResults(state={}){
@@ -18,7 +19,7 @@ export function renderHomeResults(state={}){
 }
 export function initHomeResults({invoke,openResult}){
  const panel=document.querySelector('[data-slot="home-results"]');if(!panel)return null;
- panel.className='home-accepted-results';let state={},connection='',generation=0;
+ panel.className='home-accepted-results';let state={},connection='',generation=0,looked=false;
  const call=async(command,args)=>{const native=await invoke();if(!native)throw Error();return native(command,args);};
  const controller=createHomeResultController({fetchResults:runId=>call('desktop_run_results',{runId}),render:next=>{state=next;renderPageComponent('home','home-results',state,renderHomeResults);}});
  panel.onclick=async event=>{
@@ -28,12 +29,17 @@ export function initHomeResults({invoke,openResult}){
   if(result&&controller.isCurrent(state.runId))try{await openResult(result,state.data.api_url);}catch{renderPageComponent('home','home-results',{...state,error:true},renderHomeResults);}
  };
  renderPageComponent('home','home-results',{connected:false},renderHomeResults);
- return {...controller,setConnectionKey:next=>{
-  if(next===connection)return;connection=next;const own=++generation;controller.setConnectionKey(next);
-  if(!next)return;
+ const look=()=>{
+  const own=++generation;looked=true;
   call('desktop_machine_activity').then(activity=>{
-   if(own!==generation||connection!==next||state.runId)return;
+   if(own!==generation||state.runId)return;
    const latest=activity?.runs?.find(run=>run.status==='completed');if(latest){controller.setRun(latest.run_id);controller.refresh();}
-  }).catch(()=>{});
+  }).catch(()=>{if(own===generation)looked=false;});
+ };
+ return {...controller,setConnectionKey:next=>{
+  if(next!==connection){connection=next;++generation;looked=false;controller.setConnectionKey(next);}
+  if(!next)return;
+  // Both looks need the saved connection. One that failed is taken again each time that the connection is read.
+  if(state.error)controller.refresh({quiet:true});else if(!looked&&!state.runId)look();
  }};
 }

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   renderHome,
   renderModels,
@@ -39,6 +40,13 @@ test("Home represents every execution source and prioritizes connection recovery
   );
   for (const patch of [{ running: true }, { privateRunning: true }])
     assert.equal(homePresentation({ ...ready, ...patch }).title, "Running");
+  // A stop that did not happen comes before the benchmark that goes on because of it.
+  assert.match(homePresentation({ ...ready, running: true, hasRun: true, stopFailed: true }).sentence, /^Listening did not stop yet/);
+  // Another saved connection waits for the benchmark under way, and comes before a next one or a pause.
+  assert.equal(homePresentation({ ...ready, running: true, replaced: true }).title, "Running");
+  for (const state of [{}, { paused: true }]) assert.match(homePresentation({ ...ready, ...state, replaced: true }).sentence, /^Runner still listens with an earlier connection/);
+  // Both lead to the line and the button that they are about.
+  for (const state of [{ replaced: true }, { stopFailed: true }]) assert.equal(homePresentation({ ...ready, ...state }).target, "connection");
   assert.equal(homePresentation({ ...ready, paused: true }).target, "resume");
   assert.equal(
     homePresentation({ ...ready, paused: true, authFailure: true }).target,
@@ -279,7 +287,9 @@ test("Unconnected machine field explains why naming is unavailable", () => {
   assert.match(renderMachine({}), /Connect this machine to name it/);
   assert.match(renderMachine({}), /<h2>Machine name<\/h2>/);
   assert.match(renderMachine({}), /<input[^>]*disabled/);
-  assert.match(renderMachine({ key: "runner|hub", name: "My Mac" }), /value="My Mac"/);
+  assert.match(renderMachine({ key: "runner|hub", name: "My Mac" }), /value="My Mac" >/);
+  // A name would go to the other connection's machine.
+  assert.match(renderMachine({ key: "runner|hub", name: "My Mac", held: true }), /value="My Mac" disabled>/);
 });
 test("Settings has one Hugging Face heading after token hydration", async () => {
   const { renderHf } = await import("./hfCredentials.js");
@@ -352,11 +362,25 @@ test("Unconnected Home explains benchmarks, and connected Home shows results", (
 test("A saved connection that cannot be read is not called unconnected", () => {
   const failed = { paired: false, pairingRead: "failed" };
   assert.deepEqual([homePresentation(failed).title, homePresentation(failed).action, homePresentation(failed).target], ["Needs attention", "Try again", "pairing-retry"]);
-  assert.match(homePresentation(failed).sentence, /Could not read this machine's saved connection/);
+  assert.match(homePresentation(failed).sentence, /Could not read this machine’s saved connection\. Allow access/);
   assert.match(homePresentation({ ...failed, pairingRetrying: true }).sentence, /^Checking/);
   assert.equal(homePresentation({ ...failed, paused: true }).target, "pairing-retry");
   assert.equal(homePresentation({ ...failed, privateRunning: true }).target, "run");
   assert.equal(homePresentation({ ...ready, pairingRead: "known" }).title, "Ready");
+});
+test("Home says that connecting is under way, and a failed run does not hide it", () => {
+  const unpaired = { paired: false, pairingRead: "known" };
+  const approval = homePresentation({ ...unpaired, connecting: "approval" }), busy = homePresentation({ ...unpaired, connecting: "busy" });
+  assert.deepEqual([approval.title, approval.action, approval.target], ["Connecting", "Show the code", "connecting"]);
+  assert.match(approval.sentence, /in your browser/);
+  assert.deepEqual([busy.title, busy.target], ["Connecting", "wait"]);
+  // Work that is running is said first.
+  assert.equal(homePresentation({ ...unpaired, connecting: "approval", privateRunning: true }).target, "run");
+  // Without a connection the stopped run is not the next step.
+  for (const stopped of [{ runStopped: true }, { failed: true, hasRun: true }]) {
+    assert.equal(homePresentation({ ...unpaired, ...stopped }).target, "connect");
+    assert.equal(homePresentation({ ...ready, ...stopped }).target, "run");
+  }
 });
 test("Pausing before connecting keeps Connect as the next step", () => {
   const early = homePresentation({ paired: false, paused: true });
@@ -425,4 +449,113 @@ test("after a failed run Home says that it did not finish and leads to the reaso
 
 test("a stopped run can be dismissed, and the button is there only then", () => {
   assert.match(renderHome({}), /data-assignment-dismiss[^>]*hidden/);
+});
+
+test("Home says what this machine knows after it is opened again, and one press starts it", () => {
+  const opened = { paired: true, verified: false, listening: false };
+  // Nothing has been looked at yet, so nothing is called missing.
+  for (const state of [{ ...opened, runtimeAvailable: false, runtimeRead: false }, { ...opened, runtimeAvailable: true, runtimeRead: true }]) {
+    const home = homePresentation(state);
+    assert.deepEqual([home.title, home.action, home.target], ["Not listening", "Start listening", "listen"]);
+  }
+  assert.equal(homePresentation({ ...opened, runtimeAvailable: false, runtimeRead: true }).action, "Make ready");
+});
+
+test("setting up the engine is work in progress, and its failure can be tried again on Home", () => {
+  const state = { paired: true, runtimeAvailable: false, runtimeRead: true };
+  assert.equal(homePresentation({ ...state, runtimeInstalling: true, checking: true }).title, "Setting up");
+  assert.equal(homePresentation({ ...state, checking: true, engineFailure: "old" }).title, "Checking");
+  for (const busy of [{ runtimeInstalling: true }, { checking: true }]) assert.match(renderHome({ ...state, ...busy }), /data-action="wait" aria-disabled="true"/);
+  const failed = homePresentation({ ...state, engineFailure: "a <b> reason", failed: true });
+  assert.deepEqual([failed.sentence, failed.action, failed.target], ["a &lt;b&gt; reason", "Try again", "ready"]);
+  // An update of an engine that works does not take this machine's state away.
+  assert.equal(homePresentation({ ...ready, runtimeInstalling: true }).title, "Ready");
+  assert.doesNotMatch(renderHome(ready), /aria-disabled/);
+});
+
+test("without contact Home does not say which side is down, or that a connection is needed first", () => {
+  assert.match(homePresentation({ ...ready, offline: true }).sentence, /^Cannot reach InferGrade\. Runner keeps trying/);
+  assert.match(homePresentation({ ...ready, listening: false, offline: true }).sentence, /Check your internet connection/);
+  assert.equal(homePresentation({ ...ready, offline: true, running: true }).title, "Running");
+  assert.equal(homePresentation({ paired: false, offline: true }).title, "Connect this machine");
+});
+
+test("a failed connection leaves connecting as the next step", () => {
+  assert.equal(homePresentation({ paired: false, failed: true }).action, "Connect in browser");
+  assert.equal(homePresentation({ paired: false, failed: true, hasRun: true }).action, "Review current run");
+  assert.equal(homePresentation({ paired: true, failed: true }).action, "Review settings");
+  assert.equal(homePresentation({ paired: false, failed: true, authFailure: true }).action, "Reconnect in browser");
+});
+
+test("a token saved while listening says when it counts", async () => {
+  const { renderHf } = await import("./hfCredentials.js");
+  assert.match(renderHf({ state: { saved: true }, notYet: true }), /Saved\. To use it, stop listening and start again\./);
+  assert.doesNotMatch(renderHf({ state: { saved: true } }), /stop listening/);
+  // A token from the environment is used instead, and starting again does not change that.
+  assert.doesNotMatch(renderHf({ state: { saved: true, environment_override: true }, notYet: true }), /stop listening/);
+  assert.match(renderHf({ state: { saved: true }, notYet: true, error: "Read failed" }), /Read failed/);
+});
+
+test("Home says what is under way before what was wrong when it began", () => {
+  const paired = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  const trouble = { lowDisk: true, needsHf: true, offline: "unreachable", engineFailure: "x", listenerEnded: "later", runStopped: true };
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true }).title, "Starting");
+  assert.equal(homePresentation({ ...paired, ...trouble, checking: true }).title, "Checking");
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true }).target, "wait");
+  assert.equal(homePresentation({ ...paired, ...trouble, starting: true, runtimeAvailable: false, runtimeInstalling: true }).title, "Setting up");
+  // A machine that is not connected cannot be starting, and a refused connection is news at any time.
+  assert.equal(homePresentation({ starting: true, pairingRead: "known" }).title, "Connect this machine");
+  assert.equal(homePresentation({ ...paired, starting: true, authFailure: true }).target, "connect");
+});
+
+test("Home tells apart listening that ended, listening that could not start, and a pause", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  const later = homePresentation({ ...state, listenerEnded: "later" }), start = homePresentation({ ...state, listenerEnded: "start" });
+  assert.match(later.sentence, /^Listening stopped by itself\./);
+  assert.match(start.sentence, /^Listening could not start\./);
+  for (const home of [later, start]) {
+    assert.equal(home.target, "listen");
+    assert.match(home.sentence, /Activity, under Live Runner logs\.$/);
+  }
+  assert.doesNotMatch(homePresentation(state).sentence, /by itself|could not/);
+  // Why a benchmark stopped comes first: it says more than that listening ended.
+  assert.equal(homePresentation({ ...state, listenerEnded: "later", runStopped: true }).target, homePresentation({ ...state, runStopped: true }).target);
+});
+
+test("Home blames neither the machine nor its network for an answer that says Hub is in trouble", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true };
+  assert.match(homePresentation({ ...state, offline: "unanswered" }).sentence, /nothing is wrong on this machine/);
+  assert.match(homePresentation({ ...state, offline: "unreachable" }).sentence, /Check your internet connection/);
+  assert.match(homePresentation({ ...state, offline: "unanswered", listening: true }).sentence, /Runner keeps trying/);
+});
+
+test("Home does not say that a benchmark failed when its result may have arrived", () => {
+  const state = { paired: true, pairingRead: "known", runtimeAvailable: true, runtimeRead: true, verified: true };
+  assert.match(homePresentation({ ...state, runStopped: true }).sentence, /did not finish/);
+  assert.doesNotMatch(homePresentation({ ...state, runStopped: "unconfirmed" }).sentence, /did not finish|failed/);
+});
+
+test("half of a saved connection asks to reconnect, and a new machine to connect", () => {
+  const half = homePresentation({ paired: false, connectedBefore: true, pairingRead: "known" });
+  assert.equal(half.title, "Needs attention");
+  assert.equal(half.target, "connect");
+  assert.equal(homePresentation({ paired: false, connectedBefore: false, pairingRead: "known" }).title, "Connect this machine");
+});
+
+test("Home says what somebody has just asked for, for as long as it takes", () => {
+  for (const state of [{ running: true }, { offline: "unreachable" }, { paused: true }, { starting: true }]) {
+    const stopping = homePresentation({ paired: true, listening: true, ...state, stopping: true });
+    assert.deepEqual([stopping.title, stopping.target], ["Stopping", "wait"]);
+  }
+  const updating = homePresentation({ paired: true, updating: true });
+  assert.deepEqual([updating.title, updating.target], ["Updating", "wait"]);
+});
+test("every next step that Home can offer is one that its button knows", () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8"), main = read("./main.js");
+  const button = main.slice(main.indexOf("document.querySelector('[data-home-primary]').onclick"), main.indexOf("const privateBenchmark="));
+  const targets = new Set([...read("./desktopViews.js").matchAll(/^\s+target: (.*),$/gm)].flatMap(([, value]) => [...value.replace(/^.*\?/, "").matchAll(/"([a-z-]+)"/g)].map(([, name]) => name)));
+  assert.ok(targets.size > 10 && targets.has("settings"));
+  // What is left over is the run on Home.
+  targets.delete("run");
+  for (const target of targets) assert.ok(button.includes(`action==='${target}'`), target);
 });

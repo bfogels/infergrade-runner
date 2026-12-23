@@ -38,3 +38,18 @@ test('approval is terminal before asynchronous startup and Stop waiting cannot i
  const controller=devicePairingController({invoke:async name=>name==='begin_runner_device_pairing'?issued:{status:'paired',pairing:{}},openExternal:async()=>{},onIssued:()=>{},onStatus:()=>{},onActive:()=>{},onCompleting:value=>events.push(['completing',value]),onStopped:()=>events.push(['stopped']),onPaired:async()=>{events.push(['startup']);await new Promise(resolve=>{finishStartup=resolve;});}});
  const running=controller.start('https://api.infergrade.com','Mac');await flush();t.mock.timers.tick(1000);await flush();assert.deepEqual(events.slice(0,2),[['completing',true],['startup']]);await controller.cancel();assert.ok(!events.some(event=>event[0]==='stopped'));finishStartup();await running;assert.equal(controller.isActive(),false);
 });
+test('why a connection could not be saved stays, and one lost answer is not blamed for a later stop',async()=>{
+ const run=async answers=>{
+  const said=[];
+  const controller=devicePairingController({invoke:async name=>{
+   if(name==='begin_runner_device_pairing')return {session_id:'1',user_code:'A',verification_uri:'u',expires_in:600,interval:0};
+   if(name!=='poll_runner_device_pairing')return {};
+   const next=answers.shift();if(next instanceof Error)throw next;return {status:next};
+  },openExternal:async()=>{},onIssued:()=>{},onStatus:(message,{waiting=false}={})=>said.push(waiting?'waiting: '+message:message),onPaired:async()=>{},onActive:()=>{}});
+  const real=globalThis.setTimeout;globalThis.setTimeout=fn=>real(fn,0);
+  try{await controller.start('https://hub',null);}finally{globalThis.setTimeout=real;}
+  return said.slice(2);
+ };
+ assert.deepEqual(await run([new Error('no store'),'canceled']),['waiting: no store','no store']);
+ assert.deepEqual(await run([new Error('no answer'),'pending','canceled']),['waiting: no answer','Approve this code in your browser.','This connection stopped. Start again.']);
+});

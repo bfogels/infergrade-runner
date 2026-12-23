@@ -528,11 +528,16 @@ p {
   color: var(--amber);
 }
 .mark[data-state="paused"],
+.mark[data-state="not-listening"],
 .mark[data-state="connect-this-machine"] {
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--muted);
 }
-.mark[data-state="running"] {
+.mark[data-state="running"],
+.mark[data-state="connecting"],
+.mark[data-state="setting-up"],
+.mark[data-state="starting"],
+.mark[data-state="checking"] {
   animation: pulse 1.6s ease-in-out infinite;
 }
 button {
@@ -551,6 +556,14 @@ button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--win);
+}
+/* Waiting, not off: it keeps the keyboard focus, so its label and its ring stay readable. */
+button[aria-disabled="true"],
+button[aria-disabled="true"]:hover {
+  cursor: default;
+  background: var(--tint);
+  border-color: var(--line2);
+  color: var(--text);
 }
 /* A tertiary action is still an action: it takes the accent, not the grey of
    a caption. Its label lines up with the text above it instead of sitting one
@@ -704,7 +717,8 @@ button.ghost:hover:not(:disabled) {
 .setting-row input[type="text"] {
   width: 230px;
 }
-.settings-list > form > .pair-code {
+.settings-list > form > .pair-code,
+.settings-list > form > [data-connected-next] {
   padding: 0 16px 12px;
 }
 .settings-list > form > [data-device-pairing] {
@@ -991,7 +1005,11 @@ pre {
 .eyebrow {
   color: var(--muted);
 }
-.mark[data-state="running"] svg {
+.mark[data-state="running"] svg,
+.mark[data-state="connecting"] svg,
+.mark[data-state="setting-up"] svg,
+.mark[data-state="starting"] svg,
+.mark[data-state="checking"] svg {
   animation: spin 1.4s linear infinite;
 }
 .desktop-admission {

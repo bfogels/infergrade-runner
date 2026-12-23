@@ -2335,6 +2335,7 @@ pub fn run() {
             run_observed_runtime,
             listener::start_runner_listener,
             listener::stop_runner_listener,
+            listener::runner_listener_status,
             reset_runner_pairing,
             llama_cpp_runtime_plan,
             reconcile_hub_run_handoff,

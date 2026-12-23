@@ -21,9 +21,10 @@ function app() {
     pageState: (id) => pages[id], setPageState: (id, next) => Object.assign(pages[id], next),
     updateHome: (next) => Object.assign(pages.home, next),
     setDesktopConnectionKey: (key) => keys.push(key), loadTauriInvoke: async () => invoke, isTauriRuntime: () => true,
-    formatBytes: String, displayCacheArtifactName: (name) => name, userSafeTokenFailure: () => "unavailable", appendLog() {}, keepFocus() {},
+    formatBytes: String, displayCacheArtifactName: (name) => name, appendLog() {}, keepFocus() {},
     tokenState: {}, pairState: {}, pairingReadinessStatus: null, modelCachePayload: null, modelCacheStatus: null, refreshModelCacheButton: null,
     savedTokenAvailable: false, runnerProfileAvailable: false, hubConnectionVerified: false,
+    childProcess: null, connectionLabel: "",
   });
   vm.runInContext(`function pairedForUi() { return savedTokenAvailable && runnerProfileAvailable; }
     function renderPrimaryReadiness() { updateHome({ paired: pairedForUi(), pairingRead, pairingRetrying, connectedBefore: savedTokenAvailable || runnerProfileAvailable }); }
@@ -34,6 +35,7 @@ function app() {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   return {
     pages, keys, settle,
+    listening(now) { page.childProcess = now ? {} : null; },
     // Starts a call, and returns it with the request it made.
     async ask(name) {
       const done = page[name]().then(() => "done", () => "failed");
@@ -73,6 +75,28 @@ test("A saved connection that cannot be read asks to try again, and clears what 
   read.resolve(saved(false));
   await read.done;
   assert.equal(showsSteps(pages.home), true);
+});
+test("A look that fails or finds less does not end the connection of a listener at work", async () => {
+  for (const vain of [(read) => read.reject(new Error("locked")), (read) => read.resolve({ token: { status: "missing" }, profile: saved(true).profile })]) {
+    const { pages, keys, ask, listening } = app();
+    let read = await ask("updateTokenState");
+    read.resolve(saved(true));
+    await read.done;
+    listening(true);
+    read = await ask("updateTokenState");
+    vain(read);
+    await read.done;
+    assert.equal(pages.home.paired, true);
+    assert.deepEqual(keys, ["r|u"]);
+    // It was not a good look, so there is another one once the listener is gone, and that one counts.
+    assert.equal(pages.home.pairingRead, "failed");
+    listening(false);
+    read = await ask("updateTokenState");
+    vain(read);
+    await read.done;
+    assert.equal(pages.home.paired, false);
+    assert.equal(keys.at(-1), "");
+  }
 });
 for (const late of ["resolve", "reject"]) test(`A late answer about the connection is ignored: ${late}`, async () => {
   const { pages, keys, ask, settle } = app();
@@ -211,4 +235,50 @@ test("A failed change whose fresh list also fails offers no Clear", async () => 
   assert.equal(pages.models.cacheError, true);
   assert.equal(pages.models.cacheStatus, "Could not save Keep. Try again.");
   assert.equal(pages.models.library.changing, false);
+});
+
+test("a listener keeps the connection it began with, also when that was read later", () => {
+  const cleared = [], none = { setConnectionKey() {} };
+  let settled = 0;
+  const page = vm.createContext({
+    childProcess: { connectionKey: "" }, recentCompletion: null, homeResults: none, finishNotifications: none, desktopActivity: none, desktopMachineSettings: { ...none, settle: () => { settled += 1; } },
+    stoppedRunOnScreen: () => false, renderPrimaryReadiness() {}, renderAssignmentIdle: () => cleared.push("run"),
+  });
+  vm.runInContext(section('let desktopConnectionKey = "",', "let desktopMachineSettings = null;"), page);
+  const read = (key) => { vm.runInContext(`setDesktopConnectionKey(${JSON.stringify(key)})`, page); return vm.runInContext("[childProcess.connectionKey, desktopConnectionKey].join()", page); };
+  // It is the one that could not be read when listening began: what it did since stays on the screen.
+  assert.equal(read("one"), "one,one");
+  assert.deepEqual(cleared, []);
+  // Another one, saved by a program outside this window. What listens goes on with its own, and its run stays on screen.
+  assert.equal(read("two"), "one,one");
+  assert.deepEqual(cleared, []);
+  assert.equal(vm.runInContext("connectionReplaced()", page), true);
+  // An answer about the other one is no fault of the machine name on screen.
+  assert.equal(settled, 1);
+  // Once it has ended, the run of the old connection is not a run of the new one.
+  page.childProcess = null;
+  vm.runInContext('setDesktopConnectionKey("two")', page);
+  assert.equal(vm.runInContext("desktopConnectionKey", page), "two");
+  assert.deepEqual(cleared, ["run"]);
+  assert.equal(vm.runInContext("connectionReplaced()", page), false);
+});
+
+test("the saved connection changes once at a time, and nothing starts to listen in between", async () => {
+  const seen = [], ends = [], page = vm.createContext({ listenerSpawn: null, connectionChange: null });
+  vm.runInContext(section("async function changeConnection(work) {", "// What listens stops first"), page);
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const change = (name) => page.changeConnection(async () => { seen.push(`${name} begins`); await new Promise((resolve) => ends.push(resolve)); seen.push(`${name} ends`); });
+  const first = change("one"), second = change("two");
+  const start = (async () => { while (page.connectionChange) await page.connectionChange; seen.push("listening"); })();
+  await turn();
+  ends[0]();
+  await first;
+  await turn();
+  assert.deepEqual(seen, ["one begins", "one ends", "two begins"]);
+  ends[1]();
+  await Promise.all([second, start]);
+  assert.deepEqual(seen.slice(3), ["two ends", "listening"]);
+  // One that fails lets the next one through.
+  await assert.rejects(page.changeConnection(async () => { throw new Error("no"); }), /no/);
+  assert.equal(page.connectionChange, null);
 });
