@@ -77,6 +77,8 @@ import {
 
 const SIDECAR_NAME = "binaries/infergrade-sidecar";
 const API_URL_STORAGE_KEY = "infergrade.runner.apiUrl";
+// The name that Hub gave last, and the connection it was for.
+const MACHINE_NAME_STORAGE_KEY = "infergrade.runner.machineName";
 const FIRST_RUN_HANDOFF_RUN_ID_STORAGE_KEY = "infergrade.runner.firstRun.runId";
 const FIRST_RUN_HANDOFF_WORKER_ID_STORAGE_KEY = "infergrade.runner.firstRun.workerId";
 const THEME_STORAGE_KEY = "infergrade.runner.theme";
@@ -89,6 +91,8 @@ let appUpdateInstalled = false;
 let updateClosesApp = false;
 // From the press on Install until the app closes, where the installation closes it. Nothing starts meanwhile.
 let closingForUpdate = false;
+// Why nothing can begin on this machine now, or nothing.
+const heldBack = () => closingForUpdate ? "An update is being installed. Start this again once Runner is open again." : "";
 let nativeFirstRunBusy = false;
 
 const UPDATE_STATUS = "Open the signed desktop app to check for verified updates.";
@@ -260,7 +264,10 @@ const connectionReplaced = () => Boolean(childProcess?.connectionKey && savedCon
 function setDesktopConnectionKey(next) {
   savedConnectionKey = next;
   // What listens goes on with the connection it began with, and so does what is on screen about it.
-  if (connectionReplaced()) return;
+  if (connectionReplaced()) {
+    desktopMachineSettings?.settle();
+    return;
+  }
   // Listening began before the saved connection could be read. It is this one, and so is what it has done since.
   const listensWithIt = Boolean(next && childProcess && !childProcess.connectionKey);
   if (listensWithIt) childProcess.connectionKey = next;
@@ -285,7 +292,7 @@ let listenerStopAsked = false;
 // Why llama.cpp could not be set up, until the next try.
 let engineFailure = "";
 // The stop that is under way, and the listener it is for.
-let listenerStop = { of: null, done: null };
+let listenerStop = { of: null, done: null, failed: null };
 // From the press on Start listening until the listener says that Hub has it, or ends.
 let listenerStarting = false;
 // How listening ended when nobody asked for it: "start" before Hub had it, "later" after that.
@@ -309,6 +316,10 @@ let connectionChange = null, listenerSpawn = null;
 let pairingWords = "", pairingWordsFor = "", connectionLabel = "";
 // The name as Hub has it. The saved connection keeps the one from the day it was made.
 let machineName = "";
+const nameFromHub = () => {
+  const [key, name] = (window.localStorage.getItem(MACHINE_NAME_STORAGE_KEY) || "").split("\n");
+  return key && key === desktopConnectionKey ? name : "";
+};
 // Whether the saved run's panel was drawn for a machine that can start it.
 let panelConnected = true;
 const HUB_AWAY = "Cannot reach InferGrade";
@@ -475,6 +486,8 @@ function pairedForUi() {
 const assignmentOnScreen = () => Boolean(assignmentPanel && !assignmentPanel.hidden);
 const unsettledRunOnScreen = () => assignmentOnScreen() && ["none", "failed"].includes(hubRun.state(currentAssignmentRunId)) && assignmentUnconfirmed(currentAssignmentPhase);
 const listenerStopping = () => Boolean(childProcess && listenerStop.of === childProcess);
+// It was asked to stop, and is still there.
+const listenerNotStopped = () => Boolean(childProcess && listenerStop.failed === childProcess);
 const stoppedRunOnScreen = () => assignmentOnScreen() && Boolean(currentAssignmentRunId) && assignmentStopped(currentAssignmentPhase);
 
 // Without a connection there is nothing to listen with. Until it has been read, that is not known.
@@ -490,7 +503,7 @@ function renderRunnerButtons() {
   setRunnerButtonsDisabled("stop", !childProcess || listenerStopping());
   const stopped = stoppedRunOnScreen();
   if (assignmentStartListeningButton) {
-    const offered = !childProcess && assignmentOnScreen() && (stopped || assignmentPanel.dataset.state === "waiting-for-listener") && canListen();
+    const offered = !childProcess && !closingForUpdate && assignmentOnScreen() && (stopped || assignmentPanel.dataset.state === "waiting-for-listener") && canListen();
     if (!offered && document.activeElement === assignmentStartListeningButton) document.querySelector("[data-home-primary]")?.focus({ preventScroll: true });
     assignmentStartListeningButton.hidden = !offered;
   }
@@ -528,7 +541,7 @@ function renderPrimaryReadiness() {
   renderHubDisplay();
   renderRunnerButtons();
   renderConnection();
-  updateHome({stopping:listenerStopping(),updating:closingForUpdate&&!childProcess,connecting:paired?"":browserPairing?.isActive()&&!devicePairingCompleting&&!document.querySelector("[data-device-pairing]").hidden?"approval":connecting()&&!removingConnection?"busy":"",paired,pairingRead,pairingRetrying,connectedBefore:savedTokenAvailable||runnerProfileAvailable,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeRead:llamaRuntimeRead||llamaRuntimeAvailable,checking:readinessChecking,starting:listenerStarting,listenerEnded:listening?"":listenerEnded,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,engineFailure,verified:hubConnectionVerified,
+  updateHome({stopping:listenerStopping(),stopFailed:listenerNotStopped(),replaced:connectionReplaced(),updating:closingForUpdate&&!childProcess,connecting:paired?"":browserPairing?.isActive()&&!devicePairingCompleting&&!document.querySelector("[data-device-pairing]").hidden?"approval":connecting()&&!removingConnection?"busy":"",paired,pairingRead,pairingRetrying,connectedBefore:savedTokenAvailable||runnerProfileAvailable,listening,runtimeAvailable:llamaRuntimeAvailable,runtimeRead:llamaRuntimeRead||llamaRuntimeAvailable,checking:readinessChecking,starting:listenerStarting,listenerEnded:listening?"":listenerEnded,runtimeUpdate:llamaRuntimeUpdate,runtimeInstalling:llamaRuntimeInstalling,engineFailure,verified:hubConnectionVerified,
     paused:document.documentElement.dataset.admissionPaused==='true',authFailure:pairingAuthFailure?.invalid,
     hasRun:assignmentPanel&&!assignmentPanel.hidden,runStopped:assignmentOnScreen()&&assignmentStopped(currentAssignmentPhase)&&(currentAssignmentUnconfirmedResult?"unconfirmed":true),
     savedRun:savedRunOnScreen(),failed:currentStatusTone==='error'||assignmentStopped(currentAssignmentPhase),
@@ -545,21 +558,21 @@ function renderConnection() {
   // The plain browser view has no saved connection to speak of.
   if (!isTauriRuntime()) { if (pairingWords) setWords(pairState, pairingWords); return; }
   const offline = pageState("home").offline || "", paired = pairedForUi(), listening = Boolean(childProcess), refused = Boolean(pairingAuthFailure?.invalid);
+  const paused = document.documentElement.dataset.admissionPaused === "true", replaced = connectionReplaced();
   const [line, detail] = connectionLines({
     pairingRead, paired, connectedBefore: savedTokenAvailable || runnerProfileAvailable, refused, listening, starting: listenerStarting,
     installing: llamaRuntimeInstalling && !llamaRuntimeAvailable, engineFailure: llamaRuntimeAvailable ? "" : engineFailure, offline,
-    listenerEnded, trouble: listenerTrouble, held: savedRunOnScreen() === "hub", label: machineName || connectionLabel,
-    stopping: listenerStopping(), paused: document.documentElement.dataset.admissionPaused === "true", replaced: connectionReplaced(),
+    listenerEnded, trouble: listenerTrouble, held: savedRunOnScreen() === "hub", label: machineName || nameFromHub() || connectionLabel,
+    stopping: listenerStopping(), paused, replaced,
   });
-  const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerEnded, offline].join();
+  const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerEnded, offline, paused, replaced].join();
   if (!pairingWordsFor) pairingWordsFor = known;
   if (!connecting() && pairingWordsFor !== known) pairingWords = "";
   setWords(pairState, pairingWords || line);
   // Below what connecting said about a code or a failure, the line about the browser would be about something else.
   setWords(tokenState, !paired && (connecting() || pairingWords) ? "" : detail);
   const next = document.querySelector("[data-connected-next]"), held = next.contains(document.activeElement);
-  next.hidden = !(paired && listening && !refused && !listenerStarting && !offline && !listenerStopping() && !connectionReplaced()
-    && document.documentElement.dataset.admissionPaused !== "true");
+  next.hidden = !(paired && listening && !refused && !listenerStarting && !offline && !listenerStopping() && !listenerNotStopped() && !replaced && !paused);
   if (held && next.hidden) focusPairState();
 }
 
@@ -1142,33 +1155,34 @@ async function installPendingUpdate() {
   if (!pendingUpdate) {
     return;
   }
-  // On Windows the installation itself closes the app.
-  if (updateClosesApp) {
-    closingForUpdate = true;
-    renderPrimaryReadiness();
-    let goes = false;
-    try {
-      goes = await endsWorkForUpdate("Install");
-    } catch (error) {
-      appendLog(`Could not stop listening before the update: ${error.message || error}`);
-      setUpdateStatus(error.unasked ? error.message : "Listening did not stop, so the update was not installed. Choose Stop listening, then Install update.");
-    } finally {
-      closingForUpdate = goes;
-      renderPrimaryReadiness();
-    }
-    if (!goes) return;
-  }
+  // One at a time, from the press to the end. The buttons stay on while the question is open: one that is
+  // off would lose the keyboard.
+  const update = pendingUpdate;
   appUpdateBusy = true;
-  checkUpdateButton.disabled = true;
-  installUpdateButton.disabled = true;
-  // Windows exits during installation; persist the expected version before invoking it.
-  localStorage.setItem(UPDATE_EXPECTED_VERSION_KEY, pendingUpdate.version);
-  setUpdateStatus(`Installing update ${pendingUpdate.version}...`);
   try {
-    await pendingUpdate.downloadAndInstall(updateDownloadProgress);
+    // On Windows the installation itself closes the app. From the yes on, nothing starts any more.
+    if (updateClosesApp) {
+      let goes = false;
+      try {
+        goes = await endsWorkForUpdate("Install", () => {
+          closingForUpdate = true;
+          renderPrimaryReadiness();
+        });
+      } catch (error) {
+        appendLog(`Could not stop listening before the update: ${error.message || error}`);
+        setUpdateStatus(error.unasked ? error.message : "Listening did not stop, so the update was not installed. Choose Stop listening, then Install update.");
+      }
+      if (!goes) return;
+    }
+    checkUpdateButton.disabled = true;
+    installUpdateButton.disabled = true;
+    // Windows exits during installation; persist the expected version before invoking it.
+    localStorage.setItem(UPDATE_EXPECTED_VERSION_KEY, update.version);
+    setUpdateStatus(`Installing update ${update.version}...`);
+    await update.downloadAndInstall(updateDownloadProgress);
     appUpdateInstalled = true;
     setUpdateStatus("Update installed. Relaunch to finish.");
-    appendLog(`Installed desktop Runner update ${pendingUpdate.version}.`);
+    appendLog(`Installed desktop Runner update ${update.version}.`);
     if (relaunchUpdateButton) {
       relaunchUpdateButton.hidden = false;
       if (document.activeElement === installUpdateButton || document.activeElement === document.body) relaunchUpdateButton.focus();
@@ -1188,19 +1202,26 @@ async function installPendingUpdate() {
 }
 
 // The last step of an update closes the app, and nothing on the native side asks before that.
-async function endsWorkForUpdate(yes) {
+async function endsWorkForUpdate(yes, onYes = () => {}) {
   const working = () => Boolean(childProcess || listenerStarting || pageState("home").running || pageState("home").privateRunning);
-  if (!working()) return true;
+  if (!working()) {
+    onYes();
+    return true;
+  }
   const agreed = await askKnowingListener({ title: "Close Runner for the update?", yes }, (listening) => listening
     ? "Listening stops, and a benchmark that is running will be interrupted. Afterwards, choose Start listening again."
     : "What is running on this machine now will be interrupted.");
-  if (agreed && childProcess) {
+  if (!agreed) return false;
+  onYes();
+  // A listener that was just being started is there after this.
+  await listenerSpawn;
+  if (childProcess) {
     const before = updateStatus?.textContent || "";
     setUpdateStatus("Stopping listening first. This can take up to half a minute.");
     await stopListening();
     setUpdateStatus(before);
   }
-  return agreed;
+  return true;
 }
 
 async function relaunchAfterUpdate() {
@@ -1849,16 +1870,19 @@ async function ensureRunnerListenerEvents() {
 }
 
 // The listener belongs to the native side, and goes on when the window loads its page again. This page takes it
-// over with what it said last. When it has said nothing yet, it is still starting.
+// over with what it said last about Hub and about its work. When it has said neither, it is still starting.
 let endedListener = null;
-function takeOverListener({ pid = null, last_assignment: last = null } = {}) {
+function takeOverListener({ pid = null, stopping = false, connection = null, last_words: said = [] } = {}) {
   if (!pid || pid === endedListener || childProcess) return false;
-  listenerStopAsked = false;
+  listenerStopAsked = stopping;
   listenerEnded = "";
-  listenerStarting = !last;
+  listenerStarting = !said.length;
+  // The saved connection can be another one by now.
+  if (connection?.runner_id) desktopConnectionKey = `${connection.runner_id}|${connection.api_url}`;
   childProcess = { rustManaged: true, pid, connectionKey: desktopConnectionKey };
+  desktopMachineSettings?.settle();
   setStatus("Listening", "good");
-  if (last) onListenerEvent({ ...last, replayed: true });
+  for (const words of said) onListenerEvent({ ...words, replayed: true });
   renderLocalReadinessChecklist();
   return true;
 }
@@ -2105,12 +2129,24 @@ function appendLog(message) {
     return;
   }
 
-  const timestamp = new Date().toLocaleTimeString();
-  logLines = [...logLines, `[${timestamp}] ${normalized}`].slice(-400);
-  if (logOutput) {
-    logOutput.textContent = logLines.join("\n");
-    logOutput.scrollTop = logOutput.scrollHeight;
+  const line = `[${new Date().toLocaleTimeString()}] ${normalized}`;
+  const dropped = logLines.length === 400 ? logLines[0] : null;
+  logLines = [...logLines, line].slice(-400);
+  if (!logOutput) return;
+  if (logLines.length === 1) {
+    logOutput.textContent = line;
+    return;
   }
+  // Somebody who reads or selects further up keeps their place. At its end the log follows.
+  const follows = logOutput.scrollHeight - logOutput.scrollTop - logOutput.clientHeight < 8;
+  const text = logOutput.firstChild;
+  if (dropped !== null) {
+    const height = logOutput.scrollHeight, top = logOutput.scrollTop;
+    text.deleteData(0, dropped.length + 1);
+    logOutput.scrollTop = top - (height - logOutput.scrollHeight);
+  }
+  text.appendData(`\n${line}`);
+  if (follows) logOutput.scrollTop = logOutput.scrollHeight;
 }
 
 function firstRunMessageFromEvent(payload = {}) {
@@ -3113,6 +3149,10 @@ function observedRuntimeFailureMessage(message = "") {
 
 async function runObservedRuntimeCheck() {
   const endpoint = observedRuntimeEndpointInput?.value.trim() || "";
+  if (heldBack()) {
+    if (observedRuntimeStatus) observedRuntimeStatus.textContent = heldBack();
+    throw new Error(heldBack());
+  }
   if (!endpoint) {
     const message = "Enter the localhost OpenAI-compatible endpoint that is already running.";
     if (observedRuntimeStatus) observedRuntimeStatus.textContent = message;
@@ -3492,8 +3532,11 @@ const keepPlace = (button, work) => {
     if (!moved) button.focus({ preventScroll: true });
     else if (button.closest("[data-runner-form]")) focusPairState();
   };
+  // Somebody who has pressed something else since has a place of their own.
+  const left = () => { moved = true; };
+  document.addEventListener("pointerdown", left, true);
   setTimeout(back);
-  return work.finally(back);
+  return work.finally(back).finally(() => document.removeEventListener("pointerdown", left, true));
 };
 
 async function beginListening({ confirmStarted = false }) {
@@ -3693,7 +3736,10 @@ async function connectRunnerInBrowser({ fromHome = false } = {}) {
 // A new connection is saved. What still listens with the old one stops first.
 async function oldListenerStopped() {
   try {
-    if (childProcess) await stopListening();
+    if (childProcess) {
+      sayPairing("Connected. Stopping the old listener first. This can take up to half a minute.");
+      await stopListening();
+    }
   } catch (error) {
     appendLog(`Could not stop the old listener: ${error.message || error}`);
   }
@@ -3881,6 +3927,10 @@ async function runDesktopSelfTest() {
 
 async function runNativeFirstRun() {
   if (nativeFirstRunBusy) return;
+  if (heldBack()) {
+    firstRunStatus.textContent = heldBack();
+    return;
+  }
   const modelPath = readFirstRunModelPath();
   const runtimePath = readFirstRunRuntimePath();
   const uploadRunId = readFirstRunUploadRunId();
@@ -4003,7 +4053,13 @@ async function stopRunner(question = {
 function stopListening() {
   if (listenerStop.of !== childProcess) {
     const of = childProcess, inSettings = document.activeElement?.closest("[data-runner-form]");
-    listenerStop = { of, done: endListening().finally(() => { if (listenerStop.of === of) listenerStop = { of: null, done: null }; renderPrimaryReadiness(); }) };
+    listenerStop = { of, failed: null, done: endListening().then(() => null, (error) => {
+      if (listenerStop.of === of) listenerStop.failed = of;
+      throw error;
+    }).finally(() => {
+      if (listenerStop.of === of) listenerStop = { of: null, done: null, failed: listenerStop.failed };
+      renderPrimaryReadiness();
+    }) };
     renderPrimaryReadiness();
     // The pressed button is off now. The line says what is going on.
     if (inSettings && focusLost()) focusPairState();
@@ -4057,9 +4113,12 @@ resetPairingButtons.forEach((button) => button.addEventListener("click", () => {
 startButtons.forEach((button) => button.addEventListener("click", () => keepPlace(button, startListening())));
 
 repairPairingButton?.addEventListener("click", () => {
-  resetPairing({ title: "Reconnect this machine?", yes: "Reconnect", after: "Then you approve this machine again in your browser. Until you do, it is not connected." })
+  // An address that cannot be used is found out before anything is removed.
+  Promise.resolve().then(usableApiUrl)
+    .then(() => resetPairing({ title: "Reconnect this machine?", yes: "Reconnect", after: "Then you approve this machine again in your browser. Until you do, it is not connected." }))
     .then((removed) => { if (removed) return connectInBrowser({ fromHome: true }); })
     .catch((error) => {
+      if (error.field) showField(error.field);
       sayPairing(error.unasked ? error.message : "Disconnecting did not finish. Try Disconnect again. The reason is in Activity, under Live Runner logs.");
       appendLog(`Could not prepare pairing recovery: ${error.message || error}`);
     });
@@ -4083,6 +4142,11 @@ if (logOutput) {
     shown = now;
   }).observe(logOutput);
 }
+// In a low window the last lines, with the reason, would be below the edge. Only the press that opens the log
+// moves the page: on a later visit it may stand open below what the reader came for.
+logDisclosure?.querySelector("summary")?.addEventListener("click", () => {
+  if (!logDisclosure.open) logDisclosure.addEventListener("toggle", () => logOutput?.scrollIntoView({ block: "nearest" }), { once: true });
+});
 
 clearLogsButton.addEventListener("click", () => {
   logLines = [];
@@ -4450,7 +4514,7 @@ document.querySelector('[data-home-primary]').onclick=()=>{
  else if(observedRuntimeCheckRunning){openModelCheck();const title=document.querySelector('[data-observed-runtime-panel] h2');title.tabIndex=-1;title.focus();title.scrollIntoView({block:'nearest'});}
  else {assignmentPanel?.scrollIntoView({block:'nearest'});assignmentTitle?.focus();}
 };
-const privateBenchmark=initPrivateBenchmark({invoke:loadTauriInvoke,onRun:()=>showDesktopPage('home')});
+const privateBenchmark=initPrivateBenchmark({invoke:loadTauriInvoke,heldBack,onRun:()=>showDesktopPage('home')});
 
 initModelDiscovery({benchmarkFile:path=>{openModelCheck();privateBenchmark?.chooseFile(path);},invoke:loadTauriInvoke,formatBytes,chooseFolder:async()=>{
   if(!await loadTauriInvoke())throw new Error('Desktop only');
@@ -4476,7 +4540,7 @@ initBackgroundSettings({invoke:loadTauriInvoke,listen:async callback=>{
 finishNotifications=initFinishNotifications({invoke:loadTauriInvoke});
 finishNotifications?.setConnectionKey(desktopConnectionKey);
 
- desktopMachineSettings=initMachineSettings({invoke:loadTauriInvoke,onName:name=>{if(name===machineName)return;machineName=name;renderConnection();}});
+ desktopMachineSettings=initMachineSettings({invoke:loadTauriInvoke,replaced:connectionReplaced,onName:(name,key)=>{if(name===machineName)return;machineName=name;if(name)window.localStorage.setItem(MACHINE_NAME_STORAGE_KEY,key+'\n'+name);renderConnection();}});
 
 initStartupSettings({invoke:loadTauriInvoke});
 initGpuSettings({invoke:loadTauriInvoke});

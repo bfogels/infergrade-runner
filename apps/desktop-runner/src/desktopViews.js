@@ -29,6 +29,13 @@ export function homePresentation(state = {}) {
       action: "Updating…",
       target: "wait",
     };
+  if (state.stopFailed)
+    return {
+      title: "Needs attention",
+      sentence: "Listening did not stop yet. Try again in a moment.",
+      action: "Open Settings",
+      target: "settings",
+    };
   if (state.running || state.privateRunning)
     return {
       title: "Running",
@@ -121,6 +128,13 @@ export function homePresentation(state = {}) {
       sentence: "Could not confirm whether new benchmarks are paused.",
       action: "Check pause setting",
       target: "pause-retry",
+    };
+  if (state.replaced)
+    return {
+      title: "Needs attention",
+      sentence: "Runner still listens with an earlier connection. Another program has saved a different one since.",
+      action: "Open Settings",
+      target: "settings",
     };
   // Before connecting, pausing is a choice about later. Connecting is still the next step.
   if (state.paused && state.paired)

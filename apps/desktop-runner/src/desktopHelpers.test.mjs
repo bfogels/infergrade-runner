@@ -776,6 +776,10 @@ test("the native side's words about its credential store become a next step", ()
   for (const plain of ["This machine is already connected. Disconnect it before connecting another account.", "Could not reach Hub. Check your connection and try again."]) assert.equal(connectingFailure(plain), plain);
   // While Runner goes on waiting for the approval, there is nothing to try again.
   assert.equal(connectingFailure("Could not reach Hub. Check your connection and try again.", { waiting: true }), "InferGrade cannot be reached at the moment. Runner keeps trying, and this code stays valid.");
+  const trouble = "Hub could not finish this connection. Check your connection and try again.";
+  assert.equal(connectingFailure(trouble, { waiting: true }), "InferGrade is having trouble. Runner keeps trying, and this code stays valid.");
+  assert.equal(connectingFailure(trouble), trouble);
+  for (const raw of ["Hub returned an invalid connection response.", "Could not read the Hub connection response."]) assert.match(connectingFailure(raw, { waiting: true }), /^InferGrade is having trouble\./, raw);
   assert.match(connectingFailure("could not replace runner token after x: y", { waiting: true }), /^This computer did not let Runner/);
 });
 

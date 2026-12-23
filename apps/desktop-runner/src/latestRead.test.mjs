@@ -239,8 +239,9 @@ test("A failed change whose fresh list also fails offers no Clear", async () => 
 
 test("a listener keeps the connection it began with, also when that was read later", () => {
   const cleared = [], none = { setConnectionKey() {} };
+  let settled = 0;
   const page = vm.createContext({
-    childProcess: { connectionKey: "" }, recentCompletion: null, homeResults: none, finishNotifications: none, desktopActivity: none, desktopMachineSettings: none,
+    childProcess: { connectionKey: "" }, recentCompletion: null, homeResults: none, finishNotifications: none, desktopActivity: none, desktopMachineSettings: { ...none, settle: () => { settled += 1; } },
     stoppedRunOnScreen: () => false, renderPrimaryReadiness() {}, renderAssignmentIdle: () => cleared.push("run"),
   });
   vm.runInContext(section('let desktopConnectionKey = "",', "let desktopMachineSettings = null;"), page);
@@ -252,6 +253,8 @@ test("a listener keeps the connection it began with, also when that was read lat
   assert.equal(read("two"), "one,one");
   assert.deepEqual(cleared, []);
   assert.equal(vm.runInContext("connectionReplaced()", page), true);
+  // An answer about the other one is no fault of the machine name on screen.
+  assert.equal(settled, 1);
   // Once it has ended, the run of the old connection is not a run of the new one.
   page.childProcess = null;
   vm.runInContext('setDesktopConnectionKey("two")', page);

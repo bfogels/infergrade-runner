@@ -228,7 +228,8 @@ export function renderPrivateHistory({
       "",
     )}<button type="button" data-private-history-refresh ${historyPending ? "disabled" : ""}>Check private history</button>`;
 }
-export function initPrivateBenchmark({ invoke, onRun = () => {} }) {
+// heldBack says why nothing can begin now, or nothing.
+export function initPrivateBenchmark({ invoke, onRun = () => {}, heldBack = () => "" }) {
   const panel = document.querySelector('[data-slot="private-benchmark"]'),
     runPanel = document.querySelector('[data-slot="private-running"]'),
     historyPanel = document.querySelector('[data-slot="private-history"]');
@@ -244,7 +245,10 @@ export function initPrivateBenchmark({ invoke, onRun = () => {} }) {
     return transport(command, args);
   };
   const controller = createPrivateBenchmarkController({
-    start: (args) => call("start_desktop_private_benchmark", args),
+    start: (args) => {
+      if (heldBack()) throw new Error(heldBack());
+      return call("start_desktop_private_benchmark", args);
+    },
     stop: (expectedPid) =>
       call("stop_desktop_private_benchmark", { expectedPid }),
     status: () => call("desktop_private_benchmark_status"),

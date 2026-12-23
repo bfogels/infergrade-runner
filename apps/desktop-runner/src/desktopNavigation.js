@@ -100,6 +100,7 @@ export function initDesktopNavigation() {
   frame.querySelector("[data-settings-logs]").onclick = () => {
     showDesktopPage("activity");
     document.querySelector(".log-disclosure").open = true;
+    document.querySelector("[data-log-output]").scrollIntoView({ block: "nearest" });
   };
   frame.querySelector("[data-copy-logs]").onclick = () =>
     navigator.clipboard

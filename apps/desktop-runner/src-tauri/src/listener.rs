@@ -27,16 +27,63 @@ pub(crate) struct ListenerProcess {
     child: Mutex<Option<CommandChild>>,
     work: Mutex<Option<background::WorkGuard>>,
     stopping: Mutex<Option<u32>>,
-    /// What the live listener said last about its work. The window can load its
-    /// page again while a benchmark runs, and the new page starts from this.
-    last_assignment: Mutex<Option<Value>>,
+    told: Mutex<ListenerTold>,
 }
 
-fn is_assignment_event(payload: &Value) -> bool {
-    matches!(
-        payload["type"].as_str(),
-        Some("assignment_update" | "assignment_idle")
-    )
+/// What a page needs to know of the live listener when it loads again, which
+/// the window can do while a benchmark runs.
+#[derive(Clone, Default)]
+struct ListenerTold {
+    /// The saved connection that the listener began with. Another program can
+    /// save a different one since.
+    connection: Option<Value>,
+    /// Its last word about its contact with Hub and its last word about its
+    /// work, in the order it said them. It says neither again by itself.
+    last_words: Vec<Value>,
+}
+
+/// The two subjects that a listener's last words are kept for.
+#[derive(PartialEq)]
+enum Subject {
+    Contact,
+    Work,
+}
+
+/// The page reads the same lines: hubContactFromLine in desktopHelpers.js.
+fn subject_of(payload: &Value) -> Option<Subject> {
+    match payload["type"].as_str()? {
+        "assignment_update" | "assignment_idle" => Some(Subject::Work),
+        "stdout" | "stderr" => {
+            let line = payload["line"].as_str()?;
+            [
+                "✓ Runner connected",
+                "✓ Hub connection restored.",
+                "Hub connection interrupted: ",
+            ]
+            .iter()
+            .any(|start| line.starts_with(start))
+            .then_some(Subject::Contact)
+        }
+        _ => None,
+    }
+}
+
+impl ListenerTold {
+    fn hear(&mut self, payload: &Value, now_ms: u64) {
+        let Some(subject) = subject_of(payload) else {
+            return;
+        };
+        let earlier = self
+            .last_words
+            .iter()
+            .position(|words| subject_of(words).as_ref() == Some(&subject))
+            .map(|place| self.last_words.remove(place));
+        self.last_words.push(if subject == Subject::Work {
+            assignment_to_keep(earlier.as_ref(), payload, now_ms)
+        } else {
+            payload.clone()
+        });
+    }
 }
 
 /// Keeps when this listener first spoke of the run, so that a new page does not
@@ -52,21 +99,55 @@ fn assignment_to_keep(last: Option<&Value>, payload: &Value, now_ms: u64) -> Val
 }
 
 /// A listener that is alive has a process id. Without one there is nothing to tell.
-fn listener_status(pid: Option<u32>, last_assignment: Option<Value>) -> Value {
-    json!({"pid": pid, "last_assignment": pid.and(last_assignment)})
+fn listener_status(pid: Option<u32>, stopping: Option<u32>, told: &ListenerTold) -> Value {
+    match pid {
+        Some(_) => json!({
+            "pid": pid,
+            "stopping": stopping == pid,
+            "connection": told.connection,
+            "last_words": told.last_words,
+        }),
+        None => json!({"pid": null}),
+    }
 }
 
 impl ListenerProcess {
     fn status(&self, child: &Option<CommandChild>) -> Result<Value, String> {
-        let last = self
-            .last_assignment
-            .lock()
-            .map_err(|_| "listener state is unavailable".to_string())?;
+        let unavailable = || "listener state is unavailable".to_string();
+        let stopping = *self.stopping.lock().map_err(|_| unavailable())?;
+        let told = self.told.lock().map_err(|_| unavailable())?;
         Ok(listener_status(
             child.as_ref().map(CommandChild::pid),
-            last.clone(),
+            stopping,
+            &told,
         ))
     }
+}
+
+/// The worker writes its events to standard error, beside its ordinary lines,
+/// so both streams are heard and passed on in the same way.
+fn hear_listener(
+    told: &Mutex<ListenerTold>,
+    stream_type: &str,
+    text: &str,
+    pid: u32,
+    now_ms: u64,
+    sensitive_values: &[String],
+) -> Vec<Value> {
+    let mut events = listener_events_from_output(stream_type, text, sensitive_values);
+    for payload in &mut events {
+        payload["listener_pid"] = json!(pid);
+        if let Ok(mut told) = told.lock() {
+            told.hear(payload, now_ms);
+        }
+    }
+    events
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_millis() as u64)
 }
 
 /// Reads only. It starts nothing and touches no saved credential.
@@ -247,8 +328,13 @@ pub(crate) fn start_runner_listener(
         .spawn()
         .map_err(|error| format!("could not start Runner listener: {error}"))?;
     let pid = child.pid();
-    if let Ok(mut last) = state.last_assignment.lock() {
-        *last = None;
+    if let Ok(mut told) = state.told.lock() {
+        *told = ListenerTold {
+            connection: profile
+                .as_ref()
+                .map(|saved| json!({"runner_id": saved["runner_id"], "api_url": saved["api_url"]})),
+            last_words: Vec::new(),
+        };
     }
     *child_slot = Some(child);
     *work_slot = Some(work_guard);
@@ -257,35 +343,23 @@ pub(crate) fn start_runner_listener(
 
     let event_app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let pass_on = |stream_type: &str, bytes: &[u8]| {
+            let heard = hear_listener(
+                &event_app.state::<ListenerProcess>().told,
+                stream_type,
+                &String::from_utf8_lossy(bytes),
+                pid,
+                now_ms(),
+                &sensitive_values,
+            );
+            for payload in heard {
+                emit_listener_event(&event_app, payload);
+            }
+        };
         while let Some(event) = events.recv().await {
             match event {
-                CommandEvent::Stdout(bytes) => {
-                    let line = String::from_utf8_lossy(&bytes);
-                    for mut payload in
-                        listener_events_from_output("stdout", &line, &sensitive_values)
-                    {
-                        payload["listener_pid"] = json!(pid);
-                        if is_assignment_event(&payload) {
-                            let listener_state = event_app.state::<ListenerProcess>();
-                            if let Ok(mut last) = listener_state.last_assignment.lock() {
-                                let now_ms = SystemTime::now()
-                                    .duration_since(UNIX_EPOCH)
-                                    .map_or(0, |now| now.as_millis() as u64);
-                                *last = Some(assignment_to_keep(last.as_ref(), &payload, now_ms));
-                            };
-                        }
-                        emit_listener_event(&event_app, payload);
-                    }
-                }
-                CommandEvent::Stderr(bytes) => {
-                    let line = String::from_utf8_lossy(&bytes);
-                    for mut payload in
-                        listener_events_from_output("stderr", &line, &sensitive_values)
-                    {
-                        payload["listener_pid"] = json!(pid);
-                        emit_listener_event(&event_app, payload);
-                    }
-                }
+                CommandEvent::Stdout(bytes) => pass_on("stdout", &bytes),
+                CommandEvent::Stderr(bytes) => pass_on("stderr", &bytes),
                 CommandEvent::Error(error) => emit_listener_event(
                     &event_app,
                     json!({"type": "error", "listener_pid":pid, "detail": redact_listener_text(&error, &sensitive_values)}),
@@ -419,24 +493,111 @@ fn request_listener_stop(state: &ListenerProcess, expected_pid: u32) -> Result<V
 mod tests {
     use super::{
         assignment_to_keep, build_listener_start_plan, desktop_assignment_event_from_line,
-        is_assignment_event, listener_events_from_output, listener_start_arguments,
-        listener_status, redact_listener_text,
+        hear_listener, listener_events_from_output, listener_start_arguments, listener_status,
+        redact_listener_text, subject_of, ListenerTold, Subject,
     };
     use serde_json::json;
+    use std::sync::Mutex;
+
+    /// The last words that are kept after the worker has written this.
+    fn told_after(stream_type: &str, output: &str) -> ListenerTold {
+        let told = Mutex::new(ListenerTold::default());
+        hear_listener(&told, stream_type, output, 42, 1_000, &["secret".into()]);
+        told.into_inner().unwrap()
+    }
 
     #[test]
-    fn a_page_that_loads_again_learns_what_the_live_listener_does() {
-        let update = json!({"type": "assignment_update", "phase": "Running", "listener_pid": 42});
-        assert!(is_assignment_event(&update));
-        assert!(is_assignment_event(&json!({"type": "assignment_idle"})));
-        for other in ["stdout", "stderr", "error", "terminated"] {
-            assert!(!is_assignment_event(&json!({"type": other})));
-        }
-        assert_eq!(
-            listener_status(Some(42), Some(update.clone())),
-            json!({"pid": 42, "last_assignment": update})
+    fn a_page_that_loads_again_learns_what_the_live_listener_said_on_either_stream() {
+        // The worker writes everything to standard error.
+        let output = include_str!(
+            "../../../../python/runner-core/tests/fixtures/desktop_listener_events.txt"
         );
-        // Its time counts from the first word about it, and that of the next run from its own.
+        for stream_type in ["stderr", "stdout"] {
+            let told = told_after(stream_type, output);
+            let status = listener_status(Some(42), None, &told);
+            assert_eq!(status["pid"], 42);
+            assert_eq!(status["stopping"], false);
+            let words = status["last_words"].as_array().unwrap();
+            assert_eq!(words.len(), 1);
+            assert_eq!(words[0]["phase"], "Complete");
+            assert_eq!(words[0]["listener_pid"], 42);
+            assert_eq!(words[0]["first_seen_ms"], 1_000);
+        }
+        // What is kept is redacted like what is passed on.
+        let told = told_after(
+            "stderr",
+            "Hub connection interrupted: secret refused. Retrying quietly.\n",
+        );
+        assert!(!told.last_words[0].to_string().contains("secret"));
+    }
+
+    #[test]
+    fn the_last_word_about_hub_and_about_work_keep_their_order() {
+        let idle = "INFERGRADE_DESKTOP_EVENT {\"type\": \"assignment_idle\"}";
+        let connected = "✓ Runner connected · waiting for benchmarks from Hub.";
+        let lost = "Hub connection interrupted: <urlopen error timed out>. Retrying quietly.";
+        let back = "✓ Hub connection restored.";
+        let kept = |lines: &[&str]| -> Vec<String> {
+            told_after("stderr", &lines.join("\n"))
+                .last_words
+                .iter()
+                .map(|words| {
+                    words["line"]
+                        .as_str()
+                        .or(words["type"].as_str())
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
+        };
+        assert_eq!(kept(&[connected]), [connected]);
+        assert_eq!(kept(&[connected, idle]), [connected, "assignment_idle"]);
+        assert_eq!(kept(&[connected, idle, lost]), ["assignment_idle", lost]);
+        assert_eq!(kept(&[idle, lost, back, idle]), [back, "assignment_idle"]);
+        // Other lines and events say nothing about either.
+        let paused = "INFERGRADE_DESKTOP_EVENT {\"type\": \"admission_status\", \"paused\": true}";
+        assert_eq!(kept(&["Claimed run run_1.", paused]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_worker_still_says_what_is_listened_for() {
+        let worker =
+            include_str!("../../../../python/runner-core/src/infergrade/worker/listener.py");
+        for start in [
+            "✓ Runner connected",
+            "✓ Hub connection restored.",
+            "Hub connection interrupted: ",
+        ] {
+            assert!(
+                worker.contains(&format!("emit_progress(\"{start}")),
+                "{start}"
+            );
+            assert!(
+                subject_of(&json!({"type": "stderr", "line": start})) == Some(Subject::Contact)
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_names_the_stop_and_the_connection_of_the_live_listener_only() {
+        let connection = json!({"runner_id": "runner_1", "api_url": "https://hub.test/"});
+        let told = ListenerTold {
+            connection: Some(connection.clone()),
+            last_words: vec![],
+        };
+        let live = listener_status(Some(42), Some(42), &told);
+        assert_eq!(live["stopping"], true);
+        assert_eq!(live["connection"], connection);
+        // A stop of an earlier listener is not one of this one.
+        assert_eq!(
+            listener_status(Some(42), Some(41), &told)["stopping"],
+            false
+        );
+        assert_eq!(listener_status(None, None, &told), json!({"pid": null}));
+    }
+
+    #[test]
+    fn the_time_of_a_run_counts_from_the_first_word_about_it() {
         let first = assignment_to_keep(None, &json!({"run_id": "run_a", "progress": 5}), 1_000);
         let later = assignment_to_keep(Some(&first), &json!({"run_id": "run_a"}), 9_000);
         let next = assignment_to_keep(Some(&later), &json!({"run_id": "run_b"}), 12_000);
@@ -453,11 +614,6 @@ mod tests {
             assert_eq!(kept["first_seen_ms"], json!(expected));
         }
         assert_eq!(first["progress"], json!(5));
-        // What an earlier listener said does not outlive it.
-        assert_eq!(
-            listener_status(None, Some(update)),
-            json!({"pid": null, "last_assignment": null})
-        );
     }
 
     #[test]

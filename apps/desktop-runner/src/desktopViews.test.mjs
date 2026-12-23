@@ -39,6 +39,11 @@ test("Home represents every execution source and prioritizes connection recovery
   );
   for (const patch of [{ running: true }, { privateRunning: true }])
     assert.equal(homePresentation({ ...ready, ...patch }).title, "Running");
+  // A stop that did not happen comes before the benchmark that goes on because of it.
+  assert.match(homePresentation({ ...ready, running: true, hasRun: true, stopFailed: true }).sentence, /^Listening did not stop yet/);
+  // Another saved connection waits for the benchmark under way, and comes before a next one or a pause.
+  assert.equal(homePresentation({ ...ready, running: true, replaced: true }).title, "Running");
+  for (const state of [{}, { paused: true }]) assert.match(homePresentation({ ...ready, ...state, replaced: true }).sentence, /^Runner still listens with an earlier connection/);
   assert.equal(homePresentation({ ...ready, paused: true }).target, "resume");
   assert.equal(
     homePresentation({ ...ready, paused: true, authFailure: true }).target,
@@ -279,7 +284,9 @@ test("Unconnected machine field explains why naming is unavailable", () => {
   assert.match(renderMachine({}), /Connect this machine to name it/);
   assert.match(renderMachine({}), /<h2>Machine name<\/h2>/);
   assert.match(renderMachine({}), /<input[^>]*disabled/);
-  assert.match(renderMachine({ key: "runner|hub", name: "My Mac" }), /value="My Mac"/);
+  assert.match(renderMachine({ key: "runner|hub", name: "My Mac" }), /value="My Mac" >/);
+  // A name would go to the other connection's machine.
+  assert.match(renderMachine({ key: "runner|hub", name: "My Mac", held: true }), /value="My Mac" disabled>/);
 });
 test("Settings has one Hugging Face heading after token hydration", async () => {
   const { renderHf } = await import("./hfCredentials.js");

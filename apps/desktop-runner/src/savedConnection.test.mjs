@@ -192,12 +192,16 @@ test("where an update closes the app, nothing starts to listen from the press on
       updateStatus: { textContent: "Update 9 is available." }, setUpdateStatus: (words) => { page.updateStatus.textContent = words; },
       checkUpdateButton: button(), installUpdateButton: button(), relaunchUpdateButton: button(), localStorage: { setItem() {}, removeItem() {} }, document: { body: {}, activeElement: null },
     });
-    if (!stops) page.stopListening = async () => { throw new Error("still there"); };
+    const stopping = stops ? page.stopListening : async () => { throw new Error("still there"); };
+    const during = [];
+    page.stopListening = async () => { during.push(page.closingForUpdate); return stopping(); };
     vm.runInContext(section("async function installPendingUpdate() {", "async function relaunchAfterUpdate("), page);
     await page.installPendingUpdate();
-    return { calls, seen, says: page.updateStatus.textContent, closing: page.closingForUpdate };
+    return { calls, seen, during, says: page.updateStatus.textContent, closing: page.closingForUpdate };
   };
   assert.deepEqual((await installed({})).seen, [true]);
+  // A stop takes a while, and nothing may start to listen meanwhile.
+  assert.deepEqual((await installed({ listening: true, yes: true })).during, [true]);
   assert.deepEqual((await installed({ closes: false, listening: true })).calls, ["install"]);
   assert.deepEqual((await installed({ closes: false })).seen, [false]);
   assert.deepEqual((await installed({ listening: true, yes: true })).calls, ["question", "stop", "install"]);
@@ -214,21 +218,33 @@ test("a page that loads again takes over the listener that is there, with what i
     Object.assign(page, { childProcess: null, listenerStarting: false, listenerStopAsked: true, desktopConnectionKey: "r|u", listenerEnded: "later", ...state });
     return page.takeOverListener(status);
   };
+  let settled = 0;
+  page.desktopMachineSettings = { settle: () => { settled += 1; } };
   page.onListenerEvent = (payload) => heard.push(payload);
   vm.runInContext(section("let endedListener = null;", "async function findListener() {"), page);
-  const last = { type: "assignment_update", run_id: "run_1", phase: "Running" };
-  assert.equal(over({ pid: 7, last_assignment: last }), true);
+  const last = { type: "assignment_update", run_id: "run_1", phase: "Running" }, lost = { type: "stderr", line: "Hub connection interrupted: x Retrying quietly." };
+  assert.equal(over({ pid: 7, last_words: [last] }), true);
   assert.deepEqual([page.childProcess.pid, page.childProcess.connectionKey, page.listenerStarting, page.listenerEnded, page.listenerStopAsked], [7, "r|u", false, "", false]);
   assert.deepEqual(heard.map((payload) => ({ ...payload })), [{ ...last, replayed: true }]);
+  // Its last words are heard in the order it said them. One about Hub alone is enough to know that it is not starting.
+  over({ pid: 7, last_words: [last, lost] });
+  assert.deepEqual(heard.map((payload) => payload.type), ["assignment_update", "stderr"]);
+  over({ pid: 7, last_words: [lost] });
+  assert.equal(page.listenerStarting, false);
+  // It can be on its way to its end, and listen with another connection than the saved one.
+  over({ pid: 7, stopping: true, connection: { runner_id: "old", api_url: "u" }, last_words: [last] });
+  assert.deepEqual([page.listenerStopAsked, page.childProcess.connectionKey, page.desktopConnectionKey], [true, "old|u", "old|u"]);
+  // The machine name is one of the saved connection, so it hears of it.
+  assert.equal(settled, 4);
   // One that has said nothing yet is still starting.
-  over({ pid: 7, last_assignment: null });
+  over({ pid: 7, last_words: [] });
   assert.equal(page.listenerStarting, true);
   assert.deepEqual(heard, []);
-  for (const none of [{}, { pid: null, last_assignment: null }]) assert.equal(over(none), false);
+  for (const none of [{}, { pid: null }]) assert.equal(over(none), false);
   assert.equal(page.childProcess, null);
   // It can end between the question and the answer.
   vm.runInContext("endedListener = 7", page);
-  assert.equal(over({ pid: 7, last_assignment: last }), false);
+  assert.equal(over({ pid: 7, last_words: [last] }), false);
   const mine = { pid: 8 };
   assert.equal(over({ pid: 9 }, { childProcess: mine }), false);
   assert.equal(page.childProcess, mine);
@@ -293,4 +309,38 @@ test("a control that was just hidden or switched off has lost the keyboard", () 
   assert.equal(lost(on("[hidden]")), true);
   assert.equal(lost(on("[hidden] *")), true);
   assert.equal(lost(on()), false);
+});
+test("while an update is installed no local check begins, no panel offers to listen, and each says why", async () => {
+  const said = [], spoken = {}, page = vm.createContext({
+    closingForUpdate: true, nativeFirstRunBusy: false, observedRuntimeStatus: spoken, firstRunStatus: { set textContent(words) { said.push(words); } },
+    observedRuntimeEndpointInput: { value: "http://127.0.0.1:8000/v1" }, readFirstRunModelPath: () => { throw new Error("it began"); },
+  });
+  vm.runInContext([section("const heldBack =", "\n"), section("async function runNativeFirstRun() {", "const runtimePath = readFirstRunRuntimePath();") + "}", section("async function runObservedRuntimeCheck() {", "  if (!endpoint) {") + '  throw new Error("it began"); }'].join("\n"), page);
+  await page.runNativeFirstRun();
+  assert.match(said.join(), /^An update is being installed\. Start this again once Runner is open again\.$/);
+  await assert.rejects(page.runObservedRuntimeCheck(), /An update is being installed/);
+  assert.match(spoken.textContent, /An update is being installed/);
+  page.closingForUpdate = false;
+  await assert.rejects(page.runNativeFirstRun(), /it began/);
+  await assert.rejects(page.runObservedRuntimeCheck(), /it began/);
+  const button = {}, panel = vm.createContext({
+    closingForUpdate: false, childProcess: null, listenerStarting: false, removingConnection: false, resetPairingButtons: [], assignmentStartListeningButton: button, assignmentDismissButton: null,
+    assignmentPanel: { dataset: { state: "waiting-for-listener" } }, document: { querySelector: () => null }, isTauriRuntime: () => true, nothingSaved: () => false, setRunnerButtonsDisabled() {},
+    connecting: () => false, canListen: () => true, listenerStopping: () => false, stoppedRunOnScreen: () => false, assignmentOnScreen: () => true,
+  });
+  vm.runInContext(section("function renderRunnerButtons() {", "  // A run that came through a Hub link keeps") + "}", panel);
+  panel.renderRunnerButtons();
+  assert.equal(button.hidden, false);
+  panel.closingForUpdate = true;
+  panel.renderRunnerButtons();
+  assert.equal(button.hidden, true);
+});
+test("the name that Hub gave is remembered for its own connection only", () => {
+  let kept = "r|u\nKitchen Mac";
+  const page = vm.createContext({ window: { localStorage: { getItem: () => kept } }, MACHINE_NAME_STORAGE_KEY: "", desktopConnectionKey: "r|u" });
+  vm.runInContext(section("const nameFromHub =", "};") + "}; name = nameFromHub;", page);
+  assert.equal(page.name(), "Kitchen Mac");
+  page.desktopConnectionKey = "r2|u";
+  assert.equal(page.name(), "");
+  for (kept of [null, "", "\nx"]) { page.desktopConnectionKey = ""; assert.equal(page.name(), ""); }
 });

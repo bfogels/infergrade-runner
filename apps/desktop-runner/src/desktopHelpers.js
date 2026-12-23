@@ -949,6 +949,8 @@ export function connectionLines({
 // The native side's own words can end up in the line above.
 export const connectingFailure = (message = "", { waiting = false } = {}) => waiting && hubNotReached(message)
   ? "InferGrade cannot be reached at the moment. Runner keeps trying, and this code stays valid."
+  : waiting && /^(Hub (could not finish this connection|returned an invalid connection response)|Could not read the Hub connection response)\b/.test(message)
+  ? "InferGrade is having trouble. Runner keeps trying, and this code stays valid."
   : /could not (?:load|save|replace|clear) runner token|credential stor(?:e|age)|runner profile/i.test(String(message))
   ? "This computer did not let Runner use its credential store, so this machine was not connected. Allow access, then try again."
   : String(message);
