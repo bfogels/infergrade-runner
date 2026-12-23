@@ -708,5 +708,5 @@ generation attempt, excluding independent offline regrades. Receipts are unsigne
 The version 1 pilot_only projection binds to the canonical Runner plan digest. Only a
 complete 300-answer panel with matching native, fresh EvalScope and author grades has
 strict_passed. Incomplete attempts report counts and seconds. Unresolved regrades
-return refused without a score. Ambiguous wire histories fail closed with local receipts
-only. Inline tags and separate reasoning are independent counts. No ranking or admission.
+return refused without a score. Ambiguous wire histories fail closed. interrupted_cost returns closed receipt charges
+only for an outstanding draw, without inferring an answer count. Inline tags and separate reasoning are independent counts. No ranking or admission.

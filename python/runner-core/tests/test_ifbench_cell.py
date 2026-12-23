@@ -121,7 +121,7 @@ class Cell(unittest.TestCase):
 
     def test_ambiguous_draw_cannot_repeat(self):
         def interrupted(folder, *args):
-            (folder / "wire/000.json").write_text("{}")
+            (folder / "wire/000.json").write_text(json.dumps({"body": {"prompt": SECRET}}))
             return "deadline"
 
         for adapter in (interrupted, self.fail):
@@ -129,6 +129,13 @@ class Cell(unittest.TestCase):
                 self.step(adapter)
         receipt = pilot.read(self.root / "attempts/try1/receipt.json")
         self.assertGreaterEqual(receipt["seconds"], 1)
+        cost = pilot.interrupted_cost(self.root, self.req, {}, self.panel, ROWS)
+        self.assertEqual(cost["seconds_charged"], receipt["seconds"])
+        self.assertIsNone(cost["answered"])
+        self.assertNotIn(SECRET, json.dumps(cost))
+        (self.root / "attempts/try1/private/wire/000.json").write_text("{}")
+        with self.assertRaises(pilot.Refused):
+            pilot.interrupted_cost(self.root, self.req, {}, self.panel, ROWS)
 
     def test_protocol_drift(self):
         for change in ("sampler", "template", "pid"):

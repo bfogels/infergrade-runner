@@ -571,3 +571,43 @@ def advance(root, setups, archive, cache):
 def _admitted_executor():
     # A separate review must bind _managed_execute here. No caller/CLI override.
     raise Refused("managed execution pending protocol review")
+
+
+def interrupted_cost(root, req, receipt, panel, rows):
+    """Read closed receipts for an ambiguous last draw. Never grant resume or score.
+
+    A reservation can reach the model even when the log or reply was lost. Report
+    only charged seconds and attempt count, never infer zero cost or answer count.
+    """
+    cell = root / "attempts"
+    require(not root.is_symlink() and not cell.is_symlink()
+            and not any(p.is_symlink() for p in cell.rglob("*")), "linked history")
+    checkpoint = cell / "checkpoint.json"
+    state = read(checkpoint)
+    require(set(state) == {"attempts", "complete"} and state["complete"] is False, "no closed interruption")
+    entries = state["attempts"]
+    require(1 <= len(entries) <= TRIES and set(p.name for p in cell.iterdir()) ==
+            {"checkpoint.json", *("try%d" % i for i in range(1, len(entries) + 1))}, "unknown attempts")
+    elapsed = carried = 0
+    previous = None
+    plan = digest([digest(plans.plan(plans.IFBENCH)), req, receipt, panel, rows])
+    for number, entry in enumerate(entries, 1):
+        folder = cell / ("try%d" % number)
+        private = folder / "private"
+        same(entry, read(folder / "receipt.json"), "contradictory receipt")
+        same(entry["reservation"], dict(plan=plan, cell=0, number=number, previous=previous,
+                                        carried=carried, spent=elapsed), "wrong reservation")
+        same(read(private / "start.json"), entry["reservation"], "start changed")
+        same(tree(private), entry["files"], "files changed")
+        require(natural(entry["seconds"]) and entry["seconds"] > 0 and natural(entry["calls"])
+                and entry["outcome"] != "finished", "invalid charge")
+        elapsed += entry["seconds"]
+        carried += entry["calls"]
+        previous = digest(entry)
+    require(carried < COUNT and 0 < elapsed <= 2**53, "invalid accounting")
+    wire = read(private / "wire" / ("%03d.json" % carried))
+    require(set(wire) == {"body"}, "no outstanding draw")
+    same(state, read(checkpoint), "concurrent update")
+    return dict(version=1, scope="pilot_only", state="ambiguous", attempts=len(entries),
+                seconds_charged=elapsed, strict_passed=None, answered=None, regrade="none",
+                inline_think=None, separate_reasoning=None, plan_sha256=digest(plans.plan(plans.IFBENCH)))
