@@ -19,6 +19,9 @@ test('a poll asks quietly: a line that is there is not said again, and results t
  const before=calls;await c.refresh({quiet:true});await c.refresh({quiet:true});assert.equal(calls,before);assert.equal(said.length,4);
  // Pressing Retry shows that something is under way.
  answer=()=>{throw Error();};c.setRun('run_b');await c.refresh();said.length=0;const retry=c.refresh();assert.match(said[0],/disabled>Retry/);await retry;
+ // Also when a quiet look is under way: that one is then shown, and Hub is not asked twice.
+ const slow=deferred();answer=()=>slow.promise;const asked=calls,quiet=c.refresh({quiet:true});said.length=0;await c.refresh();assert.match(said[0],/disabled>Retry/);assert.equal(calls,asked+1);
+ slow.resolve({run_id:'run_b',results:[{result_id:'r',title:'T',deployment_profile:'P',kind:'report'}]});await quiet;assert.match(said.at(-1),/Accepted by Hub\./);assert.equal(calls,asked+1);
 });
 test('results that could not be found or read are looked for again when the saved connection is read again, and only then',async()=>{
  const was=globalThis.document;globalThis.document={querySelector:()=>({})};

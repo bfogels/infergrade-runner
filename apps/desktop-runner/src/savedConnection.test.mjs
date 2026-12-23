@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { createLatestRead } from "./latestRead.js";
-import { normalizeDesktopApiUrl } from "./desktopHelpers.js";
+import { normalizeDesktopApiUrl, pairingFailureMessage } from "./desktopHelpers.js";
 
 // The three ways that remove or replace what is saved, taken from main.js and run here.
 const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
@@ -122,13 +122,31 @@ test("the reason about an address goes with the address, and other words stay", 
   const said = await vm.runInContext("UNUSABLE_URL", page), field = page.form.elements.apiUrl;
   page.sayPairing = (words) => { page.pairingWords = words; };
   const after = (words, address) => { page.pairingWords = words; field.value = address; page.changed(); return page.pairingWords; };
-  assert.equal(after(said, "http://infergrade.com"), said);
-  assert.equal(after(said, "https://infergrade.com"), "");
+  // "Connect with code" says it with other words, because its code is still good.
+  for (const reason of [said, pairingFailureMessage("Hub URL must include a host.")]) {
+    assert.equal(after(reason, "http://infergrade.com"), reason);
+    assert.equal(after(reason, "https://infergrade.com"), "");
+  }
   assert.equal(after("Pairing did not finish.", "https://infergrade.com"), "Pairing did not finish.");
   // The same when a usable one is used without that event.
   page.pairingWords = said;
   assert.equal(vm.runInContext("usableApiUrl()", page), "u");
   assert.equal(page.pairingWords, "");
+});
+test("what was said before the first look at the saved connection stays, and goes with the next news", () => {
+  const said = [], node = () => ({ contains: () => false }), page = vm.createContext({
+    pairingRead: "pending", pairingWords: "", pairingWordsFor: "", savedTokenAvailable: false, runnerProfileAvailable: false, pairingAuthFailure: null, childProcess: null,
+    listenerStarting: false, listenerEnded: "", listenerTrouble: "", llamaRuntimeInstalling: false, llamaRuntimeAvailable: true, engineFailure: "", machineName: "", connectionLabel: "",
+    isTauriRuntime: () => true, pageState: () => ({}), pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, connecting: () => false, connectionReplaced: () => false,
+    listenerStopping: () => false, listenerNotStopped: () => false, savedRunOnScreen: () => "", nameFromHub: () => "", connectionLines: () => ["Connect this machine", ""], focusPairState: () => {},
+    pairState: "state", tokenState: "token", setWords: (where, words) => { if (where === "state") said.push(words); }, document: { documentElement: { dataset: {} }, querySelector: node },
+  });
+  vm.runInContext(section("function renderConnection() {", "// A status that is written again"), page);
+  const now = (change = {}) => { Object.assign(page, change); page.renderConnection(); return said.at(-1); };
+  assert.equal(now({ pairingWords: "Paste it below." }), "Paste it below.");
+  assert.equal(now({ pairingRead: "known" }), "Paste it below.");
+  assert.equal(now(), "Paste it below.");
+  assert.equal(now({ savedTokenAvailable: true, runnerProfileAvailable: true }), "Connect this machine");
 });
 test("what listens is stopped before its connection goes, and the question says so", async () => {
   for (const [press, options, after] of [

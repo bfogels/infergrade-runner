@@ -7,6 +7,12 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- The desktop app says what it is doing while it connects, waits for your approval, starts,
+  listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
+  works from Home. The app removes or replaces a saved connection only after you say yes,
+  unless nothing is saved.
+- A running benchmark stays on screen when the desktop app's page loads again. Home looks
+  for your accepted results again once the saved connection can be read.
 - Keeps the reason for a failed run on the desktop app's Home, with its repair button, until
   another run starts or you dismiss it. Both vanished about a second after the failure. A full
   disk now leads to model storage, and a Hugging Face token is asked for only when Hugging

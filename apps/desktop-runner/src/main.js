@@ -566,8 +566,9 @@ function renderConnection() {
     stopping: listenerStopping(), stopFailed: listenerNotStopped(), paused, replaced,
   });
   const known = [pairingRead, savedTokenAvailable, runnerProfileAvailable, refused, listening, listenerStarting, listenerStopping(), listenerNotStopped(), listenerEnded, offline, paused, replaced].join();
-  if (!pairingWordsFor) pairingWordsFor = known;
-  if (!connecting() && pairingWordsFor !== known) pairingWords = "";
+  // The first look at the saved connection is no news about what was said before it, such as after a link from Hub.
+  if (!pairingWordsFor && pairingRead !== "pending") pairingWordsFor = known;
+  if (!connecting() && pairingWordsFor && pairingWordsFor !== known) pairingWords = "";
   setWords(pairState, pairingWords || line);
   // Below what connecting said about a code or a failure, the line about the browser would be about something else.
   setWords(tokenState, !paired && (connecting() || pairingWords) ? "" : detail);
@@ -2508,7 +2509,8 @@ function readApiUrl() {
 // Looked at before anything is asked or removed. The field is in a closed part of Settings.
 const UNUSABLE_URL = "This Hub URL cannot be used. Check it, then try again.";
 // It is about the address that was there, and goes with it, also when nothing else comes of the press.
-const urlCorrected = () => { if (pairingWords === UNUSABLE_URL) sayPairing(""); };
+// "Connect with code" ends the same reason with other words, because its code is still good.
+const urlCorrected = () => { if (pairingWords.startsWith("This Hub URL cannot be used.")) sayPairing(""); };
 form.elements.apiUrl.addEventListener("change", () => {
   try {
     normalizeDesktopApiUrl(form.elements.apiUrl.value);
