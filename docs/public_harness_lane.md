@@ -185,9 +185,12 @@ Unknown fields are refused. There is no simulated mode.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
   earlier attempts and killed ones. The total-token limit is checked after each
   reply, so one reply can pass it; that run gets no score.
-- **One reply's time.** `request_timeout_seconds` (5 to 7200) is how long the harness waits for one reply. If it takes longer,
-  the harness gives up on it and the run gets no score. On Inspect panels made before this was fixed, a shorter value
-  was not enforced, and no reply could take longer than 1800 seconds, whatever the request said.
+- **How long a server may be silent.** `request_timeout_seconds` (5 to 7200) is how long the harness waits for the next bytes
+  of a reply. If none come in that time, it gives up on the request, and an item that stays without a reply leaves the run without a score. This is no
+  limit on how long a reply or an item takes: each piece that arrives starts the time again, and the harness can ask again.
+  Only a server that sends nothing before the reply is finished is held to it for the whole reply. So the setting does not show that each reply came within
+  that time. Only `wall_seconds` limits the run. On Inspect panels made before this was fixed, Inspect
+  waited 1800 seconds for the next bytes, whatever the request said.
 - **The reply limit's name.** Inspect takes a model name with an "o" before a digit, such as `olmo3`, or with `gpt-5`, for
   an OpenAI reasoning model. It then sends `max_completion_tokens` instead of `max_tokens`. The code of llama-server and of vLLM
   reads both. Another attached server may not, and then a reply can pass the limit. Such a run gets no score.

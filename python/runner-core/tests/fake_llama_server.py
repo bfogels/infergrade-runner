@@ -180,7 +180,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        pause = BEHAVIOR.pop("first_reply_in_pieces", None) if "choices" in payload else None  # seconds of silence before each next piece
+        for piece in (data[:5], data[5:10]) if pause else ():
+            self.wfile.write(piece)
+            self.wfile.flush()
+            time.sleep(pause)
+        self.wfile.write(data[10:] if pause else data)
+        if pause:
+            open(MODEL + ".in_pieces", "w", encoding="utf-8").close()
 
     def do_GET(self):
         if self.path == "/props":

@@ -917,10 +917,10 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
 
 
-def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, reply_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
-    """`reply_seconds` is for a run. A regrade asks no model, so there is nothing to wait for and nothing to limit."""
+def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, silent_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
+    """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
-    return {**inspect_log.environment(base, home, reply_seconds), **(own.environment(home, folder) if own is bfcl else {})}
+    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder) if own is bfcl else {})}
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:

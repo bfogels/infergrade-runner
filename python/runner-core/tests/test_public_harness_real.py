@@ -106,7 +106,19 @@ class RealHarnessTests(unittest.TestCase):
             self.assertEqual([message["role"] for message in body["messages"]], ["user"])
             self.assertNotIn("stop", body)
 
-    def test_inspect_waits_for_a_reply_as_long_as_was_asked_for(self):
+    def test_the_request_timeout_limits_a_silence_and_not_a_reply(self):
+        """WD-317: the first reply takes 6.4 seconds in pieces, with a limit of 5. No silence is longer than 3.2, so nobody gives up."""
+        for panel, items in (("mmlu-pro-28-v1", 28), ("ifbench-30-v1", 30)):
+            with self.subTest(panel), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                request = dict(make_request(work, first_reply_in_pieces=3.2, **({"answers": "letters"} if panel.startswith("mmlu") else {})), panel=panel)
+                request["limits"]["request_timeout_seconds"] = 5
+                report = lane.run(request, work / "out", self.cache, poll_seconds=0.1)
+                asked = Path(request["model"]["path"] + ".requests").read_text().splitlines()
+                self.assertEqual((report["state"], report["summary"]["graded"], len(asked)), ("complete", items, items))
+                self.assertTrue(Path(request["model"]["path"] + ".in_pieces").is_file())
+
+    def test_inspect_waits_for_the_next_bytes_as_long_as_was_asked_for(self):
         home = lane.harness_home(lane.harness_pins(lane.load_pins(), "inspect"), self.cache)
         code = "from inspect_ai.model import get_model; limit = get_model('openai-api/local/m').api.client.timeout; print(limit.read, limit.connect)"
         for seconds in (60, 7200):  # with 7200 it still gave up after 1800

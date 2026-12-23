@@ -16,10 +16,11 @@ PROVIDER = "local"  # openai-api/<provider>/<model> reads <PROVIDER>_BASE_URL an
 GRADES = {"C": 1.0, "I": 0.0, "N": 0.0}
 
 
-def environment(base: str, home: Path, reply_seconds: int) -> Dict[str, str]:
+def environment(base: str, home: Path, silent_seconds: int) -> Dict[str, str]:
     return {"LOCAL_BASE_URL": base, "LOCAL_API_KEY": "none", "HF_HOME": str(home / "hf"),
-            # --timeout only ends Inspect's retries. Without this it waits 1800 seconds for a reply, whatever was asked for.
-            "INSPECT_HTTP_REQUEST_TIMEOUT": str(reply_seconds),
+            # --timeout only ends Inspect's retries. Without this it waits 1800 seconds for the next bytes of a reply, whatever
+            # was asked for. It limits a silence and not a reply's whole time, as EvalScope's timeout does.
+            "INSPECT_HTTP_REQUEST_TIMEOUT": str(silent_seconds),
             "INSPECT_LOG_LEVEL": "warning"}
 
 

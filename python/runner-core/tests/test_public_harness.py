@@ -1222,7 +1222,7 @@ class InspectLogTests(unittest.TestCase):
             with self.subTest(message), self.assertRaisesRegex(lane.HarnessError, message):
                 self.ingest(samples)
 
-    def test_inspect_is_told_how_long_to_wait_for_a_reply(self):
+    def test_inspect_is_told_how_long_the_server_may_be_silent(self):
         """Its --timeout only ends its retries. The real one is read from the environment, and is 1800 seconds without it."""
         panel = {"benchmark": "mmlu_pro"}
         self.assertEqual(lane._inspect_env(Path("h"), panel, "u", Path("f"), 60)["INSPECT_HTTP_REQUEST_TIMEOUT"], "60")
