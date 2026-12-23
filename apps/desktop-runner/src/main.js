@@ -3403,7 +3403,8 @@ async function startRunner(options = {}) {
 
 const startListening = () => startRunner().catch((error) => appendLog(`Could not start Runner: ${error.message || error}`));
 
-const focusLost = () => document.activeElement === document.body || document.activeElement?.matches(":disabled");
+// The Mac app's browser leaves the focus on a control that has just been hidden, and drops it a moment later.
+const focusLost = () => document.activeElement === document.body || document.activeElement?.matches(":disabled, [hidden], [hidden] *");
 // A pressed button that is off has lost the focus. In Settings it goes to the line that says what is going
 // on, at once: a download can take minutes. After that the place is the reader's.
 const keepPlace = (button, work) => {

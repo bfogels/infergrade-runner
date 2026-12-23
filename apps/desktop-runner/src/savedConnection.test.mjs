@@ -204,3 +204,14 @@ test("what connecting says is read out", () => {
   const views = readFileSync(new URL("./desktopViews.js", import.meta.url), "utf8");
   assert.match(views, /<[^>]*data-pair-state[^>]*role="status"/);
 });
+test("a control that was just hidden or switched off has lost the keyboard", () => {
+  const body = {};
+  const on = (...states) => ({ matches: (selector) => selector.split(", ").some((part) => states.includes(part)) });
+  const lost = (activeElement) => vm.runInNewContext(`(${section("const focusLost = ", ";\n").slice("const focusLost = ".length)})()`, { document: { body, activeElement } });
+  assert.equal(lost(body), true);
+  assert.equal(lost(on(":disabled")), true);
+  // The browser of the Mac app says for a moment that a hidden control still has it.
+  assert.equal(lost(on("[hidden]")), true);
+  assert.equal(lost(on("[hidden] *")), true);
+  assert.equal(lost(on()), false);
+});
