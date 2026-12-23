@@ -183,8 +183,10 @@ There is no score unless every scheduled task was graded. Nothing is retried wit
 - **A try that was cut short runs again from scratch,** as Harbor's own resume does. That is a stop, a limit or a kill
   while the agent still worked. If the agent was done, the try counts as ended, also if no test had run yet. A stop removes
   the containers, and Harbor then writes down the command that failed, not the stop. So the times decide: the try was cut
-  short only if both its error and the end of the agent's work came after the removal. After a kill Harbor calls the try
-  cancelled, and its own traceback says whether it still waited for the agent. After a power cut there may be no result.
+  short only if both its error and the end of the agent's work came after the removal. A shutdown signals every process at
+  once, so there an agent that ended by an error or without its terminal is cut short from the signal (SIGTERM) on. A SIGTERM to
+  Runner alone looks the same to it. After a
+  kill Harbor calls the try cancelled, and its own traceback says whether it still waited for the agent. After a power cut there may be no result.
   Then the list of artifacts or a written error shows that the agent was done, because Harbor writes them after its work.
   An error from the setup of the container shows that no agent began, and an error that the agent's part wrote after the removal
   is the removal's doing. If the program that holds Harbor was killed itself, the run stops as `harness_failed`.

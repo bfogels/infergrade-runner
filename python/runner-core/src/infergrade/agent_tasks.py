@@ -678,7 +678,7 @@ def _try_outcome(folder: Path, task: Mapping[str, Any], seen: frozenset = frozen
     for this try, or that this is not known: Harbor makes the job folder and the trial's folder before the agent
     asks anything, so an answered try without them lost them. `asked` is the digest that the Runner kept of this try's
     job file before Harbor started. `removed_at` is when a stop began to remove the try's containers, if one did,
-    and `signalled_at` when Runner got the signal for it, if there was one.
+    and `signalled_at` when Runner got a shutdown's signal, if there was one.
     `begun` is how many requests the server's log shows as begun in this try, and None if it cannot tell.
 
     The test listing decides only where the result itself names a reward for an agent that took a turn; a result
@@ -784,7 +784,7 @@ def _after_a_stop(result: Mapping[str, Any], ending: str, removed_at: Optional[f
     A shutdown sends its signal to every process at once, so it can end the agent before Runner removes anything: a Docker
     command dies under it, or it takes that for a lost terminal, or Runner's own signal comes second and tears Harbor down.
     Each has its sign. An agent that ended without one, in the moment between the signal and the removal, was done. So was
-    one whose deadline passed then.
+    one whose deadline passed then. Ctrl-C reaches Runner alone, so `signalled_at` is not set for it.
     """
     error, agent = (result.get(name) or {} for name in ("exception_info", "agent_execution"))
     failed, done = agent_pi.moment(error.get("occurred_at")), agent_pi.moment(agent.get("finished_at"))

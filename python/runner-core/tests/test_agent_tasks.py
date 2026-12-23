@@ -1662,25 +1662,31 @@ class AccountingTests(unittest.TestCase):
                 self.assertEqual(agents._went_on(run, agents._entries(run), None if removed is None else moment + removed, moment + signalled), wanted)
 
     def test_the_time_of_a_signal_reaches_the_judgment_of_a_try(self):
-        """Both when Harbor is still there as Runner looks, and when it had ended by then. And again after a kill."""
+        """Both when Harbor is still there as Runner looks, and when it had ended by then. And again after a kill. Ctrl-C
+        reaches Runner alone, so what the agent did before the removal is its own, and it gets no second answer."""
         real = self.trial_into
-        for polls in ((None, None), (None, 1)):
+        for number, polls in ((signal.SIGTERM, (None, None)), (signal.SIGTERM, (None, 1)), (signal.SIGINT, (None, None))):
             for killed in (False, True):
-                with self.subTest(polls=polls, killed=killed), tempfile.TemporaryDirectory() as folder:
+                with self.subTest(number=number, polls=polls, killed=killed), tempfile.TemporaryDirectory() as folder:
                     self.work = Path(folder)
 
-                    def trial(job, real=real, **options):
+                    def trial(job, real=real, number=number, **options):
                         if options:
-                            os.kill(os.getpid(), signal.SIGTERM)
+                            os.kill(os.getpid(), number)
                             time.sleep(0.01)
                         real(job, **options)
+                        if options:  # a second one does not move the time
+                            time.sleep(0.01)
+                            os.kill(os.getpid(), number)
                     reads = mock.patch.object(agents, "read_trial", side_effect=SystemExit) if killed else contextlib.nullcontext()
                     with mock.patch.object(self, "trial_into", trial):
                         with reads, self.assertRaises(SystemExit) if killed else contextlib.nullcontext():
                             _ran, (report,) = self.whole_runs(self.attached(), [{"error": "RuntimeError", "rewards": None, "done": 0}], 1, polls=list(polls))
                         if killed:
                             _ran, (report,) = self.whole_runs(self.attached(), [], 1, resumed=True)  # nobody knows an attached server's tokens now, so nothing runs
-                    self.assertEqual(([row["ending"] for row in report["set_aside"]], report["summary"]["interrupted_tries"], report["summary"]["tries_used_up"]), (["interrupted:killed" if killed else "interrupted:interrupted"], 1, 0))
+                    shown = [[row["ending"] for row in report[part]] for part in ("set_aside", "trials")]
+                    cut = [["interrupted:killed" if killed else "interrupted:interrupted"], []], 1, 0
+                    self.assertEqual((shown, report["summary"]["interrupted_tries"], report["summary"]["tries_used_up"]), cut if number == signal.SIGTERM else ([[], ["error:RuntimeError"]], 0, 1))
 
     def begun(self, requests):
         """What llama-server b13368 logs as it begins each request, before the first word."""
@@ -1983,6 +1989,7 @@ class AccountingTests(unittest.TestCase):
                 summary, (row,) = report["summary"], report["set_aside"]
                 self.assertEqual((len(ran), report["state"], row["ending"], row["agent_started"]), (1, "complete", "interrupted:killed", False))
                 self.assertEqual((summary["cut_short_after_replies"], summary["turns"], summary["output_tokens"]), (0, 3, None if attached else 5))
+                self.assertEqual(summary["unlogged_tokens_at_most"], None if attached else 0)
 
     def test_a_refused_start_leaves_the_docker_of_the_tries_on_record(self):
         x86, arm = ({"architecture": name, "emulated": name == "aarch64"} for name in ("x86_64", "aarch64"))

@@ -2720,6 +2720,8 @@ class UnprovenShapeTests(PacketCase):
                 name, report = self.report("lane")
                 report["set_aside"][-1].update(passed=passed, harbor_wrote=wrote, test_counts=test_counts(counted), test_rows=test_counts(counted))
                 self.assertIs(packet.agent_problem(name, report, "cuda", SERVER, cut_off=True) is None, sound)
+        row = self.report("lane")[1]["set_aside"][-1]
+        self.assertEqual([packet.unproven_is_sound({**row, "passed": passed}, 100) for passed in (row["passed"], int(row["passed"]))], [True, False], "a number is no grade")
         name, whole = self.report("lane", cut=False)
         self.assertIsNotNone(packet.agent_problem(name, whole, "cuda", SERVER), "only a cut-off step can hold one")
 
