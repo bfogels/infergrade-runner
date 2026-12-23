@@ -14,6 +14,21 @@ const slot = (state, key) =>
 const button = (attribute, label, extra = "") =>
   `<button type="button" ${attribute} ${extra}>${label}</button>`;
 export function homePresentation(state = {}) {
+  // What somebody has just asked for, for as long as it takes.
+  if (state.stopping)
+    return {
+      title: "Stopping",
+      sentence: "Listening is being stopped. This can take up to half a minute.",
+      action: "Stopping…",
+      target: "wait",
+    };
+  if (state.updating)
+    return {
+      title: "Updating",
+      sentence: "Installing the update. Runner closes when it is ready.",
+      action: "Updating…",
+      target: "wait",
+    };
   if (state.running || state.privateRunning)
     return {
       title: "Running",

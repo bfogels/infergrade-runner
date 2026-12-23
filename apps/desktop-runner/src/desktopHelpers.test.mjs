@@ -752,6 +752,11 @@ test("Settings says what is known about the connection now", () => {
   for (const other of [{}, { starting: true }, { starting: true, listening: true }, { installing: true, starting: true }, { listening: true, offline: "unreachable" }, { offline: "unreachable" }, { offline: "unanswered" },
     { listenerEnded: "start", trouble: "Listening could not start." }, { listenerEnded: "later" }, { engineFailure: "llama.cpp could not be downloaded." }, { held: true }, { refused: true }, { refused: true, listening: true }, { paired: false }, { paired: false, connectedBefore: false }])
     assert.doesNotMatch(line(other), /listening for Hub runs\.$(?<!Not listening for Hub runs\.)/, JSON.stringify(other));
+  // A stop that somebody asked for is said for as long as it takes, whatever was said before.
+  for (const before of [{ listening: true }, { listening: true, offline: "unreachable" }, { listening: true, refused: true }, { listening: true, starting: true }]) assert.match(line({ ...before, stopping: true }), /^Stopping listening\./);
+  assert.equal(line({ listening: true, paused: true }), "Connected and listening. New benchmarks are paused.");
+  assert.match(line({ listening: true, replaced: true }), /^Listening with the connection it began with\./);
+  assert.match(below({ listening: true, replaced: true }), /choose Stop listening, then Start listening\.$/);
   // A refusal ends the connection, whatever else is known. Each trouble says what to do about it.
   assert.match(line({ refused: true, listening: true }), /has ended/);
   assert.match(below({ refused: true }), /Connect in browser/);
@@ -769,6 +774,9 @@ test("the native side's words about its credential store become a next step", ()
   for (const raw of ["could not load runner token: User canceled the operation.", "could not replace runner token after x: y", "could not open OS credential store: no", "could not save Runner profile: denied"])
     assert.match(connectingFailure(raw), /^This computer did not let Runner use its credential store.*then try again\.$/, raw);
   for (const plain of ["This machine is already connected. Disconnect it before connecting another account.", "Could not reach Hub. Check your connection and try again."]) assert.equal(connectingFailure(plain), plain);
+  // While Runner goes on waiting for the approval, there is nothing to try again.
+  assert.equal(connectingFailure("Could not reach Hub. Check your connection and try again.", { waiting: true }), "InferGrade cannot be reached at the moment. Runner keeps trying, and this code stays valid.");
+  assert.match(connectingFailure("could not replace runner token after x: y", { waiting: true }), /^This computer did not let Runner/);
 });
 
 test("trouble with Hub is told apart from everything else that can go wrong", () => {

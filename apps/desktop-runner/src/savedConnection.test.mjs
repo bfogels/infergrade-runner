@@ -20,7 +20,7 @@ const SAVED = {
   nothing: { token: missing, profile: missing },
 };
 // listening: before the press. begins: listening begins while the first question is open.
-function app(saved, { read = true, refused = false, yes = false, listening = false, begins = false } = {}) {
+function app(saved, { read = true, refused = false, yes = false, listening = false, begins = false, address = true } = {}) {
   const calls = [], questions = [], noop = () => {};
   const page = vm.createContext({
     createLatestRead, tokenState: {}, pairState: {}, pairingReadinessStatus: null, pairingAuthFailure: refused ? { invalid: true } : null,
@@ -28,7 +28,7 @@ function app(saved, { read = true, refused = false, yes = false, listening = fal
     pairedForUi: () => page.savedTokenAvailable && page.runnerProfileAvailable, stopListening: async () => { calls.push("stop"); page.childProcess = null; },
     focusLost: () => false, focusPairState: noop, showConnection: noop, dismissRun: noop, stoppedRunOnScreen: () => false, renderAssignmentIdle: noop, clearFirstRunHandoff: noop, connectingFailure: String,
     savedTokenAvailable: false, runnerProfileAvailable: false, hubConnectionVerified: false, listenerEnded: "", currentAssignmentPhase: "",
-    form: { elements: { pairCode: { value: "IGRP-1" }, runnerLabel: { value: "" } } }, window: { localStorage: { setItem: noop } }, API_URL_STORAGE_KEY: "", readApiUrl: () => "u",
+    form: { elements: { pairCode: { value: "IGRP-1" }, runnerLabel: { value: "" } } }, window: { localStorage: { setItem: noop } }, API_URL_STORAGE_KEY: "", readApiUrl: () => { if (address) return "u"; throw new Error("Hosted Hub URLs must use HTTPS."); },
     isTauriRuntime: () => true, assignmentStopped: () => false, currentFirstRunUploadRunId: () => "", pairingSummary: String,
     setDesktopConnectionKey: noop, renderLocalReadinessChecklist: noop, renderPrimaryReadiness: noop, renderPairingControls: noop, setHubReached: noop, setStatus: noop, sayPairing: noop, appendLog: noop,
     showDesktopPage: noop, openExternalUrl: noop, listenAfterConnecting: async () => {},
@@ -48,7 +48,7 @@ function app(saved, { read = true, refused = false, yes = false, listening = fal
     },
   });
   vm.runInContext([
-    section('let pairingRead = "pending"', "let desktopActivity"), section("function updateTokenState()", "function setStatus("),
+    section('let pairingRead = "pending"', "let desktopActivity"), section("function updateTokenState()", "function setStatus("), section("function usableApiUrl() {", "function runtimeCommandArgs("),
     section("// A token without the rest", "// The last step of connecting"), section("async function pairRunner() {", "async function runDesktopSelfTest("),
   ].join("\n"), page);
   return { page, calls, questions };
@@ -87,8 +87,12 @@ test("a pasted code takes the place of a refused connection without a question o
 });
 test("Connect in browser removes only a connection that cannot work, and asks first", async () => {
   const pressed = async (saved, options) => { const { page, calls } = app(saved, options); await vm.runInContext("connectRunnerInBrowser()", page); return calls; };
-  // A whole one is left to the native side, which refuses a second one.
-  assert.deepEqual(await pressed(SAVED.whole), ["begin"]);
+  // A whole one is not replaced. The native side would only see that while it can read the token.
+  for (const listening of [false, true]) {
+    const { page, calls } = app(SAVED.whole, { listening, yes: true });
+    await assert.rejects(vm.runInContext("connectRunnerInBrowser()", page), /^Error: This machine is already connected\. Disconnect it before/);
+    assert.deepEqual(calls, []);
+  }
   assert.deepEqual(await pressed(SAVED.nothing), ["begin"]);
   // One that nobody could read, or whose token could not be read, is replaced when the new one comes. Nothing is removed before.
   for (const [saved, read] of [[SAVED.whole, false], [SAVED["profile only"], true], [SAVED.nothing, false]]) {
@@ -101,6 +105,16 @@ test("Connect in browser removes only a connection that cannot work, and asks fi
     assert.deepEqual(await pressed(SAVED.whole, { refused: true, read }), ["question"]);
     assert.deepEqual(await pressed(SAVED.whole, { refused: true, read, yes: true }), ["question", "reset_runner_pairing", "begin"]);
   }
+});
+test("an address that cannot be used is said before anything is asked or removed, and Disconnect does not need one", async () => {
+  for (const saved of [SAVED.nothing, SAVED["token only"], SAVED["profile only"]]) {
+    const { page, calls } = app(saved, { yes: true, address: false });
+    await assert.rejects(vm.runInContext("connectRunnerInBrowser()", page), (error) => error.unasked && error.field === "apiUrl" && /^This Hub URL cannot be used/.test(error.message));
+    assert.deepEqual(calls, []);
+  }
+  const { page, calls } = app(SAVED.whole, { yes: true, address: false });
+  await vm.runInContext("resetPairing()", page);
+  assert.deepEqual(calls, ["question", "reset_runner_pairing"]);
 });
 test("what listens is stopped before its connection goes, and the question says so", async () => {
   for (const [press, options, after] of [
@@ -153,7 +167,7 @@ test("nothing is removed when listening does not stop", async () => {
 test("a relaunch for an update asks before it ends any work, and stops listening first", async () => {
   const relaunched = async ({ state = {}, stops = true, ...options }) => {
     const { page, calls } = app(SAVED.whole, options);
-    Object.assign(page, { listenerStarting: false, pageState: () => state, setUpdateStatus: (words) => calls.push(words), relaunch: async () => calls.push("relaunch") });
+    Object.assign(page, { listenerStarting: false, pageState: () => state, updateStatus: { textContent: "Installed." }, setUpdateStatus: (words) => calls.push(words), relaunch: async () => calls.push("relaunch") });
     if (!stops) page.stopListening = async () => { throw new Error("still there"); };
     vm.runInContext(section("// The last step of an update closes the app", "function renderRunnerCliVersion(").replace(/const \{ relaunch \} = await import\([^)]*\);/, ""), page);
     await page.relaunchAfterUpdate();
@@ -161,16 +175,78 @@ test("a relaunch for an update asks before it ends any work, and stops listening
   };
   assert.deepEqual(await relaunched({}), ["relaunch"]);
   assert.deepEqual(await relaunched({ listening: true }), ["question"]);
-  assert.deepEqual(await relaunched({ listening: true, yes: true }), ["question", "stop", "relaunch"]);
+  const stopping = "Stopping listening first. This can take up to half a minute.";
+  assert.deepEqual(await relaunched({ listening: true, yes: true }), ["question", stopping, "stop", "Installed.", "relaunch"]);
   assert.deepEqual(await relaunched({ state: { privateRunning: true } }), ["question"]);
   const stuck = await relaunched({ listening: true, yes: true, stops: false });
-  assert.match(stuck[1], /^Listening did not stop, so Runner stays open/);
-  assert.equal(stuck.length, 2);
+  assert.match(stuck[2], /^Listening did not stop, so Runner stays open/);
+  assert.equal(stuck.length, 3);
+});
+test("where an update closes the app, nothing starts to listen from the press on, and a stop that fails is said", async () => {
+  const installed = async ({ closes = true, stops = true, ...options }) => {
+    const { page, calls } = app(SAVED.whole, options);
+    const seen = [], button = () => ({ disabled: false, hidden: false, focus() {} });
+    Object.assign(page, {
+      appUpdateBusy: false, appUpdateInstalled: false, updateClosesApp: closes, closingForUpdate: false, listenerStarting: false, pageState: () => ({}), updateDownloadProgress: null,
+      pendingUpdate: { version: "9", downloadAndInstall: async () => { calls.push("install"); seen.push(page.closingForUpdate); } }, userSafeUpdateFailure: String, UPDATE_EXPECTED_VERSION_KEY: "",
+      updateStatus: { textContent: "Update 9 is available." }, setUpdateStatus: (words) => { page.updateStatus.textContent = words; },
+      checkUpdateButton: button(), installUpdateButton: button(), relaunchUpdateButton: button(), localStorage: { setItem() {}, removeItem() {} }, document: { body: {}, activeElement: null },
+    });
+    if (!stops) page.stopListening = async () => { throw new Error("still there"); };
+    vm.runInContext(section("async function installPendingUpdate() {", "async function relaunchAfterUpdate("), page);
+    await page.installPendingUpdate();
+    return { calls, seen, says: page.updateStatus.textContent, closing: page.closingForUpdate };
+  };
+  assert.deepEqual((await installed({})).seen, [true]);
+  assert.deepEqual((await installed({ closes: false, listening: true })).calls, ["install"]);
+  assert.deepEqual((await installed({ closes: false })).seen, [false]);
+  assert.deepEqual((await installed({ listening: true, yes: true })).calls, ["question", "stop", "install"]);
+  const no = await installed({ listening: true });
+  assert.deepEqual([no.calls, no.says, no.closing], [["question"], "Update 9 is available.", false]);
+  const stuck = await installed({ listening: true, yes: true, stops: false });
+  assert.deepEqual([stuck.calls, stuck.closing], [["question"], false]);
+  assert.match(stuck.says, /^Listening did not stop, so the update was not installed/);
+});
+test("a page that loads again takes over the listener that is there, with what it said last", () => {
+  const { page } = app(SAVED.whole);
+  const heard = [], over = (status, state = {}) => {
+    heard.length = 0;
+    Object.assign(page, { childProcess: null, listenerStarting: false, listenerStopAsked: true, desktopConnectionKey: "r|u", listenerEnded: "later", ...state });
+    return page.takeOverListener(status);
+  };
+  page.onListenerEvent = (payload) => heard.push(payload);
+  vm.runInContext(section("let endedListener = null;", "async function findListener() {"), page);
+  const last = { type: "assignment_update", run_id: "run_1", phase: "Running" };
+  assert.equal(over({ pid: 7, last_assignment: last }), true);
+  assert.deepEqual([page.childProcess.pid, page.childProcess.connectionKey, page.listenerStarting, page.listenerEnded, page.listenerStopAsked], [7, "r|u", false, "", false]);
+  assert.deepEqual(heard.map((payload) => ({ ...payload })), [{ ...last, replayed: true }]);
+  // One that has said nothing yet is still starting.
+  over({ pid: 7, last_assignment: null });
+  assert.equal(page.listenerStarting, true);
+  assert.deepEqual(heard, []);
+  for (const none of [{}, { pid: null, last_assignment: null }]) assert.equal(over(none), false);
+  assert.equal(page.childProcess, null);
+  // It can end between the question and the answer.
+  vm.runInContext("endedListener = 7", page);
+  assert.equal(over({ pid: 7, last_assignment: last }), false);
+  const mine = { pid: 8 };
+  assert.equal(over({ pid: 9 }, { childProcess: mine }), false);
+  assert.equal(page.childProcess, mine);
+});
+test("llama.cpp that Runner set up itself is not missing because the whole computer has none", () => {
+  const { page } = app(SAVED.whole);
+  Object.assign(page, { document: { querySelector: () => ({}) }, setPageState() {}, backendTitle: null, backendPlatformStatus: null, nativeSuiteReadiness: "", containerRuntimeReadiness: "", llamaRuntimeReadiness: "" });
+  vm.runInContext(section("function renderDesktopReadiness(", "function parseDesktopReadinessOutput("), page);
+  const look = (answer, state) => { Object.assign(page, state); page.renderDesktopReadiness({ status: "ok", llama_cpp_runtime: answer }); return page.llamaRuntimeAvailable; };
+  assert.equal(look("missing", { llamaRuntimeRead: true, llamaRuntimeAvailable: true }), true);
+  assert.match(page.containerRuntimeReadiness, /Native runtime checks can continue/);
+  assert.equal(look("missing", { llamaRuntimeRead: false, llamaRuntimeAvailable: true }), false);
+  assert.equal(look("available", { llamaRuntimeRead: true, llamaRuntimeAvailable: false }), true);
 });
 test("starting to listen twice at once starts one listener, and a failed start can be tried again", async () => {
   let started = 0, fail = null;
   const page = vm.createContext({
-    childProcess: null, listenerStarting: false, listenerEnded: "", listenerTrouble: "", removingConnection: false, HUB_AWAY: "", pairingAuthFailure: null,
+    childProcess: null, listenerStarting: false, listenerEnded: "", listenerTrouble: "", removingConnection: false, closingForUpdate: false, HUB_AWAY: "", pairingAuthFailure: null,
     llamaRuntimeAvailable: true, engineFailure: "",
     userSafeStartFailure: () => "why", listeningEnded: (how) => { page.listenerEnded = how; },
     setStatus: () => {}, appendLog: () => {}, renderRunnerButtons: () => {}, renderPrimaryReadiness: () => {}, setHubReached: () => {}, applyHubAuthenticationFailure: () => false, hubTrouble: () => "",
@@ -197,6 +273,9 @@ test("starting to listen twice at once starts one listener, and a failed start c
   // Not while the connection it would use is being removed.
   page.listenerStarting = false;
   page.removingConnection = true;
+  await page.startRunner();
+  // And not while an update that closes the app is being installed.
+  Object.assign(page, { removingConnection: false, closingForUpdate: true });
   await page.startRunner();
   assert.equal(started, 2);
 });

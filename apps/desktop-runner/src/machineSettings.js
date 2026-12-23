@@ -19,13 +19,13 @@ export function machineNameController({read,save,apply}) {
     save(label){if(!key||busy)return;const value=String(label).trim();if(!value||[...value].length>120||/[\u0000-\u001f\u007f-\u009f]/.test(value)){error='Use 1–120 characters without control characters.';emit();return;}return request(value);}
   };
 }
-export function initMachineSettings({invoke}){
+export function initMachineSettings({invoke,onName=()=>{}}){
  const panel=document.querySelector('[data-slot="machine"]');if(!panel)return null;
  panel.className='setting-row machine-name-setting';
  const emit=state=>renderPageComponent('settings','machine',state,renderMachine);
  emit({key:'',name:'',busy:false,error:''});
  const call=async(command,args)=>{const native=await invoke();if(!native)throw new Error('Open the desktop app to change this setting.');return native(command,args);};
- const controller=machineNameController({read:()=>call('desktop_machine_name'),save:label=>call('set_desktop_machine_name',{label}),apply:state=>{emit(state);const input=panel.querySelector('input');if(!state.busy)input.value=state.name;document.querySelector('.desktop-machine>strong').textContent=state.name||'This machine';}});
+ const controller=machineNameController({read:()=>call('desktop_machine_name'),save:label=>call('set_desktop_machine_name',{label}),apply:state=>{emit(state);onName(state.name);const input=panel.querySelector('input');if(!state.busy)input.value=state.name;document.querySelector('.desktop-machine>strong').textContent=state.name||'This machine';}});
  panel.onchange=event=>{if(event.target.matches('input'))controller.save(event.target.value);};
  panel.onsubmit=event=>{event.preventDefault();controller.save(panel.querySelector('input').value);};
  panel.onclick=event=>{if(event.target.matches('[data-retry]'))controller.refresh();};

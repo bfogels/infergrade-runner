@@ -243,14 +243,21 @@ test("a listener keeps the connection it began with, also when that was read lat
     childProcess: { connectionKey: "" }, recentCompletion: null, homeResults: none, finishNotifications: none, desktopActivity: none, desktopMachineSettings: none,
     stoppedRunOnScreen: () => false, renderPrimaryReadiness() {}, renderAssignmentIdle: () => cleared.push("run"),
   });
-  vm.runInContext(section('let desktopConnectionKey = "";', "let desktopMachineSettings = null;"), page);
+  vm.runInContext(section('let desktopConnectionKey = "",', "let desktopMachineSettings = null;"), page);
   const read = (key) => { vm.runInContext(`setDesktopConnectionKey(${JSON.stringify(key)})`, page); return vm.runInContext("[childProcess.connectionKey, desktopConnectionKey].join()", page); };
   // It is the one that could not be read when listening began: what it did since stays on the screen.
   assert.equal(read("one"), "one,one");
   assert.deepEqual(cleared, []);
-  // Another one, saved by a program outside this window: the run of the old one is not its run.
-  assert.equal(read("two"), "one,two");
+  // Another one, saved by a program outside this window. What listens goes on with its own, and its run stays on screen.
+  assert.equal(read("two"), "one,one");
+  assert.deepEqual(cleared, []);
+  assert.equal(vm.runInContext("connectionReplaced()", page), true);
+  // Once it has ended, the run of the old connection is not a run of the new one.
+  page.childProcess = null;
+  vm.runInContext('setDesktopConnectionKey("two")', page);
+  assert.equal(vm.runInContext("desktopConnectionKey", page), "two");
   assert.deepEqual(cleared, ["run"]);
+  assert.equal(vm.runInContext("connectionReplaced()", page), false);
 });
 
 test("the saved connection changes once at a time, and nothing starts to listen in between", async () => {

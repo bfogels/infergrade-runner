@@ -11,7 +11,7 @@ use crate::{
 use infergrade_runner_engine::{build_listener_start_plan, redact_listener_text};
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_shell::{
     process::{CommandChild, CommandEvent},
@@ -27,6 +27,56 @@ pub(crate) struct ListenerProcess {
     child: Mutex<Option<CommandChild>>,
     work: Mutex<Option<background::WorkGuard>>,
     stopping: Mutex<Option<u32>>,
+    /// What the live listener said last about its work. The window can load its
+    /// page again while a benchmark runs, and the new page starts from this.
+    last_assignment: Mutex<Option<Value>>,
+}
+
+fn is_assignment_event(payload: &Value) -> bool {
+    matches!(
+        payload["type"].as_str(),
+        Some("assignment_update" | "assignment_idle")
+    )
+}
+
+/// Keeps when this listener first spoke of the run, so that a new page does not
+/// count its time from zero.
+fn assignment_to_keep(last: Option<&Value>, payload: &Value, now_ms: u64) -> Value {
+    let first_seen = last
+        .filter(|last| last["run_id"].is_string() && last["run_id"] == payload["run_id"])
+        .and_then(|last| last["first_seen_ms"].as_u64())
+        .unwrap_or(now_ms);
+    let mut kept = payload.clone();
+    kept["first_seen_ms"] = json!(first_seen);
+    kept
+}
+
+/// A listener that is alive has a process id. Without one there is nothing to tell.
+fn listener_status(pid: Option<u32>, last_assignment: Option<Value>) -> Value {
+    json!({"pid": pid, "last_assignment": pid.and(last_assignment)})
+}
+
+impl ListenerProcess {
+    fn status(&self, child: &Option<CommandChild>) -> Result<Value, String> {
+        let last = self
+            .last_assignment
+            .lock()
+            .map_err(|_| "listener state is unavailable".to_string())?;
+        Ok(listener_status(
+            child.as_ref().map(CommandChild::pid),
+            last.clone(),
+        ))
+    }
+}
+
+/// Reads only. It starts nothing and touches no saved credential.
+#[tauri::command]
+pub(crate) fn runner_listener_status(state: State<ListenerProcess>) -> Result<Value, String> {
+    let child = state
+        .child
+        .lock()
+        .map_err(|_| "listener state is unavailable".to_string())?;
+    state.status(&child)
 }
 
 #[tauri::command]
@@ -129,7 +179,9 @@ pub(crate) fn start_runner_listener(
         .lock()
         .map_err(|_| "listener state is unavailable".to_string())?;
     if child_slot.is_some() {
-        return Ok(json!({"status":"already_running"}));
+        let mut running = state.status(&child_slot)?;
+        running["status"] = json!("already_running");
+        return Ok(running);
     }
 
     if state
@@ -195,6 +247,9 @@ pub(crate) fn start_runner_listener(
         .spawn()
         .map_err(|error| format!("could not start Runner listener: {error}"))?;
     let pid = child.pid();
+    if let Ok(mut last) = state.last_assignment.lock() {
+        *last = None;
+    }
     *child_slot = Some(child);
     *work_slot = Some(work_guard);
     drop(work_slot);
@@ -210,6 +265,15 @@ pub(crate) fn start_runner_listener(
                         listener_events_from_output("stdout", &line, &sensitive_values)
                     {
                         payload["listener_pid"] = json!(pid);
+                        if is_assignment_event(&payload) {
+                            let listener_state = event_app.state::<ListenerProcess>();
+                            if let Ok(mut last) = listener_state.last_assignment.lock() {
+                                let now_ms = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map_or(0, |now| now.as_millis() as u64);
+                                *last = Some(assignment_to_keep(last.as_ref(), &payload, now_ms));
+                            };
+                        }
                         emit_listener_event(&event_app, payload);
                     }
                 }
@@ -354,10 +418,47 @@ fn request_listener_stop(state: &ListenerProcess, expected_pid: u32) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::{
-        build_listener_start_plan, desktop_assignment_event_from_line, listener_events_from_output,
-        listener_start_arguments, redact_listener_text,
+        assignment_to_keep, build_listener_start_plan, desktop_assignment_event_from_line,
+        is_assignment_event, listener_events_from_output, listener_start_arguments,
+        listener_status, redact_listener_text,
     };
     use serde_json::json;
+
+    #[test]
+    fn a_page_that_loads_again_learns_what_the_live_listener_does() {
+        let update = json!({"type": "assignment_update", "phase": "Running", "listener_pid": 42});
+        assert!(is_assignment_event(&update));
+        assert!(is_assignment_event(&json!({"type": "assignment_idle"})));
+        for other in ["stdout", "stderr", "error", "terminated"] {
+            assert!(!is_assignment_event(&json!({"type": other})));
+        }
+        assert_eq!(
+            listener_status(Some(42), Some(update.clone())),
+            json!({"pid": 42, "last_assignment": update})
+        );
+        // Its time counts from the first word about it, and that of the next run from its own.
+        let first = assignment_to_keep(None, &json!({"run_id": "run_a", "progress": 5}), 1_000);
+        let later = assignment_to_keep(Some(&first), &json!({"run_id": "run_a"}), 9_000);
+        let next = assignment_to_keep(Some(&later), &json!({"run_id": "run_b"}), 12_000);
+        let idle = assignment_to_keep(Some(&next), &json!({"type": "assignment_idle"}), 15_000);
+        let idle_again =
+            assignment_to_keep(Some(&idle), &json!({"type": "assignment_idle"}), 16_000);
+        for (kept, expected) in [
+            (&first, 1_000),
+            (&later, 1_000),
+            (&next, 12_000),
+            (&idle, 15_000),
+            (&idle_again, 16_000),
+        ] {
+            assert_eq!(kept["first_seen_ms"], json!(expected));
+        }
+        assert_eq!(first["progress"], json!(5));
+        // What an earlier listener said does not outlive it.
+        assert_eq!(
+            listener_status(None, Some(update)),
+            json!({"pid": null, "last_assignment": null})
+        );
+    }
 
     #[test]
     fn listener_arguments_bind_saved_pairing_without_exposing_token() {

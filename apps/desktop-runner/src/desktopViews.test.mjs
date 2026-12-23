@@ -531,3 +531,12 @@ test("half of a saved connection asks to reconnect, and a new machine to connect
   assert.equal(half.target, "connect");
   assert.equal(homePresentation({ paired: false, connectedBefore: false, pairingRead: "known" }).title, "Connect this machine");
 });
+
+test("Home says what somebody has just asked for, for as long as it takes", () => {
+  for (const state of [{ running: true }, { offline: "unreachable" }, { paused: true }, { starting: true }]) {
+    const stopping = homePresentation({ paired: true, listening: true, ...state, stopping: true });
+    assert.deepEqual([stopping.title, stopping.target], ["Stopping", "wait"]);
+  }
+  const updating = homePresentation({ paired: true, updating: true });
+  assert.deepEqual([updating.title, updating.target], ["Updating", "wait"]);
+});

@@ -917,8 +917,10 @@ export function userSafeStartFailure(message = "") {
 export function connectionLines({
   pairingRead = "pending", paired = false, connectedBefore = false, refused = false, listening = false, starting = false,
   installing = false, engineFailure = "", offline = "", listenerEnded = "", trouble = "", held = false, label = "",
+  stopping = false, paused = false, replaced = false,
 } = {}) {
   const reconnect = "To use this machine again, choose Connect in browser.";
+  if (stopping) return ["Stopping listening. This can take up to half a minute.", ""];
   if (refused) return ["This machine’s connection to InferGrade has ended.", reconnect];
   if (!paired) {
     if (pairingRead === "pending") return ["Checking the saved connection…", ""];
@@ -930,9 +932,10 @@ export function connectionLines({
   const retry = "To try again, choose Start listening.";
   if (installing) return ["Connected. Downloading llama.cpp, which runs the models. This happens once and can take a few minutes.", name];
   if (starting) return ["Connected. Starting to listen…", name];
+  if (listening && replaced) return ["Listening with the connection it began with. Another program has saved a different one since.", "To use that one, choose Stop listening, then Start listening."];
   if (listening) return offline
     ? ["Connected, but InferGrade cannot be reached. Runner keeps trying, and goes on by itself when it can.", name]
-    : ["Connected and listening for Hub runs.", name];
+    : [paused ? "Connected and listening. New benchmarks are paused." : "Connected and listening for Hub runs.", name];
   if (engineFailure) return [`Connected. ${engineFailure}`, retry];
   if (offline) return [offline === "unanswered"
     ? "Connected, but InferGrade is having trouble. Nothing is wrong on this machine."
@@ -944,7 +947,9 @@ export function connectionLines({
 }
 
 // The native side's own words can end up in the line above.
-export const connectingFailure = (message = "") => /could not (?:load|save|replace|clear) runner token|credential stor(?:e|age)|runner profile/i.test(String(message))
+export const connectingFailure = (message = "", { waiting = false } = {}) => waiting && hubNotReached(message)
+  ? "InferGrade cannot be reached at the moment. Runner keeps trying, and this code stays valid."
+  : /could not (?:load|save|replace|clear) runner token|credential stor(?:e|age)|runner profile/i.test(String(message))
   ? "This computer did not let Runner use its credential store, so this machine was not connected. Allow access, then try again."
   : String(message);
 

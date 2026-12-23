@@ -409,7 +409,7 @@ test("desktop assignment panel renders real listener progress updates", () => {
   assert.ok(js.includes("waitingForListener: !childProcess"));
   assert.ok(js.includes('assignmentTime.textContent = assignmentUnconfirmed(currentAssignmentPhase) ? "" : "Not started"'));
   assert.ok(js.includes("assignmentClockTransition"));
-  assert.ok(js.includes("currentFirstRunUploadRunId() ? renderAssignmentFromHandoff({ idle: true }) : renderAssignmentIdle()"));
+  assert.ok(js.includes("currentFirstRunUploadRunId() && !recentCompletion ? renderAssignmentFromHandoff({ idle: true }) : renderAssignmentIdle()"));
   assert.ok(js.includes("renderAssignmentFromHandoff({ force: true })"));
   assert.ok(js.includes("renderAssignmentFromListenerEvent"));
   assert.ok(js.includes("clearFirstRunHandoff({ renderAssignment: false })"));
