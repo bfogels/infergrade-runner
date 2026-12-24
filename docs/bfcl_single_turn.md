@@ -22,7 +22,7 @@ infergrade public-benchmark rescore --output runs/one
 ```
 
 Use `"panel": "bfcl-single-turn-40-v1"`, or one of the other two, and at least
-`"context_tokens": 16384`. Runner refuses less. Questions are asked one at a time.
+`"context_tokens": 16384`. Runner refuses a server that reports less. Questions are asked one at a time.
 Managed vLLM is refused, because Runner starts it without a parser for tool calls.
 
 **Cost.** One request for each item. Played with the benchmark's own answers, the requests of
@@ -82,9 +82,12 @@ Read from the raw requests of all 3,475 items, with a stand-in server.
 - **One request for each item.** No tool is run, no result goes back to the model, and
   nothing of a reply is sent again.
 
-If a server answers a request with an error, the harness asks again, as for multi-turn. If
-no try works, the run ends without a score and the reason is
-`the_server_kept_failing_on_one_reply`. Runner has not tried how real chat templates take a
+If a server answers a request with an error, the harness asks again, as for multi-turn, up to
+9 times in all. llama-server answers with an error when it cannot parse a finished reply, such
+as a broken tool call. If a later try works, the item is graded on that try, and
+`failed_attempts` counts the tries before it: with sampled replies a model can so get more than
+one chance to write a readable call. If no try works, the run ends without a score and the
+reason is `the_server_kept_failing_on_one_reply`. Runner has not tried how real chat templates take a
 system message or earlier turns.
 
 ## How it is graded
@@ -110,7 +113,8 @@ parameter that the key does not have passes only as an optional one at its defau
   `empty_answers` beside the score.
 - **Arguments are never run as code,** and no function is run at all. A test reads the
   harness's source for anything that could run text.
-- The harness reads arguments that are not JSON as no arguments, and grades what is left.
+- Arguments that start like JSON and are not JSON count as no arguments, and the harness grades
+  what is left. Other text is read as YAML by Inspect and handed to the function's first parameter.
 
 ## What is recorded
 

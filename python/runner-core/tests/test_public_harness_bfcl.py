@@ -358,6 +358,12 @@ class SingleTurnTests(unittest.TestCase):
                 ("a second request", twice, "more than one reply"), ("grade for another reply", other_reply, "other replies")):
             with self.subTest(label), self.assertRaisesRegex(lane.HarnessError, message):
                 self.ingest(sample)
+        # The harness grades the calls of every assistant message, so the part of the saved conversation that is the
+        # question has to be the pinned question: a call slipped into it would be graded as the model's.
+        slipped = ask("s1", before=own)
+        slipped["messages"][2] = dict(slipped["messages"][2], tool_calls=[{"id": "x", "function": "get_weather", "arguments": {"city": "Paris"}}])
+        with self.assertRaisesRegex(lane.HarnessError, "does not begin with the item's own messages"):
+            self.ingest(slipped)
         added = ask("s1", before=own)
         added["events"][0]["call"]["request"]["messages"].insert(0, {"role": "system", "content": "Use tools."})
         with self.assertRaisesRegex(lane.HarnessError, "as the benchmark asks"):
@@ -367,7 +373,10 @@ class SingleTurnTests(unittest.TestCase):
         failed = ask("s1", error={"message": "InternalServerError"}, scores={})
         failed["events"][0].update(error="Error code: 500 - Failed to parse input at pos 12")
         failed["messages"].pop()
-        for label, sample, status in (("missing", None, "missing"), ("no grade", ask("s1", scores={}), "ungraded"), ("half a point", ask("s1", score=0.5), "ungraded"),
+        nothing = ask("s1")
+        nothing["scores"] = None
+        for label, sample, status in (("missing", None, "missing"), ("no grade", ask("s1", scores={}), "ungraded"), ("no grades at all", nothing, "ungraded"),
+                                      ("half a point", ask("s1", score=0.5), "ungraded"),
                                       ("longer than the limit", ask("s1", tokens=CAP + 1), "ungraded"), ("no length", ask("s1", tokens=None), "ungraded"),
                                       ("the server kept failing", failed, "ungraded"), ("stopped by a limit", ask("s1", limit={"type": "time"}), "ungraded")):
             with self.subTest(label):

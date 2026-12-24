@@ -212,7 +212,11 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
     said = [_said(exchange["reply"]) for exchange in talk if exchange["reply"]]
     messages = sample.get("messages") or []
     given = sample.get("input")  # a single-turn item's question can hold earlier replies. They are not the model's
-    if [_said(message) for message in messages[len(given) if isinstance(given, list) else 0:] if message.get("role") == "assistant"] != said:
+    own = len(given) if isinstance(given, list) else 0
+    # The harness grades the calls of every assistant message, so what is skipped here has to be the pinned question itself.
+    if [(message.get("role"), _said(message)) for message in messages[:own]] != [(message.get("role"), _said(message)) for message in given or [] if own]:
+        raise ValueError("the saved conversation %s does not begin with the item's own messages" % item)
+    if [_said(message) for message in messages[own:] if message.get("role") == "assistant"] != said:
         raise ValueError("the saved grade for conversation %s is for other replies" % item)
     tokens = [exchange["usage"].get("output_tokens") for exchange in talk]
     stopped = (sample.get("limit") or {}).get("type")
@@ -222,7 +226,7 @@ def _conversation(sample: Mapping[str, Any], panel: Mapping[str, Any], index: in
     # Only a conversation that reached its last turn, or was stopped by the turn limit, has an outcome.
     real = real and (len(sent) == len(pinned) or stopped == "turn")
     score = (sample.get("scores") or {}).get(_SCORER) or {}
-    graded = real and len(sample["scores"]) == 1 and type(score.get("value")) in (int, float) and score["value"] in (0, 1)
+    graded = real and len(sample.get("scores") or {}) == 1 and type(score.get("value")) in (int, float) and score["value"] in (0, 1)
     # The server's finish reason decides: a reply that ended by itself at exactly the limit is whole.
     cut = sum(exchange["stop"] == "max_tokens" or (count or 0) > token_cap or (count == token_cap and exchange["stop"] not in _ANSWERED)
               for exchange, count in zip(talk, tokens))
