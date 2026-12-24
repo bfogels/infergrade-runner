@@ -40,7 +40,24 @@ Ctrl-C, a lost terminal, a reboot or a new `git pull`. A finished step is never 
 
 A step that failed does not end the session. The steps that do not wait for it still run, and the text to
 paste back shows the end of its log. The next call tries it once more. After a second failure it is left
-alone until `--retry-failed`.
+alone until `--retry-failed`. A step never starts while a step it waits for is failed or stopped, and a step
+that is done stays done, whatever becomes of the steps before it.
+
+If the disk fills up, the session says so and ends, with the running step stopped in order. Free some disk
+and type the command again. A bundle that cannot be written does not end it: the text to paste back says so.
+
+**How long.** Nobody knows yet for the whole of today's index, `candidate.5`: no run of it has finished. What
+has been measured, on rented machines:
+
+| What | Machine | Time |
+|---|---|---|
+| The quick tier of the earlier index, `candidate.4`, for the 4B model | one RTX 3090 | 110 minutes of benchmark time |
+| GPQA Diamond's 50 questions, the first benchmark of today's quick tier, for the 4B model | one RTX 4090 | 24 minutes |
+| The same 50 questions for a 35B model | two RTX 3090 | about 26 minutes |
+
+Today's quick tier also asks IFBench, LiveCodeBench and tau2 retail, and the standard tier asks two to three
+times as many questions of each and MRCR besides. The quick run's own report projects the hours of the other
+tiers from what it measured, and that line is in the text to paste back.
 
 **From another terminal**
 
@@ -53,7 +70,18 @@ python3 ~/infergrade-4090/runner-index/scripts/server_session.py summary    # th
 `plan` also prints each script's own estimate, the downloads, and the disk needed against what is free.
 
 **What to send back.** Paste the text between the two `========` lines. It is also in
-`~/infergrade-4090/session/summary.txt`. For more than that there is one file:
+`~/infergrade-4090/session/summary.txt`. For each step it holds the lines of the step's own report that carry
+the result, as the report has them:
+
+- an index run: the index with its interval, the line that says whether it is verified, its categories, and
+  the table of benchmarks, which gives for each one the score, the share of replies that reached an answer
+  (`answered`) and the share that the reply limit cut off (`ran out`);
+- a comparison: what it says about the runs, and one verdict line for each pair;
+- setup effects and a reply-budget ladder: the result sentence of each variant or benchmark;
+- a speed grid: its table;
+- a step that failed or was stopped: the end of its log, of the last try alone.
+
+For more than that there is one file:
 
 ```
 ~/infergrade-4090/session/session-bundle.tar.gz
@@ -62,7 +90,8 @@ python3 ~/infergrade-4090/runner-index/scripts/server_session.py summary    # th
 It holds every report (text, JSON and page), the state, the text to paste back, the queue as it was read, and
 each step's log. It holds no model file, no server, no benchmark tools, and nothing from the `private`
 folders, where the questions, the replies and the servers' logs are. `--with-private` on `run` or `summary`
-writes `session-bundle-with-private.tar.gz` with those too. Carry it off the server by whatever means you have.
+writes `session-bundle-with-private.tar.gz` with those too. Both files can be read by your account alone.
+Carry one off the server by whatever means you have.
 
 ## One folder
 
@@ -97,24 +126,37 @@ A step has an `id`, a `kind`, `args`, and if wanted `needs` (ids of steps that m
 
 | Kind | Runs | Arguments |
 |---|---|---|
-| `index` | [`capability_index.py run`](capability_index_run.md) | `model`, `tier`, `components`, `cards`, `slots`, `seed`, `hours`, `reply_limits`, `share_machine`, `tool_use_diagnostic`, `terminal_bench`, `terminal_bench_turns` |
-| `index-batch` | `capability_index_batch.py`: several models, one on each card where they fit | `models`, `tier`, `components`, `slots`, `reply_limits`, `tool_use_diagnostic`, `terminal_bench`, `one_at_a_time` |
+| `index` | [`capability_index.py run`](capability_index_run.md) | `model`, `tier`, `components`, `cards`, `slots`, `seed`, `hours`, `reply_limits`, `share_machine`, `tool_use_diagnostic`, `bfcl_single_turn`, `automation_bench`, `terminal_bench`, `terminal_bench_turns` |
+| `index-batch` | `capability_index_batch.py`: several models, one on each card where they fit | `models`, `tier`, `components`, `slots`, `reply_limits`, `tool_use_diagnostic`, `bfcl_single_turn`, `automation_bench`, `terminal_bench`, `one_at_a_time` |
 | `compare` | `capability_index.py compare` | `runs`: ids of `index` and `index-batch` steps |
 | `setup-effects` | [`setup_effects.py run`](setup_effects.md) | `reference`, `variants`, `kv_cache`, `reference_label`, `panels`, `reply_limit`, `slots`, `hours`, `cards`, `margin` |
 | `speed-grid` | [`speed_grid.py run`](speed_grid.md) | `model`, `quick`, `contexts`, `parallel`, `reply_tokens`, `cards`, `cpu`, `memory_gb`, `share_machine`, `try_all`, `retry_failed`, `cell_minutes`, `request_seconds` |
+| `reply-budget` | [`reply_budget.py run`](reply_budget.md): the same questions under several reply limits | `model`, `panels`, `limits`, `slots`, `seed`, `hours`, `cards` |
 | `fetch` | A download into `files/`, checked against its sha256 and size | `url`, `sha256`, `bytes`, `name` |
 
 - **Arguments are the scripts' own options**, with `_` for `-`. Lists are JSON lists
   (`"components": ["ifbench", "gpqa_diamond"]`), switches are `true`, and `reply_limits` is
   `{"ifbench": 32768}`.
-- **A model** is a listed model's name. For another file, `index` takes
+- **A benchmark that runs only on request** comes with its own argument, as with the script's own option:
+  `"automation_bench": 12` (or 30 or 102), `"bfcl_single_turn": true`, `"tool_use_diagnostic": true` for BFCL
+  multi-turn, `"terminal_bench": "sample_12"`. With `components`, name it there too (`automation_bench`,
+  `bfcl_single`, `bfcl`, `terminal_bench`): the script wants both, and the queue is refused if they disagree.
+  `components` takes only what the step's tier asks, and these.
+- **A model** is a listed model's name. For another file, `index` and `reply-budget` take
   `{"file": ..., "sampler": {"temperature": 0.6, "top_p": 0.95}, "sampler_source": "https://huggingface.co/ORG/MODEL/blob/<commit>/README.md", "label": ...}`
   and `speed-grid` takes `{"file": ..., "label": ...}`.
 - **A file** is a plain `.gguf` name in `files/`, or `{"url": ..., "sha256": ..., "bytes": ...}` (and a `name`
-  if the link does not end in one), which is fetched and checked before the step runs. Links are
-  `https://huggingface.co/` links. A step that names a file that a `fetch` step brings waits for that step.
+  if the link does not end in one), which is fetched and checked before the step runs. A link is
+  `https://huggingface.co/ORG/REPO/resolve/REVISION/FILE`. A `/blob/` link is refused: it is a web page about
+  the file. A step that names a file that a `fetch` step brings waits for that step.
 - **A comparison** waits for its runs to have ended, not to be complete: a run without a full index is
-  compared on what it has. When a run it compared has run again, the comparison runs again.
+  compared on what it has. It can name runs of different tiers, which are compared on the questions that both
+  asked. When a run it compared has run again, the comparison runs again, and until then the earlier one is
+  not shown as if it stood. A comparison that refuses leaves no file of an earlier try.
+- **A ladder** names one panel for each benchmark, such as `"panels": ["gpqa-diamond-50-v1"]`, and if wanted
+  its `limits`. A panel whose items are many replies, such as tau2 retail's, has no ladder and is refused.
+- **`needs` says when a step may start.** It starts once every step it names is done. A step that is done
+  already is not run again because a step it needed was changed in the queue.
 - **Two models at once** go through `index-batch`. It gives the first model the lowest free card, so two
   models that each fit one card get cards 0 and 1 in the order listed.
 
@@ -122,7 +164,8 @@ A step has an `id`, a `kind`, `args`, and if wanted `needs` (ids of steps that m
 problem is said at once. A kind that is not in the table is refused. So is an argument that is not in the
 table, and with it everything that would choose a program or a place: a command, a Python, a server binary,
 an output folder. A file name with a folder in it, a link to another host, and a value that starts with a
-dash are refused. The Python for the tools is named at the terminal, never in the queue.
+dash are refused. A note is one line of plain text: a control character in it is refused, because notes are
+printed on your terminal. The Python for the tools is named at the terminal, never in the queue.
 
 ## What it is not
 
@@ -131,8 +174,11 @@ dash are refused. The Python for the tools is named at the terminal, never in th
 - It runs one step at a time. Only `index-batch` runs two models side by side.
 - `setup-effects` and `speed-grid` have no option for a Python. With `--python`, every script is started
   with that Python, which is where they look first.
+- The checks before a session go by the index's definition of the checkout: a benchmark that the step's
+  script would refuse is said there, before anything runs.
 - The disk figures in `plan` are rough: the files' own sizes, and guesses for the tools and the replies.
 
 Exit status: 0 when every step is done, 3 when stopped, 2 otherwise.
 
-**Not verified:** no session has run on the server yet. The tests replace every script with a stand-in.
+**Not verified:** no session has run on the server yet, and no whole run of `candidate.5` has finished
+anywhere. The tests replace every script with a stand-in.

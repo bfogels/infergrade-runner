@@ -24,6 +24,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import signal
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,11 +45,13 @@ QUEUE = ROOT / "runtime/server_session/queue.json"
 FOLDER = "~/infergrade-4090/session"
 # The whole list of what a queue can make this machine run: these files of this checkout, and nothing else.
 SCRIPTS = {"index": ROOT / "scripts/capability_index.py", "index-batch": ROOT / "scripts/capability_index_batch.py",
-           "setup-effects": ROOT / "scripts/setup_effects.py", "speed-grid": ROOT / "scripts/speed_grid.py", "fetch": Path(__file__).resolve()}
+           "setup-effects": ROOT / "scripts/setup_effects.py", "speed-grid": ROOT / "scripts/speed_grid.py", "reply-budget": ROOT / "scripts/reply_budget.py",
+           "fetch": Path(__file__).resolve()}
 POLL = 0.5  # seconds between two looks at a running step
 MOST_TRIES = 2  # a step that failed is tried once more by a later call, and then left alone until --retry-failed
 MOST_LINES = 40  # of one step in the text to paste back
 MOST_BYTES = 64 << 20  # the largest single file the bundle takes
+LAST_WAIT = 600  # seconds a step gets to stop in order after an error of this command itself, before it is left at work and recorded as running
 DRIVER_LEAST, DRIVER_GOOD = 525, 570  # NVIDIA driver branches, as for server packet A
 GB = 1e9
 TOOLS_GB, SCICODE_GB, MRCR_GB, RESULTS_GB = 1.2, 1.0, 0.2, 1.0  # rough sizes, from the index run's guide; RESULTS is one step's replies and logs
@@ -55,7 +59,8 @@ PROGRAMS_GB = 0.1  # the one file that LiveCodeBench's panels are drawn from
 # What a step's folder may give to the bundle, by name. Model files, servers and tool folders have other names.
 REPORTS = {"index-report.json", "index-report.txt", "index-report.html", "index-run.json", "report.json", "rescore.json",
            "compare.json", "compare.html", "compare.txt", "effects-report.json", "effects-report.txt", "effects-report.html", "effects-run.json",
-           "speed-grid-report.json", "speed-grid-report.txt", "speed-grid-report.html", "speed-grid-run.json"}
+           "speed-grid-report.json", "speed-grid-report.txt", "speed-grid-report.html", "speed-grid-run.json",
+           "budget-report.json", "budget-report.txt", "budget-report.html", "budget-run.json"}
 REPORT_PATTERNS = ("compare-*.json", "compare-*.html")  # the batch's own comparison
 NEVER = ("files", "private")  # folders the bundle does not enter: the shared files, and questions, replies and server logs
 
@@ -68,6 +73,10 @@ class StepError(RuntimeError):
     """A step cannot start. The message is for the person at the terminal."""
 
 
+class CannotWrite(RuntimeError):
+    """The session's state cannot be saved. Without it a finished step could run again, so the session ends."""
+
+
 def say(text: str = "") -> None:
     """Print, and carry on when the terminal is gone: a lost terminal must not keep a step from being stopped in order."""
     with contextlib.suppress(OSError, ValueError):
@@ -78,6 +87,12 @@ def tools() -> Any:
     """The index run's module, whose lists and checks this command reuses. Loaded late: reading a queue or a state needs none of it."""
     import capability_index
     return capability_index
+
+
+def ladders() -> Any:
+    """The reply budget's module, which says which panels have a ladder. Loaded late, as the index run's."""
+    import reply_budget
+    return reply_budget
 
 
 # The queue ---------------------------------------------------------------------------------------------
@@ -132,7 +147,7 @@ def fields(known: Mapping[str, Tuple[Check, bool]], what: str) -> Check:
             return what
         unknown = sorted(set(value) - set(known))
         if unknown:
-            return "%s. It has no field %s" % (what, ", ".join(unknown))
+            return "%s. It has no field %s" % (what, ", ".join(map(json.dumps, unknown)))
         missing = [name for name, (_, needed) in known.items() if needed and name not in value]
         if missing:
             return "%s. It lacks %s" % (what, ", ".join(missing))
@@ -155,10 +170,22 @@ def link(value: Any) -> Optional[str]:
     return None if ok else "an https://huggingface.co/ link without a query"
 
 
+def file_link(value: Any) -> Optional[str]:
+    """A link that serves the file itself. Hugging Face serves a web page about the file under /blob/, and the file under /resolve/."""
+    ok = not link(value) and re.fullmatch(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[^/]+/.+", value)
+    return None if ok else "an https://huggingface.co/ link to the file itself, ORG/REPO/resolve/REVISION/FILE, without a query. A /blob/ link is a web page"
+
+
+def one_line(value: Any) -> Optional[str]:
+    """A note is printed on a terminal and into the text to paste back, so it holds no control or formatting character."""
+    ok = isinstance(value, str) and len(value) <= 400 and not any(unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") for char in value)
+    return None if ok else "one line of plain text of at most 400 characters, without control characters"
+
+
 A_NAME = word(NAME, "a short lower-case name of letters, digits, dots, dashes and underscores")
 A_FILE_NAME = word(FILE, "a plain .gguf file name in the session's files folder, without a folder")
 CARDS = word(r"[0-9](,[0-9]){0,7}", "card numbers as nvidia-smi gives them, such as \"0\" or \"0,1\"")
-A_FETCH = fields({"url": (link, True), "sha256": (word(r"[0-9a-f]{64}", "the file's sha256, 64 hex digits"), True),
+A_FETCH = fields({"url": (file_link, True), "sha256": (word(r"[0-9a-f]{64}", "the file's sha256, 64 hex digits"), True),
                   "bytes": (whole(1, 200 * 10**9), True), "name": (A_FILE_NAME, False)},
                  "a file to fetch: url, sha256 and bytes, and a name if the link does not end in one")
 A_FILE = either(A_FILE_NAME, A_FETCH)
@@ -173,13 +200,15 @@ TASKS = word(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", "sample_12, sample_30, all, or 
 
 # kind -> argument -> (its check, whether it must be there). An argument that is not here is refused.
 ARGUMENTS: Dict[str, Dict[str, Tuple[Check, bool]]] = {
-    "fetch": {"url": (link, True), "sha256": (word(r"[0-9a-f]{64}", "the file's sha256, 64 hex digits"), True), "bytes": (whole(1, 200 * 10**9), True),
+    "fetch": {"url": (file_link, True), "sha256": (word(r"[0-9a-f]{64}", "the file's sha256, 64 hex digits"), True), "bytes": (whole(1, 200 * 10**9), True),
               "name": (A_FILE_NAME, False)},
     "index": {"model": (A_MODEL, True), "tier": (A_TIER, False), "components": (COMPONENTS, False), "cards": (CARDS, False), "slots": (whole(1, 8), False),
               "seed": (whole(0, 2**31 - 1), False), "hours": (number(0.1, 48), False), "reply_limits": (REPLY_LIMITS, False), "share_machine": (yes_or_no, False),
-              "tool_use_diagnostic": (yes_or_no, False), "terminal_bench": (TASKS, False), "terminal_bench_turns": (whole(1, 1000), False)},
+              "tool_use_diagnostic": (yes_or_no, False), "bfcl_single_turn": (yes_or_no, False), "automation_bench": (whole(1, 9999), False),
+              "terminal_bench": (TASKS, False), "terminal_bench_turns": (whole(1, 1000), False)},
     "index-batch": {"models": (several(A_NAME), True), "tier": (A_TIER, False), "components": (COMPONENTS, False), "slots": (whole(1, 8), False),
-                    "reply_limits": (REPLY_LIMITS, False), "tool_use_diagnostic": (yes_or_no, False), "terminal_bench": (TASKS, False), "one_at_a_time": (yes_or_no, False)},
+                    "reply_limits": (REPLY_LIMITS, False), "tool_use_diagnostic": (yes_or_no, False), "bfcl_single_turn": (yes_or_no, False),
+                    "automation_bench": (whole(1, 9999), False), "terminal_bench": (TASKS, False), "one_at_a_time": (yes_or_no, False)},
     "compare": {"runs": (several(A_NAME), True)},
     "setup-effects": {"reference": (A_FILE, True), "variants": (several(A_FILE), False), "kv_cache": (several(word(r"[a-z0-9_]{1,12}(/[a-z0-9_]{1,12})?", "a KV cache type, such as q8_0 or q8_0/q4_0")), False),
                       "reference_label": (A_NAME, False), "panels": (several(A_NAME), False), "reply_limit": (whole(64, 65536), False), "slots": (whole(1, 8), False),
@@ -188,9 +217,12 @@ ARGUMENTS: Dict[str, Dict[str, Tuple[Check, bool]]] = {
                    "parallel": (several(whole(1, 64)), False), "reply_tokens": (whole(16, 512), False), "cards": (CARDS, False), "cpu": (yes_or_no, False),
                    "memory_gb": (number(1, 4096), False), "share_machine": (yes_or_no, False), "try_all": (yes_or_no, False), "retry_failed": (yes_or_no, False),
                    "cell_minutes": (whole(1, 600), False), "request_seconds": (whole(10, 7200), False)},
+    "reply-budget": {"model": (A_MODEL, True), "panels": (several(A_NAME), True), "limits": (several(whole(64, 65536)), False), "slots": (whole(1, 8), False),
+                     "seed": (whole(0, 2**31 - 1), False), "hours": (number(0.1, 48), False), "cards": (CARDS, False)},
 }
 KINDS = tuple(ARGUMENTS)
 RUNS = ("index", "index-batch")  # the kinds that leave index runs, which `compare` can name
+ON_REQUEST = ("tool_use_diagnostic", "bfcl_single_turn", "automation_bench", "terminal_bench")  # the index run's options that each bring one benchmark
 
 
 def file_name(file: Any) -> str:
@@ -205,7 +237,7 @@ def files_of(step: Mapping[str, Any]) -> List[Any]:
         return [args]
     if kind == "setup-effects":
         return [args["reference"], *args.get("variants", [])]
-    if kind in ("index", "speed-grid") and isinstance(args["model"], dict):
+    if kind in ("index", "speed-grid", "reply-budget") and isinstance(args["model"], dict):
         return [args["model"]["file"]]
     return []
 
@@ -220,7 +252,7 @@ def load_queue(path: Path) -> Dict[str, Any]:
     except ValueError as error:
         raise QueueError("%s is not JSON: %s" % (path, error)) from None
     problems: List[str] = []
-    top = fields({"version": (whole(1, 1), True), "session": (A_NAME, True), "note": (word(r"[^\n]{0,400}", "one line of text"), False),
+    top = fields({"version": (whole(1, 1), True), "session": (A_NAME, True), "note": (one_line, False),
                   "steps": (lambda value: None if isinstance(value, list) and 1 <= len(value) <= 64 else "a list of 1 to 64 steps", True)},
                  "a JSON object with version, session, steps and a note")(queue)
     if top:
@@ -228,13 +260,13 @@ def load_queue(path: Path) -> Dict[str, Any]:
     steps: List[Dict[str, Any]] = []
     for place, given in enumerate(queue["steps"], 1):
         ident = given.get("id") if isinstance(given, dict) else None
-        where = "step %s" % (ident if isinstance(ident, str) else "number %d" % place)
+        where = "step %s" % (ident if isinstance(ident, str) and not A_NAME(ident) else "number %d" % place)  # only a name that passed is printed as it is
         if not isinstance(given, dict) or A_NAME(ident) or len(ident) > 40:
             problems.append("%s: every step needs an id, a short lower-case name" % where)
             continue
         unknown = sorted(set(given) - {"id", "kind", "note", "args", "needs"})
         if unknown:
-            problems.append("%s: a step has id, kind, args, needs and note. It has no %s" % (where, ", ".join(unknown)))
+            problems.append("%s: a step has id, kind, args, needs and note. It has no %s" % (where, ", ".join(map(json.dumps, unknown))))
         kind = given.get("kind")
         if not isinstance(kind, str) or kind not in KINDS:
             problems.append("%s: unknown kind %s. The kinds are: %s. No kind runs a command of your own" % (where, json.dumps(kind), ", ".join(KINDS)))
@@ -249,10 +281,12 @@ def load_queue(path: Path) -> Dict[str, Any]:
             problem = check(args[name]) if name in args else "missing" if needed else None
             if problem:
                 problems.append("%s: %s %s" % (where, name, "is missing" if problem == "missing" else "has to be %s" % problem))
-        if several(A_NAME, 0)(needs) or (given.get("note") is not None and word(r"[^\n]{0,400}", "one line")(given["note"])):
-            problems.append("%s: needs is a list of step ids, and a note is one line of text" % where)
+        if several(A_NAME, 0)(needs):
+            problems.append("%s: needs is a list of step ids" % where)
             needs = []
-        steps.append({"id": ident, "kind": kind, "args": args, "needs": list(needs), "note": given.get("note") or ""})
+        if given.get("note") is not None and one_line(given["note"]):
+            problems.append("%s: note has to be %s" % (where, one_line(given["note"])))
+        steps.append({"id": ident, "kind": kind, "args": args, "needs": list(needs), "note": given.get("note") if isinstance(given.get("note"), str) else ""})
     if problems:
         raise QueueError("\n".join(problems))
     by_id = {step["id"]: step for step in steps}
@@ -324,6 +358,26 @@ def unknown_names(queue: Mapping[str, Any]) -> List[str]:
             asks_for = index.TIERS.get(args.get("tier", "quick"))
             problems += ["%s: the %s tier does not ask %s. It asks: %s" % (where, args.get("tier", "quick"), name, ", ".join(asks_for))
                          for name in args.get("components", []) if asks_for is not None and name in index.COMPONENTS and name not in asks_for and name not in index.DEFINITION["on_request"]]
+            # What runs only with an option of its own: the script refuses its name without the option, and the option without its name.
+            for name, one in index.DEFINITION["on_request"].items():
+                option, given, named = index.flag_of(name), args.get(index.flag_of(name)), args.get("components")
+                if option not in ARGUMENTS[kind]:
+                    problems += ["%s: %s runs only with the script's %s, and a queue has no argument for that yet" % (where, name, one["flag"].split()[0])] if name in (named or []) else []
+                    continue
+                if name in (named or []) and not given:
+                    problems.append("%s: %s runs only with %s beside it, which is the script's %s" % (where, name, json.dumps(option), one["flag"]))
+                if given and named and name not in named:
+                    problems.append("%s: %s is given, but components leaves out %s. Name it there too, or drop %s" % (where, option, name, option))
+                if given and "panels" in one and str(given) not in one["panels"]:
+                    problems.append("%s: %s takes one of: %s" % (where, option, ", ".join(one["panels"])))
+            problems += ["%s: %s is not an option of this index's definition" % (where, option) for option in ON_REQUEST
+                         if args.get(option) and option not in {index.flag_of(name) for name in index.DEFINITION["on_request"]}]
+        if kind == "reply-budget":  # the script's own word on its panels and limits: which benchmarks have a ladder, one panel for each
+            budget = ladders()
+            try:
+                budget.chosen(argparse.Namespace(panels=",".join(args["panels"]), limits=",".join(map(str, args["limits"])) if args.get("limits") else None))
+            except (budget.BudgetError, index.lane.HarnessError) as error:
+                problems.append("%s: %s" % (where, error))
         for file in files_of(step):  # the listed models are kept in the same folder under their own names
             listed = next((name for name, model in index.MODELS.items() if isinstance(file, dict) and model["file"] == file_name(file) and model["sha256"] != file["sha256"]), None)
             if listed:
@@ -418,11 +472,13 @@ def commands_for(step: Mapping[str, Any], where: Where, queue: Mapping[str, Any]
         ["--label", model["label"]] if model.get("label") else [])
     with_python = ["--python", python] if python else []
     if kind == "index":
-        words = ["run", *chosen, *options_of(args, ("tier", "components", "cards", "slots", "seed", "hours", "reply_limits", "share_machine", "tool_use_diagnostic",
-                                                    "terminal_bench", "terminal_bench_turns")), *here, *with_python]
+        words = ["run", *chosen, *options_of(args, ("tier", "components", "cards", "slots", "seed", "hours", "reply_limits", "share_machine", *ON_REQUEST,
+                                                    "terminal_bench_turns")), *here, *with_python]
     elif kind == "index-batch":
-        words = ["--models", ",".join(args["models"]), *options_of(args, ("tier", "components", "slots", "reply_limits", "tool_use_diagnostic", "terminal_bench", "one_at_a_time")),
+        words = ["--models", ",".join(args["models"]), *options_of(args, ("tier", "components", "slots", "reply_limits", *ON_REQUEST, "one_at_a_time")),
                  "--folder", str(folder), *with_python]
+    elif kind == "reply-budget":
+        words = ["run", *chosen, *options_of(args, ("panels", "limits", "slots", "seed", "hours", "cards")), *here, *with_python]
     elif kind == "compare":
         by_id = {one["id"]: one for one in queue["steps"]}
         runs = [run for other in step["compares"] for run in run_folders(by_id[other], where)]
@@ -446,10 +502,12 @@ def plan_commands(step: Mapping[str, Any], where: Where) -> List[List[str]]:
     """The scripts' own `plan` for this step, where a script has one and the model is a listed one."""
     args, kind = step["args"], step["kind"]
     if kind == "index" and isinstance(args["model"], str):
-        return [[sys.executable, str(SCRIPTS["index"]), "plan", "--model", args["model"], *options_of(args, ("tier", "components", "slots", "reply_limits", "tool_use_diagnostic", "terminal_bench"))]]
+        return [[sys.executable, str(SCRIPTS["index"]), "plan", "--model", args["model"], *options_of(args, ("tier", "components", "slots", "reply_limits", *ON_REQUEST))]]
     if kind == "index-batch":
-        return [[sys.executable, str(SCRIPTS["index"]), "plan", "--model", name, *options_of(args, ("tier", "components", "slots", "reply_limits", "tool_use_diagnostic", "terminal_bench"))]
+        return [[sys.executable, str(SCRIPTS["index"]), "plan", "--model", name, *options_of(args, ("tier", "components", "slots", "reply_limits", *ON_REQUEST))]
                 for name in args["models"]]
+    if kind == "reply-budget" and isinstance(args["model"], str):
+        return [[sys.executable, str(SCRIPTS["reply-budget"]), "plan", "--model", args["model"], *options_of(args, ("panels", "limits", "slots", "seed", "hours"))]]
     if kind == "speed-grid" and isinstance(args["model"], str):
         return [[sys.executable, str(SCRIPTS["speed-grid"]), "plan", "--model", args["model"], "--files", str(where.files),
                  *options_of(args, ("quick", "contexts", "parallel", "reply_tokens", "cards", "cpu", "memory_gb"))]]
@@ -513,18 +571,20 @@ def standing(queue: Mapping[str, Any], state: Mapping[str, Any], retry_failed: b
         was = record.get("state")
         if was == "running" and not live:
             was = "stopped"
-        one = {"id": step["id"], "kind": step["kind"], "key": step["key"], "state": "waiting", "why": "", "record": record, "step": step}
-        # A step waits for what it needs and for the files it works from to be done. A comparison waits only for its runs to
-        # have ended: a run that ended without a full index can still be compared on what it has.
+        one = {"id": step["id"], "kind": step["kind"], "key": step["key"], "state": "waiting", "why": "", "waits": [], "record": record, "step": step}
+        # Before it starts, a step waits for what it needs and for the files it works from to be done. A comparison waits only for
+        # its runs to have ended: a run that ended without a full index can still be compared on what it has.
         firm = [other for other in after(step) if other not in step["compares"] or other in step["needs"]]
-        waits = [other for other in firm if found[other]["state"] != "done"] + [other for other in step["compares"] if found[other]["state"] not in ("done", "failed", "left")]
+        waits = [other for other in firm if found[other]["state"] != "done"] + [
+            other for other in step["compares"] if other not in firm and found[other]["state"] not in ("done", "failed", "left")]
         # What it worked from has run again since: a clock can be set back, so this goes by the number of tries.
         newer = [other for other, tries in (record.get("worked_from") or {}).items() if other in found and found[other]["record"].get("tries", 0) != tries]
-        if was == "done" and not (waits or newer):
-            one["state"] = "done"
+        if was == "done" and not newer:
+            one["state"] = "done"  # `needs` only says when a step may start: what is done stays done, whatever became of the steps before it
         elif was == "running":
             one["state"] = "running"
         elif waits:
+            one["waits"] = waits  # nothing starts while it waits, whatever its own state was
             failed = [other for other in waits if found[other]["state"] in ("failed", "left", "blocked")]
             if failed:
                 one.update(state="blocked", why="needs %s, which %s" % (failed[0], "did not run" if found[failed[0]]["state"] == "blocked" else "failed"))
@@ -580,6 +640,10 @@ def make_ready(step: Mapping[str, Any], where: Where) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     where.logs.mkdir(parents=True, exist_ok=True)
     where.files.mkdir(parents=True, exist_ok=True)
+    if step["kind"] == "compare":  # a try that refuses or cannot start must not leave the verdict of an earlier try in its place
+        for name in ("compare.json", "compare.html", "compare.txt"):
+            with contextlib.suppress(FileNotFoundError):
+                (folder / name).unlink()
     if step["kind"] == "index-batch":
         # The batch keeps models and the server in `files` inside its own folder, and has no option for another place.
         # A link there to the session's files lets it use what earlier steps fetched.
@@ -603,6 +667,18 @@ def show_new(log: Path, read_to: Dict[str, int], before: str = "") -> None:
         sys.stdout.flush()
 
 
+def ended_in_order(process: Any, name: str) -> Optional[int]:
+    """After an error of this command itself: ask the step's process to stop as Ctrl-C would, once, and wait for it.
+    Returns how it ended, or None if it is still at work after LAST_WAIT seconds."""
+    if process.poll() is None:
+        say("\nstopping %s in order, after an error of this command. Its finished work is kept." % name)
+        with contextlib.suppress(OSError):
+            process.send_signal(signal.SIGINT)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=LAST_WAIT)
+    return process.poll()
+
+
 def run_step(step: Mapping[str, Any], where: Where, queue: Mapping[str, Any], record: Dict[str, Any], stop: Stop, save: Callable[[], None],
              python: Optional[str] = None, worked_from: Optional[Mapping[str, int]] = None) -> None:
     """Run or continue one step, each of its commands in a process of its own, and note how it ended in `record`.
@@ -610,10 +686,14 @@ def run_step(step: Mapping[str, Any], where: Where, queue: Mapping[str, Any], re
     The process writes straight into the step's log, and this command reads the log to show it. So a step does not
     depend on this command staying alive, and its log is complete whatever happens to the terminal.
     `worked_from` is how often each step that this one works from had been tried when this one began.
+
+    No way out of here leaves a step's process at work without a word: on any error after it started, a full disk
+    when the state is saved for one, it is stopped in order first. If it does not stop, the record keeps it as running
+    with its process, where the next call finds it.
     """
     record.update(id=step["id"], kind=step["kind"], digest=step["digest"], state="running", tries=record.get("tries", 0) + 1, started=time.time(), ended=None,
                   exit_code=None, problem=None, pid=None, folder=where.short(where.step(step)), log=where.short(where.log(step)), worked_from=dict(worked_from or {}))
-    began, code, number, commands = time.monotonic(), None, 0, []
+    began, code, number, commands, process = time.monotonic(), None, 0, [], None
     try:
         make_ready(step, where)
         commands = commands_for(step, where, queue, python)
@@ -628,24 +708,28 @@ def run_step(step: Mapping[str, Any], where: Where, queue: Mapping[str, Any], re
                 mark = written.tell()
                 process = subprocess.Popen(command, stdout=written, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=str(where.folder), start_new_session=True,
                                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
-                record["pid"] = process.pid
-                save()
-                told = 0
-                while True:
-                    code = process.poll()
-                    show_new(where.log(step), read_to)
-                    if step["kind"] == "index-batch":
-                        for log in sorted(where.step(step).glob("*.log")):
-                            show_new(log, read_to, "[%s] " % log.stem)
-                    if code is not None:
-                        break
-                    if stop.asked and not told:
-                        process.send_signal(signal.SIGINT)  # once: every script takes it as Ctrl-C and stops in order
-                        say("\nstopping %s in order. Its finished work is kept. This can take a minute." % step["id"])
-                    elif stop.asked > told:
-                        say("still stopping %s (process %d). Wait for it: a second signal could cut it off while it saves." % (step["id"], process.pid))
-                    told = stop.asked
-                    time.sleep(POLL)
+                try:
+                    record["pid"] = process.pid
+                    save()
+                    told = 0
+                    while True:
+                        code = process.poll()
+                        show_new(where.log(step), read_to)
+                        if step["kind"] == "index-batch":
+                            for log in sorted(where.step(step).glob("*.log")):
+                                show_new(log, read_to, "[%s] " % log.stem)
+                        if code is not None:
+                            break
+                        if stop.asked and not told:
+                            process.send_signal(signal.SIGINT)  # once: every script takes it as Ctrl-C and stops in order
+                            say("\nstopping %s in order. Its finished work is kept. This can take a minute." % step["id"])
+                        elif stop.asked > told:
+                            say("still stopping %s (process %d). Wait for it: a second signal could cut it off while it saves." % (step["id"], process.pid))
+                        told = stop.asked
+                        time.sleep(POLL)
+                except BaseException:
+                    code = ended_in_order(process, step["id"])
+                    raise
                 if step["kind"] == "compare" and number == len(commands):  # what the comparison printed is one of its outputs
                     with where.log(step).open("rb") as whole_log:
                         whole_log.seek(mark)
@@ -653,9 +737,13 @@ def run_step(step: Mapping[str, Any], where: Where, queue: Mapping[str, Any], re
                 if code != 0 or stop.asked:
                     break
     except (StepError, OSError) as error:
-        record["problem"] = str(error)
+        record["problem"] = ("was stopped after an error of this command: %s" if process else "did not start: %s") % error
+    if process is not None and process.poll() is None:  # it did not stop when asked: it stays on record as running, with its process
+        say("%s did not stop within %d minutes and is still at work as process %d." % (step["id"], LAST_WAIT // 60, process.pid))
+        save()
+        return
     # The scripts end with 0 when all is done, 3 when they were stopped, and 2 when something is missing or was refused.
-    done = code == 0 and number == len(commands)
+    done = code == 0 and number == len(commands) and not record["problem"]
     record.update(state="done" if done else "stopped" if (stop.asked or code == 3) and not record["problem"] else "failed", exit_code=code, pid=None, ended=time.time(),
                   seconds=round((record.get("seconds") or 0) + time.monotonic() - began, 1))
     record["failures"] = 0 if done else record.get("failures", 0) + (record["state"] == "failed")
@@ -678,45 +766,52 @@ def paragraphs(path: Path) -> List[List[str]]:
 
 
 def last_lines(path: Path, count: int) -> List[str]:
+    """The end of a log, of its last try alone: a step's log keeps every try, and an earlier try's words are not this one's."""
     if not path.is_file():
         return []
     with path.open("rb") as handle:
         handle.seek(max(0, path.stat().st_size - 16384))
-        lines = [line.rstrip() for line in handle.read().decode("utf-8", "replace").splitlines() if line.strip() and not line.startswith("== ")]
+        text = handle.read().decode("utf-8", "replace")
+    lines: List[str] = []
+    tries = None
+    for line in text.splitlines():
+        header = re.match(r"== .*?, try (\d+): ", line)
+        if header:
+            lines, tries = lines if header.group(1) == tries else [], header.group(1)
+        elif line.strip():
+            lines.append(line.rstrip())
     return lines[-count:]
 
 
 def index_lines(folder: Path, where: Where) -> List[str]:
-    """Of an index run's report: the model, the setup, the headline with its categories, and the component table, as the script printed them."""
+    """Of an index run's report, as the script printed them: the model, the setup, the headline with its categories and whether it is
+    verified, and the component table, which says for each benchmark what share of its replies reached an answer and what share ran out."""
     blocks = paragraphs(folder / "index-report.txt")
     if not blocks:
         return []
     lines = [line for block in blocks for line in block if line.startswith(("Model ", "Setup "))]
     for start in ("INDEX", "component "):
         lines += next((block for block in blocks if block[0].startswith(start)), [])
-    lines += [line for block in blocks for line in block if line.startswith(("At the speed and reply lengths seen here", "This run shared the machine"))]
+    # Under the table: why a row has no share of replies that reached an answer, what the hours of the other tiers are, and what they lack.
+    lines += [line for block in blocks for line in block if line.startswith((
+        "No share that reached an answer", "At the speed and reply lengths seen here", "Not in those figures", "This run shared the machine"))]
     notes = next((len(block) - 1 for block in blocks if block[0].startswith("Read before using a score")), 0)
-    return lines + ["%sFull report: %s" % ("%d lines under \"Read before using a score\" are in the full report. " % notes if notes else "", where.short(folder / "index-report.txt"))]
+    return lines + ["%sFull report: %s" % ("%d line%s under \"Read before using a score\" %s in the full report. " % (notes, "" if notes == 1 else "s", "is" if notes == 1 else "are")
+                                           if notes else "", where.short(folder / "index-report.txt"))]
 
 
 def compare_lines(folder: Path, where: Where) -> List[str]:
-    """Of a comparison: one verdict line for each pair."""
-    lines: List[str] = []
-    try:
-        found = json.loads((folder / "compare.json").read_text(encoding="utf-8"))
-        for pair in found["pairs"]:
-            lines.append("%s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s%s" % (
-                pair["first"], pair["second"], pair["index_difference"], pair["interval"][0], pair["interval"][1], pair["sentence"],
-                "   (%s)" % pair["caution"] if pair.get("caution") else ""))
-        if found.get("pairs_tested", 0) > 1:
-            lines.append("%d pairs were tested, so each interval is at %.2f%%. Tier %s, on: %s" % (
-                found["pairs_tested"], 100 * found["level_of_each_interval"], found["tier"], ", ".join(found["components_used"])))
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
-        # No differences were written: the runs share no counted component, or the comparison refused. What it printed says which.
-        lines = [line.strip() for block in paragraphs(folder / "compare.txt") for line in block if "  vs  " in line or line.startswith(("These runs", "capability index:"))]
-    if not lines and not (folder / "compare.txt").is_file():
+    """Of a comparison, as the script printed it: what it says about the runs under its table, and one verdict line for each pair.
+
+    Left to the full comparison: the table, whose scores are in each run's own report, the differences by component, and the
+    standing sentences. A comparison that refused has printed why, and that is all there is.
+    """
+    blocks = paragraphs(folder / "compare.txt")
+    lines = [line.strip() for block in blocks if not block[0].startswith(("Capability index, tier", "model ")) for line in block
+             if not line.startswith(("†", "* ", "Each interval treats", "      ", "/"))]
+    if not blocks:
         return []
-    return lines + ["Full comparison: %s and compare.html beside it" % where.short(folder / "compare.txt")]
+    return lines + ["Full comparison: %s%s" % (where.short(folder / "compare.txt"), " and compare.html beside it" if (folder / "compare.html").is_file() else "")]
 
 
 def effects_lines(folder: Path, where: Where) -> List[str]:
@@ -728,6 +823,16 @@ def effects_lines(folder: Path, where: Where) -> List[str]:
     except (OSError, ValueError, KeyError, TypeError):
         return []
     return lines + ["Full report: %s" % where.short(folder / "effects-report.txt")]
+
+
+def budget_lines(folder: Path, where: Where) -> List[str]:
+    """Of a reply-budget report: the result of each benchmark's ladder, in the report's own sentence."""
+    try:
+        found = json.loads((folder / "budget-report.json").read_text(encoding="utf-8"))
+        lines = ["%s (%s): %s" % (one["name"], one["panel"], one["conclusion"]) for one in found["benchmarks"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return lines + ["Full report: %s" % where.short(folder / "budget-report.txt")]
 
 
 def speed_lines(folder: Path, where: Where) -> List[str]:
@@ -745,6 +850,8 @@ def step_lines(one: Mapping[str, Any], where: Where) -> List[str]:
     """What one step has to show, short enough to paste: its reports' own lines, and the end of its log if it did not finish."""
     step, folder = one["step"], where.step(one["step"])
     lines: List[str] = []
+    if one["state"] in ("waiting", "blocked"):  # what an earlier try left is not what this step would find now, so it is named and not shown
+        return ["It finished before, and what it works from has run again since. What it found then is under %s." % where.short(folder)] if one["record"].get("state") == "done" else []
     if step["kind"] == "index":
         lines = index_lines(folder, where)
     elif step["kind"] == "index-batch":  # one block for each model, each with its own limit and an empty line between two
@@ -753,12 +860,14 @@ def step_lines(one: Mapping[str, Any], where: Where) -> List[str]:
     elif step["kind"] == "fetch":
         file = where.files / file_name(step["args"])
         lines = ["%s, %s, in %s" % (file.name, size_words(file.stat().st_size), where.short(where.files))] if file.is_file() else []
-    elif step["kind"] == "compare":
-        lines = compare_lines(folder, where)
+    elif step["kind"] == "compare":  # what a comparison printed is its log, so a refusal is in these lines already
+        return at_most(compare_lines(folder, where) or why_not_done(one, where, 14), where.short(folder))
     elif step["kind"] == "setup-effects":
         lines = effects_lines(folder, where)
     elif step["kind"] == "speed-grid":
         lines = speed_lines(folder, where)
+    elif step["kind"] == "reply-budget":
+        lines = budget_lines(folder, where)
     return at_most(lines + why_not_done(one, where, 8 if lines else 14), where.short(folder))
 
 
@@ -766,7 +875,7 @@ def why_not_done(one: Mapping[str, Any], where: Where, count: int) -> List[str]:
     """For a step that failed or was stopped: why it did not start, or the last lines of its log, and of a batch's log for each model."""
     step, record, folder = one["step"], one["record"], where.step(one["step"])
     if record.get("problem"):
-        return ["Did not start: %s" % record["problem"]]
+        return [record["problem"][0].upper() + record["problem"][1:]]
     if one["state"] not in ("failed", "left", "stopped"):
         return []
     lines: List[str] = []
@@ -861,19 +970,30 @@ def write_bundle(queue: Mapping[str, Any], where: Where, private: bool = False) 
     target, top = where.bundle(private), "session-%s" % queue["session"]
     unfinished = target.with_name(".%s.unfinished-%d" % (target.name, os.getpid()))
     sums = []
-    with tarfile.open(str(unfinished), "w:gz") as bundle:
-        def add(name: str, data: bytes) -> None:
-            info = tarfile.TarInfo("%s/%s" % (top, name))
-            info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
-            bundle.addfile(info, io.BytesIO(data))
-            sums.append("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name))
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            unfinished.unlink()
+        # For its owner alone: it holds logs with this machine's paths, and with `private` the questions and the replies,
+        # which the lane keeps in folders that no other account can read.
+        with os.fdopen(os.open(str(unfinished), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle, tarfile.open(fileobj=handle, mode="w:gz") as bundle:
+            def add(name: str, data: bytes) -> None:
+                info = tarfile.TarInfo("%s/%s" % (top, name))
+                info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
+                bundle.addfile(info, io.BytesIO(data))
+                sums.append("%s  %s\n" % (hashlib.sha256(data).hexdigest(), name))
 
-        add("queue.json", queue["text"].encode())
-        for name, path in sorted(files.items()):
-            with contextlib.suppress(OSError):  # a file that a running step replaces at this moment is in the next bundle
-                add(name, path.read_bytes())
-        add("SHA256SUMS", "".join(sorted(sums)).encode())
-    os.replace(str(unfinished), str(target))
+            add("queue.json", queue["text"].encode())
+            for name, path in sorted(files.items()):
+                try:
+                    data = path.read_bytes()
+                except OSError:  # a file that a running step replaces at this moment is in the next bundle
+                    continue
+                add(name, data)
+            add("SHA256SUMS", "".join(sorted(sums)).encode())
+        os.replace(str(unfinished), str(target))
+    finally:  # a bundle that could not be finished leaves nothing behind, least of all on a full disk
+        with contextlib.suppress(OSError):
+            unfinished.unlink()
     return target, target.stat().st_size, large
 
 
@@ -885,9 +1005,19 @@ def write_back(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any],
     """Write the text to paste back and the bundle, and return the text with the bundle's size under it."""
     text = summary_text(queue, where, state, retry_failed, live)
     unfinished = where.summary.with_name(".summary.txt.unfinished-%d" % os.getpid())
-    unfinished.write_text(text, encoding="utf-8")
-    os.replace(str(unfinished), str(where.summary))
-    target, size, large = write_bundle(queue, where, private)
+    # Neither file is worth a session: if one cannot be written, a full disk for one, the text is still printed and says so.
+    try:
+        unfinished.write_text(text, encoding="utf-8")
+        os.replace(str(unfinished), str(where.summary))
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            unfinished.unlink()
+        text += "Not kept  %s could not be written (%s). The text above is whole.\n" % (tilde(where.summary), error.strerror or error)
+    try:
+        target, size, large = write_bundle(queue, where, private)
+    except (OSError, tarfile.TarError) as error:
+        return text + "Bundle    could not be written (%s). The reports themselves are under %s. `summary` writes it again.\n" % (
+            getattr(error, "strerror", None) or error, tilde(where.steps))
     text += "Bundle    %s (%s)%s\n" % (tilde(target), size_words(size), ", with the private logs: questions and replies are in it" if private else "")
     if large:
         text += "          Left out for their size: %s\n" % ", ".join(large)
@@ -902,7 +1032,8 @@ def asks(step: Mapping[str, Any], index: Any) -> Dict[str, Any]:
     found: Dict[str, Any] = {"harnesses": set(), "docker": None, "docker_for_shown_only": False, "programs": None, "cards": [], "customer": False, "without_customer": None}
     if kind in RUNS:
         tier = index.TIERS.get(args.get("tier", "quick"), {})
-        asked = list(args.get("components") or tier) + (["terminal_bench"] if args.get("terminal_bench") else []) + (["bfcl"] if args.get("tool_use_diagnostic") else [])
+        # What the tier asks or the queue names, and what an option of its own brings: the definition says which option brings which benchmark.
+        asked = list(args.get("components") or tier) + [name for name in index.DEFINITION["on_request"] if args.get(index.flag_of(name))]
         components = [name for name in dict.fromkeys(asked) if name in index.COMPONENTS]
         found["harnesses"] = {index.COMPONENTS[name]["harness"] for name in components}
         needy = [index.COMPONENTS[name]["name"] for name in components if index.COMPONENTS[name].get("needs_docker")]
@@ -919,13 +1050,22 @@ def asks(step: Mapping[str, Any], index: Any) -> Dict[str, Any]:
         found["harnesses"] = {"evalscope", "inspect"}
     elif kind == "speed-grid":
         found["harnesses"] = {"aiperf", "evalscope"}
+    elif kind == "reply-budget":
+        components = []
+        for panel in args["panels"]:
+            with contextlib.suppress(Exception):  # a panel without a ladder is said with the queue's other unknown names
+                components.append(ladders().supported(panel)[0])
+        found["harnesses"] = {index.COMPONENTS[name]["harness"] for name in components}
+        # A ladder names its benchmarks, so one that is graded by running the model's programs is refused where there is no sandbox.
+        programs = [index.COMPONENTS[name]["name"] for name in components if index.COMPONENTS[name].get("model_code")]
+        found["programs"] = ("refused", "%s has no ladder" % ", ".join(programs)) if programs else None
     if args.get("cards"):
         found["cards"] = args["cards"].split(",")
     elif isinstance(args.get("model"), str) and args["model"] in index.MODELS and not args.get("cpu"):
         found["cards"] = index.MODELS[args["model"]]["cards"].split(",")
     elif kind == "index-batch":
         found["cards"] = sorted({card for name in args["models"] if name in index.MODELS for card in index.MODELS[name]["cards"].split(",")})
-    elif kind in ("setup-effects", "index", "speed-grid") and not args.get("cpu"):
+    elif kind in ("setup-effects", "index", "speed-grid", "reply-budget") and not args.get("cpu"):
         found["cards"] = ["0"]
     return found
 
@@ -1010,6 +1150,7 @@ def look(queue: Mapping[str, Any], where: Where, state: Mapping[str, Any], pytho
     with contextlib.suppress(Exception):  # a missing nvidia-smi or /proc leaves the lists empty, and the checks say what that means
         seen = packet.inventory(kind)
         facts.update(gpus=seen["gpus"], os=seen["os"], docker=bool(seen["docker"]))
+    facts["system"] = (platform.system(), platform.machine())
     facts["session"] = session_running(state)  # while one is at work, its own model server and its own running step are expected
     with contextlib.suppress(Exception):
         facts["competing"] = False if facts["session"] else lane.competing_benchmark()
@@ -1084,6 +1225,9 @@ def checks(queue: Mapping[str, Any], where: Where, facts: Mapping[str, Any]) -> 
         if busy:
             found.append(("note", "Card %s already has memory in use by another program. A model may not fit, and times are no evidence." % ", ".join(busy),
                           "`nvidia-smi` shows which program holds it. Stop it if it is yours to stop."))
+    if facts.get("system", ("Linux", "x86_64")) != ("Linux", "x86_64"):
+        found += [("stop", "Step %s asks Terminal-Bench, which needs Linux on x86_64: its task containers are built for it." % step["id"], "Run it on the Linux server.")
+                  for step in steps if step["args"].get("terminal_bench")]
     for problem in facts["python"]:
         found.append(("stop", problem[0].upper() + problem[1:] + ".", "As it says. This command takes the same --python and hands it to every step."))
     if not facts["python"]:
@@ -1252,7 +1396,9 @@ def run(args: argparse.Namespace) -> int:
         say(busy)
         return 2
     facts = look(queue, where, state, args.python)
-    if print_checks(checks(queue, where, facts)) and not args.anyway:
+    # --anyway is for what the machine lacks. A name in the queue that the scripts do not know is the queue's own fault, and nothing overrides it:
+    # a model that is not listed would otherwise reach the script as the path of a file.
+    if print_checks(checks(queue, where, facts)) and (not args.anyway or facts["unknown"]):
         say("\nNot started: deal with the checks marked STOP and type the command again. Nothing was changed.")
         return 2
     where.folder.mkdir(parents=True, exist_ok=True)
@@ -1273,7 +1419,11 @@ def run(args: argparse.Namespace) -> int:
         def save() -> None:
             state["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             state["steps_now"] = [{key: one[key] for key in ("id", "kind", "key", "state", "why")} for one in standing(queue, state, args.retry_failed)]
-            write_json_atomic(str(where.state), state)
+            try:
+                write_json_atomic(str(where.state), state)
+            except OSError as error:
+                raise CannotWrite("%s cannot be written (%s), so the session ends here: without it a finished step could run again. "
+                                  "Free some disk and type the command again" % (tilde(where.state), error.strerror or error)) from error
 
         save()
         with stop.listening():
@@ -1293,7 +1443,7 @@ def work(queue: Mapping[str, Any], where: Where, state: Dict[str, Any], stop: St
     for number, step in enumerate(queue["steps"], 1):
         one = next(found for found in standing(queue, state, args.retry_failed) if found["id"] == step["id"])
         say("")
-        if one["state"] in ("done", "left", "blocked"):
+        if one["state"] in ("done", "left", "blocked") or one["waits"]:  # done, given up, or waiting for a step that did not finish
             say("%s%s" % (headline(one, number, count), ", earlier" if one["state"] == "done" else ""))
             continue
         if stop.asked:
@@ -1359,7 +1509,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             sub.add_argument("--python", metavar="PATH", help="A Python 3.11 to 3.13 for the benchmark tools, where the system's python3 is older. Every step gets it.")
             sub.add_argument("--retry-failed", action="store_true", help="Also try the steps again that failed %d times." % MOST_TRIES)
         if name == "run":
-            sub.add_argument("--anyway", action="store_true", help="Start although a check says STOP.")
+            sub.add_argument("--anyway", action="store_true", help="Start although a check of this machine says STOP. A queue that names something unknown still does not start.")
         if name in ("run", "summary"):
             sub.add_argument("--with-private", action="store_true", help="Put the private logs into the bundle too: questions, replies and server logs.")
     fetching = commands.add_parser("fetch-file")  # what a `fetch` step runs; not for typing
@@ -1375,7 +1525,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             say("  " + line)
         say("This is in the repository, not on this machine. Paste these lines back.")
         return 2
-    except StepError as error:
+    except (StepError, CannotWrite) as error:
         say("server session: %s" % error)
         return 2
 
