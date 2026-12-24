@@ -26,12 +26,14 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 from statistics import NormalDist
 import subprocess
 import sys
 import tarfile
+import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
 
@@ -425,11 +427,29 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
     note["outcome"] = report["attempts"][-1]["outcome"]
     if report["state"] == "complete":
         try:
-            regrade = lane.rescore(folder, cache)
+            regrade = regraded_before(folder, report) or lane.rescore(folder, cache)
             note["regrade"] = "matches" if regrade["harness_regrade_identical"] and regrade.get("authors_scorer_identical") is not False else "differs"
         except lane.HarnessError as error:
             note["regrade"] = "failed: %s" % error
     return note
+
+
+def regraded_before(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The regrade that an earlier call left for exactly this report, or None.
+
+    A finished component is regraded once. A continued run would otherwise grade every finished component again on
+    each call, which for SciCode means running its tests in the container again, and a regrade that then failed for
+    want of a network would hide the one that had matched.
+    """
+    saved = folder / "rescore.json"
+    if not saved.is_file() or not report.get("identity_sha256"):
+        return None
+    try:
+        earlier = json.loads(saved.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    same = earlier.get("identity_sha256") == report["identity_sha256"] and earlier.get("report_sha256") == lane._digest(report)
+    return earlier if same and "harness_regrade_identical" in earlier else None
 
 
 # Adding up ---------------------------------------------------------------------------------------------
@@ -1374,6 +1394,26 @@ def compare(args: argparse.Namespace) -> int:
     return 0 if usable else 2
 
 
+@contextlib.contextmanager
+def orderly_stop() -> Iterator[None]:
+    """SIGTERM ends the command as Ctrl-C does: with "stopped", exit code 3 and everything that was saved.
+
+    While a panel runs, the lane takes both signals itself and stops in order. Between panels, and while this command
+    fetches, prepares or waits for a busy machine, nothing took SIGTERM, so the batch's stop, or a `kill`, ended the
+    process at once with no word and another exit code. Only in the main thread: Python takes signals nowhere else.
+    """
+    def stop(*_args: Any) -> None:
+        raise KeyboardInterrupt
+
+    mine = threading.current_thread() is threading.main_thread()
+    before = signal.signal(signal.SIGTERM, stop) if mine else None
+    try:
+        yield
+    finally:
+        if mine:
+            signal.signal(signal.SIGTERM, before if before is not None else signal.SIG_DFL)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1414,7 +1454,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(definition.described(DEFINITION))
         return 0
     try:
-        return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)
+        with orderly_stop():
+            return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2

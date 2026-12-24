@@ -1438,6 +1438,64 @@ class RunTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("Coding (Docker is not running here)", json.loads((self.root / "run/index-report.json").read_text())["index"]["not_measured"])
 
+    def test_a_finished_component_is_regraded_once_and_not_again_on_every_call(self):
+        real, graded = lane.run, []
+
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+            report = real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+            report["identity_sha256"] = "9" * 64  # the lane's reports carry it
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        def rescore(folder, cache):  # as the lane's: it names the report it graded
+            graded.append(folder.name)
+            if folder.name in self.fails:
+                raise lane.HarnessError("the harness could not be reached")
+            result = {"identity_sha256": "9" * 64, "report_sha256": lane._digest(json.loads((folder / "report.json").read_text())),
+                      "harness_regrade_identical": True, "authors_scorer_identical": None}
+            (folder / "rescore.json").write_text(json.dumps(result))
+            return result
+
+        self.fails = {"bbeh_mini"}
+        with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore", rescore):
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded, ["ifbench", "mmlu_pro", "bbeh_mini"])
+            # The same command again: what was regraded stays regraded, and only the one whose regrade failed is tried again.
+            self.fails = {"ifbench", "mmlu_pro"}  # a regrade now would fail, and would hide the earlier match
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded[3:], ["bbeh_mini"])
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual([one["regrade"] for one in summary["components"]], ["matches"] * 3)
+            # A report that changed since its regrade is graded again.
+            report = json.loads((self.root / "run/runs/ifbench/report.json").read_text())
+            report["attempts"].append({"outcome": "finished", "wall_seconds": 1.0})
+            (self.root / "run/runs/ifbench/report.json").write_text(json.dumps(report))
+            self.fails = set()
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded[4:], ["ifbench"])
+
+    def test_sigterm_between_panels_stops_the_run_as_ctrl_c_does(self):
+        import os
+        import signal
+        def unheard(*_args):  # so that a command without its own handler fails this test and does not end the test run
+            pass
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, unheard))
+        before = signal.getsignal(signal.SIGTERM)
+
+        def killed(panels, say, cache=None):  # while the command prepares, as the batch's stop or a `kill` would find it
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(200):
+                __import__("time").sleep(0.01)
+            raise AssertionError("the signal did not stop the command")
+
+        with mock.patch.object(index, "prepare", killed):
+            code, said = self.call()
+        self.assertEqual((code, self.asked), (3, []))
+        self.assertIn("stopped. The same command continues.", said)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)  # and the command leaves the signal as it found it
+        self.assertEqual(self.call()[0], 0)
+
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)
         for extra, word in ((("--label", "renamed"), "label"), (("--hours", "3"), "hours"), (("--reply-limit", "ifbench=8192"), "reply limit of ifbench"),
