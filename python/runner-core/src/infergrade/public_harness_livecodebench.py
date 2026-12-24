@@ -65,6 +65,14 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
     return None
 
 
+def regrade_problem(identity: Mapping[str, Any], panel: Mapping[str, Any], here: bool) -> Optional[str]:
+    """Why a finished run cannot be regraded as asked. That a folder says its programs ran on the open machine is no leave to run them on this one."""
+    if applies(panel) and identity.get(FIELD) == ON_THIS_MACHINE and not here:
+        return ("this run tested the model's programs on the open machine, and a regrade runs the saved programs again: on this machine, as your user, behind the "
+                "benchmark's own guard only, which is no sandbox. The folder cannot allow that for you. Say so yourself with --model-code-on-this-machine. See docs/livecodebench.md")
+    return None
+
+
 def confined(settings: Mapping[str, Any]) -> bool:
     """Whether the model's code may only run in a sandbox. `settings` is a request or a run's identity."""
     return settings.get(FIELD) == IN_A_SANDBOX

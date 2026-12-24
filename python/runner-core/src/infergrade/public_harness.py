@@ -1811,7 +1811,7 @@ def _saved_log_problem(output: Path, identity: Mapping[str, Any], items: List[Ma
     return evidence_problem(_asked(identity), _server_evidence(log), items)
 
 
-def rescore(output: Path, cache: Path) -> Dict[str, Any]:
+def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = False) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
     This proves the scoring of the saved text. It says nothing about where the text came from.
@@ -1829,8 +1829,9 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
     panel = load_panel(identity["panel_id"])
     if _digest(panel) != identity["panel_sha256"]:
         raise HarnessError("the panel changed since the run")
-    if lcb.request_problem(identity, panel):  # a regrade runs the saved programs again
-        raise HarnessError(lcb.request_problem(identity, panel))
+    problem = lcb.request_problem(identity, panel) or lcb.regrade_problem(identity, panel, model_code_on_this_machine)  # a regrade runs the saved programs again
+    if problem:
+        raise HarnessError(problem)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
     if _verified(home, spec, panel, cache, identity) != identity["harness"]:
@@ -2089,6 +2090,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     execute.add_argument("--resume", action="store_true", help="Continue an interrupted run with identical settings.")
     regrade = actions.add_parser("rescore", help="Regrade a finished run offline, without a model server.")
     regrade.add_argument("--output", required=True)
+    regrade.add_argument("--model-code-on-this-machine", action="store_true",
+                         help="LiveCodeBench only, for a run made with runs_on_this_machine: run the saved programs again on this machine, as your user, outside any sandbox.")
     load = actions.add_parser("check-load", help="Compare one setup's document answers asked one at a time with those asked at a load. Asks no model.")
     load.add_argument("--alone", required=True, metavar="RUN", help="Folder of the run at concurrency 1.")
     load.add_argument("--loaded", required=True, metavar="RUN", help="Folder of the run of the same setup at the chosen load.")
@@ -2162,7 +2165,7 @@ def command(args: argparse.Namespace) -> int:
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":
-            result = rescore(Path(args.output), cache)
+            result = rescore(Path(args.output), cache, model_code_on_this_machine=args.model_code_on_this_machine)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result["harness_regrade_identical"] and result["authors_scorer_identical"] is not False else 4
         if args.harness_action == "check-load":

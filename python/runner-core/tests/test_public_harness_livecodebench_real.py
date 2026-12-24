@@ -201,7 +201,9 @@ class RealLiveCodeBenchTests(unittest.TestCase):
         self.assertEqual({tuple(message["role"] for message in body["messages"]) for body in sent}, {("system", "user")})
         self.assertLessEqual(set().union(*sent), {"model", "messages", "temperature", "seed", "max_tokens", "chat_template_kwargs", *lane.NEUTRAL, "repetition_penalty", "samplers"})
 
-        regraded = lane.rescore(out, self.cache)
+        with self.assertRaisesRegex(lane.HarnessError, "Say so yourself with --model-code-on-this-machine"):
+            lane.rescore(out, self.cache)  # the folder's word is not enough to run its programs here
+        regraded = lane.rescore(out, self.cache, model_code_on_this_machine=True)
         self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["acc"], regraded["model_code"], regraded["model_server_used"]),
                          (True, {"run": 5, "harness_regrade_mismatches": []}, "runs_on_this_machine", False))
         self.assertEqual(public_harness_compare.load(out), report)  # a comparison takes it as it is

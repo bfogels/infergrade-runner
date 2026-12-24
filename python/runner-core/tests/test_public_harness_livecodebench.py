@@ -2,6 +2,7 @@
 
 test_public_harness_livecodebench_real.py runs the real EvalScope on programs that the test wrote.
 """
+import argparse
 import collections
 import hashlib
 import json
@@ -151,6 +152,29 @@ class AllowedTests(unittest.TestCase):
         lane.write_json_atomic(str(self.work / "report.json"), {"report_version": lane.REPORT_VERSION, "state": "complete", "model_label": "m", "identity": identity, "native_logs": {}})
         with self.assertRaisesRegex(lane.HarnessError, "is graded by running code that the model wrote"):
             lane.rescore(self.work, self.work / "cache")
+
+    def test_a_folder_cannot_allow_its_own_programs_on_the_machine_of_whoever_regrades_it(self):
+        """A review's point: the regrade took "runs_on_this_machine" from the folder, which may be someone else's."""
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        for where, refused in (("runs_on_this_machine", True), ("runs_in_a_sandbox", False)):
+            identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel), "model_code": where}
+            lane.write_json_atomic(str(self.work / "report.json"), {"report_version": lane.REPORT_VERSION, "state": "complete", "model_label": "m", "identity": identity, "native_logs": {}})
+            with self.subTest(where), mock.patch.object(lane, "harness_home", side_effect=lane.HarnessError("went on to the harness")):
+                with self.assertRaises(lane.HarnessError) as stopped:
+                    lane.rescore(self.work, self.work / "cache")
+                self.assertEqual("--model-code-on-this-machine" in str(stopped.exception), refused, stopped.exception)
+                if refused:
+                    for words in ("runs the saved programs again", "as your user", "no sandbox", "The folder cannot allow that for you"):
+                        self.assertIn(words, str(stopped.exception))
+                    with self.assertRaisesRegex(lane.HarnessError, "went on to the harness"):
+                        lane.rescore(self.work, self.work / "cache", model_code_on_this_machine=True)
+        self.assertIsNone(lcb.regrade_problem({"model_code": "runs_on_this_machine"}, lane.load_panel("ifbench-30-v1"), False))
+        parser = argparse.ArgumentParser()
+        lane.add_arguments(parser)
+        with mock.patch.object(lane, "rescore", return_value={"harness_regrade_identical": True, "authors_scorer_identical": None}) as called, mock.patch("builtins.print"):
+            lane.command(parser.parse_args(["rescore", "--output", "x"]))
+            lane.command(parser.parse_args(["rescore", "--output", "x", "--model-code-on-this-machine"]))
+        self.assertEqual([call.kwargs for call in called.call_args_list], [{"model_code_on_this_machine": False}, {"model_code_on_this_machine": True}])
 
     def test_the_command_names_the_harness_own_subset_and_sets_nothing_else(self):
         asked = lane.validate_request(request(model_code="runs_on_this_machine"))
