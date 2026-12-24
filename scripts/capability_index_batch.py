@@ -67,11 +67,16 @@ def next_to_start(queue: List[Dict[str, Any]], free: List[str], cards: List[str]
 
 
 def how_it_ended(code: int, output: Path) -> str:
-    """One run's end in words. A run whose index is complete is done also when a diagnostic beside it did not finish, and says so."""
+    """One run's end in words. A run whose index is complete is done also when a diagnostic beside it did not finish, and says so.
+
+    It also says whether the index is verified, and which of its scores are not. A run of diagnostics alone has no index to say it of.
+    """
     if code == 0:
         path = output / "index-report.json"
-        unfinished = (json.loads(path.read_text(encoding="utf-8")).get("index") or {}).get("diagnostics_unfinished") if path.is_file() else None
-        return "complete; a diagnostic did not finish: %s" % ", ".join(unfinished) if unfinished else "complete"
+        found = (json.loads(path.read_text(encoding="utf-8")).get("index") or {}) if path.is_file() else {}
+        unfinished, names = found.get("diagnostics_unfinished"), list(dict.fromkeys(why["name"] for why in found.get("not_verified") or []))
+        ended = "complete, verified" if found.get("verified") else "complete, not verified: %s (see its report)" % ", ".join(names) if found.get("verified") is False else "complete"
+        return "%s; a diagnostic did not finish: %s" % (ended, ", ".join(unfinished)) if unfinished else ended
     return {2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)
 
 
