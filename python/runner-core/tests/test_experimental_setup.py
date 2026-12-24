@@ -66,6 +66,8 @@ class ExperimentalSetupTests(Files):
         kinds = set()
         for job in json.loads((Path(__file__).parent / "experimental_jobs_v1.examples.json").read_text(encoding="utf-8"))["valid"]:
             kinds.add(job["type"])
+            if job["type"] == "capability-index":  # it has no request of the lane: its run makes its own, see test_capability_index_job
+                continue
             request = jobs.build_request({**job, "setup": "small-q4"}, jobs.load_setups(self.file))
             (setup.lane if job["type"] == "public-benchmark" else jobs.perf).validate_request(request)
         self.assertEqual(kinds, set(jobs.TYPES))
