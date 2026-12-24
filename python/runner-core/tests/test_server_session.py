@@ -388,8 +388,7 @@ class Session(made_index.WithTheEarlierDefinition, unittest.TestCase):
             target = folder / "runs" / component
             target.mkdir(parents=True)
             report = made_index.lane_report(panel, index.COMPONENTS[component]["metric"], right, [9000 if number < 5 else 500 for number in range(len(lane.load_panel(panel)["item_ids"]))], 8192)
-            (target / "report.json").write_text(json.dumps(report))
-            (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
+            made_index.left_by_the_lane(target, report)  # the report, and a regrade that names it, as the lane leaves them
             (target / "private").mkdir()
             (target / "private" / "server.log").write_text("a question and a reply")
         (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": {}}))

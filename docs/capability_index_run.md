@@ -289,7 +289,8 @@ coding is the mean of LiveCodeBench and Terminal-Bench.
   its tests running counts as not passed, as in Harbor's own result, and the report says how many there were.
   The agent-tasks lane itself is stricter and gives such a run no score at all.
 - A run that was stopped, or that has tasks left, has no score. The same command continues it.
-- Tasks are graded once, in their containers. There is no offline regrade, and the report says so.
+- Tasks are graded once, in their containers. There is no offline regrade, and the report says so: the score is
+  measured and counted, and it is never verified (see [the report](#the-report)).
 - **This path has not run on real hardware from this command yet.** The lane under it ran one task on a Mac
   under emulation. Treat the first run as a test of the path.
 
@@ -459,6 +460,7 @@ The layout, with made-up numbers:
 Setup     tier standard · thinking on, the makers' sampler · seed 1 · 4 at once · cards 0 · llama-cpp-b13368-linux-x86_64-cuda · customer spark-x2.6-4b-q4_k_m
 
 INDEX     50.0   (95% interval 45.2 to 54.8)   all counted components of this tier
+          Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text.
           Mean of 4 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     60.0   from GPQA Diamond
             Context and instructions    50.0   from IFBench, MRCR
@@ -467,10 +469,10 @@ INDEX     50.0   (95% interval 45.2 to 54.8)   all counted components of this ti
           Compare it only with an index from the same tier and the same components.
 
 component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
-GPQA Diamond     gpqa-diamond-100-v1          60.0%    50.2 to 69.1       100        3      4100   38 min    180.2  ok
+GPQA Diamond     gpqa-diamond-100-v1          60.0%    50.2 to 69.1       100        3      4100   38 min    180.2  ok, verified
 ...
-LiveCodeBench v6 livecodebench-v6-90-v1       40.0%    30.5 to 50.3        90       12      6200    1.2 h    130.4  ok
-tau2 retail      tau2-retail-36-v1            50.0%    34.5 to 65.5        36        0        28    1.5 h      0.2  ok
+LiveCodeBench v6 livecodebench-v6-90-v1       40.0%    30.5 to 50.3        90       12      6200    1.2 h    130.4  ok, verified
+tau2 retail      tau2-retail-36-v1            50.0%    34.5 to 65.5        36        0        28    1.5 h      0.2  ok, verified
 
 Read before using a score:
   LiveCodeBench v6 the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox
@@ -512,6 +514,37 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   coding (LiveCodeBench where there is a sandbox, and Terminal-Bench on request) and tool use (tau2 retail, where
   there is memory for its customer; see [Tool use](#tool-use)). Without Terminal-Bench the number says nothing
   about agentic coding.
+- **A score is measured, and beyond that verified or not.** Measured means that the harness graded the replies
+  and the run has a score. Verified is more, and two things together: an offline regrade of exactly those saved
+  answers gave the same grades, and no answer holds thinking text. It is extra assurance. A score without it is
+  not a worse score: it is shown, counted and compared like any other, and the report says in one line what it
+  lacks. Nothing is hidden or left out for it.
+  - **The index is verified when every score counted in it is.** Then a line under the number says "Verified:
+    ...", and the page says "Index, verified". Otherwise the line reads, for example, `Not verified: tau2 retail:
+    the offline regrade failed: ...; IFBench: 3 of 300 replies hold thinking text inside the answer (1.0%)`. The
+    number carries no mark for it. The asterisk is another thing: there the number stands for less than the index
+    is meant to hold. An index can be estimated and verified, or neither.
+  - **Why a score is not verified,** each in the row's `not_verified` with a word for programs and a sentence:
+    the regrade failed (`regrade_failed`, with the lane's own words, for example that it ran out of time), the
+    regrade has not run (`regrade_missing`), the regrade in the folder is of another run or of other answers
+    (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
+    thinking text (`thinking_in_answers`, with the count and the share), or the regrade gave other grades
+    (`regrade_differs`).
+  - **Only a regrade that gave other grades takes a score out of the index.** Then the number itself is in
+    doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the harness's own regrade
+    and for the authors' scorer, and the score is still shown. Every other reason leaves the score counted.
+  - **A regrade belongs to a report, and `run`, `report` and `compare` check that in one way.** A regrade names
+    the run's settings and the digest of the whole report, which holds every reply's digest and grade. A
+    `rescore.json` that names other settings or another report says nothing about this score, whatever it says
+    about its own: the row then reads "regrade of another run". A note from an earlier call that the regrade
+    matched does not stand in for the file. `run` grades again in that case, and `report` and `compare`, which ask
+    no harness, say that the score is not verified.
+  - **Which benchmarks have an offline regrade.** Every benchmark of `candidate.5` that runs through the public
+    benchmark lane: GPQA Diamond, IFBench (the harness and the authors' own scorer), MRCR, LiveCodeBench v6
+    (the saved programs run again, in the sandbox and nowhere else), tau2 retail (the harness plays the saved
+    conversations again, with a time limit that grows with their length), AutomationBench, SciCode (in its
+    container), MMLU-Pro and BBEH mini, and both BFCL diagnostics. Terminal-Bench has none: its tasks are graded
+    once in their containers, so a run that asks it has an index that is never verified.
 - **An asterisk marks an estimated index.** The index is meant to cover its four categories with its five counted
   benchmarks. Where one was not measured, whatever the reason (the tier does not ask it, the machine has no
   sandbox or no memory for the customer, a model did not fit, a component was left out), the number is the mean of
@@ -532,7 +565,7 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
 - **A component without a score is named, never counted as zero.** The text report then says `PARTIAL: missing`
   and the components; the page names them under the index ("Without a counted score here").
 - **Without any counted component there is no index,** and the report says why for each one: "none: no component
-  is counted (MMLU-Pro: a diagnostic; IFBench: thinking text inside 3 answers)".
+  is counted (MMLU-Pro: a diagnostic; IFBench: the offline regrade gave other grades)".
 - **LiveCodeBench's score is the share of problems whose program passed every test,** with one program for each
   problem. A reply without a whole fenced block has no program and fails. The row says which sandbox tested the
   programs, and the remarks say how many replies held no program, how many programs the tests' time limit
@@ -558,13 +591,20 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   on it. It shows the shape at a glance and no intervals, so it decides nothing: with 30 questions a spoke is
   uncertain by 15 to 20 points. The rows with intervals below it, and for several models the differences on the
   same questions, are where a conclusion comes from.
-- **`state`** is `ok` when the run finished and the offline regrade gave the same grades. A regrade that gave
-  other grades takes the component out of the index (`NOT COUNTED`), with its score still shown. A regrade that
-  could not run leaves the score counted and says so beside it. A run that did not finish has no score, and
-  `state` says why. A finished component is regraded once, not again on every continued call.
+- **`state`** is `ok, verified` when the run finished, the offline regrade of its answers gave the same grades
+  and no answer holds thinking text. It is `ok` when the regrade matched and answers hold thinking text, and
+  `ok, regrade failed: ...`, `ok, not regraded`, `ok, regrade of another run` or `ok, graded once` otherwise:
+  measured and counted, not verified. A regrade that gave other grades takes the component out of the index
+  (`NOT COUNTED`), with its score still shown. A run that did not finish has no score, and `state` says why. A
+  finished component is regraded once, not again on every continued call.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
-  - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
-    component is shown but not counted in the index: on the 30 questions of the quick tier that is one reply;
+  - thinking text left inside answers, with the count and the share: "3 of 300 replies hold thinking text inside
+    the answer (1.0%)". The harness grades that text as part of the answer, so the score can be off by that many
+    questions. The score stays shown and counted at any share, and is not verified. Where more than a tenth of a
+    counted benchmark's answers hold such text, a line `THINKING TEXT:` stands directly under the index, in the
+    text report and on the page, and `thinking_much` holds it in the JSON, as `REPLY LIMIT:` does for replies cut
+    off. Until `candidate_3` more than 1% took the component out of the index, which on the 30 questions of the
+    quick tier was one reply;
   - more than 10% of replies cut off at the reply limit;
   - a score that is not clearly above its floor. Guessing scores 25% on GPQA Diamond, whose questions have four
     answers each, 8.4% on BBEH mini and 11.6% on the 200 MMLU-Pro questions of the full tier. Repeating any one
@@ -585,7 +625,7 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_3`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_4`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -594,8 +634,14 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   estimate when its tier does not ask a counted benchmark, where a reader of `candidate_2` looks only for the
   tier's own. It also added `tier_leaves_out`, what scores a row's floor (`floor_is`), where a row's programs
   were tested and how they ended (`model_code`, `sandbox`, `programs`), a benchmark's second number
-  (`also_reported`), `cut_off_much` and `projection_lacks`. `report` and
-  `compare` read the run folders again, so a folder reported under an older name is still read.
+  (`also_reported`), `cut_off_much` and `projection_lacks`. `candidate_4` came with measured and verified:
+  a row has `measured`, `verified` and `not_verified`, the index has `verified` (true, false, or null without a
+  number) and `not_verified`, a pair of a comparison has `verified` and `not_verified`, and a comparison
+  `all_verified`. A row's `regrade` now says `matches` or `differs` only for a regrade that names this report,
+  can say `of another run`, and a regrade that differs has `regrade_differs_on`. And `counted` changed its
+  meaning: thinking text inside answers takes no score out of the index any more, so an index of `candidate_4`
+  can hold a score that an index of `candidate_3` left out, and `thinking_much` names the large shares. `report`
+  and `compare` read the run folders again, so a folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
   way a report leaves the machine is the experimental worker, when the run was a job from a Hub
@@ -637,6 +683,11 @@ models as rows on one scale, and `--json` the differences for programs.
 - **A quick and a standard run of one model are not set side by side.** The refusal says what the two tiers ask
   differently: other panels of each benchmark, and MRCR only in the standard tier. Paired differences need the
   same questions, so run both models in the same tier.
+- **Runs that are not verified are compared as any others.** Nothing is refused, no number is marked and no
+  difference changes. One line under the table says which runs are not verified and why, for the scores that the
+  comparison uses, or that every run is verified; the page has the same line. In the JSON every pair has
+  `verified` (`first`, `second`, `both`) and `not_verified` with the reasons for each side, and the file has
+  `all_verified`.
 - **An index with an asterisk keeps it here.** Two quick runs are compared on what the quick tier counts, each
   index is marked as an estimate, and one line says what that means.
 - **Runs that count different components** are compared on what all of them count: each index is taken again

@@ -16,6 +16,10 @@ from . import capability_index_definition as definition
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
 _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())
 ESTIMATED = "An estimated index: not everything that the index counts was measured, and the mean of what was measured stands in for the whole."
+# A score is measured when the harness graded it. Verified is more, and is said where it holds. A number that is not verified is shown
+# as any other, with one line of what lacks it and why: it carries no mark, because nothing about the number is less than it says.
+VERIFIED = "Verified: an offline regrade of the saved answers gave the same grades for every counted score, and no answer holds thinking text."
+ALL_VERIFIED = "Every run here is verified: an offline regrade of the saved answers gave the same grades for each score that is compared, and no answer holds thinking text."
 STYLE = """
 .viz-root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink-2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
   --series:#257de0; --series-2:#f47230; --series-3:#00b894; --wash:#cce3fd; --ring:rgba(11,11,11,0.10); }
@@ -74,7 +78,7 @@ def _state(one: Mapping[str, Any]) -> str:
     if one["state"] == "complete" and not one["counted"]:
         return "Diagnostic, not counted" if one.get("diagnostic") else "Not counted"
     if one["state"] == "complete":
-        return "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
+        return "OK, verified" if one.get("verified") else "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
     if one["state"] == "not_run":
         return "Not run"
     return "No score: %s (%s of %d answered)" % (one.get("outcome_in_words") or one.get("outcome"), one.get("answered", 0), one["questions"])
@@ -235,8 +239,8 @@ def page(summary: Mapping[str, Any]) -> str:
         out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">None: no component is counted. %s.</p>' % escape(
             "; ".join("%s: %s" % (one["name"], one.get("why_not_counted") or "not counted") for one in components)))
     else:
-        out.append('<div><div class="label">Index%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
-            ", estimated" if index.get("estimated") else "" if index.get("complete") else ", partial", index["value"],
+        out.append('<div><div class="label">Index%s%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
+            ", estimated" if index.get("estimated") else "" if index.get("complete") else ", partial", ", verified" if index.get("verified") else "", index["value"],
             "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1]))
     out.append('<div class="tiles" style="flex:1 1 420px">')
     for name, label in CATEGORIES.items():
@@ -255,6 +259,16 @@ def page(summary: Mapping[str, Any]) -> str:
     if index.get("cut_off_much") and index["value"] is not None:
         out.append('<p class="note" style="color:var(--ink)"><strong>Reply limit.</strong> %s. Such a score may say how often the model stops in time and not what its '
                    "benchmark measures, and it is part of this index.</p>" % escape("; ".join(index["cut_off_much"])))
+    if index.get("thinking_much") and index["value"] is not None:
+        out.append('<p class="note" style="color:var(--ink)"><strong>Thinking text.</strong> %s. The harness grades that text as part of the answer, so such a score '
+                   "can be off by that share, and it is part of this index.</p>" % escape("; ".join(index["thinking_much"])))
+    if index.get("verified") and index["value"] is not None:  # said where it holds; an index without it is shown as it is, with what lacks it
+        out.append('<p class="note">%s</p>' % escape(VERIFIED))
+    elif index.get("verified") is False and index["value"] is not None:
+        named: dict = {}
+        for why in index.get("not_verified") or []:
+            named.setdefault(why["name"], []).append(why["words"])
+        out.append('<p class="note">Not verified: %s.</p>' % escape("; ".join("%s: %s" % (name, ", and ".join(words)) for name, words in named.items())))
     out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
                "from the same tier and the same components.%s</p></section>" % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
@@ -321,10 +335,11 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
 
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
-                    no_shared: str = "") -> str:
+                    no_shared: str = "", verified_note: Optional[str] = None) -> str:
     """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
-    Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so."""
+    Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
+    `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
@@ -343,9 +358,10 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                 "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
                 _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
                 "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
-        out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p></section>' % (
+        out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p>%s</section>' % (
             " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
-            " * " + ESTIMATED if any(one["index"].get("estimated") for one in ranked) else ""))
+            " * " + ESTIMATED if any(one["index"].get("estimated") for one in ranked) else "",
+            '<p class="note">%s.</p>' % escape(verified_note.rstrip(".")) if verified_note else ""))
     else:
         out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p></section>' % escape(no_shared))
     shown = [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]]
