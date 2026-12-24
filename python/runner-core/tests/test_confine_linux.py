@@ -124,9 +124,15 @@ class FilterTests(unittest.TestCase):
                 self.assertEqual(self.action(program, machine, "socket", family), expected, (level, family))
             for family in (0, packet, tipc, alg, vsock, 45, 255):
                 self.assertEqual(self.action(program, machine, "socket", family), self.REFUSE, (level, family))
-            self.assertEqual(self.action(program, machine, "socketpair", unix), self.ALLOW)
+            stream, datagram, sequenced, no_block, close_on_exec = 1, 2, 5, 0x800, 0x80000
+            for kind in (stream, stream | no_block, stream | close_on_exec, stream | no_block | close_on_exec):
+                self.assertEqual(self.action(program, machine, "socketpair", unix, kind), self.ALLOW)
+            # A datagram pair can send to any named socket on the machine: not at the reduced level.
+            for kind in (datagram, datagram | close_on_exec, sequenced, 0):
+                expected = self.REFUSE if level == "reduced" else self.ALLOW
+                self.assertEqual(self.action(program, machine, "socketpair", unix, kind), expected, (level, kind))
             for family in (0, inet, tipc):
-                self.assertEqual(self.action(program, machine, "socketpair", family), self.REFUSE)
+                self.assertEqual(self.action(program, machine, "socketpair", family, stream), self.REFUSE)
 
     def test_refuses_a_user_namespace_inside(self):
         new_user, new_net, thread_flags, child_signal = 0x10000000, 0x40000000, 0x003D0F00, 17
@@ -169,9 +175,10 @@ class FilterTests(unittest.TestCase):
             self.assertEqual(run_filter(arm, "aarch64", 198, arch=0x40000028), self.KILL)  # 32-bit ARM
 
     def test_reduced_level_refuses_every_way_to_change_metadata_or_open_a_socket(self):
-        for name in ("socket", "fchmodat", "fchmodat2", "fchownat", "utimensat", "fsetxattr"):
+        for name in ("socket", "connect", "fchmodat", "fchmodat2", "fchownat", "utimensat", "fsetxattr"):
             self.assertIn(name, confine_linux.DENIED_REDUCED)
-        self.assertIn("io_uring_setup", confine_linux.DENIED_ALWAYS)
+        for name in ("io_uring_setup", "bpf"):
+            self.assertIn(name, confine_linux.DENIED_ALWAYS)
 
     def test_numbers_exist_for_both_architectures(self):
         for name, numbers in confine_linux._SYSCALLS.items():
@@ -473,18 +480,43 @@ if given["level"] == "full":
         name = "\0infergrade-confine-test-%d" % os.getpid()
         abstract.bind(name)
         abstract.listen(4)
+        datagrams = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(datagrams.close)
+        datagrams.bind(os.path.join(self.outside, "datagrams"))
         results = self.inside(
             """
 import socket
 def connect(address):
     with socket.socket(socket.AF_UNIX) as handle:
         handle.connect(address)
+def send(kind, how):
+    # A pair needs no socket() call, and a datagram socket of a pair can be sent anywhere.
+    ours, theirs = socket.socketpair(socket.AF_UNIX, kind)
+    if how == "connect":
+        ours.connect(given["datagrams"])
+        ours.send(b"leak")
+    elif how == "message":
+        ours.sendmsg([b"leak"], [], 0, given["datagrams"])
+    else:
+        ours.sendto(b"leak", given["datagrams"])
 results["named"] = attempt(connect, given["named"])
 results["abstract"] = attempt(connect, "\\0" + given["abstract"])
+for kind in ("SOCK_DGRAM", "SOCK_STREAM", "SOCK_SEQPACKET"):
+    for how in ("sendto", "message", "connect"):
+        results[kind + " pair, " + how] = attempt(send, getattr(socket, kind), how)
 """,
-            {"named": os.path.join(self.outside, "socket"), "abstract": name[1:]},
-        )
-        self.assertRefused(results, "named", "abstract")
+            {"named": os.path.join(self.outside, "socket"), "abstract": name[1:],
+             "datagrams": os.path.join(self.outside, "datagrams")},
+        )  # fmt: skip
+        # A connected stream or sequenced pair ignores an address and delivers to its other end,
+        # so for those only the listener below can tell. A datagram pair must fail outright.
+        self.assertRefused(results, "named", "abstract", *(name for name in results if "SOCK_DGRAM" in name))
+        for name in results:
+            if name.endswith("connect"):
+                self.assertRefused(results, name)
+        datagrams.settimeout(1)
+        with self.assertRaises(socket.timeout):
+            datagrams.recvfrom(16)
         for listener in (named, abstract):
             listener.setblocking(False)
             with self.assertRaises(BlockingIOError):
@@ -776,6 +808,8 @@ results["unmount in a namespace"] = libc.umount2(b"/tmp", 2)
         numbers = {name: confine_linux._SYSCALLS[name][arch] for name in names}
         requests = confine_linux.IOCTLS_ALWAYS + (confine_linux.IOCTLS_REDUCED if self.level == "reduced" else ())
         looked_into = ["socket", "socketpair", "unshare", "kill"]
+        for name in ("bpf", "perf_event_open"):
+            self.assertIn(name, numbers)
         if self.level == "reduced":
             looked_into += ["prlimit64", "setpriority", "ioprio_set", "sched_setaffinity", "sched_setattr"]
         numbers.update((name, confine_linux._SYSCALLS[name][arch]) for name in looked_into)
@@ -1070,13 +1104,18 @@ class ReducedLevelTests(Confined, unittest.TestCase):
 import socket, tempfile
 results["tcp"] = attempt(socket.socket)
 results["unix"] = attempt(socket.socket, socket.AF_UNIX)
+results["datagram pair"] = attempt(socket.socketpair, socket.AF_UNIX, socket.SOCK_DGRAM)
+ours, theirs = socket.socketpair()
+ours.sendall(b"between its own processes")
+results["stream pair"] = theirs.recv(64).decode()
 results["chmod inside"] = attempt(os.chmod, os.path.join(given["scratch"], "file"), 0o700)
 results["tmp"] = attempt(write, "/tmp/confine-test-%d" % os.getpid())
 results["tempfile"] = attempt(tempfile.mkdtemp)
 results["tmpdir"] = os.environ.get("TMPDIR")
 """
         )
-        self.assertRefused(results, "tcp", "unix", "chmod inside", "tmp")
+        self.assertRefused(results, "tcp", "unix", "datagram pair", "chmod inside", "tmp")
+        self.assertEqual(results["stream pair"], "between its own processes")
         self.assertDone(results, "tempfile")
         self.assertEqual(results["tmpdir"], self.scratch)
 

@@ -23,7 +23,7 @@ if works:
     process = subprocess.Popen(prefix + ["python3", "grade.py"], cwd=scratch, env=clean_environment,
                                start_new_session=True)
     ...
-    os.killpg(process.pid, signal.SIGKILL)     # stops everything inside, at either level
+    os.killpg(process.pid, signal.SIGKILL)     # full: stops everything inside. reduced: see below
 ```
 
 The prefix is `[python, "-I", ".../confine_linux.py", "--level", ..., "--write", ..., "--"]`. The
@@ -61,23 +61,25 @@ the **reduced** level, which is only good for a command that reads, computes and
 | Mechanisms | user, network, mount, IPC and PID namespaces; Landlock; seccomp | Landlock; seccomp |
 | Network outside the machine | none: its own network with only loopback | none: no socket can be made |
 | TCP on 127.0.0.1 between its own processes | yes, any port | **no** |
-| UNIX sockets | its own, by name or abstract | **only `socketpair`** |
+| UNIX sockets | its own, by name or abstract | **only connected stream pairs** (`socketpair()`) |
 | Folders it sees | system folders, the given folders, a private `/tmp` and `/dev/shm`, six device files | everything is there; it can read system folders, `/proc`, `/sys`, six device files and the given folders |
 | Writes | given `--write` folders, private `/tmp` and `/dev/shm` (in memory, 256 MB each), `/dev/null` | given `--write` folders, `/dev/null`. `TMPDIR` is set to the first one |
 | `chmod`, `chown`, times, extended attributes | work inside the write folders only | **refused everywhere**, also inside the write folders |
 | `multiprocessing` | `Process`, `Pipe`, `Queue`, `Pool`, `Manager`; fork, spawn and forkserver | `Process` and `Pipe` only (no semaphores, no `Manager`) |
 | Other processes of the user | cannot be seen or signalled | visible in `/proc`; signals refused from Linux 6.12 (Landlock ABI 6), **not before**; their limits, priority and CPUs cannot be changed |
-| What is left when it ends | nothing: the kernel kills what remains | whatever it started and did not stop, until the caller kills the group |
+| What is left when it ends | nothing: the kernel kills what remains | whatever it started and did not stop. Killing the group stops it, **except a process that moved to a session of its own** |
 | `--max-processes` | counts the command's own processes | refused (it would count all of the user's) |
 
 At both levels: `no_new_privs`, no capabilities, descriptors above 2 closed, no core files, its
 own session, `--max-memory-mb` (address space of each process) and `--max-file-mb` (any one file).
 
 The seccomp filter is a short list of refusals, not a list of what is allowed. At both levels:
-the kernel key store, `io_uring`, a user namespace inside the confinement, `socketpair` of any
-kind but UNIX, typing into the terminal (`TIOCSTI`, `TIOCLINUX`), and every call made the 32-bit
-way. Full level: sockets other than UNIX, IPv4, IPv6 and netlink (`AF_VSOCK` ignores the network
-namespace and talks to the hypervisor). Reduced level: `socket`, all changes of file metadata,
+the kernel key store, `io_uring`, `bpf`, `userfaultfd`, `perf_event_open`, a user namespace
+inside the confinement, `socketpair` of any kind but UNIX, typing into the terminal (`TIOCSTI`,
+`TIOCLINUX`), and every call made the 32-bit way. Full level: sockets other than UNIX, IPv4, IPv6 and netlink (`AF_VSOCK` ignores the network
+namespace and talks to the hypervisor). Reduced level: `socket`, `connect`, a `socketpair` that
+is not a stream (a datagram pair can send to the named socket of any service on the machine: an
+independent review found that, and a test now replays it), all changes of file metadata,
 System V IPC, POSIX message queues, `kill(-1)`, and setting limits, priority or CPUs of any
 process but the caller (so `resource.prlimit(os.getpid(), ...)` fails where `setrlimit` works).
 

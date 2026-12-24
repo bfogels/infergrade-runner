@@ -29,8 +29,9 @@ Two levels, never mixed without the caller asking:
     files and a seccomp filter that refuses every ``socket`` call, every
     change of file metadata and System V IPC. There is no TCP at all, not even
     on 127.0.0.1, and no named UNIX sockets, so it only suits a command that
-    reads, computes and writes. ``available()`` does not count it unless the
-    caller says a reduced level is acceptable.
+    reads, computes and writes. Pairs of connected stream sockets still work.
+    ``available()`` does not count it unless the caller says a reduced level
+    is acceptable.
 
 Nothing here needs root, a setuid helper, Docker or a third-party package.
 The file must stay runnable by path under ``python -I`` on its own: it imports
@@ -111,7 +112,12 @@ _SYSCALLS = {
     "request_key": (249, 218),
     "keyctl": (250, 219),
     "io_uring_setup": (425, 425),
+    # Refused at both levels: not needed by a grader, and a large part of the kernel to attack.
+    "bpf": (321, 280),
+    "userfaultfd": (323, 282),
+    "perf_event_open": (298, 241),
     # Refused at the reduced level.
+    "connect": (42, 203),
     "chmod": (90, None),
     "fchmod": (91, 52),
     "fchmodat": (268, 53),
@@ -147,9 +153,9 @@ _SYSCALLS = {
     "mq_open": (240, 180),
     "mq_unlink": (241, 181),
 }
-DENIED_ALWAYS = ("add_key", "request_key", "keyctl", "io_uring_setup")
+DENIED_ALWAYS = ("add_key", "request_key", "keyctl", "io_uring_setup", "bpf", "userfaultfd", "perf_event_open")
 DENIED_REDUCED = (
-    "socket",
+    "socket", "connect",
     "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
     "utime", "utimes", "futimesat", "utimensat",
     "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr",
@@ -166,6 +172,8 @@ IOCTLS_REDUCED = (0x40086602, 0x401C5820)  # FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR
 # AF_VSOCK does when it talks to the machine's hypervisor, or are not needed.
 SOCKET_FAMILIES = (1, 2, 10, 16)
 _AF_UNIX = 1
+# A stream socket, alone or with the two flags that socketpair accepts beside the type.
+_STREAM_TYPES = (1, 1 | 0x800, 1 | 0x80000, 1 | 0x800 | 0x80000)
 _EVERYONE = 0xFFFFFFFF  # kill(-1, ...): every process the caller may signal
 
 
@@ -184,6 +192,9 @@ def rules(level):
     if level == "full":
         listed.append(("socket", 0, "other than", SOCKET_FAMILIES, errno.EPERM))
     else:
+        # A pair of datagram sockets is not tied to its other end: either one can send to
+        # the named socket of any service on the machine. A pair of stream sockets cannot.
+        listed.append(("socketpair", 1, "other than", _STREAM_TYPES, errno.EPERM))
         # Only where Landlock is too old does this reach anyone outside; refused all the same.
         listed.append(("kill", 0, "one of", (_EVERYONE,), errno.EPERM))
         # Limits, priority and CPUs of the calling process only (process 0), never of
@@ -205,6 +216,7 @@ _CLONE_NEWPID = 0x20000000
 _CLONE_NEWNET = 0x40000000
 
 _PR_SET_PDEATHSIG = 1
+_PR_SET_DUMPABLE = 4
 _PR_SET_SECCOMP = 22
 _PR_CAPBSET_DROP = 24
 _PR_SET_NO_NEW_PRIVS = 38
@@ -714,7 +726,7 @@ def _run_full(abi, read, write, options, command):
     os.close(go_write)
     own = os.waitpid(first, 0)[1]
     told = os.read(told_read, 32)
-    return _end_like(int(told) if told else own)
+    return _end_like(int(told) if told.isdigit() else own)
 
 
 def _first_process(abi, read, write, options, command, passed_on, told_write):
@@ -728,6 +740,8 @@ def _first_process(abi, read, write, options, command, passed_on, told_write):
     except OSError:
         pass  # refused where /proc is partly covered, as inside a container: the outer view stays
     _apply("full", abi, read, write, options, keep=(told_write,), helpers=2)
+    # The command must not look into this process: it holds the pipe that reports how it ended.
+    _prctl(_PR_SET_DUMPABLE, 0)
     signal.pthread_sigmask(signal.SIG_BLOCK, passed_on)
     running = os.fork()
     if running == 0:
@@ -736,7 +750,7 @@ def _first_process(abi, read, write, options, command, passed_on, told_write):
             os.close(told_write)
             _own_session()
             signal.pthread_sigmask(signal.SIG_UNBLOCK, passed_on)
-            status = _execute(command)
+            status = _execute(command)  # a new program can be looked into again, by its own kind
         finally:
             os._exit(status)
     for number in passed_on:
