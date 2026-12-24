@@ -69,6 +69,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Managed llama.cpp Runtime](managed_llama_cpp_runtime.md)
 - [Runtime selector schema](../schemas/json/runtime_selector.schema.json) and [example](../schemas/examples/runtime_selector.macos_metal_managed.json)
 - [CUDA device selection](native_cuda_device_selection.md)
+- [Confining a command on Linux without Docker (experimental)](confine_linux.md)
 - [Windows NVIDIA CUDA Beta](windows_nvidia_cuda_beta.md)
 - [Apple Silicon Private Beta Runbook](apple_silicon_private_beta_runbook.md)
 
