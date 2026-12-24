@@ -278,6 +278,18 @@ class Confined(object):
         done = subprocess.run(self.prefix() + [sys.executable, "-I", "-c", code])
         self.assertEqual(done.returncode, -signal.SIGKILL)
 
+    def test_signals_sent_to_the_wrapper_reach_the_command(self):
+        handles = "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *a: sys.exit(3))\n"
+        waits = "print('ready', flush=True)\ntime.sleep(300)"
+        for code, expected in ((handles + waits, 3), ("import time\n" + waits, -signal.SIGTERM)):
+            process = subprocess.Popen(self.prefix() + [sys.executable, "-I", "-c", code], stdout=subprocess.PIPE)
+            self.addCleanup(process.stdout.close)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+            process.terminate()
+            self.assertEqual(process.wait(30), expected)
+
     def test_command_is_told_the_level(self):
         results = self.inside("results['level'] = os.environ['%s']" % confine_linux.LEVEL_VARIABLE)
         self.assertEqual(results["level"], self.level)
@@ -592,7 +604,7 @@ if given["scoped"]:
     results["probe"] = attempt(os.kill, pid, 0)
     results["signal"] = attempt(os.kill, pid, signal.SIGTERM)
 """,
-            {"pid": outsider.pid, "scoped": confine_linux.status()["signals_stay_inside"]},
+            {"pid": outsider.pid, "scoped": confine_linux.status()["signals_stay_inside"][self.level]},
         )
         self.assertRefused(results, *results)
         time.sleep(0.3)
@@ -748,6 +760,71 @@ if __name__ == "__main__":
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
         expected = [["passes"], "queued", [1, 4, 9]]
         self.assertEqual(json.loads(done.stdout.decode()), {"fork": expected, "spawn": expected, "forkserver": expected})
+
+    def ticking(self, body):
+        """Start a command that leaves a process behind which keeps appending to a file."""
+        ticks = os.path.join(self.scratch, "ticks")
+        code = (
+            "import subprocess, sys, time\n"
+            "tick = 'import time\\nwhile True:\\n    open(%r, \"a\").write(\"x\"); time.sleep(0.02)' % sys.argv[1]\n"
+            "subprocess.Popen([sys.executable, '-I', '-c', tick], start_new_session=True)\n"
+            "while not __import__('os').path.exists(sys.argv[1]):\n    time.sleep(0.02)\n"
+        ) + body
+        process = subprocess.Popen(self.prefix() + [sys.executable, "-I", "-c", code, ticks], stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, ticks
+
+    def assertStopped(self, ticks):
+        time.sleep(0.5)
+        size = os.path.getsize(ticks)
+        self.assertGreater(size, 0)
+        time.sleep(0.5)
+        self.assertEqual(os.path.getsize(ticks), size, "a process inside is still running")
+
+    def test_killing_the_wrapper_stops_everything_inside(self):
+        process, ticks = self.ticking("print('ready', flush=True)\ntime.sleep(300)\n")
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        process.kill()
+        self.assertEqual(process.wait(30), -signal.SIGKILL)
+        self.assertStopped(ticks)
+
+    def test_nothing_is_left_running_when_the_command_ends(self):
+        process, ticks = self.ticking("sys.exit(5)\n")
+        self.assertEqual(process.wait(30), 5)
+        self.assertStopped(ticks)
+
+    def test_sees_no_process_but_its_own(self):
+        outsider = self.outsider()
+        results = self.inside(
+            """
+import signal, subprocess
+results["pid"] = os.getpid()
+results["parent"] = os.getppid()
+results["own view"] = os.readlink("/proc/self") == str(os.getpid())
+results["sees outsider"] = os.path.exists("/proc/%d" % given["pid"])
+results["processes"] = len([name for name in os.listdir("/proc") if name.isdigit()])
+results["signal"] = attempt(os.kill, given["pid"], signal.SIGTERM)
+results["priority"] = attempt(os.setpriority, os.PRIO_PROCESS, given["pid"], 19)
+# "Every process I may signal": only tried once it is certain that this is a PID namespace.
+if (os.getpid(), os.getppid()) == (2, 1):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    results["everyone"] = attempt(os.kill, -1, signal.SIGTERM)
+""",
+            {"pid": outsider.pid},
+        )
+        self.assertEqual((results["pid"], results["parent"]), (2, 1))
+        self.assertRefused(results, "signal", "priority")
+        self.assertIn("everyone", results)
+        time.sleep(0.3)
+        self.assertIsNone(outsider.poll())
+        # Inside a container /proc cannot be mounted afresh, and the outer view stays readable.
+        if EXPECTED == "full":
+            self.assertTrue(results["own view"])
+        if results["own view"]:
+            self.assertFalse(results["sees outsider"])
+            self.assertLessEqual(results["processes"], 4)
 
     def test_tmp_is_private_and_the_root_holds_little(self):
         marker = "confine-test-%d" % os.getpid()

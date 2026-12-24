@@ -7,19 +7,22 @@ The module is a wrapper that goes in front of a command line::
 
     python3 -I /path/to/confine_linux.py --write /path/scratch -- python3 grade.py
 
-It applies the confinement to its own process and then ``exec``s the command,
-so the exit status, stdout and stderr are the command's own. ``command_prefix``
+It confines itself and then runs the command, so the exit status, stdout and
+stderr are the command's own. ``command_prefix``
 returns that argument list; ``available`` says whether it works on this
 machine by running it once in a child process.
 
 Two levels, never mixed without the caller asking:
 
 ``full``
-    A user namespace with new network, mount and IPC namespaces, plus Landlock
-    and a small seccomp filter. The command gets its own loopback interface
-    and nothing else of the network, sees only system folders, the Python
-    installation and the folders it was given, and can write only to the
-    ``--write`` folders, a private ``/tmp`` and ``/dev/shm``, and ``/dev/null``.
+    A user namespace with new network, mount, IPC and PID namespaces, plus
+    Landlock and a small seccomp filter. The command gets its own loopback
+    interface and nothing else of the network, sees only system folders, the
+    Python installation and the folders it was given, sees no process but its
+    own, and can write only to the ``--write`` folders, a private ``/tmp`` and
+    ``/dev/shm``, and ``/dev/null``. A PID namespace needs a first process
+    that stays, so here the wrapper does not ``exec`` the command itself: it
+    waits for it, passes signals on and ends the way the command ended.
 
 ``reduced``
     For machines that refuse unprivileged user namespaces. Landlock for the
@@ -38,15 +41,14 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import functools
-import json
 import os
-import platform
 import stat
 import struct
 import sys
 
-__all__ = ["LEVELS", "available", "command_prefix", "main", "status"]
+# Kept short on purpose: this file starts once for every confined command.
+
+__all__ = ["LEVELS", "available", "command_prefix", "main", "run", "status"]
 
 LEVELS = ("full", "reduced", "best")
 
@@ -75,7 +77,7 @@ class ConfineError(Exception):
 # Numbers from the kernel's headers. Checked against linux-libc-dev for both
 # architectures; see docs/confine_linux.md for how.
 
-_MACHINE = platform.machine()
+_MACHINE = os.uname().machine if hasattr(os, "uname") else ""
 _ARCH = {"x86_64": 0, "aarch64": 1}.get(_MACHINE) if struct.calcsize("P") == 8 else None
 _AUDIT_ARCH = (0xC000003E, 0xC00000B7)  # AUDIT_ARCH_X86_64, AUDIT_ARCH_AARCH64
 _X32_SYSCALL_BIT = 0x40000000
@@ -146,6 +148,7 @@ DENIED_REDUCED = (
 IOCTLS_ALWAYS = (0x5412, 0x541C)  # TIOCSTI, TIOCLINUX
 IOCTLS_REDUCED = (0x40086602, 0x401C5820)  # FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR
 
+_PR_SET_PDEATHSIG = 1
 _PR_SET_SECCOMP = 22
 _PR_CAPBSET_DROP = 24
 _PR_SET_NO_NEW_PRIVS = 38
@@ -160,9 +163,11 @@ _LINUX_CAPABILITY_VERSION_3 = 0x20080522
 _CLONE_NEWNS = 0x00020000
 _CLONE_NEWIPC = 0x08000000
 _CLONE_NEWUSER = 0x10000000
+_CLONE_NEWPID = 0x20000000
 _CLONE_NEWNET = 0x40000000
 _MS_NOSUID = 2
 _MS_NODEV = 4
+_MS_NOEXEC = 8
 _MS_BIND = 4096
 _MS_REC = 16384
 _MS_PRIVATE = 1 << 18
@@ -192,9 +197,13 @@ _NET_TCP = (1 << 0) | (1 << 1)  # ABI 4: bind and connect
 _SCOPES = (1 << 0) | (1 << 1)  # ABI 6: abstract UNIX sockets and signals
 
 
-@functools.lru_cache(maxsize=None)
+_loaded = {}
+
+
 def _libc():
-    libc = ctypes.CDLL(None, use_errno=True)
+    if "libc" in _loaded:
+        return _loaded["libc"]
+    libc = _loaded["libc"] = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
     libc.mount.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p)
     libc.umount2.argtypes = (ctypes.c_char_p, ctypes.c_int)
@@ -385,7 +394,7 @@ def _write_once(path, text):
 
 def _enter_namespaces():
     user, group = os.geteuid(), os.getegid()
-    flags = _CLONE_NEWUSER | _CLONE_NEWNS | _CLONE_NEWNET | _CLONE_NEWIPC
+    flags = _CLONE_NEWUSER | _CLONE_NEWNS | _CLONE_NEWNET | _CLONE_NEWIPC | _CLONE_NEWPID
     _step("create the namespaces", lambda: _checked(_libc().unshare(flags)))
     if os.path.exists("/proc/self/setgroups"):
         _step("write setgroups", _write_once, "/proc/self/setgroups", "deny")
@@ -397,12 +406,14 @@ def _enter_namespaces():
 
 def _loopback_up():
     import fcntl
-    import socket
 
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as handle:
+    handle = _checked(_libc().socket(2, 2, 0))  # AF_INET, SOCK_DGRAM: only to name the interface
+    try:
         request = struct.pack("16sh22x", b"lo", 0)
         flags = struct.unpack("16sh22x", fcntl.ioctl(handle, _SIOCGIFFLAGS, request))[1]
         fcntl.ioctl(handle, _SIOCSIFFLAGS, struct.pack("16sh22x", b"lo", flags | _IFF_UP))
+    finally:
+        os.close(handle)
 
 
 def _mount(source, target, kind, flags, data=None):
@@ -497,25 +508,26 @@ def _drop_capabilities():
     _syscall("capset", header, nothing)
 
 
-def _close_inherited_descriptors():
+def _close_inherited_descriptors(keep=()):
     try:
         numbers = [int(name) for name in os.listdir("/proc/self/fd")]
     except OSError:
         numbers = range(3, 4096)
     for number in numbers:
-        if number > 2:
+        if number > 2 and number not in keep:
             try:
                 os.close(number)
             except OSError:
                 pass
 
 
-def _limits(options):
+def _limits(options, helpers=0):
     import resource
 
     megabyte = 1024 * 1024
     if options.max_processes is not None:
-        resource.setrlimit(resource.RLIMIT_NPROC, (options.max_processes,) * 2)
+        # The processes of this wrapper that stay are counted by the kernel too.
+        resource.setrlimit(resource.RLIMIT_NPROC, (options.max_processes + helpers,) * 2)
     if options.max_memory_mb is not None:
         resource.setrlimit(resource.RLIMIT_AS, (options.max_memory_mb * megabyte,) * 2)
     if options.max_file_mb is not None:
@@ -545,21 +557,159 @@ def _given_paths(paths, what):
     return resolved
 
 
-def _full_is_possible(read, write, tmpfs_megabytes):
+def _full_is_possible():
     """Try the namespaces in a child, so that this process is still untouched."""
     child = os.fork()
     if child == 0:
         try:
             _enter_namespaces()
-            _build_root(read, write, tmpfs_megabytes)
+            _mount(None, "/", None, _MS_REC | _MS_PRIVATE)
         except BaseException:
             os._exit(1)
         os._exit(0)
     return os.waitpid(child, 0)[1] == 0
 
 
-def confine(options):
-    """Confine this process. Returns the level applied, or raises ConfineError."""
+def _apply(level, abi, read, write, options, keep=(), helpers=0):
+    """Everything that needs no namespace, in the order the kernel asks for."""
+    _prctl(_PR_SET_NO_NEW_PRIVS, 1)
+    _drop_capabilities()
+    _close_inherited_descriptors(keep)
+    _landlock(level, abi, read, write)
+    _seccomp(level)
+    _limits(options, helpers)
+    os.environ[LEVEL_VARIABLE] = level
+
+
+def _execute(command):
+    """Become the command. Comes back only when that failed, with the status to end with."""
+    try:
+        os.execvp(command[0], command)
+    except FileNotFoundError:
+        sys.stderr.write("confine_linux: command not found inside the confinement: %s\n" % command[0])
+        return EXIT_NOT_FOUND
+    except OSError as error:
+        sys.stderr.write("confine_linux: cannot run %s: %s\n" % (command[0], error.strerror))
+        return EXIT_CANNOT_EXEC
+
+
+def _own_session():
+    # Its own session and process group: a signal sent to "the whole group"
+    # from inside stays inside, and the terminal is no longer its to type into.
+    try:
+        os.setsid()
+    except OSError:
+        pass  # already leads a group of its own
+
+
+def _signal_quietly(process, number):
+    try:
+        os.kill(process, number)
+    except OSError:
+        pass
+
+
+# The signals a caller may send to the wrapper that are passed on to the command.
+_PASSED_ON = ("SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM", "SIGUSR1", "SIGUSR2")
+
+
+def _run_full(abi, read, write, options, command):
+    """Three processes: this one waits outside, the first inside reaps, the command runs."""
+    import signal
+
+    passed_on = [getattr(signal, name) for name in _PASSED_ON]
+    start = os.getcwd()
+    _enter_namespaces()
+    _step("build the root folder", _build_root, read, write, options.tmpfs_mb)
+    try:
+        os.chdir(start)
+    except OSError:
+        pass  # the starting folder is not among those the command may see
+    go_read, go_write = os.pipe()
+    told_read, told_write = os.pipe()
+    first = os.fork()  # process 1 of the new PID namespace
+    if first == 0:
+        status = EXIT_NOT_CONFINED
+        try:
+            os.close(go_write)
+            os.close(told_read)
+            # If the wrapper is killed, so is this process, and with it everything inside.
+            _prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+            if os.read(go_read, 1) == b"1":
+                os.close(go_read)
+                status = _first_process(abi, read, write, options, command, passed_on, told_write)
+        except (ConfineError, OSError) as error:
+            sys.stderr.write("confine_linux: could not apply the full level: %s\n" % error)
+        finally:
+            os._exit(status)
+    os.close(go_read)
+    os.close(told_write)
+    for number in passed_on:
+        signal.signal(number, lambda received, frame: _signal_quietly(first, received))
+    os.write(go_write, b"1")
+    os.close(go_write)
+    own = os.waitpid(first, 0)[1]
+    told = os.read(told_read, 32)
+    return _end_like(int(told) if told else own)
+
+
+def _first_process(abi, read, write, options, command, passed_on, told_write):
+    """Process 1 inside: confine, start the command, reap, report how it ended."""
+    import signal
+
+    _own_session()
+    try:
+        # A view of /proc that shows only the processes inside.
+        _mount("proc", "/proc", "proc", _MS_NOSUID | _MS_NODEV | _MS_NOEXEC)
+    except OSError:
+        pass  # refused where /proc is partly covered, as inside a container: the outer view stays
+    _apply("full", abi, read, write, options, keep=(told_write,), helpers=2)
+    signal.pthread_sigmask(signal.SIG_BLOCK, passed_on)
+    running = os.fork()
+    if running == 0:
+        status = EXIT_CANNOT_EXEC
+        try:
+            os.close(told_write)
+            _own_session()
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, passed_on)
+            status = _execute(command)
+        finally:
+            os._exit(status)
+    for number in passed_on:
+        signal.signal(number, lambda received, frame: _signal_quietly(running, received))
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, passed_on)
+    while True:
+        finished, status = os.wait()  # also reaps what was orphaned inside
+        if finished == running:
+            break
+    os.write(told_write, b"%d" % status)
+    return 0  # when process 1 ends, the kernel kills whatever is left inside
+
+
+def _end_like(status):
+    """End this process the way the command ended: same exit status, or same signal."""
+    if not os.WIFSIGNALED(status):
+        return os.WEXITSTATUS(status)
+    import resource
+    import signal
+
+    number = os.WTERMSIG(status)
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        signal.signal(number, signal.SIG_DFL)
+    except (OSError, ValueError):
+        pass
+    _signal_quietly(os.getpid(), number)
+    return 128 + number
+
+
+def run(options, command):
+    """Confine this process and run the command in it.
+
+    Returns an exit status, or does not return because the command took this
+    process over. Raises ConfineError when the confinement could not be
+    applied; nothing was run then.
+    """
     if not sys.platform.startswith("linux"):
         raise ConfineError("this only works on Linux")
     abi, why_not = landlock_abi()
@@ -569,7 +719,7 @@ def confine(options):
     read = _given_paths(list(options.read) + _python_folders(), "--read")
     level = options.level
     if level == "best":
-        level = "full" if _full_is_possible(read, write, options.tmpfs_mb) else "reduced"
+        level = "full" if _full_is_possible() else "reduced"
     if level == "reduced" and options.max_processes is not None:
         raise ConfineError(
             "--max-processes needs the full level: without a user namespace the limit "
@@ -577,28 +727,16 @@ def confine(options):
         )
     try:
         if level == "full":
-            start = os.getcwd()
-            _enter_namespaces()
-            _step("build the root folder", _build_root, read, write, options.tmpfs_mb)
-            try:
-                os.chdir(start)
-            except OSError:
-                pass  # the starting folder is not among those the command may see
-        else:
-            # Nothing but the --write folders is writable here, /tmp included.
-            temporary = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")
-            if write and not any(temporary == path or temporary.startswith(path + "/") for path in write):
-                os.environ["TMPDIR"] = write[0]
-        _prctl(_PR_SET_NO_NEW_PRIVS, 1)
-        _drop_capabilities()
-        _close_inherited_descriptors()
-        _landlock(level, abi, read, write)
-        _seccomp(level)
-        _limits(options)
+            return _run_full(abi, read, write, options, command)
+        # Nothing but the --write folders is writable here, /tmp included.
+        temporary = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")
+        if write and not any(temporary == path or temporary.startswith(path + "/") for path in write):
+            os.environ["TMPDIR"] = write[0]
+        _own_session()
+        _apply(level, abi, read, write, options)
     except OSError as error:
         raise ConfineError("could not apply the %s level: %s" % (level, error))
-    os.environ[LEVEL_VARIABLE] = level
-    return level
+    return _execute(command)
 
 
 # --------------------------------------------------------------------------
@@ -670,9 +808,17 @@ print("; ".join(problems) or "confined")
 """
 
 
-@functools.lru_cache(maxsize=None)
 def _try(level):
-    """Run a small command at a level in a child process. (worked, in plain words)."""
+    """Run a small command at a level in a child process, once. (worked, in plain words)."""
+    if level not in _tried:
+        _tried[level] = _try_now(level)
+    return _tried[level]
+
+
+_tried = {}
+
+
+def _try_now(level):
     import subprocess
     import tempfile
 
@@ -696,7 +842,7 @@ def _try(level):
         return False, "the trial run was not confined as intended: %s" % (said or errors or done.returncode)
     abi = landlock_abi()[0]
     if level == "full":
-        return True, "full: user, network, mount and IPC namespaces, Landlock (ABI %d) and seccomp" % abi
+        return True, "full: user, network, mount, IPC and PID namespaces, Landlock (ABI %d) and seccomp" % abi
     return True, "reduced: Landlock (ABI %d) and seccomp, with no sockets at all" % abi
 
 
@@ -729,7 +875,7 @@ def status():
     ):
         settings[name.replace("/", ".")] = _read_text("/proc/sys/" + name)
     return {
-        "kernel": platform.release(),
+        "kernel": os.uname().release if hasattr(os, "uname") else None,
         "machine": _MACHINE,
         "landlock_abi": abi,
         "landlock_missing": why_not or None,
@@ -737,51 +883,90 @@ def status():
         "settings": settings,
         "full": {"works": full[0], "detail": full[1]},
         "reduced": {"works": reduced[0], "detail": reduced[1]},
-        # Signals to processes outside the confinement are refused from Landlock ABI 6 on.
-        "signals_stay_inside": abi >= 6,
+        # Whether a signal can reach a process outside the confinement. The full level has
+        # its own process numbers; the reduced level relies on Landlock ABI 6 (Linux 6.12).
+        "signals_stay_inside": {"full": True, "reduced": abi >= 6},
     }
 
 
-def main(arguments=None):
-    import argparse
+_USAGE = """usage: confine_linux [options] -- command [argument ...]
 
+Run a command confined: no network beyond its own loopback, writes only where allowed.
+
+  --write PATH         a folder (or file) the command may change; may be repeated
+  --read PATH          a folder (or file) it may read besides the system folders; may be repeated
+  --level LEVEL        full (the default), reduced, or best: full where possible, else reduced
+  --max-processes N    processes the command may have at once (full level only)
+  --max-memory-mb N    address space of each process
+  --max-file-mb N      size of any one file written
+  --tmpfs-mb N         size of the private /tmp and of /dev/shm (full level; default 1024)
+  --status             print what this machine offers, as JSON, and stop
+"""
+
+
+class Options(object):
+    def __init__(self):
+        self.write, self.read, self.level, self.status = [], [], "full", False
+        self.max_processes = self.max_memory_mb = self.max_file_mb = None
+        self.tmpfs_mb = 1024
+
+
+def parse(arguments):
+    """The wrapper's own arguments, before the "--". Raises ValueError with what is wrong."""
+    options, position = Options(), 0
+    numbers = ("--max-processes", "--max-memory-mb", "--max-file-mb", "--tmpfs-mb")
+    while position < len(arguments):
+        name, equals, value = arguments[position].partition("=")
+        position += 1
+        if name == "--status" and not equals:
+            options.status = True
+            continue
+        if name not in ("--write", "--read", "--level") + numbers:
+            raise ValueError("unknown option %s" % name)
+        if not equals:
+            if position == len(arguments):
+                raise ValueError("%s needs a value" % name)
+            value = arguments[position]
+            position += 1
+        if name in ("--write", "--read"):
+            getattr(options, name[2:]).append(value)
+        elif name == "--level":
+            if value not in LEVELS:
+                raise ValueError("--level must be one of %s" % ", ".join(LEVELS))
+            options.level = value
+        else:
+            if not value.isdigit() or int(value) < 1:
+                raise ValueError("%s needs a whole number above zero" % name)
+            setattr(options, name[2:].replace("-", "_"), int(value))
+    return options
+
+
+def main(arguments=None):
     arguments = list(sys.argv[1:] if arguments is None else arguments)
     command = []
     if "--" in arguments:
         split = arguments.index("--")
         arguments, command = arguments[:split], arguments[split + 1:]
-    parser = argparse.ArgumentParser(
-        prog="confine_linux",
-        description="Run a command confined: no network beyond its own loopback, writes only where allowed.",
-        usage="%(prog)s [options] -- command [argument ...]",
-    )
-    parser.add_argument("--write", action="append", default=[], metavar="PATH", help="a folder the command may change")
-    parser.add_argument("--read", action="append", default=[], metavar="PATH", help="a folder or file it may read")
-    parser.add_argument("--level", choices=LEVELS, default="full")
-    parser.add_argument("--max-processes", type=int, metavar="N", help="processes in the confinement (full level)")
-    parser.add_argument("--max-memory-mb", type=int, metavar="N", help="address space of each process")
-    parser.add_argument("--max-file-mb", type=int, metavar="N", help="size of any one file written")
-    parser.add_argument("--tmpfs-mb", type=int, default=1024, metavar="N", help="size of the private /tmp and /dev/shm")
-    parser.add_argument("--status", action="store_true", help="print what this machine offers, as JSON, and stop")
-    options = parser.parse_args(arguments)
+    if "--help" in arguments or "-h" in arguments:
+        sys.stdout.write(_USAGE)
+        return 0
+    try:
+        options = parse(arguments)
+        if not options.status and not command:
+            raise ValueError("no command given after --")
+    except ValueError as error:
+        sys.stderr.write("confine_linux: %s\n%s" % (error, _USAGE))
+        return 2
     if options.status:
+        import json
+
         print(json.dumps(status(), indent=2))
         return 0
-    if not command:
-        parser.error("no command given after --")
     try:
-        confine(options)
+        return run(options, command)
     except ConfineError as error:
         sys.stderr.write("confine_linux: %s\n" % error)
         return EXIT_NOT_CONFINED
-    try:
-        os.execvp(command[0], command)
-    except FileNotFoundError:
-        sys.stderr.write("confine_linux: command not found inside the confinement: %s\n" % command[0])
-        return EXIT_NOT_FOUND
-    except OSError as error:
-        sys.stderr.write("confine_linux: cannot run %s: %s\n" % (command[0], error.strerror))
-        return EXIT_CANNOT_EXEC
 
 
 if __name__ == "__main__":

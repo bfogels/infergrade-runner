@@ -30,21 +30,27 @@ jobs:
         include:
           - os: ubuntu-22.04
             case: as shipped
+            expect: full
+          # Ubuntu 23.10 and later let only programs with an AppArmor profile use user namespaces.
           - os: ubuntu-24.04
             case: as shipped
+            expect: reduced
           - os: ubuntu-24.04-arm
             case: as shipped
-          # What a desktop install of Ubuntu 23.10 or later does by default.
+            expect: reduced
           - os: ubuntu-24.04
-            case: AppArmor restricts user namespaces
-            setting: kernel.apparmor_restrict_unprivileged_userns=1
+            case: AppArmor restriction lifted
+            setting: kernel.apparmor_restrict_unprivileged_userns=0
+            expect: full
+          - os: ubuntu-24.04-arm
+            case: AppArmor restriction lifted
+            setting: kernel.apparmor_restrict_unprivileged_userns=0
+            expect: full
           # What some hardened systems do.
           - os: ubuntu-22.04
             case: user namespaces off
             setting: kernel.unprivileged_userns_clone=0
-          - os: ubuntu-24.04
-            case: user namespaces off
-            setting: kernel.unprivileged_userns_clone=0
+            expect: reduced
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +71,15 @@ jobs:
         run: |
           PYTHONPATH=python/runner-core/src python3 -m unittest discover -v \
             -s python/runner-core/tests -p "test_confine_linux.py"
+      - name: What the wrapper costs
+        run: |
+          for level in reduced full; do
+            echo "$level:"
+            time (for _ in $(seq 20); do
+              python3 -I python/runner-core/src/infergrade/confine_linux.py --level "$level" --write "$RUNNER_TEMP" -- true || break
+            done) || true
+          done
+          echo "no wrapper:"; time (for _ in $(seq 20); do python3 -I -c pass; done)
       - name: What the kernel logged
         if: always()
-        run: sudo dmesg | grep -iE "apparmor|landlock|seccomp" | tail -n 40 || true
+        run: sudo dmesg | grep -E "DENIED|userns_create|landlock" | tail -n 12 || true
