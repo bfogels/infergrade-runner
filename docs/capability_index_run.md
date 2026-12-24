@@ -73,6 +73,13 @@ panels are smaller draws of their own.
 | `standard` | 100 | 200 | 115 | 48 | 20 problems, 83 steps | 120 | ±7 to 13 points | A usable first number |
 | `full` | 300 | 1,000 | 460 | 98 | 59 problems, 268 steps | 359 | ±3 to 9 points | The complete planned panels |
 
+**What a run in hours gives up.** The tiers ask 191, 666 and 2,485 questions. That is a sample of each
+benchmark, not the benchmark: MMLU-Pro alone has over 12,000 questions. For a small model the plan is about
+1.3, 3.9 and 14 million tokens, which is 0.7, 2 and 8 hours at 500 tokens a second and five times that at 100.
+Asking every question of every benchmark, and the agent benchmarks that public indexes add, would take one
+consumer card days to weeks. The price of the sample is the interval in the table. Every score is printed with
+its interval, and a difference between two models that lies inside it is not a finding.
+
 The mid-sized panels `ifbench-100-v1` and `bbeh-mini-115-v1` are chosen from the complete ones by a hash of each
 item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`).
 `mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`. MRCR is OpenAI's
