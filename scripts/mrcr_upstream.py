@@ -43,9 +43,18 @@ BINS = (("8k", 4096, 8192, 1), ("16k", 8193, 16384, 1), ("32k", 16385, 32768, 0)
 FIRST = {"mrcr-8needle-32k-v1": 24}  # shorter panels: the first items of a whole bin
 # Runs in the harness's environment. The order comes from the ids alone, so the first items of a bin are a fixed random draw.
 _READ = """
-import hashlib, json, sys
+import hashlib, json, re, sys
 import pyarrow.parquet as pq, tiktoken
 from evalscope.benchmarks.openai_mrcr.utils import bin_index_for, get_chatml_tok_cnt, get_token_count
+def sound(row):
+    # The question names the i-th of some requests. Are there as many as n_needles says, and is the published answer the reply to that one, and to no other?
+    *chat, last = json.loads(row["prompt"])
+    code = row["random_string_to_prepend"]
+    asked = re.match("Prepend " + code + r" to the (\\d+)(?:st|nd|rd|th) \\(1 indexed\\) (.+?)\\. Do not include", last["content"], re.S)
+    if not asked or [message["role"] for message in chat] != ["user", "user", *["assistant", "user"] * len(chat)][:len(chat)]:
+        return False
+    replies = [after["content"] for before, after in zip(chat, chat[1:]) if before["role"] == "user" and asked[2].lower() in before["content"].lower()]
+    return len(replies) == row["n_needles"] and code + replies[int(asked[1]) - 1] == row["answer"] and sum(code + message["content"] == row["answer"] for message in chat) == 1
 encoding, found, rows = tiktoken.get_encoding("o200k_base"), {}, pq.read_table(sys.argv[1]).to_pylist()
 for row in rows:
     if row["n_chars"] > 10 * 131072:  # no English text is that short in tokens
@@ -58,7 +67,7 @@ result = {}
 for number, pairs in found.items():
     pairs.sort(key=rank)
     result[str(number)] = dict(needles=sorted({row["n_needles"] for row, _ in pairs}), ids=[row["random_string_to_prepend"] for row, _ in pairs],
-                               tokens=[tokens for _, tokens in pairs], digests=[digest(pairs[:count]) for count in [len(pairs), *json.loads(sys.argv[2])]])
+                               unsound=[row["random_string_to_prepend"] for row, _ in pairs if not sound(row)], tokens=[tokens for _, tokens in pairs], digests=[digest(pairs[:count]) for count in [len(pairs), *json.loads(sys.argv[2])]])
 print(json.dumps(dict(rows=len(rows), bins=result)))
 """
 
@@ -93,6 +102,8 @@ def build(home: Path, data: Path) -> Dict[str, Dict[str, Any]]:
             found, stray = read[file]["bins"][str(number)], len(read[other]["bins"].get(str(number), {"ids": []})["ids"])
             if found["needles"] != [needles]:
                 raise SystemExit("%s holds other needle counts" % file)
+            if found["unsound"]:
+                raise SystemExit("%s: the question, the needle count and the answer do not fit together in %s" % (file, ", ".join(found["unsound"])))
             panel_id = "mrcr-%dneedle-%s-v1" % (needles, name)
             panels[panel_id] = {
                 **head, "panel_id": panel_id, "benchmark": "openai_mrcr", "harness": "evalscope",
