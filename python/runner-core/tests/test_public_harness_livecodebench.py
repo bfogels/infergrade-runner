@@ -102,7 +102,7 @@ class PanelTests(unittest.TestCase):
 
 
 class AllowedTests(unittest.TestCase):
-    """The harness's own grader runs the model's code on this machine. Nothing does that unless the request says so."""
+    """The harness's own grader runs the model's code. Nothing does that unless the request says where it may."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -114,14 +114,17 @@ class AllowedTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(lane.HarnessError) as refused:
                 lane.run(request(name), self.work / name, self.work / "cache")
             said = str(refused.exception)
-            for words in ("runs code that the model wrote, on this machine", "no sandbox", '"model_code": "runs_on_this_machine"', "docs/livecodebench.md"):
+            for words in ("is graded by running code that the model wrote", '"model_code": "runs_in_a_sandbox"', "without network", '"model_code": "runs_on_this_machine"',
+                          "on this machine, as your user", "is no sandbox", "docs/livecodebench.md"):
                 self.assertIn(words, said)
             self.assertFalse((self.work / name / "run.json").exists())
             self.assertFalse((self.work / name / "private").exists())
 
-    def test_the_field_takes_one_value_and_only_these_panels_take_it(self):
+    def test_the_field_takes_two_values_and_only_these_panels_take_it(self):
         lane.validate_request(request(model_code="runs_on_this_machine"))
-        for value in ("yes", "", True, 1, None, ["runs_on_this_machine"]):
+        lane.validate_request(request(model_code="runs_in_a_sandbox"))
+        self.assertEqual((lcb.confined(request(model_code="runs_in_a_sandbox")), lcb.confined(request(model_code="runs_on_this_machine")), lcb.confined(request())), (True, False, False))
+        for value in ("yes", "runs_in_a_container", "", True, 1, None, ["runs_on_this_machine"]):
             with self.subTest(value=value), self.assertRaises(lane.HarnessError):
                 lane.validate_request(request(model_code=value))
         with self.assertRaisesRegex(lane.HarnessError, "only LiveCodeBench panels take model_code"):
@@ -146,7 +149,7 @@ class AllowedTests(unittest.TestCase):
         panel = lane.load_panel("livecodebench-v6-30-v1")
         identity = {"panel_id": panel["panel_id"], "panel_sha256": lane._digest(panel)}
         lane.write_json_atomic(str(self.work / "report.json"), {"report_version": lane.REPORT_VERSION, "state": "complete", "model_label": "m", "identity": identity, "native_logs": {}})
-        with self.assertRaisesRegex(lane.HarnessError, "runs code that the model wrote"):
+        with self.assertRaisesRegex(lane.HarnessError, "is graded by running code that the model wrote"):
             lane.rescore(self.work, self.work / "cache")
 
     def test_the_command_names_the_harness_own_subset_and_sets_nothing_else(self):
@@ -210,7 +213,7 @@ class LogTests(unittest.TestCase):
                          [(True, None, False, False), (False, "runtime_error", False, True), (True, "out_of_time", False, False)])
         summary = lane.summarize(items, lane.METRICS["live_code_bench"])
         self.assertEqual(summary["scores"]["acc"]["passed"], 1)
-        self.assertEqual((summary["hit_token_cap"], summary["no_code_found"], summary["programs_out_of_time"]), (1, 1, 1))
+        self.assertEqual((summary["hit_token_cap"], summary["no_code_found"], summary["programs_out_of_time"], summary["programs_without_result"]), (1, 1, 1, 0))
         self.assertEqual(summary["by_platform"], {"atcoder": {"scheduled": 2, "graded": 2, "passed": 1}, "leetcode": {"scheduled": 1, "graded": 1, "passed": 0}})
         self.assertEqual(summary["by_difficulty"]["hard"], {"scheduled": 2, "graded": 2, "passed": 0})
         self.assertEqual(summary["by_contest_month"], {"2025-01": {"scheduled": 1, "graded": 1, "passed": 1}, "2025-02": {"scheduled": 2, "graded": 2, "passed": 0}})
@@ -247,6 +250,17 @@ class LogTests(unittest.TestCase):
         self.assertEqual([item["grader_failed"] for item in items], [False, False, True])
         self.assertEqual(lcb.run_problem(items), "the_grader_could_not_test_a_program")
         self.assertIsNone(lcb.run_problem([{"item_id": "x", "status": "graded"}]))  # other benchmarks' items
+
+    def test_programs_that_gave_no_result_are_counted_and_if_none_gave_one_the_run_has_no_score(self):
+        """The harness records a program that it could not start exactly like one that crashed: failed, without a note."""
+        silent = {"final_metadata": [["{}"]], "eval_results": {"0": [[-2]]}}
+        items = self.ingest([self.entry(0), self.entry(1, passed=0.0, noted=silent), self.entry(2, passed=0.0, ended=-2)])
+        self.assertEqual([item["program_ended"] for item in items], [None, "no_result", "wrong_answer"])
+        self.assertEqual(lane.summarize(items, lane.METRICS["live_code_bench"])["programs_without_result"], 1)
+        self.assertIsNone(lcb.run_problem(items))
+        items = self.ingest([self.entry(0, passed=0.0, noted=silent), self.entry(1, passed=0.0, noted=silent), self.entry(2, passed=0.0, code="", ended=-4)])
+        self.assertEqual(lcb.run_problem(items), "the_grader_could_not_test_a_program")
+        self.assertIsNone(lcb.run_problem(items[:1] + items[2:]))  # one program proves nothing
 
     def test_only_the_harness_own_words_about_an_ending_are_read(self):
         for noted, expected in (({"final_metadata": [[json.dumps({"error_code": -2})]]}, "wrong_answer"), ({"final_metadata": [["not json"]]}, None),

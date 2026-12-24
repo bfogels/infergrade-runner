@@ -1,9 +1,10 @@
 """LiveCodeBench for the public benchmark lane: programs that the model writes are run against hidden tests.
 
 EvalScope writes the prompt, takes the code out of the reply and runs it with its port of the benchmark's own
-test runner. There is no prompt, parser or scorer here. That runner executes the model's code on this machine,
-as the user who started Runner, behind the benchmark's own guard, which is no sandbox. So a request has to
-say so in a field of its own, and nothing here runs without it. See docs/livecodebench.md.
+test runner. There is no prompt, parser or scorer here. That runner executes the model's code in the harness's
+own processes, behind the benchmark's own guard, which is no sandbox. So a request has to say where that code
+may run, in a field of its own, and nothing here runs without it: in a sandbox (public_harness_sandbox.py), or
+on this machine as the user who started Runner. See docs/livecodebench.md.
 """
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ BENCHMARK = "live_code_bench"  # EvalScope's name for it
 SUBSET = "v6"  # the problems added in release 6, as the harness names them
 METRIC = "acc"  # the harness's name: 1 if the program passed every test of the problem
 # Where the model's code may run. The request names it, the run's identity keeps it, and a regrade needs it again.
-# Another place, such as a container, would be another value here.
-FIELD, ON_THIS_MACHINE = "model_code", "runs_on_this_machine"
-WHERE = (ON_THIS_MACHINE,)
+FIELD, IN_A_SANDBOX, ON_THIS_MACHINE = "model_code", "runs_in_a_sandbox", "runs_on_this_machine"
+WHERE = (IN_A_SANDBOX, ON_THIS_MACHINE)
 FOLDER = "model_code"  # the harness's working folder inside the run's private folder
 PLATFORMS, DIFFICULTIES = ("atcoder", "leetcode"), ("easy", "medium", "hard")
 # How the harness says a program ended, in its notes on a grade. LiveCodeBench's own numbers.
 ENDINGS = {-2: "wrong_answer", -3: "out_of_time", -4: "runtime_error"}
+# A failed program about which the harness noted nothing: its process crashed, was killed, or could not be started.
+NO_RESULT = "no_result"
 # The harness gives each test 6 seconds and a problem 7 seconds for each test before it gives up on all of them.
 SECONDS_PER_TEST = 7
 # Runs in the harness's own environment, which has a Parquet reader. Prints the file's row count and the digest of the
@@ -55,11 +57,17 @@ def request_problem(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Opt
     """Why this request cannot run. `request` can also be a finished run's identity, for a regrade."""
     if not applies(panel):
         return "only LiveCodeBench panels take %s" % FIELD if FIELD in request else None
-    if request.get(FIELD) != ON_THIS_MACHINE:
-        return ("%s runs code that the model wrote, on this machine, as your user. Only the benchmark's own guard stands between that code and "
-                "your files and network, and it is no sandbox. It is refused unless the request says \"%s\": \"%s\". See docs/livecodebench.md"
-                % (panel["panel_id"], FIELD, ON_THIS_MACHINE))
+    if request.get(FIELD) not in WHERE:
+        return ("%s is graded by running code that the model wrote, so the request has to say where that code may run. \"%s\": \"%s\" tests it "
+                "without network and with one folder to write in, in macOS's own sandbox or in a container on Linux. \"%s\": \"%s\" tests it "
+                "on this machine, as your user, where only the benchmark's own guard stands between that code and your files and network, and "
+                "that guard is no sandbox. See docs/livecodebench.md" % (panel["panel_id"], FIELD, IN_A_SANDBOX, FIELD, ON_THIS_MACHINE))
     return None
+
+
+def confined(settings: Mapping[str, Any]) -> bool:
+    """Whether the model's code may only run in a sandbox. `settings` is a request or a run's identity."""
+    return settings.get(FIELD) == IN_A_SANDBOX
 
 
 def where(settings: Mapping[str, Any]) -> Dict[str, Any]:
@@ -136,13 +144,22 @@ def notes(score: Mapping[str, Any]) -> Dict[str, Any]:
                 continue
             if isinstance(found, dict) and found.get("error_code") in ENDINGS:
                 ending = ENDINGS[found["error_code"]]
-    return {"code_found": bool(code.strip()) if isinstance(code, str) else None, "program_ended": ending,
-            "grader_failed": "final_metadata" not in noted}
+    failed = "final_metadata" not in noted
+    if ending is None and not failed and (score.get("value") or {}).get(METRIC) == 0:
+        ending = NO_RESULT
+    return {"code_found": bool(code.strip()) if isinstance(code, str) else None, "program_ended": ending, "grader_failed": failed}
 
 
 def run_problem(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Why a run gets no score although every item has a grade: a failure of the grader is not a wrong answer."""
-    return "the_grader_could_not_test_a_program" if any(item.get("grader_failed") for item in items) else None
+    """Why a run gets no score although every item has a grade: a failure of the grader is not a wrong answer.
+
+    The harness records a program that it could not start like one that crashed. One such program proves nothing. If
+    no program at all gave a result, the cause is where they ran.
+    """
+    programs = [item for item in items if item.get("code_found")]
+    if any(item.get("grader_failed") for item in items) or (len(programs) > 1 and all(item.get("program_ended") == NO_RESULT for item in programs)):
+        return "the_grader_could_not_test_a_program"
+    return None
 
 
 def owns(items: Sequence[Mapping[str, Any]]) -> bool:
@@ -163,7 +180,8 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "by_contest_month": _counted(items, "contest_month", sorted({item["contest_month"] for item in items})),
             "no_code_found": sum(item.get("code_found") is False for item in graded),
             # Depends on this machine's speed and on what else it was doing.
-            "programs_out_of_time": sum(item.get("program_ended") == "out_of_time" for item in graded)}
+            "programs_out_of_time": sum(item.get("program_ended") == "out_of_time" for item in graded),
+            "programs_without_result": sum(item.get("program_ended") == NO_RESULT for item in graded)}
 
 
 def labels(panel: Mapping[str, Any], index: int) -> Dict[str, str]:

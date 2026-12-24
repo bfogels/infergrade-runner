@@ -1,0 +1,395 @@
+"""LiveCodeBench in a sandbox, without the harness and without a sandbox: the relay, the kept replies and what a report says.
+
+test_public_harness_sandbox_real.py runs both passes with the real EvalScope, in the real sandbox, on programs that the test wrote.
+"""
+import hashlib
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_livecodebench as lcb
+from infergrade import public_harness_sandbox as sandbox
+
+QUESTION = [{"role": "system", "content": "Write a program."}, {"role": "user", "content": "### Question:\nq0"}]
+ANSWER = {"id": "chatcmpl-1", "object": "chat.completion", "model": "m", "choices": [{"index": 0, "finish_reason": "stop", "message": {
+    "role": "assistant", "content": "```python\nprint(1)\n```", "reasoning_content": "Let me think."}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}
+OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def post(base, body, path="/chat/completions"):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    try:
+        with OPEN.open(urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json", "Authorization": "Bearer none"}), timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        with error:
+            body = error.read()
+            return error.code, json.loads(body) if body[:1] in (b"{", b"[") else None
+
+
+class RelayTests(unittest.TestCase):
+    """While the harness runs on the open machine, it must never hold a reply of the model's."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work, self.heard, self.says = Path(temporary.name), [], [(200, ANSWER)]
+        test = self
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                test.heard.append((self.path, dict(self.headers), json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                self.answer(*(test.says.pop(0) if len(test.says) > 1 else test.says[0]))
+
+            def do_GET(self):
+                test.heard.append((self.path, dict(self.headers), None))
+                self.answer(200, {"data": [{"id": "m"}]})
+
+            def answer(self, code, payload):
+                body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.upstream = "http://127.0.0.1:%d/v1" % self.server.server_address[1]
+        self.kept = self.work / "replies.jsonl"
+
+    def test_a_request_goes_on_unchanged_and_the_reply_comes_back_as_a_placeholder(self):
+        asked = {"model": "m", "messages": QUESTION, "temperature": 0.0, "max_tokens": 256, "seed": 1, "chat_template_kwargs": {"enable_thinking": False}}
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            self.assertRegex(base, r"\Ahttp://127\.0\.0\.1:\d+/v1\Z")
+            code, got = post(base, asked)
+            self.assertEqual(OPEN.open(base + "/models", timeout=10).status, 200)
+        self.assertEqual((code, self.heard[0][0], self.heard[0][2], self.heard[0][1]["Authorization"]), (200, "/v1/chat/completions", asked, "Bearer none"))
+        self.assertEqual(self.heard[1][0], "/v1/models")
+        # The harness gets the server's length, ending and id, and nothing the model wrote.
+        self.assertEqual(got["choices"], [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}])
+        self.assertEqual({name: got[name] for name in ("id", "model", "usage")}, {name: ANSWER[name] for name in ("id", "model", "usage")})
+        self.assertNotIn("print(1)", json.dumps(got))
+        self.assertNotIn("Let me think", json.dumps(got))
+        (row,) = lane._jsonl(self.kept)
+        self.assertEqual((row["response"], row["sent_sha256"], self.kept.stat().st_mode & 0o077), (ANSWER, lcb.sent_digest(QUESTION), 0))
+        self.assertGreaterEqual(row["seconds"], 0)
+
+    def test_a_continued_run_hears_the_harness_at_the_same_address(self):
+        """The harness goes on with saved replies only if its settings, the address among them, are the ones it started with."""
+        with sandbox.relay(self.upstream, self.kept, 30) as first:
+            pass
+        with sandbox.relay(self.upstream, self.kept, 30) as second:
+            self.assertEqual(second, first)
+            with self.assertRaisesRegex(lane.HarnessError, "which this run must reuse, is taken"), sandbox.relay(self.upstream, self.kept, 30):
+                pass
+        self.assertEqual(json.loads((self.work / "relay.json").read_text()), {"port": int(first.split(":")[2].split("/")[0])})
+
+    def test_the_placeholder_holds_no_code_for_the_harness_to_run(self):
+        lines = sandbox.PLACEHOLDER.split("\n")
+        fences = [number for number, line in enumerate(lines) if "```" in line]  # as the harness looks for code: between the last two fence lines
+        self.assertEqual((len(fences), "\n".join(lines[fences[-2] + 1:fences[-1]])), (2, ""))
+
+    def test_what_is_no_whole_chat_answer_is_never_kept_and_never_replaced_by_guessing(self):
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            for body, words in ((dict(messages=QUESTION, stream=True), "whole chat requests only"), (b"{not json", "whole chat requests only"), ({"prompt": "x"}, "whole chat requests only")):
+                with self.subTest(body=body):
+                    code, got = post(base, body)
+                    self.assertEqual(code, 400)
+                    self.assertIn(words, got["error"]["message"])
+            self.assertEqual(self.heard, [])  # the model server never saw them
+            self.says = [(500, {"error": {"message": "busy"}})]
+            self.assertEqual(post(base, {"messages": QUESTION}), (500, {"error": {"message": "busy"}}))
+            for broken in ({"choices": []}, {"choices": [{"text": "x"}]}, {"object": "list"}, b"not json"):
+                self.says = [(200, broken)]
+                with self.subTest(broken=broken):
+                    self.assertEqual(post(base, {"messages": QUESTION})[0], 502)
+            self.assertEqual(lane._jsonl(self.kept), [])
+        with sandbox.relay("http://127.0.0.1:%d/v1" % lane._free_port(), self.kept, 1) as base:
+            code, got = post(base, {"messages": QUESTION})
+            self.assertEqual(code, 502)
+            self.assertIn("did not answer the relay", got["error"]["message"])
+
+    def test_a_question_that_was_asked_again_has_the_newer_answer(self):
+        second = json.loads(json.dumps(ANSWER))
+        second["choices"][0]["message"]["content"] = "second"
+        self.says = [(200, ANSWER), (200, second)]
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            for asked in (QUESTION, other, QUESTION):
+                post(base, {"messages": asked})
+        with self.kept.open("a") as handle:
+            handle.write('{"sent_sha256": "cut off in the midd')
+        answers = sandbox.kept_answers(self.kept)
+        self.assertEqual({said: answer["response"]["choices"][0]["message"]["content"] for said, answer in answers.items()},
+                         {lcb.sent_digest(QUESTION): "second", lcb.sent_digest(other): "second"})
+
+
+class ItemTests(unittest.TestCase):
+    """A report of a sandbox run: the first pass's record of each reply, the kept reply itself, and the second pass's grade."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.private = Path(temporary.name)
+        self.questions = [[QUESTION[0], {"role": "user", "content": "### Question:\nq%d" % number}] for number in range(3)]
+        self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "harness": "evalscope", "item_ids": ["a", "b", "c"],
+                      "strata": ["atcoder/easy", "leetcode/hard", "atcoder/hard"], "contest_dates": ["2025-01-04T00:00:00", "2025-02-08T18:30:00", "2025-02-09T00:00:00"],
+                      "sent_sha256": [lcb.sent_digest(asked) for asked in self.questions]}
+        self.rows = [{"question_id": name} for name in self.panel["item_ids"]]
+        self.replies = ["```python\nprint(1)\n```", "", "```python\nclass Solution"]
+        self.thinking = ["", "I cannot.", ""]
+        self.tokens, self.stops = [7, 3, 10], ["stop", "stop", "length"]
+
+    def entry(self, index, reply, passed, thinking="", seconds=0.5, code="", ended=-4, tokens=None, stop=None):
+        content = [{"type": "reasoning", "reasoning": thinking}, {"type": "text", "text": reply}] if thinking else reply
+        stop = {"length": "max_tokens"}.get(stop or self.stops[index], stop or self.stops[index])
+        return {"index": index, "messages": self.questions[index] + [{"role": "assistant", "content": content}], "metadata": {},
+                "model_output": {"usage": {"input_tokens": 9, "output_tokens": tokens or self.tokens[index]}, "time": seconds, "choices": [{"message": {"content": content}, "stop_reason": stop}]},
+                "sample_score": {"sample_metadata": None, "score": {"status": "success", "value": {"acc": passed}, "extracted_prediction": code,
+                                                                    "metadata": {"final_metadata": [[json.dumps({"error_code": ended} if ended else {"execution time": 0.1})]]}}}}
+
+    def save(self, folder, entries, reviews=True):
+        for kind in ("predictions", "reviews") if reviews else ("predictions",):
+            (self.private / folder / kind / "m").mkdir(parents=True, exist_ok=True)
+            (self.private / folder / kind / "m/live_code_bench_v6.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+    def keep(self, indexes=(0, 1, 2), **changed):
+        with (self.private / "replies.jsonl").open("a") as handle:
+            for index in indexes:
+                message = {"role": "assistant", "content": changed.get("content", self.replies[index]), **({"reasoning_content": self.thinking[index]} if self.thinking[index] else {})}
+                answer = {"choices": [{"finish_reason": self.stops[index], "message": message}], "usage": {"prompt_tokens": 9, "completion_tokens": changed.get("tokens", self.tokens[index])}}
+                handle.write(json.dumps({"sent_sha256": self.panel["sent_sha256"][index], "seconds": 0.4, "response": answer}) + "\n")
+
+    def first_pass(self, indexes=(0, 1, 2)):
+        self.save("collect", [self.entry(index, sandbox.PLACEHOLDER, 0.0) for index in indexes])
+
+    def second_pass(self, **changed):
+        self.save("harness", [self.entry(0, changed.get("reply", self.replies[0]), 1.0, seconds=0.001, code="print(1)", ended=None),
+                              self.entry(1, self.replies[1], 0.0, self.thinking[1], seconds=0.001), self.entry(2, self.replies[2], 0.0, seconds=0.001)])
+
+    def items(self):
+        return sandbox.items(self.private, "m", self.panel, self.rows, 10)
+
+    def test_before_the_second_pass_a_run_knows_every_reply_and_no_grade(self):
+        self.first_pass((0, 1))
+        self.keep((0, 1))
+        items = self.items()
+        self.assertEqual([(item["status"], item["scores"]) for item in items], [("ungraded", None), ("ungraded", None), ("missing", None)])
+        # What the model replied, not the placeholder: an empty answer with thinking, and a real one.
+        self.assertEqual([(item["empty_answer"], item["reasoning_characters"], item["reply_sha256"]) for item in items[:2]],
+                         [(False, 0, hashlib.sha256(self.replies[0].encode()).hexdigest()), (True, 9, hashlib.sha256(b"").hexdigest())])
+        self.assertFalse({"code_found", "program_ended", "grader_failed"} & set(items[0]))  # the harness's notes on a placeholder say nothing
+        self.assertEqual((items[0]["platform"], items[2]["platform"]), ("atcoder", "atcoder"))
+        summary = lane.summarize(items, lane.METRICS["live_code_bench"])
+        self.assertEqual((summary["scores"], summary["ungraded"], summary["empty_answers"], summary["items_with_reasoning"], summary["output_tokens"]), (None, 2, 1, 1, 10))
+
+    def test_the_grades_are_the_second_passes_and_the_times_the_first_passes(self):
+        self.first_pass()
+        self.keep()
+        self.second_pass()
+        items = self.items()
+        self.assertEqual([(item["item_id"], item["status"], item["scores"]["acc"], item["seconds"], item["hit_token_cap"], item["code_found"]) for item in items],
+                         [("a", "graded", 1.0, 0.5, False, True), ("b", "graded", 0.0, 0.5, False, False), ("c", "graded", 0.0, 0.5, True, False)])
+        self.assertEqual((items[1]["empty_answer"], items[1]["reasoning_characters"], items[2]["program_ended"]), (True, 9, "runtime_error"))
+        self.assertEqual(lane.summarize(items, lane.METRICS["live_code_bench"])["scores"]["acc"]["passed"], 1)
+        self.assertEqual([path.relative_to(self.private).as_posix() for path in sandbox.kept_logs(self.private, "m", self.panel)],
+                         ["collect/predictions/m/live_code_bench_v6.jsonl", "collect/reviews/m/live_code_bench_v6.jsonl", "replies.jsonl"])
+        self.assertEqual(lane._logged(self.private, "m", self.panel, self.rows, 10, {"model_code": "runs_in_a_sandbox"}), items)
+
+    def test_a_grade_counts_only_for_the_reply_that_was_kept(self):
+        self.first_pass()
+        with self.assertRaisesRegex(lane.HarnessError, "a reply to item a that the relay never kept"):
+            self.items()
+        self.keep(tokens=8)
+        with self.assertRaisesRegex(lane.HarnessError, "kept reply to item a is not the one the harness recorded"):
+            self.items()
+        (self.private / "replies.jsonl").unlink()
+        self.keep()
+        self.second_pass(reply="```python\nprint(2)\n```")
+        with self.assertRaisesRegex(lane.HarnessError, "grading pass did not see the kept reply to item a"):
+            self.items()
+        self.save("harness", [self.entry(0, self.replies[0], 1.0, code="print(1)", ended=None)])  # a pass that tested one program only
+        self.assertEqual([item["status"] for item in self.items()], ["graded", "ungraded", "ungraded"])
+
+
+class PlaceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+
+    def test_macos_uses_its_own_sandbox_and_everything_else_a_container(self):
+        with mock.patch.dict(os.environ, clear=False) as environment:
+            environment.pop(sandbox.CHOICE, None)
+            with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
+                self.assertEqual(sandbox.kind(), "macos_sandbox_exec")
+            with mock.patch.object(sandbox.platform, "system", return_value="Linux"):
+                self.assertEqual(sandbox.kind(), "docker")
+            environment[sandbox.CHOICE] = "docker"
+            with mock.patch.object(sandbox.platform, "system", return_value="Darwin"):
+                self.assertEqual(sandbox.kind(), "docker")
+            environment[sandbox.CHOICE] = "none"
+            with self.assertRaisesRegex(lane.HarnessError, "can only be docker"):
+                sandbox.kind()
+
+    def test_the_macos_rules_allow_one_folder_one_port_and_what_the_harness_is_made_of(self):
+        rules = sandbox.profile(self.work / "w", 4567, [Path("/cache/harness"), Path("/opt/python")])
+        wanted = ['(deny network*)', '(allow network* (local ip "localhost:4567"))', '(allow network-outbound (remote ip "localhost:4567"))', '(deny file-write*)',
+                  '(allow file-write* (subpath "%s"))' % (self.work / "w"), '(deny file-read* (subpath "%s"))' % Path.home().resolve(),
+                  '(allow file-read* (subpath "/cache/harness"))', '(allow file-read* (subpath "/opt/python"))', '(deny signal)', '(deny appleevent-send)']
+        places = [rules.index(line) for line in wanted]
+        self.assertEqual(places, sorted(places))  # a later rule wins, so every exception comes after its rule
+        self.assertNotIn("@", rules)
+        self.assertEqual(rules.count("(allow file-write*"), 2)
+        self.assertEqual(rules.count("localhost:"), 2)
+        for name in ('a"b', "a\\b", "a\nb"):
+            with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "quotes or backslashes"):
+                sandbox.profile(self.work / name, 1, [])
+
+    def test_the_container_has_no_network_no_root_and_one_folder_to_write_in(self):
+        scratch, work = self.work / "ig-lcb-x", self.work / "ig-lcb-x/work"
+        work.mkdir(parents=True)
+        with mock.patch.object(sandbox, "_docker", return_value="unix:///docker.sock"), mock.patch.dict(os.environ, {"DOCKER_HOST": ""}), \
+                mock.patch.object(sandbox.os, "getuid", return_value=1001), mock.patch.object(sandbox.os, "getgid", return_value=1002):
+            place = sandbox._confined("docker", Path("/home"), self.work, scratch, work)
+        words = place["before"]
+        self.assertEqual(words[:3] + [words[-1]], ["docker", "run", "--rm", sandbox.image()])
+        for option, value in (("--network", "none"), ("--user", "1001:1002"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"), ("--pids-limit", "512"),
+                              ("--memory", str(4 * 2**30)), ("--memory-swap", str(4 * 2**30)), ("--cpus", "2"), ("--pull", "never"), ("--workdir", "/work/cwd")):
+            self.assertEqual(words[words.index(option) + 1], value, option)
+        self.assertIn("--read-only", words)
+        self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--volume"],
+                         ["%s:/work" % work, "%s:/data:ro" % (scratch / "dataset"), "%s:/replies.json:ro" % (scratch / "replies.json")])
+        self.assertEqual(words[words.index("--label") + 1], "infergrade.livecodebench=" + hashlib.sha256(str(self.work).encode()).hexdigest()[:16])
+        self.assertNotIn("--privileged", words)
+        self.assertEqual((place["home"], place["dataset"], place["work"], place["replies"], place["port"], place["env"]["DOCKER_HOST"]),
+                         (Path("/opt/evalscope"), Path("/data"), Path("/work"), Path("/replies.json"), 8000, "unix:///docker.sock"))
+        self.assertEqual(json.loads((scratch / "docker/config.json").read_text()), {})  # none of the user's registry logins
+        # Root's Runner tests the programs as nobody, who must still reach the rows and the kept answers.
+        (scratch / "dataset/v6").mkdir(parents=True, mode=0o700)
+        for name in ("dataset/v6/rows.parquet", "replies.json"):
+            (scratch / name).write_text("x")
+            (scratch / name).chmod(0o600)
+        (work / "home").mkdir(mode=0o700)
+        with mock.patch.object(sandbox, "_docker", return_value="x"), mock.patch.object(sandbox.os, "getuid", return_value=0):
+            self.assertEqual((lambda found: found[found.index("--user") + 1])(sandbox._confined("docker", Path("/home"), self.work, scratch, work)["before"]), "65534:65534")
+        self.assertEqual([(scratch / name).stat().st_mode & 0o777 for name in ("dataset", "dataset/v6", "dataset/v6/rows.parquet", "replies.json", "work", "work/home")],
+                         [0o755, 0o755, 0o644, 0o644, 0o777, 0o777])
+
+    def test_a_machine_without_a_sandbox_is_refused(self):
+        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"), mock.patch.object(sandbox, "SANDBOX_EXEC", str(self.work / "missing")), \
+                self.assertRaisesRegex(lane.HarnessError, "which this Mac does not have"):
+            sandbox.verified(self.work, self.work)
+        with mock.patch.object(sandbox, "kind", return_value="docker"):
+            with self.assertRaisesRegex(lane.HarnessError, "is not prepared; run `infergrade public-benchmark prepare --harness evalscope --livecodebench`. That needs Docker"):
+                sandbox.verified(self.work, self.work)
+            sandbox.folder(self.work).mkdir()
+            lane.write_json_atomic(str(sandbox.folder(self.work) / "ready.json"), {"image_id": "sha256:a", "architecture": "amd64", "contents_sha256": "c"})
+            with mock.patch.object(sandbox.subprocess, "run", side_effect=FileNotFoundError), self.assertRaisesRegex(lane.HarnessError, "start Docker or run"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", return_value="sha256:b"), self.assertRaisesRegex(lane.HarnessError, "was replaced"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 2 * 2**30})]), self.assertRaisesRegex(lane.HarnessError, "needs 2 processors and 4 GB"):
+                sandbox.verified(self.work, self.work)
+            with mock.patch.object(sandbox, "_docker", side_effect=["sha256:a", json.dumps({"NCPU": 8, "MemTotal": 8 * 2**30})]):
+                self.assertEqual(sandbox.verified(self.work, self.work), {"sandbox": {"kind": "docker", "definition_sha256": sandbox.definition_sha256(), "contents_sha256": "c", "architecture": "amd64"}})
+
+    def test_the_sandbox_is_part_of_what_a_run_is(self):
+        panel, spec = lane.load_panel("livecodebench-v6-30-v1"), {"name": "evalscope"}
+        asked = {"model_code": "runs_in_a_sandbox"}
+        with mock.patch.object(lane, "verify_prepared", return_value={"name": "evalscope"}), mock.patch.object(sandbox, "verified", return_value={"sandbox": {"kind": "x"}}) as checked:
+            self.assertEqual(lane._verified(self.work, spec, panel, self.work, asked), {"name": "evalscope", "sandbox": {"kind": "x"}})
+            self.assertEqual(lane._verified(self.work, spec, panel, self.work, {"model_code": "runs_on_this_machine"}), {"name": "evalscope"})
+            self.assertEqual(lane._verified(self.work, spec, lane.load_panel("ifbench-30-v1"), self.work, {}), {"name": "evalscope"})
+            self.assertEqual(checked.call_count, 1)
+        with mock.patch.object(sandbox, "kind", return_value="macos_sandbox_exec"):
+            found = sandbox.verified(self.work, self.work)["sandbox"]
+        self.assertEqual((found["kind"], found["profile_sha256"]), ("macos_sandbox_exec", lane._sha256_file(lane._resources() / "livecodebench/macos.sb")))
+        # A changed profile, recipe or launcher is another sandbox, and so is another lock.
+        with mock.patch.object(lane, "_sha256_file", return_value="changed"):
+            self.assertNotEqual(sandbox.definition_sha256(), found["definition_sha256"])
+        request = {"request_version": lane.REQUEST_VERSION, "panel": panel["panel_id"], "protocol": "paired_v1", "model": {"label": "m"},
+                   "server": {"mode": "attach", "url": "http://127.0.0.1:8000/v1", "model_name": "m"},
+                   "limits": {"output_tokens_per_item": 2048, "total_output_tokens": 600000, "wall_seconds": 3600, "request_timeout_seconds": 600}}
+        both = [lane._identity(lane.validate_request(dict(request, model_code=where)), panel, {}, None) for where in lcb.WHERE]
+        self.assertEqual([one["model_code"] for one in both], ["runs_in_a_sandbox", "runs_on_this_machine"])
+        self.assertNotEqual(both[0]["runner"]["lane_sha256"], both[1]["runner"]["lane_sha256"])  # the sandbox's own code counts where it is used
+
+    def test_managed_vllm_does_not_take_these_panels_yet(self):
+        from infergrade import public_harness_vllm
+        asked = {"protocol": "paired_v1", "server": {"mode": "managed_vllm"}, "limits": {"output_tokens_per_item": 2048}}
+        for where in lcb.WHERE:
+            self.assertIn("does not run LiveCodeBench yet", public_harness_vllm.request_problem(dict(asked, model_code=where), lane.load_panel("livecodebench-v6-30-v1")))
+
+    def test_only_what_a_grading_pass_left_behind_is_removed(self):
+        private = self.work / "private"
+        private.mkdir()
+        ours, theirs = private / "ig-lcb-abc", self.work / "precious"
+        for place in (ours, theirs):
+            place.mkdir()
+            lane.write_json_atomic(str(private / sandbox.PLACE), {"scratch": str(place)})
+            sandbox.clean(private, "macos_sandbox_exec")
+            self.assertFalse((private / sandbox.PLACE).exists())
+        self.assertEqual((ours.exists(), theirs.exists()), (False, True))
+        sandbox.clean(private, "macos_sandbox_exec")  # nothing to do
+        with mock.patch.object(sandbox, "_docker", side_effect=["c1 c2", ""]) as docker:
+            sandbox.clean(private, "docker")
+        self.assertEqual(docker.call_args_list[0].args[:4], ("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + hashlib.sha256(str(private).encode()).hexdigest()[:16]))
+        self.assertEqual(docker.call_args_list[1].args, ("rm", "-f", "-v", "c1", "c2"))
+
+
+class RepeatingServerTests(unittest.TestCase):
+    """The file that runs inside the sandbox, beside the harness."""
+
+    def setUp(self):
+        self.path = lane._resources() / "livecodebench/replay_and_grade.py"
+        spec = importlib.util.spec_from_file_location("replay_and_grade", self.path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_it_names_a_question_as_the_lane_does(self):
+        for messages in (QUESTION, QUESTION + [{"role": "assistant", "content": "x"}], [{"role": "user", "content": [{"type": "text", "text": "ä\u2028"}]}]):
+            self.assertEqual(self.module.digest(messages), lcb.sent_digest(messages))
+
+    def test_it_repeats_a_kept_answer_word_for_word_and_knows_no_other_question(self):
+        server = self.module.server({lcb.sent_digest(QUESTION): ANSWER}, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = "http://127.0.0.1:%d/v1" % server.server_address[1]
+        self.assertEqual(post(base, {"model": "m", "messages": QUESTION, "max_tokens": 5}), (200, ANSWER))
+        for body in ({"messages": [QUESTION[0], {"role": "user", "content": "another"}]}, {"messages": "x"}, b"not json"):
+            with self.subTest(body=body):
+                self.assertEqual(post(base, body)[0], 404)
+
+    def test_it_runs_the_command_beside_the_server_and_ends_as_the_command_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            replies, port = Path(folder) / "replies.json", lane._free_port()
+            replies.write_text(json.dumps({lcb.sent_digest(QUESTION): ANSWER}))
+            asks = ("import json,sys,urllib.request as u\n"
+                    "o=u.build_opener(u.ProxyHandler({}))\n"
+                    "r=json.load(o.open(u.Request('http://127.0.0.1:%d/v1/chat/completions',json.dumps({'messages':%r}).encode(),{'Content-Type':'application/json'})))\n"
+                    "sys.exit(7 if r['usage']['completion_tokens']==7 else 1)" % (port, QUESTION))
+            done = subprocess.run([sys.executable, "-I", str(self.path), str(replies), str(port), "--", sys.executable, "-I", "-c", asks], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 7, done.stderr)
+            usage = subprocess.run([sys.executable, "-I", str(self.path), str(replies)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(usage.returncode, 1)
+        source = self.path.read_text()
+        self.assertNotIn("infergrade", [line.split()[1].split(".")[0] for line in source.splitlines() if line.startswith(("import ", "from "))])

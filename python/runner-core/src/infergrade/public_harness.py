@@ -48,6 +48,7 @@ from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_livecodebench as lcb
 from infergrade import public_harness_mrcr as mrcr
+from infergrade import public_harness_sandbox as sandbox
 from infergrade import public_harness_scicode as scicode
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
@@ -638,9 +639,20 @@ def _lock_entry(lock: str, package: str) -> str:
     return found.group(0)
 
 
-def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
-    """Identity of everything that asks and grades. SciCode also needs its test container."""
-    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {})}
+def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path, settings: Mapping[str, Any] = {}) -> Dict[str, Any]:
+    """Identity of everything that asks and grades. SciCode also needs its test container, and LiveCodeBench in a sandbox needs that sandbox.
+
+    `settings` is the request or a finished run's identity.
+    """
+    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
+            **(sandbox.verified(cache, home) if lcb.applies(panel) and lcb.confined(settings) else {})}
+
+
+def _logged(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int, settings: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """One outcome per scheduled item, from the logs a run keeps. A run in a sandbox has the logs of two passes."""
+    if lcb.applies(panel) and lcb.confined(settings):
+        return sandbox.items(private, label, panel, rows, token_cap)
+    return ingest(private / "harness", label, panel, rows, token_cap)
 
 
 def _site_packages(home: Path) -> Path:
@@ -1329,7 +1341,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     model = {key: value for key, value in request["model"].items() if key not in ("path", "folder")}
     adapter = documents if panel["benchmark"] == documents.BENCHMARK else mrcr if mrcr.applies(panel) else lcb if lcb.applies(panel) else _OWN.get(panel["benchmark"])
     cache = [kv_cache.__file__] if kv_cache.FIELD in request["server"] else []  # the code that reads the cache is part of a run that names its types
-    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
+    code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else []), *([sandbox.__file__] if lcb.applies(panel) and lcb.confined(request) else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), **lcb.where(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
@@ -1448,8 +1460,9 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     slots = request.get("concurrency", 1)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    harness = _verified(home, spec, panel, cache)
+    harness = _verified(home, spec, panel, cache, request)
     managed = request["server"]["mode"] == "managed"
+    confined = lcb.applies(panel) and lcb.confined(request)  # the harness never sees the model's programs outside a sandbox
     record_path = output / "run.json"
     previous = _load(record_path) if record_path.is_file() else None
     if previous and container:  # vLLM's counters start again with each container, so they could not account for the earlier replies
@@ -1500,11 +1513,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if panel["harness"] == "evalscope":
         _write_dataset(home, private / "dataset", panel, rows)
     work, label = private / "harness", request["model"]["label"]
+    # In a sandbox run the harness first collects replies in a folder of its own, and `work` gets the grading pass's logs.
+    asking = private / sandbox.COLLECT if confined else work
+    if confined:  # grades of an earlier attempt's pass are made again
+        shutil.rmtree(str(work), ignore_errors=True)
     for kind in ("predictions", "reviews"):
-        for path in _native_files(work, kind, label, panel["benchmark"]):
+        for path in _native_files(asking, kind, label, panel["benchmark"]):
             _trim_partial_line(path)
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
-                      ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"]))
+                      ingest(asking, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
     started, reason, seen = time.monotonic(), None, None
     deadline = started + request["limits"]["wall_seconds"] - spent  # covers loading and probes too
@@ -1566,15 +1583,16 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
+            heard = stack.enter_context(sandbox.relay(base, private / sandbox.REPLIES, request["limits"]["request_timeout_seconds"])) if confined else base
             child = stack.enter_context(leashed(
-                harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None and _asked_before(work, done_before)),
+                harness_command(home, request, panel, heard, private / "dataset", asking, reuse=previous is not None and _asked_before(asking, done_before)),
                 harness_env(home, private / "home", extra),
                 private / "harness.log", _harness_folder(private, panel)))
             own_check = panel["benchmark"] == documents.BENCHMARK or mrcr.applies(panel)
-            shown, carried, checked = -1, progress(work, label, panel)[0], not managed and not container and not own_check
+            shown, carried, checked = -1, progress(asking, label, panel)[0], not managed and not container and not own_check
             while child.poll() is None and reason is None:
                 time.sleep(poll_seconds)
-                answered, tokens = progress(work, label, panel)
+                answered, tokens = progress(asking, label, panel)
                 now = machine_sample()
                 for key in peak:
                     if now[key] is not None:
@@ -1601,6 +1619,23 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                 reason = "finished" if child.returncode == 0 else "harness_failed"
                 if panel["harness"] == "inspect" and inspect_log.newest_status(work) != "success":
                     reason = "harness_failed"
+            if confined and reason == "finished":
+                def watch(grading: Any) -> Optional[str]:
+                    """Wait for the grading pass under the same limits as the questions. The total of output tokens no longer grows."""
+                    while grading.poll() is None:
+                        time.sleep(poll_seconds)
+                        tick()
+                        if stop.reason:
+                            return stop.reason
+                        if process is not None and process.poll() is not None:
+                            return "server_exited"
+                        if _over_limit(request, spent + attempt["wall_seconds"], 0):
+                            return _over_limit(request, spent + attempt["wall_seconds"], 0)
+                        if machine_sample()["pressure_level"] == 4:
+                            return "memory_pressure_critical"
+                    return None
+                say("testing the programs in the sandbox")
+                reason = sandbox.grade(home, private, panel, request, work, watch) or reason
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
                     reason = "server_exited"  # its web server can outlive the engine and refuse every question politely
@@ -1625,7 +1660,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             attempt["server_logged"] = on_vllm.logged(vllm._text(server_log), count, last_count)
             attempt["server_removed"] = process.stopped if process else None
         write_json_atomic(str(record_path), record)
-    items = ingest(work, label, panel, rows, request["limits"]["output_tokens_per_item"])
+    items = _logged(private, label, panel, rows, request["limits"]["output_tokens_per_item"], request)
     summary = summarize(items, METRICS[panel["benchmark"]])
     # A harness that ends between two checks must not slip past a limit.
     reason = _over_limit(request, spent + attempt["wall_seconds"], summary["output_tokens"] or 0) or reason  # unknown tokens never score
@@ -1670,7 +1705,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         # Worked out from the items alone, and only when every one of them was graded.
         "observed": public_harness_evidence.observed(items, METRICS[panel["benchmark"]], _NON_BINARY, request["limits"]["output_tokens_per_item"],
                                                       multi_timing=MULTI_TIMING.get(panel["benchmark"])) if summary["scores"] else None,
-        "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in native_logs(work, label, panel)}}
+        "native_logs": {str(path.relative_to(private)): _sha256_file(path) for path in [*native_logs(work, label, panel), *(sandbox.kept_logs(private, label, panel) if confined else [])]}}
     report.update({**diagnostic_mark(panel["benchmark"]), **lcb.where(identity)})  # adds nothing to other panels, whose reports keep their exact fields
     if container:
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
@@ -1763,11 +1798,11 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         raise HarnessError(lcb.request_problem(identity, panel))
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    if _verified(home, spec, panel, cache) != identity["harness"]:
+    if _verified(home, spec, panel, cache, identity) != identity["harness"]:
         raise HarnessError("the prepared harness is not the one that produced this run")
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
-    logged = ingest(private / "harness", label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"])
+    logged = _logged(private, label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"], identity)
     if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
             or _digest(report.get("load")) != _digest(documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
@@ -1794,6 +1829,8 @@ def rescore(output: Path, cache: Path) -> Dict[str, Any]:
         scratch = Path(temporary)
         if panel["benchmark"] == "scicode":
             again = scicode.regrade(home, private, scratch, panel, label, identity, cache)
+        elif lcb.applies(panel) and lcb.confined(identity):
+            again = sandbox.regrade(home, private, scratch, panel, label, identity)
         else:
             again = (_regrade_inspect if panel["harness"] == "inspect" else _regrade_evalscope)(home, private, scratch, panel, label, identity)
         # SuperGPQA pins only a dataset here, not a separate scorer.
@@ -2008,6 +2045,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     ready.add_argument("--harness", choices=("evalscope", "inspect", "aiperf", "all"), default="all")
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     ready.add_argument("--scicode", action="store_true", help="Also fetch SciCode (1 GB) and build its test container. Needs Docker.")
+    ready.add_argument("--livecodebench", action="store_true", help="Also build the container that LiveCodeBench's programs are tested in. Needs Docker. Not needed on macOS, which has a sandbox of its own.")
     ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", documents.BENCHMARK, "cuad"), help="Also fetch this large dataset (MRCR: 191 MB, LongBench v2: 466 MB, CUAD contracts: 40 MB).")
     ready.add_argument("--panel", action="append", default=[], help="Also fetch the one large file that this panel is drawn from.")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
@@ -2073,6 +2111,8 @@ def command(args: argparse.Namespace) -> int:
                     raise HarnessError("--panel %s belongs to the %s harness" % (item, drawn[item]))
             if args.scicode and args.harness not in ("inspect", "all"):
                 raise HarnessError("--scicode belongs to the inspect harness")
+            if args.livecodebench and args.harness not in ("evalscope", "all"):
+                raise HarnessError("--livecodebench belongs to the evalscope harness")
             names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
@@ -2081,6 +2121,9 @@ def command(args: argparse.Namespace) -> int:
                 if args.scicode and name == "inspect":
                     say("preparing scicode")
                     scicode.prepare(cache, home)
+                if args.livecodebench and name == "evalscope":
+                    say("preparing the sandbox for livecodebench")
+                    sandbox.prepare(cache, home)
             print(json.dumps({"prepared": names, "panels": sorted(list_panels())}))
             return 0
         if args.harness_action == "rescore":

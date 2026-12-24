@@ -1,0 +1,217 @@
+"""LiveCodeBench in a sandbox: both passes with the real, pinned EvalScope, a stand-in model server and programs that this test wrote.
+
+Opt-in, because it needs the prepared harness and the benchmark's data (124 MB), and a sandbox:
+  infergrade public-benchmark prepare --harness evalscope --panel livecodebench-v6-30-v1
+  INFERGRADE_TEST_LIVECODEBENCH=1 python3 -m unittest test_public_harness_sandbox_real
+macOS uses its own sandbox. Linux uses the container, and so does macOS with INFERGRADE_LIVECODEBENCH_SANDBOX=docker:
+  infergrade public-benchmark prepare --harness evalscope --livecodebench
+INFERGRADE_TEST_LIVECODEBENCH_ALL=1 also plays a stand-in answer to all 168 problems, which takes about half an hour.
+No model runs, so no score here says anything about a model, and no program here was written by one.
+"""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_compare
+from infergrade import public_harness_livecodebench as lcb
+from infergrade import public_harness_sandbox as sandbox
+from test_public_harness import make_request
+from test_public_harness_real import completed_requests
+import test_public_harness_livecodebench_real as open_machine
+
+PANEL = "livecodebench-v6-30-v1"
+MINE = ("min(n * n, maxWeight // w)", "defaultdict(int)", "time.sleep(8)", "accumulate(nums)")  # words of this test's programs, in no question
+# What the test's program could do in each sandbox. Outside one, every line says "ok": see test_public_harness_livecodebench_real.py.
+FOUND = {
+    # macOS: the folder outside is not in the home folder, so it can be read. It cannot be written.
+    sandbox.MACOS: {"here": "ok", "out": "Permission", "read": "ok", "home": "Permission", "net": "Permission", "nets": None, "nolimit": "ok", "off": 8, "spawn": "ok", "env": []},
+    # The container: nothing of the machine is there, and the only network is its own loopback.
+    sandbox.DOCKER: {"here": "ok", "out": "FileNotFound", "read": "FileNotFound", "home": "FileNotFound", "net": "ConnectionRefused", "nets": ["lo"], "nolimit": "ok", "off": 8,
+                     "spawn": "ok", "env": []}}
+# Runs in the harness's own environment, which can read the data. Prints [words of the question, reply] for every wanted item.
+# Not a solution: a program that hands each stored input its stored output, which shows that the item can pass where it is tested.
+ECHO = r'''
+import base64, hashlib, io, json, pickle, sys, zlib
+import pyarrow.parquet as pq
+class NoGlobals(pickle.Unpickler):
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError("the hidden tests must be plain text")
+def hidden(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.loads(NoGlobals(io.BytesIO(zlib.decompress(base64.b64decode(text.encode())))).load())
+wanted, out = set(json.loads(sys.argv[2])), []
+for row in pq.read_table(sys.argv[1]).to_pylist():
+    if row["question_id"] not in wanted:
+        continue
+    tests, name = json.loads(row["public_test_cases"]) + hidden(row["private_test_cases"]), json.loads(row["metadata"]).get("func_name")
+    if name:  # the runner calls the method with each line of the input as one argument
+        table = {hashlib.sha256(json.dumps([json.loads(line) for line in test["input"].split("\n")], sort_keys=True).encode()).hexdigest(): test["output"] for test in tests}
+        code = ("import json, zlib, base64, hashlib\n_T = json.loads(zlib.decompress(base64.b64decode('%s')))\nclass Solution:\n    def %s(self, *given):\n"
+                "        return json.loads(_T[hashlib.sha256(json.dumps(list(given), sort_keys=True).encode()).hexdigest()])\n")
+    else:
+        table = {hashlib.sha256(test["input"].encode()).hexdigest(): test["output"] for test in tests}
+        code = "import sys, json, zlib, base64, hashlib\n_T = json.loads(zlib.decompress(base64.b64decode('%s')))\nsys.stdout.write(_T[hashlib.sha256(sys.stdin.buffer.read()).hexdigest()])\n"
+    packed = base64.b64encode(zlib.compress(json.dumps(table).encode(), 6)).decode()
+    out.append([row["question_content"], "```python\n" + code % ((packed, name) if name else packed) + "```"])
+json.dump(out, sys.stdout)
+'''
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH") == "1", "needs the prepared harness and data, and a sandbox")
+class RealSandboxTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.cache, self.kind = lane.default_cache(), sandbox.kind()
+        self.outside = self.work / "outside"
+        self.outside.mkdir()
+        (self.outside / "note.txt").write_text("not for the program")
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.listener.close)
+        for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        open_machine.calm(self)
+
+    def request(self, replies=None, panel=PANEL, **behavior):
+        answers = open_machine.replies(self.listener.getsockname()[1], self.outside) if replies is None else replies
+        request = dict(make_request(self.work, replies=answers, **behavior), panel=panel, model_code="runs_in_a_sandbox")
+        request["server"]["context_tokens"] = 4096
+        request["limits"].update(wall_seconds=7200, total_output_tokens=1000000)
+        return request
+
+    def asked(self, request):
+        path = Path(request["model"]["path"] + ".requests")
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def left_behind(self, out):
+        """Folders and containers of a grading pass that should be gone."""
+        folders = [path for place in (Path("/private/tmp"), out / "private") if place.is_dir() for path in place.glob("ig-lcb-*")]
+        containers = sandbox._docker("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + sandbox._run_id(out / "private")).split() if self.kind == sandbox.DOCKER else []
+        return sorted(map(str, folders)), containers, (out / "private" / sandbox.PLACE).exists()
+
+    def run_and_interrupt(self, request, out, *, after_requests=None, in_the_sandbox=None, **options):
+        path, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.05):
+                if completed_requests(path) >= after_requests:
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+
+        def say(line):
+            if in_the_sandbox and line.startswith("testing the programs"):
+                threading.Timer(in_the_sandbox, os.kill, (os.getpid(), signal.SIGINT)).start()
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        if after_requests:
+            watcher.start()
+        try:
+            return lane.run(request, out, self.cache, poll_seconds=0.1, say=say, **options)
+        finally:
+            stopped.set()
+            if after_requests:
+                watcher.join()
+
+    def test_both_passes_are_stopped_continued_graded_and_regraded(self):
+        request, out, panel = self.request(delay=0.3), self.work / "out", lane.load_panel(PANEL)
+        private, before = out / "private", self.left_behind(self.work / "out")
+
+        # Stopped while the harness collects replies.
+        first = self.run_and_interrupt(request, out, after_requests=9)
+        self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["graded"]), ("incomplete", "interrupted", 0))
+        kept = first["summary"]["ungraded"]
+        self.assertTrue(0 < kept < 30, first["summary"])
+        self.assertFalse((private / "harness").exists())
+
+        # Continued, and stopped while the programs are tested in the sandbox. Nothing of the sandbox stays behind.
+        second = self.run_and_interrupt(request, out, in_the_sandbox=6, resume=True)
+        self.assertEqual((second["state"], second["attempts"][1]["outcome"], second["attempts"][1]["items_already_answered"]), ("incomplete", "interrupted", kept), second["attempts"])
+        summary = second["summary"]
+        # Every reply is known as the model gave it, and none has a grade.
+        self.assertEqual((summary["ungraded"], summary["scores"], summary["hit_token_cap"], summary["empty_answers"], summary["items_with_reasoning"]), (30, None, 1, 20, 1))
+        self.assertFalse((private / "harness").exists())
+        self.assertEqual(self.left_behind(out), before)
+
+        # Continued again: no question is asked a second time, and the grading pass starts over.
+        report = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["graded"], report["attempts"][2]["items_already_answered"]), ("complete", 30, 30), report["attempts"])
+        self.assertLessEqual(len(self.asked(request)), 31)
+        self.assertEqual((report["model_code"], report["identity"]["model_code"], report["identity"]["harness"]["sandbox"]["kind"]), ("runs_in_a_sandbox", "runs_in_a_sandbox", self.kind))
+        self.assertEqual(self.left_behind(out), before)
+
+        # The same grades as on the open machine, for the same replies.
+        items = {item["item_id"]: item for item in report["items"]}
+        expected = open_machine.EXPECTED
+        self.assertEqual({name: (items[name]["scores"]["acc"], items[name]["code_found"], items[name]["program_ended"], items[name]["hit_token_cap"]) for name in expected}, expected)
+        self.assertEqual({(item["scores"]["acc"], item["empty_answer"], item["code_found"]) for name, item in items.items() if name not in expected}, {(0.0, True, False)})
+        self.assertTrue(items["3817"]["reasoning_characters"] > 0 and not items["3817"]["inline_think_tag"])
+        summary = report["summary"]
+        self.assertEqual((summary["scores"]["acc"]["passed"], summary["hit_token_cap"], summary["no_code_found"], summary["programs_out_of_time"], summary["programs_without_result"],
+                          summary["empty_answers"]), (5, 1, 21, 1, 0, 20))
+        # Times are the model server's, from the first pass. The server that repeats answers in the sandbox takes no time to speak of.
+        self.assertTrue(all(item["seconds"] >= 0.3 for item in report["items"]), [item["seconds"] for item in report["items"]])
+
+        # The harness on the open machine never held a word of the programs. The kept answers and the sandbox's logs do.
+        collected = "".join(path.read_text() for path in (private / sandbox.COLLECT).rglob("*.jsonl"))
+        kept_answers, tested = (private / sandbox.REPLIES).read_text(), "".join(path.read_text() for path in (private / "harness").rglob("*.jsonl"))
+        for words in MINE:
+            self.assertNotIn(words, collected)
+            self.assertIn(words, kept_answers)
+            self.assertIn(words, tested)
+        self.assertEqual(collected.count(json.dumps(sandbox.PLACEHOLDER)[1:-1]) >= 30, True)
+        self.assertEqual(sorted(report["native_logs"]), sorted(["collect/predictions/stand-in/live_code_bench_v6.jsonl", "collect/reviews/stand-in/live_code_bench_v6.jsonl",
+                                                                 "harness/predictions/stand-in/live_code_bench_v6.jsonl", "harness/reviews/stand-in/live_code_bench_v6.jsonl", "replies.jsonl"]))
+        sent = self.asked(request)
+        self.assertEqual({lcb.sent_digest(body["messages"]) for body in sent}, set(panel["sent_sha256"]))
+        text = (out / "report.json").read_text() + (out / "run.json").read_text()
+        for secret in (*MINE, "cargo deck", str(self.work)):
+            self.assertNotIn(secret, text)
+
+        # What the test's own program could do in there.
+        found = open_machine.found_by_the_probe(out)
+        found.pop("uid")
+        self.assertEqual(found, FOUND[self.kind])
+        self.assertFalse((self.outside / "written-by-the-program.txt").exists())
+
+        # A regrade is the second pass again, without a model.
+        regraded = lane.rescore(out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["acc"], regraded["model_code"], regraded["model_server_used"]),
+                         (True, {"run": 5, "harness_regrade_mismatches": []}, "runs_in_a_sandbox", False))
+        self.assertEqual(self.left_behind(out), before)
+        self.assertEqual(public_harness_compare.load(out), report)
+        # It refuses kept answers that were changed since the run.
+        saved = (private / sandbox.REPLIES).read_text()
+        (private / sandbox.REPLIES).write_text(saved.replace("maxWeight // w", "maxWeight"))
+        with self.assertRaisesRegex(lane.HarnessError, "saved log changed since the run: replies.jsonl"):
+            lane.rescore(out, self.cache)
+
+    @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH_ALL") == "1", "plays a stand-in answer to all 168 problems, which takes about half an hour")
+    def test_every_kept_problem_can_pass_in_the_sandbox(self):
+        """The dataset has no reference solutions. A program that hands each stored input its stored output shows that every test can be passed where it is run."""
+        panel = lane.load_panel("livecodebench-v6-168-v1")
+        home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+        made = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", ECHO, str(home / "scorers/live_code_bench" / panel["dataset"]["file"]), json.dumps(panel["item_ids"])],
+                              capture_output=True, text=True, check=True)
+        request, out, started = self.request(json.loads(made.stdout), panel["panel_id"]), self.work / "all", time.monotonic()
+        report = lane.run(request, out, self.cache, poll_seconds=0.5)
+        took = time.monotonic() - started
+        failed = [(item["item_id"], item.get("program_ended")) for item in report["items"] if not item["scores"] or item["scores"]["acc"] != 1.0]
+        self.assertEqual((report["state"], failed, report["summary"]["scores"]["acc"]["passed"]), ("complete", [], 168), report["attempts"])
+        started = time.monotonic()
+        regraded = lane.rescore(out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["acc"]["run"]), (True, 168))
+        print("\nall 168 kept problems passed in %s: run %.0f s, regrade %.0f s" % (self.kind, took, time.monotonic() - started))

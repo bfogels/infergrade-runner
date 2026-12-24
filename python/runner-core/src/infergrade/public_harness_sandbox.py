@@ -1,0 +1,459 @@
+"""Programs that a model wrote, tested where they can do little harm: LiveCodeBench in two passes.
+
+The benchmark's own test runner executes the model's programs in the harness's process tree. So a run that says
+`"model_code": "runs_in_a_sandbox"` never lets the harness see a program on the open machine:
+
+1. **Collect.** A relay stands between the harness and the model server. It passes each request on unchanged, keeps the
+   server's whole answer in the run's private folder, and hands the harness the same answer with a placeholder where
+   the reply was. The harness then tests placeholders, which holds no code of the model's.
+2. **Grade.** The unmodified harness runs again inside a sandbox, beside a server that can only repeat the kept
+   answers. Now the benchmark's runner tests the real programs, and these grades are the run's grades.
+
+The sandbox is macOS's own (`sandbox-exec`, with a profile written for the run) or, on Linux, a container built here
+from pinned parts. Both give the programs no network and one folder to write in. EvalScope still writes every prompt,
+takes the code out of every reply and decides every grade. See docs/livecodebench.md.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from infergrade import public_harness as lane
+from infergrade import public_harness_livecodebench as lcb
+from infergrade.process_locks import file_lock
+
+COLLECT, REPLIES, LOG, PLACE, HEARD = "collect", "replies.jsonl", "grading.log", "grading.json", "relay.json"
+# What the harness gets instead of a reply while it runs on the open machine: a fenced block with nothing in it.
+# The harness finds no code in it and its runner fails the item at once, without running anything.
+PLACEHOLDER = "```python\n```"
+MACOS, DOCKER = "macos_sandbox_exec", "docker"
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+CHOICE = "INFERGRADE_LIVECODEBENCH_SANDBOX"  # "docker" uses the container on macOS too
+PREPARE = "run `infergrade public-benchmark prepare --harness evalscope --livecodebench`"
+_LABEL = "infergrade.livecodebench"
+_CPUS, _MEMORY, _PROCESSES = 2, 4 * 2**30, 512  # the benchmark's own text names 4 GB
+_INSIDE = Path("/opt/evalscope")  # the harness's environment in the container
+_PORT = 8000  # in the container, which has a network of its own with nothing on it
+# What the harness's runner does for every program: a process of its own and a channel to it. A sandbox that
+# forbids this would fail every program, and the harness would record each as a wrong answer.
+_CANARY = ("import multiprocessing as m\n"
+           "if __name__ == '__main__':\n"
+           "    c = m.get_context('spawn'); manager = c.Manager(); found = manager.list()\n"
+           "    p = c.Process(target=found.append, args=(1,)); p.start(); p.join(30)\n"
+           "    raise SystemExit(0 if list(found) == [1] else 1)\n")
+# Every installed file except compiled copies, which hold build times.
+_CONTENTS = (
+    "import hashlib,os\nfound=[]\n"
+    "for top in ('/usr/local','/opt/evalscope','/opt/infergrade'):\n"
+    "  for folder,_,names in os.walk(top):\n"
+    "    for name in names:\n"
+    "      path=os.path.join(folder,name)\n"
+    "      if not name.endswith('.pyc'):\n"
+    "        body=os.readlink(path).encode() if os.path.islink(path) else open(path,'rb').read()\n"
+    "        found.append(path+' '+hashlib.sha256(body).hexdigest())\n"
+    "print(hashlib.sha256('\\n'.join(sorted(found)).encode()).hexdigest())"
+)
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+# Pinned parts --------------------------------------------------------------------------
+
+def _resources() -> Path:
+    return lane._resources() / "livecodebench"
+
+
+def load_pins() -> Dict[str, Any]:
+    return lane._load(_resources() / "pins.json")
+
+
+def definition_sha256() -> str:
+    """Every file that decides what the sandbox is: the profile, the container's recipe, what runs inside, and the lock it installs."""
+    files = {path.name: lane._sha256_file(path) for path in _resources().iterdir() if path.is_file()}
+    return lane._digest({**files, "lock": lane.harness_pins(lane.load_pins(), "evalscope")["lock_sha256"]})
+
+
+def kind() -> str:
+    """Which sandbox this machine uses. macOS has one of its own. Elsewhere it is a container."""
+    if os.environ.get(CHOICE) == DOCKER:
+        return DOCKER
+    if os.environ.get(CHOICE):
+        raise lane.HarnessError("%s can only be %s" % (CHOICE, DOCKER))
+    return MACOS if platform.system() == "Darwin" else DOCKER
+
+
+def folder(cache: Path) -> Path:
+    return cache / ("livecodebench-" + definition_sha256()[:12])
+
+
+def image() -> str:
+    return "infergrade-livecodebench:" + definition_sha256()[:12]
+
+
+def _docker(*arguments: str, timeout: float = 120) -> str:
+    try:
+        done = subprocess.run(["docker", *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise lane.HarnessError("LiveCodeBench's sandbox needs Docker here, which did not answer (%s)" % type(error).__name__) from None
+    if done.returncode:
+        raise lane.HarnessError("docker %s failed: %s" % (arguments[0], done.stderr.strip()[-600:]))
+    return done.stdout.strip()
+
+
+def prepare(cache: Path, harness: Path) -> Optional[Path]:
+    """Build the container here and check what is in it. macOS's own sandbox needs no preparation."""
+    if kind() != DOCKER:
+        return None
+    pins, home = load_pins(), folder(cache)
+    lock = lane._resources() / lane.harness_pins(lane.load_pins(), "evalscope")["lock_file"]
+    with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
+        _docker("version")
+        home.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(home), prefix="build-") as context:
+            for name in ("Dockerfile", "replay_and_grade.py"):
+                shutil.copyfile(_resources() / name, Path(context) / name)
+            locked = lock.read_text(encoding="utf-8")
+            (Path(context) / "evalscope.lock.txt").write_text(locked, encoding="utf-8")
+            (Path(context) / "build-tools.txt").write_text(lane._lock_entry(locked, "setuptools"), encoding="utf-8")
+            _docker("build", "--quiet", "--build-arg", "BASE=" + pins["base_image"], "--tag", image(), context, timeout=3600)
+        image_id, architecture = _docker("image", "inspect", "--format", "{{.Id}} {{.Architecture}}", image()).split()
+        contents = _docker("run", "--rm", "--network", "none", "--read-only", "--pull", "never", image(), "python", "-I", "-c", _CONTENTS, timeout=600)
+        if contents != pins["contents_sha256"].get(architecture):
+            raise lane.HarnessError("the container built for %s does not hold the pinned files (found %s)" % (architecture, contents))
+        lane.write_json_atomic(str(home / "ready.json"), {"image_id": image_id, "architecture": architecture, "contents_sha256": contents})
+    return home
+
+
+def verified(cache: Path, harness: Path) -> Dict[str, Any]:
+    """Identity of the sandbox, for the run's identity. Refuses a machine that has none."""
+    if kind() == MACOS:
+        if not os.access(SANDBOX_EXEC, os.X_OK):
+            raise lane.HarnessError("LiveCodeBench's sandbox needs %s, which this Mac does not have" % SANDBOX_EXEC)
+        return {"sandbox": {"kind": MACOS, "definition_sha256": definition_sha256(), "profile_sha256": lane._sha256_file(_resources() / "macos.sb")}}
+    home = folder(cache)
+    try:
+        ready = lane._load(home / "ready.json")
+    except (OSError, ValueError):
+        raise lane.HarnessError("LiveCodeBench's sandbox is a container here, and it is not prepared; %s. That needs Docker" % PREPARE) from None
+    try:
+        found = _docker("image", "inspect", "--format", "{{.Id}}", image())
+    except lane.HarnessError as error:
+        raise lane.HarnessError("LiveCodeBench's container is not available; start Docker or %s (%s)" % (PREPARE, error)) from None
+    if found != ready["image_id"]:
+        raise lane.HarnessError("LiveCodeBench's container was replaced; %s" % PREPARE)
+    offered = json.loads(_docker("info", "--format", "{{json .}}"))
+    if (offered.get("NCPU") or 0) < _CPUS or (offered.get("MemTotal") or 0) < _MEMORY:
+        raise lane.HarnessError("LiveCodeBench's container needs %d processors and 4 GB of memory, and Docker offers %s and %d MB" % (
+            _CPUS, offered.get("NCPU"), (offered.get("MemTotal") or 0) // 2**20))
+    return {"sandbox": {"kind": DOCKER, "definition_sha256": definition_sha256(), "contents_sha256": ready["contents_sha256"], "architecture": ready["architecture"]}}
+
+
+# Pass 1: the relay -----------------------------------------------------------------------
+
+def _stand_in(answer: Mapping[str, Any]) -> Dict[str, Any]:
+    """The server's answer with a placeholder where the reply was. Length, ending and everything else stay."""
+    return {**answer, "choices": [{**choice, "message": {"role": "assistant", "content": PLACEHOLDER}} for choice in answer["choices"]]}
+
+
+def _is_answer(found: Any) -> bool:
+    return isinstance(found, dict) and isinstance(found.get("choices"), list) and bool(found["choices"]) and all(
+        isinstance(choice, dict) and isinstance(choice.get("message"), dict) for choice in found["choices"])
+
+
+@contextlib.contextmanager
+def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
+    """A loopback address that the harness takes for the model server. Yields its base URL.
+
+    Requests go on unchanged. A chat answer is appended to `kept` whole and returned with a placeholder as its reply.
+    Anything else comes back as the server gave it. A streamed chat is refused, because its pieces could not be replaced.
+
+    The harness continues an interrupted run only against the address it started with, so the port is kept beside
+    the answers and used again.
+    """
+    target = urllib.parse.urlsplit(upstream)
+    root, written = "%s://%s" % (target.scheme, target.netloc), threading.Lock()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def reply(self, code: int, body: bytes, kind: str = "application/json") -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            with contextlib.suppress(OSError):  # the harness may have given up on this request
+                self.wfile.write(body)
+
+        def passed_on(self, body: Optional[bytes]) -> None:
+            chat = body is not None and self.path.split("?")[0].endswith("/chat/completions")
+            asked = None
+            if chat:
+                try:
+                    asked = json.loads(body)
+                    said = lcb.sent_digest(asked["messages"])
+                except (ValueError, KeyError, TypeError):
+                    asked = said = None
+                if not isinstance(asked, dict) or said is None or asked.get("stream"):
+                    return self.reply(400, json.dumps({"error": {"message": "the relay passes on whole chat requests only, not streamed or malformed ones"}}).encode())
+            headers = {name: self.headers[name] for name in ("Content-Type", "Authorization") if self.headers.get(name)}
+            started = time.monotonic()
+            try:
+                with _OPENER.open(urllib.request.Request(root + self.path, data=body, headers=headers, method=self.command), timeout=silent_seconds + 30) as answer:
+                    code, kind, data = answer.status, answer.headers.get("Content-Type") or "application/json", answer.read()
+            except urllib.error.HTTPError as error:
+                with error:
+                    return self.reply(error.code, error.read(), error.headers.get("Content-Type") or "application/json")
+            except OSError as error:
+                return self.reply(502, json.dumps({"error": {"message": "the model server did not answer the relay: %s" % type(error).__name__}}).encode())
+            seconds = time.monotonic() - started
+            if chat and code == 200:
+                try:
+                    found = json.loads(data)
+                except ValueError:
+                    found = None
+                if not _is_answer(found):  # nothing the harness could read a reply from, and nothing to keep
+                    return self.reply(502, json.dumps({"error": {"message": "the model server's answer is not a chat completion"}}).encode())
+                with written, kept.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"sent_sha256": said, "seconds": round(seconds, 3), "response": found}, ensure_ascii=False) + "\n")
+                data = json.dumps(_stand_in(found)).encode()
+            self.reply(code, data, kind)
+
+        def do_POST(self) -> None:
+            self.passed_on(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+
+        def do_GET(self) -> None:
+            self.passed_on(None)
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    kept.touch(mode=0o600)
+    place = kept.with_name(HEARD)
+    port = lane._load(place)["port"] if place.is_file() else 0
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError:
+        raise lane.HarnessError("port %d, which this run must reuse, is taken; try again later" % port) from None
+    lane.write_json_atomic(str(place), {"port": server.server_address[1]})
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield "http://127.0.0.1:%d%s" % (server.server_address[1], target.path.rstrip("/"))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def kept_answers(path: Path) -> Dict[str, Dict[str, Any]]:
+    """What the harness said -> the model server's last answer to it. A question that was asked again has a newer answer."""
+    return {row["sent_sha256"]: row for row in lane._jsonl(path) if isinstance(row.get("sent_sha256"), str) and _is_answer(row.get("response"))}
+
+
+def kept_logs(private: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
+    """The first pass's own logs and the kept answers. A regrade checks that none of them changed."""
+    return [*lane.native_logs(private / COLLECT, label, panel), private / REPLIES]
+
+
+# What a run says about its items ---------------------------------------------------------------
+
+def _reply(answer: Mapping[str, Any]) -> Dict[str, Any]:
+    message, used = answer["choices"][0]["message"], answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
+    text = message.get("content") if isinstance(message.get("content"), str) else ""
+    thinking = next((message[name] for name in ("reasoning_content", "reasoning") if isinstance(message.get(name), str) and message[name]), "")  # as the harness reads it
+    ending = answer["choices"][0].get("finish_reason")
+    return {"text": text, "thinking": thinking, "ending": {"length": "max_tokens"}.get(ending, ending),
+            "input_tokens": used.get("prompt_tokens"), "output_tokens": used.get("completion_tokens")}
+
+
+def collected(first: List[Mapping[str, Any]], panel: Mapping[str, Any], answers: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The first pass's items, with what the model really replied and no grade.
+
+    The harness saw placeholders, so its grades and its notes on them mean nothing. Length, time and ending are the
+    harness's own record of the server's answer, and must be what the kept answer says.
+    """
+    items = []
+    for index, before in enumerate(first):
+        item = {name: value for name, value in before.items() if name not in ("code_found", "program_ended", "grader_failed")}
+        if "output_tokens" in item:
+            answer = answers.get(panel["sent_sha256"][index])
+            if answer is None:
+                raise lane.HarnessError("the harness has a reply to item %s that the relay never kept" % item["item_id"])
+            reply = _reply(answer["response"])
+            # An ending that the harness does not know is no finished reply anyway, and the lane never counts it.
+            if (item["output_tokens"], item["input_tokens"]) != (reply["output_tokens"], reply["input_tokens"]) or (
+                    item["finish_reason"] in lane._ANSWERED and item["finish_reason"] != reply["ending"]):
+                raise lane.HarnessError("the kept reply to item %s is not the one the harness recorded" % item["item_id"])
+            item.update(status="ungraded", scores=None, empty_answer=not reply["text"].strip(), reasoning_characters=len(reply["thinking"]),
+                        inline_think_tag="<think>" in reply["text"] or "</think>" in reply["text"], reply_sha256=hashlib.sha256(reply["text"].encode()).hexdigest())
+        items.append(item)
+    return items
+
+
+def graded(asked: List[Mapping[str, Any]], second: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """The second pass's grades for the first pass's replies. Time is the first pass's: the second only repeats."""
+    items = []
+    for before, after in zip(asked, second):
+        if "output_tokens" not in before or "output_tokens" not in after:
+            items.append(dict(before))
+            continue
+        same = ("reply_sha256", "output_tokens", "input_tokens", "finish_reason", "empty_answer")
+        if any(before[name] != after[name] for name in same):
+            raise lane.HarnessError("the grading pass did not see the kept reply to item %s" % before["item_id"])
+        items.append({**after, "seconds": before["seconds"]})
+    return items
+
+
+def items(private: Path, label: str, panel: Mapping[str, Any], rows: List[Mapping[str, Any]], token_cap: int, second: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """One outcome per scheduled item, from both passes. Without a finished second pass nothing has a grade."""
+    asked = collected(lane.ingest(private / COLLECT, label, panel, rows, token_cap), panel, kept_answers(private / REPLIES))
+    second = second or private / "harness"
+    return graded(asked, lane.ingest(second, label, panel, rows, token_cap)) if second.is_dir() else asked
+
+
+# Pass 2: the sandbox ----------------------------------------------------------------------
+
+def _run_id(private: Path) -> str:
+    return hashlib.sha256(str(private.resolve()).encode()).hexdigest()[:16]
+
+
+def _remove_containers(run_id: str) -> None:
+    """Only those of this run folder. `docker run --rm` removes its own, unless Runner was killed."""
+    try:
+        found = _docker("ps", "-aq", "--filter", "label=%s=%s" % (_LABEL, run_id)).split()
+        if found:
+            _docker("rm", "-f", "-v", *found)
+    except lane.HarnessError as error:
+        print("warning: a LiveCodeBench container may still be running; see `docker ps --filter label=%s` (%s)" % (_LABEL, error), file=sys.stderr, flush=True)
+
+
+def clean(private: Path, chosen: Optional[str] = None) -> None:
+    """Remove what an earlier grading pass of this run folder left behind, also one that was killed."""
+    record = private / PLACE
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        place = Path(lane._load(record)["scratch"])
+        # Only a folder that this code made: its name says so, and it sits where such folders are made.
+        if place.name.startswith("ig-lcb-") and place.parent in (Path("/private/tmp"), private.resolve()):
+            shutil.rmtree(str(place), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        record.unlink()
+    if (chosen or kind()) == DOCKER:
+        _remove_containers(_run_id(private))
+
+
+def profile(work: Path, port: int, readable: List[Path]) -> str:
+    """macOS's sandbox rules for one grading pass: one folder to write in, one loopback port, and no reading of the home folder beyond what the harness is made of."""
+    quoted = [str(path) for path in (work, Path.home().resolve(), *readable)]
+    if any('"' in path or "\\" in path or "\n" in path for path in quoted):
+        raise lane.HarnessError("a folder name with quotes or backslashes cannot be written into the sandbox's rules")
+    reads = "".join('(allow file-read* (subpath "%s"))\n' % path for path in quoted[2:])
+    return (_resources() / "macos.sb").read_text(encoding="utf-8").replace("@WORK@", quoted[0]).replace("@PORT@", str(port)).replace(
+        "@HOME@", quoted[1]).replace(";; @READABLE@\n", reads)
+
+
+def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path) -> Dict[str, Any]:
+    """How to start something in the sandbox: the words that come before a command, its surroundings, and the paths as seen from inside."""
+    if chosen == MACOS:
+        port = lane._free_port()
+        python = Path(os.path.realpath(home / "venv/bin/python"))
+        readable = [home.resolve(), (home / "venv").resolve(), python.parents[1], _resources().resolve(), scratch]
+        (scratch / "rules.sb").write_text(profile(work, port, readable), encoding="utf-8")
+        return {"before": [SANDBOX_EXEC, "-f", str(scratch / "rules.sb")], "env": lane.harness_env(home, work / "home", {"TMPDIR": str(work / "tmp")}),
+                "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset", "work": work, "replies": scratch / "replies.json",
+                "launcher": _resources() / "replay_and_grade.py", "port": port}
+    # A Docker configuration without the user's registry logins.
+    (scratch / "docker").mkdir(exist_ok=True)
+    (scratch / "docker/config.json").write_text(json.dumps({}))
+    where = os.environ.get("DOCKER_HOST") or _docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+    user = (os.getuid(), os.getgid()) if os.getuid() else (65534, 65534)
+    if not os.getuid():  # root's files would be out of reach for the unprivileged user in the container
+        for path in (scratch / "replies.json", scratch / "dataset", *(scratch / "dataset").rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        for path in (work, *work.iterdir()):
+            path.chmod(0o777)
+    inside = {"HOME": "/work/home", "TMPDIR": "/tmp", "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
+              "DO_NOT_TRACK": "1", "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"}
+    before = ["docker", "run", "--rm", "--label", "%s=%s" % (_LABEL, _run_id(private)), "--pull", "never", "--network", "none", "--read-only",
+              "--user", "%d:%d" % user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", str(_PROCESSES),
+              "--memory", str(_MEMORY), "--memory-swap", str(_MEMORY), "--cpus", str(_CPUS), "--tmpfs", "/tmp:rw,exec,nosuid,size=1g",
+              "--volume", "%s:/work" % work, "--volume", "%s:/data:ro" % (scratch / "dataset"), "--volume", "%s:/replies.json:ro" % (scratch / "replies.json"),
+              "--workdir", "/work/cwd", *[word for name, value in inside.items() for word in ("--env", "%s=%s" % (name, value))], image()]
+    return {"before": before, "env": lane._base_env({"HOME": str(work / "home"), "DOCKER_CONFIG": str(scratch / "docker"), "DOCKER_HOST": where}),
+            "cwd": scratch, "home": _INSIDE, "dataset": Path("/data"), "work": Path("/work"), "replies": Path("/replies.json"),
+            "launcher": Path("/opt/infergrade/replay_and_grade.py"), "port": _PORT}
+
+
+def grade(home: Path, private: Path, panel: Mapping[str, Any], request: Mapping[str, Any], target: Path,
+          watch: Callable[[Any], Optional[str]]) -> Optional[str]:
+    """The second pass: the harness and a repeating server in the sandbox. None if it finished and `target` holds its logs.
+
+    `watch` waits for the process and returns why it had to stop, if it had to. A pass that did not finish leaves no logs.
+    """
+    chosen = kind()
+    clean(private, chosen)
+    shutil.rmtree(str(target), ignore_errors=True)
+    # macOS limits the path of the socket that the runner's processes talk over to 104 bytes, so the folder's name is short.
+    scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-", dir="/private/tmp" if chosen == MACOS else str(private.resolve()))).resolve()
+    lane.write_json_atomic(str(private / PLACE), {"scratch": str(scratch)})
+    try:
+        work = scratch / "work"
+        for name in ("dataset", "work", "work/home", "work/tmp", "work/cwd"):
+            (scratch / name).mkdir(mode=0o700)
+        lane._write_dataset(home, scratch / "dataset", panel, [])
+        answers = kept_answers(private / REPLIES)
+        (scratch / "replies.json").write_text(json.dumps({said: answers[said]["response"] for said in panel["sent_sha256"] if said in answers}, ensure_ascii=False), encoding="utf-8")
+        place = _confined(chosen, home, private, scratch, work)
+        python = str(place["home"] / "venv/bin/python")
+        try:
+            able = subprocess.run([*place["before"], python, "-I", "-c", _CANARY], env=place["env"], cwd=str(place["cwd"]), stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise lane.HarnessError("the sandbox could not be started (%s)" % type(error).__name__) from None
+        if able.returncode:
+            raise lane.HarnessError("the sandbox does not let the harness run programs, so nothing was graded: %s" % (able.stderr.strip() or able.stdout.strip())[-400:])
+        command = lane.harness_command(place["home"], request, panel, "http://127.0.0.1:%d/v1" % place["port"], place["dataset"], place["work"] / "harness")
+        with lane.leashed([*place["before"], python, "-I", str(place["launcher"]), str(place["replies"]), str(place["port"]), "--", *command],
+                          place["env"], private / LOG, place["cwd"]) as process:
+            reason = watch(process)
+        if reason is None and (process.returncode or not (work / "harness").is_dir()):
+            reason = "grading_failed"
+        if reason is None:
+            shutil.copytree(str(work / "harness"), str(target))
+        return reason
+    finally:
+        clean(private, chosen)
+
+
+def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any], label: str, identity: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The second pass again, on the kept answers. No model. What comes back is the grade of every item."""
+    cap, rows = identity["limits"]["output_tokens_per_item"], lane.read_rows(home, panel)
+
+    def watch(process: Any) -> Optional[str]:
+        try:
+            process.wait(lcb.regrade_seconds(panel))
+        except subprocess.TimeoutExpired:
+            return "out_of_time"
+        return None
+
+    # One at a time: a second regrade of this run would take the first one's sandbox for a forgotten one.
+    with file_lock(private / "grading.lock", blocking=False, busy_message="This run is being regraded already."):
+        reason = grade(home, private, panel, lane._asked(identity), scratch / "harness", watch)
+    if reason:
+        raise lane.HarnessError("the harness could not regrade the kept replies (%s); see private/%s" % (reason, LOG))
+    return [item["scores"] or {} for item in items(private, label, panel, rows, cap, scratch / "harness")]

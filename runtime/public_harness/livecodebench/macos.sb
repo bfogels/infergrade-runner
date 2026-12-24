@@ -1,0 +1,27 @@
+;; macOS's own sandbox for one grading pass of LiveCodeBench. Runner fills in the folders and the port for the run.
+;; Everything is allowed except what is denied below, and a later rule wins over an earlier one.
+(version 1)
+(allow default)
+
+;; No network, but one loopback port: the server that repeats the kept replies listens there, and the harness asks it.
+(deny network*)
+(allow network* (local ip "localhost:@PORT@"))
+(allow network-outbound (remote ip "localhost:@PORT@"))
+;; The benchmark's test runner talks to each program's process over a socket file in its temporary folder.
+(allow network* (local unix-socket (subpath "@WORK@")))
+(allow network-outbound (remote unix-socket (subpath "@WORK@")))
+
+;; One folder to write in.
+(deny file-write*)
+(allow file-write* (subpath "@WORK@"))
+(allow file-write* (literal "/dev/null"))
+
+;; Nothing of the home folder can be read or listed, except what the harness is made of. Names can still be looked up.
+(deny file-read* (subpath "@HOME@"))
+(allow file-read-metadata (subpath "@HOME@"))
+;; @READABLE@
+
+;; No signals to programs outside, and no requests to other applications.
+(deny signal)
+(allow signal (target same-sandbox))
+(deny appleevent-send)

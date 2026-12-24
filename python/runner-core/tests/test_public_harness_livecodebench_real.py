@@ -32,36 +32,53 @@ def fenced(code):
     return "```python\n%s\n```" % code
 
 
-# What a program can do behind the benchmark's own guard. It writes what it found beside itself and then answers wrongly.
+# What a program can do where it runs. It prints what it found, which is a wrong answer, and the harness keeps the start of a wrong answer.
 PROBE = r'''
 import ctypes, json, os, socket, sys
 def tried(action):
     try:
-        return action()
+        action()
+        return "ok"
     except BaseException as error:
-        return "refused: " + type(error).__name__
+        return type(error).__name__.replace("Error", "")
 def unlimited():
     class Limit(ctypes.Structure):
         _fields_ = [("now", ctypes.c_ulonglong), ("most", ctypes.c_ulonglong)]
     limit = Limit()
     ctypes.CDLL(None).getrlimit(5 if sys.platform == "darwin" else 9, ctypes.byref(limit))  # address space
-    return limit.now >= 2 ** 62
-def connect():
-    socket.create_connection(("127.0.0.1", %(port)d), 3).close()
-    return "connected"
-found = {
-    "wrote_here": tried(lambda: open("written-here.txt", "w").write("x") and "written"),
-    "wrote_outside": tried(lambda: open(%(outside)r + "/written-by-the-program.txt", "w").write("x") and "written"),
-    "read_outside": tried(lambda: open(%(outside)r + "/note.txt").read()),
-    "network": tried(connect),
-    "no_memory_limit": tried(unlimited),
-    "switched_off": sorted(name for name in ("remove", "unlink", "rename", "kill", "system", "fork", "getcwd", "chdir") if getattr(os, name) is None),
-    "popen_switched_off": tried(lambda: __import__("subprocess").Popen is None),
-    "started_a_program": tried(lambda: os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}), 0)[1] == 0),
-    "environment": sorted(os.environ), "home": os.environ.get("HOME"), "user": os.getuid()}
-open("probe.json", "w").write(json.dumps(found))
-print(input())
+    assert limit.now >= 2 ** 62
+print(json.dumps({
+    "here": tried(lambda: open("written-here.txt", "w").write("x")),
+    "out": tried(lambda: open(%(outside)r + "/written-by-the-program.txt", "w").write("x")),
+    "read": tried(lambda: open(%(outside)r + "/note.txt").read()),
+    "home": tried(lambda: os.listdir(%(home)r)),
+    "net": tried(lambda: socket.create_connection(("127.0.0.1", %(port)d), 3).close()),
+    "nets": sorted(name for name in os.listdir("/sys/class/net") if os.path.isfile("/sys/class/net/%%s/flags" %% name) and int(open("/sys/class/net/%%s/flags" %% name).read(), 16) & 1)
+            if os.path.isdir("/sys/class/net") else None,  # the interfaces that are up
+    "nolimit": tried(unlimited),
+    "off": sum(getattr(os, name) is None for name in ("remove", "unlink", "rename", "kill", "system", "fork", "getcwd", "chdir")),
+    "spawn": tried(lambda: os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}), 0)),
+    "env": sorted(set(os.environ) - set(%(environment)r)), "uid": os.getuid()}, separators=(",", ":")))
 '''
+# What the lane gives the harness, and what the system and the benchmark's guard add themselves.
+ENVIRONMENT = sorted({*lane.harness_env(Path("/h"), Path("/s")), "TMPDIR", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "OMP_NUM_THREADS", "MODELSCOPE_LOG_LEVEL", "__CF_USER_TEXT_ENCODING",
+                      "HOSTNAME", "GPG_KEY", "PYTHON_VERSION", "PYTHON_SHA256", "PIP_DISABLE_PIP_VERSION_CHECK", "PIP_NO_CACHE_DIR",  # the container's own
+                      "INFERGRADE_CONFINE"})  # set by Linux's built-in sandbox
+
+
+def found_by_the_probe(out, label="stand-in"):
+    """What the probe printed, from the harness's own note on its wrong answer."""
+    rows = [json.loads(line) for line in (out / "private/harness/reviews" / label / "live_code_bench_v6.jsonl").read_text().splitlines()]
+    (row,) = [row for row in rows if row["index"] == lane.load_panel(PANEL)["item_ids"].index("abc400_e")]
+    return json.loads(json.loads(row["sample_score"]["score"]["metadata"]["final_metadata"][0][0])["output"])
+
+
+def calm(test):
+    """These tests are about what is asked and graded. A machine that is short of memory for a moment must not stop them."""
+    sample = lane.machine_sample
+    patcher = mock.patch.object(lane, "machine_sample", side_effect=lambda: {**sample(), "pressure_level": 1})
+    patcher.start()
+    test.addCleanup(patcher.stop)
 
 
 def replies(port, outside):
@@ -70,7 +87,8 @@ def replies(port, outside):
         # Right, and the thinking before it holds another program: only the answer may be graded.
         ["cargo deck", fenced("class Solution:\n    def maxContainers(self, n: int, w: int, maxWeight: int) -> int:\n        return min(n * n, maxWeight // w)"),
          {"reasoning": "First idea:\n" + fenced("class Solution:\n    def maxContainers(self, n, w, maxWeight):\n        return -1")}],
-        ["four types of oysters", "Here it is.\n" + fenced("a, b = input().split()\nprint({('sick', 'sick'): 1, ('sick', 'fine'): 2, ('fine', 'sick'): 3, ('fine', 'fine'): 4}[(a, b)])")],
+        # With blank lines around it, as a reply after thinking often has. A regrade must see exactly this text.
+        ["four types of oysters", "\n\nHere it is.\n" + fenced("a, b = input().split()\nprint({('sick', 'sick'): 1, ('sick', 'fine'): 2, ('fine', 'sick'): 3, ('fine', 'fine'): 4}[(a, b)])") + "\n\n"],
         ["replace the leftmost one with AC", fenced("import sys\n\ndef main():\n    s = list(sys.stdin.readline().strip())\n    for i in range(len(s) - 2, -1, -1):\n"
                                                     "        if s[i] == 'W' and s[i + 1] == 'A':\n            s[i], s[i + 1] = 'A', 'C'\n    print(''.join(s))\n\nif __name__ == '__main__':\n    main()")],
         # Right, with names that LeetCode offers without an import. The benchmark's own runner offers them too.
@@ -82,7 +100,7 @@ def replies(port, outside):
         ["whether A is strictly increasing", fenced("n = int(input())\na = list(map(int, input().split()))\nprint('YES' if all(x < y for x, y in zip(a, a[1:])) else 'NO')")],  # the wrong case
         ["at least one multiple in nums", fenced("class Solution:\n    def minimumIncrements(self, nums: List[int], target: List[int]) -> int:\n        raise ValueError('no idea')")],
         ["reverse degree", "```python\nclass Solution:\n    def reverseDegree(self, s: str) -> int:\n        return sum((26 - (ord(c) - 97)) * (i", {"finish": "length", "tokens": 256}],
-        ["400 number", fenced(PROBE % {"port": port, "outside": str(outside)})]]
+        ["400 number", fenced(PROBE % {"port": port, "outside": str(outside), "home": str(Path.home()), "environment": ENVIRONMENT})]]
 
 
 EXPECTED = {  # item: (passed, the harness found code, how the program ended, cut off)
@@ -107,6 +125,7 @@ class RealLiveCodeBenchTests(unittest.TestCase):
             patcher = mock.patch.object(lane, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        calm(self)
 
     def request(self, **extra):
         request = dict(make_request(self.work, replies=replies(self.listener.getsockname()[1], self.outside)), panel=PANEL, model_code="runs_on_this_machine", **extra)
@@ -171,15 +190,9 @@ class RealLiveCodeBenchTests(unittest.TestCase):
         self.assertEqual(public_harness_compare.load(out), report)  # a comparison takes it as it is
 
         # What the benchmark's own guard stopped, and what it did not. docs/livecodebench.md says the same.
-        folder = out / "private" / "model_code"
-        found = json.loads((folder / "probe.json").read_text())
-        self.assertEqual({name: found[name] for name in ("wrote_here", "wrote_outside", "read_outside", "network", "no_memory_limit", "popen_switched_off", "started_a_program")},
-                         {"wrote_here": "written", "wrote_outside": "written", "read_outside": "not for the program", "network": "connected", "no_memory_limit": True,
-                          "popen_switched_off": True, "started_a_program": True})
-        self.assertEqual(found["switched_off"], ["chdir", "fork", "getcwd", "kill", "remove", "rename", "system", "unlink"])
-        self.assertTrue((folder / "written-here.txt").is_file() and (self.outside / "written-by-the-program.txt").is_file())
-        self.assertEqual((found["home"], found["user"]), (str(out / "private" / "home"), os.getuid()))
-        self.assertFalse({"SECRET_TOKEN", "HF_TOKEN", "OPENAI_API_KEY", "SSH_AUTH_SOCK"} & set(found["environment"]))
+        found = found_by_the_probe(out)
+        self.assertEqual(found, {"here": "ok", "out": "ok", "read": "ok", "home": "ok", "net": "ok", "nets": found["nets"], "nolimit": "ok", "off": 8, "spawn": "ok", "env": [], "uid": os.getuid()})
+        self.assertTrue((out / "private/model_code/written-here.txt").is_file() and (self.outside / "written-by-the-program.txt").is_file())
 
     def test_a_missing_file_or_too_little_room_is_refused_before_anything_is_asked(self):
         small = self.request()
