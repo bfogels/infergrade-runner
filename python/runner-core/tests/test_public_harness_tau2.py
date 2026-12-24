@@ -347,6 +347,17 @@ class ConversationTests(unittest.TestCase):
         for rounds in ((), (("I want to cancel my order.", [], {"error": "Connection error."}),)):
             cancelled = self.ingest(talk("7", rounds=rounds, last=None if rounds else "I want to", error={"message": "cancelled"}, scores={}), self.good[1])
             self.assertEqual((cancelled[0]["status"], cancelled[0]["finish_reason"], tau2.no_outcome(cancelled), tau2.failure(cancelled)), ("ungraded", "error", None, None))
+        # Stopped after its first round: Inspect saves the customer's side with the agent's answer in it, and nothing of the agent's side.
+        # The two no longer agree, and that must not stop the reading: nothing is checked in a conversation that is asked again anyway.
+        stopped = talk("7", rounds=ROUNDS[:1], last="Is it really?", error={"message": "CancelledError()"}, scores={})
+        stopped["store"] = {}
+        for change in ({}, {"metadata": {"instance": "RetailAgent", "task": {"id": "another"}}}, {"attachments": {"policy": "Another policy."}}):
+            cancelled = self.ingest({**stopped, **change}, self.good[1])
+            self.assertEqual((cancelled[0]["status"], cancelled[0]["scores"], cancelled[0]["finish_reason"], cancelled[0]["model_reply"], tau2.no_outcome(cancelled)),
+                             ("ungraded", None, "error", False, None), change)
+        self.assertEqual(lane.progress(self.logs, "m", self.panel)[0], 1, "it is not among the finished ones")
+        with self.assertRaisesRegex(lane.HarnessError, "graded on other replies of the agent"):  # the same conversation without the error is refused
+            self.ingest({**stopped, "error": None}, self.good[1])
         path = write_log(self.logs, [talk("7", rounds=ROUNDS[:1], last=None, error={"message": "cancelled"}, scores={}), self.good[1]])
         with self.assertWarns(UserWarning), zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as log:
             log.writestr("samples/7_epoch_1.json", json.dumps(self.good[0]))
@@ -710,12 +721,18 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(regraded["metrics"]["correct"]["run"], report["summary"]["scores"]["correct"]["passed"])
 
     def test_an_interrupted_run_goes_on_with_the_customer_at_the_same_address_and_asks_no_finished_conversation_again(self):
-        request, out = self.request(behavior={"delay": 0.05}), self.work / "out"
-        requests, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
+        # Conversations of two rounds, and the run is stopped in the second round of one. Inspect then saves that conversation with an
+        # error, the customer's side as far as it got and nothing of the agent's.
+        ids = self.panel["item_ids"]
+        twice = {item: [opening(self.tasks[item]), "Thanks, one more thing.", "###STOP###"] for item in ids}
+        answers = {item: [solution(self.tasks[item]), [[None, "Is that all?"]]] for item in ids}
+        request, out = self.request(agent=answers, customer=twice, customer_behavior={"delay": 0.5}), self.work / "out"
+        requests, stopped = Path(request["customer"]["path"] + ".requests"), threading.Event()
 
         def interrupt():
-            while not stopped.wait(0.05):
-                if requests.exists() and requests.read_bytes().count(b"\n") >= 30:
+            while not stopped.wait(0.02):
+                if requests.exists() and requests.read_bytes().count(b"\n") >= 5:  # the customer's second turn in the second conversation
+                    time.sleep(0.2)
                     return os.kill(os.getpid(), signal.SIGINT)
 
         watcher = threading.Thread(target=interrupt, daemon=True)
@@ -727,7 +744,7 @@ class RealHarnessTests(unittest.TestCase):
             watcher.join()
         self.assertEqual((first["state"], first["attempts"][0]["outcome"], first["summary"]["scores"]), ("incomplete", "interrupted", None))
         kept = [item for item in first["items"] if item["status"] == "graded"]
-        self.assertTrue(0 < len(kept) < 12, len(kept))
+        self.assertEqual(len(kept), 1)
         asked_before = len(self.sent(request))
         with self.assertRaisesRegex(lane.HarnessError, "different customer"):  # the customer is part of what a run is
             lane.run({**request, "customer": {**request["customer"], "threads": 3}}, out, self.cache, resume=True)
@@ -736,7 +753,7 @@ class RealHarnessTests(unittest.TestCase):
         items = {item["item_id"]: item for item in second["items"]}
         for before in kept:
             self.assertEqual(before, items[before["item_id"]], "a finished conversation must not be asked again")
-        self.assertEqual(second["summary"]["scores"]["correct"]["passed"], 12)
+        self.assertEqual((second["summary"]["scores"]["correct"]["passed"], second["summary"]["conversations"]["rounds"]), (12, 36))
         # Only the conversation in flight was asked again, from its first message.
         self.assertLessEqual(len(self.sent(request)) - second["summary"]["conversations"]["replies"], max(item["replies"] for item in second["items"]))
         self.assertGreater(len(self.sent(request)), asked_before)
@@ -744,8 +761,11 @@ class RealHarnessTests(unittest.TestCase):
         port = second["identity"]["customer"]["port"]
         self.assertEqual((first["identity"]["customer"]["port"], second["attempts"][1]["customer"]["server"]["slots"]), (port, 1))
         with mock.patch.object(tau2, "_python", [self.home / "venv/bin/python"]):
+            logs = tau2._logs(out / "private/harness")
             used = tau2._used(tau2.latest_log(out / "private/harness"))
         self.assertEqual(used["model_roles"]["user"]["base_url"], "http://127.0.0.1:%d/v1" % port)
+        cancelled = [found for log in logs.values() for found in log["facts"].values() if found["error"]]
+        self.assertTrue(cancelled and all(found["state_problem"] for found in cancelled), "the stopped conversation was saved with an error, and its two sides do not agree")
         self.assertEqual(sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), len(self.sent(request, "customer")))
         self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
 

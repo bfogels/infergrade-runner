@@ -468,15 +468,21 @@ def _elapsed(whole: Any, response_seconds: Optional[float]) -> Optional[float]:
 
 
 def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int, token_cap: int) -> Dict[str, Any]:
-    """One outcome for one whole conversation. Raises ValueError if it is not the pinned task, asked as the benchmark asks it."""
+    """One outcome for one whole conversation. Raises ValueError if it is not the pinned task, asked as the benchmark asks it.
+
+    A conversation that ended in an error is never counted, and a continued run asks it again. So nothing is checked in it: when a
+    run is stopped, Inspect saves the conversation that was under way with an error and without the agent's side, and its two sides
+    no longer agree.
+    """
     item, agent, asked = found["id"], found["agent"], found["customer"]
     scorer = BENCHMARKS[panel["benchmark"]][1]
-    if found["item_sha256"] != panel["item_sha256"][index]:
-        raise ValueError("saved conversation %s is not the pinned one" % item)
-    if found["agent_sha256"] not in ([], [panel["agent_sha256"]]) or not found["customer_asked_as_pinned"]:
-        raise ValueError("conversation %s was not asked as the benchmark asks it" % item)
-    if found["state_problem"]:
-        raise ValueError("the saved conversation %s %s" % (item, found["state_problem"]))
+    if not found["error"]:
+        if found["item_sha256"] != panel["item_sha256"][index]:
+            raise ValueError("saved conversation %s is not the pinned one" % item)
+        if found["agent_sha256"] not in ([], [panel["agent_sha256"]]) or not found["customer_asked_as_pinned"]:
+            raise ValueError("conversation %s was not asked as the benchmark asks it" % item)
+        if found["state_problem"]:
+            raise ValueError("the saved conversation %s %s" % (item, found["state_problem"]))
     replies, words = agent["replies"], asked["replies"]
     tokens, heard = [reply["output_tokens"] for reply in replies], [reply["output_tokens"] for reply in words]
     limit = "turn" in found["limits"]
