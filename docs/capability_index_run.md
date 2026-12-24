@@ -96,6 +96,26 @@ rest for thinking; no model has been measured on it yet. Every report prints the
 how many replies passed and ended within 1,024, 2,048 … tokens. That shows whether a limit was too small (many
 replies cut off) or could be smaller (nothing gained in the last step) without a second run.
 
+## Terminal-Bench, on request
+
+```bash
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier standard --terminal-bench sample_12
+```
+
+`--terminal-bench` adds [Terminal-Bench 2.1](agent_tasks.md) to the coding category: `sample_12`, `sample_30`,
+`all` (89 tasks) or one task's name. Harbor starts each task in its own container, its Terminus 2 agent works
+there with the model, and the task's own tests decide. It is in no tier because of its cost: a task runs until
+it is done or its own time is up, from 15 minutes to hours, one task at a time. Small models pass few tasks
+or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for task images.
+
+- The score is the share of tasks whose tests passed, out of all scheduled tasks. A task that ended without
+  its tests running counts as not passed, as in Harbor's own result, and the report says how many there were.
+  The agent-tasks lane itself is stricter and gives such a run no score at all.
+- A run that was stopped, or that has tasks left, has no score. The same command continues it.
+- Tasks are graded once, in their containers. There is no offline regrade, and the report says so.
+- **This path has not run on real hardware from this command yet.** The lane under it ran one task on a Mac
+  under emulation. Treat the first run as a test of the path.
+
 ## Models
 
 Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
@@ -139,8 +159,8 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its components that have a score. The draft has four categories of equal weight. This run
   measures up to three of them: reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench,
-  MRCR) and coding (SciCode, where Docker runs). Terminal-Bench and a tool-use component are not in it yet, so
-  the number says nothing about agentic coding or tool use.
+  MRCR) and coding (SciCode where Docker runs, and Terminal-Bench on request). No tool-use component exists
+  yet, so the number says nothing about tool use, and without Terminal-Bench nothing about agentic coding.
 - **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.
@@ -189,7 +209,8 @@ To change the setup (slots, limits, seed, cards or model file), choose another `
 
 ## Not here yet
 
-- Terminal-Bench and tool use as components.
+- A tool-use component.
+- Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.
 - More than one seed.

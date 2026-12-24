@@ -16,6 +16,7 @@ See docs/capability_index_run.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -33,6 +34,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
 import server_packet_a as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
+from infergrade import agent_tasks  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
@@ -64,11 +66,17 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # because steps build on each other. One conversation holds a whole problem, so the context is fixed and large.
     "scicode": {"name": "SciCode", "category": "coding", "metric": "subproblems", "clustered": True, "one_at_a_time": True, "needs_docker": True,
                 "harness": "inspect", "reply": 8192, "context": 49152, "tokens_guess": 4000, "floor": 0.0},
+    # Terminal-Bench 2.1 through the agent-tasks lane: Harbor 0.30.0 starts each task in its own container, its Terminus 2
+    # agent works in it, and the task's own tests decide. Only on request (--terminal-bench): a task can take from 15
+    # minutes to hours, so it belongs to no tier. Linux on x86_64 with Docker only.
+    "terminal_bench": {"name": "Terminal-Bench", "category": "coding", "agent": True, "one_at_a_time": True, "needs_docker": True,
+                       "harness": "harbor", "reply": 8192, "context": 65536, "turns": 100, "tokens_guess": 60000, "floor": 0.0},
 }
+TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
               "coding": "Coding", "tool_use": "Tool use"}
-NOT_IN_THIS_RUN = {"coding": ["Terminal-Bench"], "tool_use": ["no component yet"]}
+NOT_IN_THIS_RUN = {"tool_use": ["no component yet"]}
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 # A tier is a time budget. Each panel is fixed, and the smaller ones are parts of the complete ones.
@@ -249,6 +257,15 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
                 slots: int, seed: int, reply: int, hours: float) -> Dict[str, Any]:
+    if COMPONENTS[component].get("agent"):
+        spec, tasks = COMPONENTS[component], size_of(component, panel)
+        return {"request_version": agent_tasks.REQUEST_VERSION, "tasks": panel[len(TERMINAL_BENCH):], "trials": 1, "protocol": PROTOCOL,
+                "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
+                "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
+                           "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
+                "limits": {"turns_per_task": spec["turns"], "output_tokens_per_reply": reply, "total_output_tokens": min(50_000_000, tasks * spec["turns"] * reply),
+                           "wall_seconds": int(hours * 3600), "time_multiplier": 1, "free_disk_gb": 30},
+                "sampler": model["sampler"]}
     pinned = lane.load_panel(panel)
     count = scheduled(pinned)
     request: Dict[str, Any] = {
@@ -278,6 +295,32 @@ def wait_until_free(say: Callable[[str], None]) -> None:
             say("   waiting, at most %d minutes: %s" % (BUSY_MINUTES, problem))
         time.sleep(BUSY_POLL)
         waited += BUSY_POLL
+
+
+def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None]) -> Dict[str, Any]:
+    """Run or continue the agent tasks. The lane tries a task without a grade again itself, and nothing is graded twice."""
+    cache, record_path, note = lane.default_cache(), folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
+    for _ in range(MOST_BREAKDOWNS):
+        record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
+        if record and record.get("complete") and (folder / "report.json").is_file():
+            note["outcome"] = "finished"
+            break
+        wait_until_free(say)
+        try:
+            report = packet.on_gpus(cards, lambda: agent_tasks.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line)))
+        except (lane.HarnessError, RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            if str(error).startswith("interrupted"):
+                note["outcome"] = "interrupted"
+                return note
+            note["problem"] = str(error)
+            if "not started:" in str(error):
+                say("   %s; trying again" % error)
+                time.sleep(BUSY_POLL)
+                continue
+            return note
+        note["problem"], note["outcome"] = None, report["stopped_by"] or "finished"
+        break
+    return note
 
 
 def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None]) -> Dict[str, Any]:
@@ -366,15 +409,52 @@ def scheduled(panel: Mapping[str, Any]) -> int:
     return sum(panel["steps"]) if "steps" in panel else len(panel["item_ids"])
 
 
+def size_of(component: str, panel: str) -> int:
+    """What a component's score is a share of: questions, SciCode steps or Terminal-Bench tasks."""
+    if COMPONENTS[component].get("agent"):
+        return len(agent_tasks.chosen_tasks(agent_tasks.load_tasks(), panel[len(TERMINAL_BENCH):]))
+    return scheduled(lane.load_panel(panel))
+
+
+def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str, Any]:
+    """Terminal-Bench: the share of tasks whose own tests passed, out of all scheduled tasks.
+
+    A task that ended without its tests running counts as not passed, as in Harbor's own result. The agent-tasks lane is
+    stricter and gives such a run no score at all; here the count of such tasks stands beside the score instead.
+    A run that was stopped, or that has tasks left, has no score.
+    """
+    rows, summary = report["trials"], report["summary"]
+    tokens = sorted(row.get("output_tokens") or 0 for row in rows)
+    wall = report.get("wall_seconds") or 0
+    result.update(
+        state=report["state"], answered=len(rows), reply_limit=report["identity"]["request"]["limits"]["output_tokens_per_reply"], thinking=None,
+        cut_off=None, cut_off_and_passed=0, output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
+        generation_seconds=None, wall_seconds=round(wall, 1), slots=1,
+        tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
+        passed_within={}, thinking_in_answers=0, empty_answers=None, replies_with_thinking=None, harness_notes={}, regrade="graded once",
+        outcome=report.get("stopped_by") or result.get("outcome"),
+        without_tests=sum(row["status"] != "graded" for row in rows), out_of_time=summary.get("out_of_time"), turns=summary.get("turns"))
+    if report.get("stopped_by") or len({row["task"] for row in rows}) != result["questions"]:
+        result["state"] = "incomplete"
+        return result
+    passed = sum(row.get("passed") is True for row in rows)
+    mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
+    result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=not math.isnan(error))
+    result["remarks"] = remarks(result)
+    return result
+
+
 def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any]) -> Dict[str, Any]:
     spec = COMPONENTS[component]
     result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": spec["floor"],
-                              "questions": scheduled(lane.load_panel(panel)), "state": "not_run", "score": None, "counted": False,
+                              "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
                               "remarks": [], **note}
     path = folder / "report.json"
     if not path.is_file():
         return result
     report = json.loads(path.read_text(encoding="utf-8"))
+    if spec.get("agent"):
+        return agent_result(result, report)
     regraded = folder / "rescore.json"
     if regraded.is_file() and not str(result.get("regrade") or "").startswith("failed"):  # what the lane left in the folder decides
         second = json.loads(regraded.read_text(encoding="utf-8"))
@@ -433,9 +513,15 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, which the harness then grades as answer" % one["thinking_in_answers"])
     elif one["thinking_in_answers"]:
         said.append("%d replies hold thinking text inside the answer; the score can be off by that many questions" % one["thinking_in_answers"])
-    if one.get("regrade") != "matches":
+    if one.get("regrade") == "graded once":
+        said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
+        if one.get("without_tests"):
+            said.append("%d of %d tasks ended without their tests running and count as not passed, as in Harbor's own result" % (one["without_tests"], questions))
+        if one.get("out_of_time"):
+            said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
+    elif one.get("regrade") != "matches":
         said.append("the offline regrade %s" % (one.get("regrade") or "has not run"))
-    if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions:
+    if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         said.append("%d of %d replies were cut off at %s tokens, so the reply limit may decide this score" % (one["cut_off"], questions, format(one["reply_limit"], ",")))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
         said.append("not clearly above %s, which scores %.1f%%" % ("repeating any one of the eight answers" if one["component"] == "mrcr" else "guessing", 100 * one["floor"]))
@@ -483,10 +569,12 @@ def projections(results: List[Mapping[str, Any]], tier: str) -> Dict[str, Any]:
     for other, panels in TIERS.items():
         total = 0.0
         for one in results:
-            if not one.get("answered") or not one.get("wall_seconds") or one["component"] not in panels:
+            if one["component"] not in panels:  # Terminal-Bench belongs to no tier
+                continue
+            if not one.get("answered") or not one.get("wall_seconds"):
                 total = float("nan")
                 break
-            total += one["wall_seconds"] / one["answered"] * scheduled(lane.load_panel(panels[one["component"]]))
+            total += one["wall_seconds"] / one["answered"] * size_of(one["component"], panels[one["component"]])
         if not math.isnan(total) and results:
             hours[other] = round(total / 3600, 2)
     return hours
@@ -532,6 +620,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
         state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
+        if one.get("regrade") == "graded once" and one["state"] == "complete":
+            state = "ok, graded once"
         if one["state"] == "complete" and not one["counted"]:
             state = "NOT COUNTED, see below"
         if one.get("problem"):
@@ -580,15 +670,21 @@ def docker_ready() -> bool:
 
 def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None) -> Dict[str, str]:
     """The components of this run. Without --components: all that this machine can run, and a line about any that it cannot."""
-    panels = TIERS[args.tier]
+    panels = dict(TIERS[args.tier])
+    asked_for_agent = getattr(args, "terminal_bench", None)
+    if asked_for_agent:
+        agent_tasks.chosen_tasks(agent_tasks.load_tasks(), asked_for_agent)  # refuses an unknown sample or task
+        if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+            raise IndexError_("Terminal-Bench needs Linux on x86_64: its task containers are built for it")
+        panels["terminal_bench"] = TERMINAL_BENCH + asked_for_agent
     names = [name.strip() for name in args.components.split(",")] if args.components else list(panels)
     unknown = [name for name in names if name not in panels]
     if unknown:
         raise IndexError_("unknown component: %s. There are: %s" % (", ".join(unknown), ", ".join(panels)))
     needy = [name for name in names if COMPONENTS[name].get("needs_docker")]
     if needy and not docker_ready():
-        if args.components:
-            raise IndexError_("%s needs Docker, which is not running here" % ", ".join(COMPONENTS[name]["name"] for name in needy))
+        if args.components or asked_for_agent:
+            raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in needy), "s" if len(needy) == 1 else ""))
         say("Docker is not running here, so %s is left out and coding is not measured" % ", ".join(COMPONENTS[name]["name"] for name in needy))
         names = [name for name in names if name not in needy]
     return {name: panels[name] for name in names}
@@ -620,12 +716,14 @@ def plan(args: argparse.Namespace) -> int:
     print("%-10s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total = 0
     for component, panel in chosen(args, print).items():
-        count = scheduled(lane.load_panel(panel))
-        guess = count * min(COMPONENTS[component]["tokens_guess"], limits[component])
+        count = size_of(component, panel)
+        guess = count * (COMPONENTS[component]["tokens_guess"] if COMPONENTS[component].get("agent") else min(COMPONENTS[component]["tokens_guess"], limits[component]))
         total += guess
         print("%-10s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
+    if "terminal_bench" in chosen(args):
+        print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours.")
     if not model.get("path"):
         print("Downloads: the model (%.1f GB), the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % (model["bytes"] / 1e9))
     return 0
@@ -642,12 +740,17 @@ def prepare(panels: Mapping[str, str], say: Callable[[str], None]) -> Dict[str, 
         homes[harness] = lane.prepare(cache, name=harness)
     for name, panel in panels.items():
         try:
-            if "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
+            if not COMPONENTS[name].get("agent") and "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
                 say("preparing the data of %s" % panel)
                 lane.prepare(cache, name=COMPONENTS[name]["harness"], panels=(panel,))
             if name == "scicode":
                 say("preparing SciCode: 1 GB of test data and its test container")
                 scicode.prepare(cache, homes["inspect"])
+            if COMPONENTS[name].get("agent"):
+                say("preparing Terminal-Bench: the pinned tasks and the network guard")
+                agent_tasks.fetch_tasks(homes["harbor"], agent_tasks.load_tasks()["source"])
+                with contextlib.suppress(lane.HarnessError, OSError, subprocess.SubprocessError):  # the run fetches it itself if this fails
+                    agent_tasks.docker("pull", "-q", "--platform", "linux/amd64", agent_tasks.guard_image(), timeout=600)
         except (lane.HarnessError, OSError, subprocess.SubprocessError, urllib.error.URLError) as error:
             problems[name] = "could not be prepared: %s" % error
             say("   %s %s" % (COMPONENTS[name]["name"], problems[name]))
@@ -690,7 +793,7 @@ def run(args: argparse.Namespace) -> int:
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
         else:
             request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
-            notes[component] = run_component(output / "runs" / component, request, cards, say)
+            notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(output / "runs" / component, request, cards, say)
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
@@ -719,6 +822,8 @@ def report(args: argparse.Namespace) -> int:
 
 def _groups(folder: Path, component: str) -> Dict[str, Tuple[float, float]]:
     report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
+    if COMPONENTS[component].get("agent"):
+        return {row["task"]: (float(row.get("passed") is True), 1) for row in report["trials"]}
     groups: Dict[str, Tuple[float, float]] = {}
     for row in replies_of(report, COMPONENTS[component]):
         points, count = groups.get(row["group"], (0.0, 0))
@@ -810,6 +915,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")
         sub.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS", help="Another reply limit for one component.")
+        sub.add_argument("--terminal-bench", metavar="TASKS", help="Also run Terminal-Bench 2.1: sample_12, sample_30, all, or one task's name. "
+                                                                   "Takes hours. Needs Linux on x86_64 with Docker.")
         if name == "run":
             sub.add_argument("--output", help="Folder of this run. Default: index-runs/<model>-<tier>")
             sub.add_argument("--files", help="Folder for the model and the server. Default: beside the run folder.")

@@ -40,7 +40,7 @@ class PlanTests(unittest.TestCase):
     def test_every_tier_names_pinned_panels_of_the_right_benchmark_and_grows(self):
         sizes = {}
         for tier, panels in index.TIERS.items():
-            self.assertEqual(set(panels), set(index.COMPONENTS))
+            self.assertEqual(set(panels), {name for name, spec in index.COMPONENTS.items() if not spec.get("agent")})  # Terminal-Bench is in no tier
             for component, name in panels.items():
                 panel = lane.load_panel(name)
                 self.assertEqual(panel["benchmark"], {"mrcr": "openai_mrcr"}.get(component, component))
@@ -49,7 +49,7 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(index.COMPONENTS[component]["metric"] in lane._CONTINUOUS, bool(index.COMPONENTS[component].get("continuous")))
                 self.assertNotEqual(panel["benchmark"] in documents.SEVERAL_AT_ONCE, bool(index.COMPONENTS[component].get("one_at_a_time")))
                 sizes[tier, component] = len(panel["item_ids"])
-        for component in index.COMPONENTS:
+        for component in index.TIERS["quick"]:
             self.assertLess(sizes["quick", component], sizes["standard", component])
             self.assertLess(sizes["standard", component], sizes["full", component])
 
@@ -115,6 +115,27 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(index, "docker_ready", return_value=True):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
+    def test_terminal_bench_runs_only_on_request_and_only_where_it_can(self):
+        from infergrade import agent_tasks
+        model, arguments = index.MODELS["spark-x2.6-4b"], ["plan", "--model", "spark-x2.6-4b", "--terminal-bench", "sample_12"]
+        request = index.request_for("terminal_bench", index.TERMINAL_BENCH + "sample_12", model, FOUND, "cuda", 4, 1, 8192, 12)
+        checked = agent_tasks.validate_request(request)
+        self.assertEqual((checked["tasks"], checked["trials"], checked["protocol"], checked["server"]["context_tokens"]), ("sample_12", 1, "reference_v1", 65536))
+        self.assertEqual(checked["limits"]["total_output_tokens"], 12 * 100 * 8192)
+        self.assertEqual([index.size_of("terminal_bench", index.TERMINAL_BENCH + name) for name in ("sample_12", "sample_30", "all", "path-tracing")], [12, 30, 89, 1])
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True):
+            with mock.patch.object(index.platform, "system", return_value="Linux"), mock.patch.object(index.platform, "machine", return_value="x86_64"):
+                self.assertEqual(index.main(arguments), 0)
+                self.assertEqual(index.main(arguments[:-1] + ["no-such-task"]), 2)
+            with mock.patch.object(index.platform, "system", return_value="Darwin"), mock.patch.object(index.platform, "machine", return_value="arm64"):
+                self.assertEqual(index.main(arguments), 2)
+        self.assertIn("terminal-bench-2.1:sample_12", out.getvalue())
+        self.assertIn("each task runs until it is done or its own time is up", out.getvalue())
+        with redirect_stdout(io.StringIO()), mock.patch.object(index, "docker_ready", return_value=False), \
+                mock.patch.object(index.platform, "system", return_value="Linux"), mock.patch.object(index.platform, "machine", return_value="x86_64"):
+            self.assertEqual(index.main(arguments), 2)  # asked for by name, so not quietly left out
+
     def test_a_component_that_cannot_be_prepared_does_not_stop_the_others(self):
         panels = {"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1", "scicode": "scicode-6-v1"}
         with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness, \
@@ -142,7 +163,7 @@ class ReportTests(unittest.TestCase):
             (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
 
     def setup(self, tier="quick", components=("ifbench", "mmlu_pro", "bbeh_mini")):
-        return {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in components}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
+        return {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in components if name in index.TIERS[tier]}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
                 "reply_limits": {}, "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"}}
 
     def test_the_index_is_the_weighted_mean_of_the_scored_components_and_says_what_it_covers(self):
@@ -174,7 +195,7 @@ class ReportTests(unittest.TestCase):
                 item["scores"] = {"mrcr_score": value}
             report["summary"]["scores"] = {"mrcr_score": {"mean": sum(similar) / 24}}
             self.write(folder, "mrcr", report)
-            both = index.write_report(folder, self.setup(components=tuple(index.COMPONENTS)), {})
+            both = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "mrcr")), {})
             long = next(one for one in both["components"] if one["component"] == "mrcr")
             self.assertEqual((long["score"], long["passed"], long["passed_within"]["1024"]), (0.5, None, 12.0))
             self.assertAlmostEqual(long["error"], (sum((value - 0.5) ** 2 for value in similar) / 23 / 24) ** 0.5)
@@ -229,6 +250,35 @@ class ReportTests(unittest.TestCase):
             summary = index.write_report(folder, self.setup(components=("scicode",)), {})
             self.assertEqual(summary["index"]["categories"], {"coding": {"value": round(100 * mean, 1), "components": ["scicode"]}})
             self.assertIn("(not in this run: Terminal-Bench)", (folder / "index-report.txt").read_text())
+
+    def test_terminal_bench_counts_tasks_and_a_task_without_tests_is_not_passed(self):
+        def agent_report(rows, stopped_by=None, state="incomplete"):
+            return {"state": state, "stopped_by": stopped_by, "wall_seconds": 7200.0, "trials": rows,
+                    "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                    "summary": {"scheduled": 12, "output_tokens": 480000, "out_of_time": 2, "turns": 600}}
+
+        names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
+            __import__("infergrade.agent_tasks", fromlist=["x"]).load_tasks(), "sample_12")]
+        rows = [{"task": name, "trial": 0, "status": "graded", "passed": number < 3, "ending": "finished", "output_tokens": 40000} for number, name in enumerate(names)]
+        rows[5].update(status="ungraded", passed=None, ending="tests_did_not_start")
+        panel = index.TERMINAL_BENCH + "sample_12"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "terminal_bench", agent_report(rows), regrade=None)
+            one = index.component_result("terminal_bench", panel, folder / "runs" / "terminal_bench", {})
+            self.assertEqual((one["state"], one["score"], one["passed"], one["questions"], one["without_tests"], one["counted"]), ("complete", 0.25, 3, 12, 1, True))
+            said = " ".join(one["remarks"])
+            for words in ("graded once, by each task's own tests", "1 of 12 tasks ended without their tests running and count as not passed", "2 tasks ran out of their time"):
+                self.assertIn(words, said)
+            summary = index.write_report(folder, self.setup(components=("terminal_bench",)) | {"panels": {"terminal_bench": panel}}, {})
+            self.assertEqual(summary["index"]["categories"], {"coding": {"value": 25.0, "components": ["terminal_bench"]}})
+            self.assertIn("ok, graded once", (folder / "index-report.txt").read_text())
+            # A stopped run, and one with tasks left, have no score.
+            for report in (agent_report(rows, stopped_by="wall_time_limit"), agent_report(rows[:8])):
+                self.write(folder / "x", "terminal_bench", report, regrade=None)
+                other = index.component_result("terminal_bench", panel, folder / "x" / "runs" / "terminal_bench", {})
+                self.assertEqual((other["state"], other["score"], other["counted"]), ("incomplete", None, False))
+                __import__("shutil").rmtree(folder / "x")
 
     def test_what_makes_a_score_doubtful_is_said_and_thinking_inside_answers_takes_it_out_of_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
