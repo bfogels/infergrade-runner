@@ -690,6 +690,7 @@ class ReportTests(unittest.TestCase):
             self.assertIn("* An estimated index: not every category of the index was measured", out.getvalue())
             self.assertNotEqual(both["value"], json.loads((strong / "index-report.json").read_text())["index"]["value"])
             self.assertIn("no score", out.getvalue())
+            self.assertNotIn("†", out.getvalue())  # nothing in this table is marked, so no legend either
             self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())
             self.assertIn("over the components every run counts", (Path(temporary) / "fewer.html").read_text())
 
@@ -780,6 +781,45 @@ class ReportTests(unittest.TestCase):
             code, all_three = self.compared(*only)
             self.assertIn("one  vs  two:  index -16.7", all_three)
             self.assertRegex(all_three, r"one  vs  two:  index -16.7 \(-[0-9.]+ to \+[0-9.]+\)  ->  no clear difference")
+
+    def test_runs_that_share_no_counted_component_get_no_index_side_by_side(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            instructions = self.quick_run(root / "a", "only-instructions", {"ifbench": 24}, components=("ifbench",))
+            knowledge = self.quick_run(root / "b", "only-knowledge", {"mmlu_pro": 7}, components=("mmlu_pro",))
+            code, said = self.compared(instructions, knowledge, "--html", root / "page.html", "--json", root / "pairs.json")
+            sentence = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them"
+            self.assertEqual((code, sentence in said), (2, True))
+            # Each run has an index of its own, 80.0 and 25.0, over another benchmark: neither is printed, so neither is ranked.
+            self.assertNotIn("80.0*", said)
+            self.assertNotIn("25.0*", said)
+            self.assertNotIn("index", said.splitlines()[2])
+            self.assertIn(" 80.0 (62.7 to 90.5)", said)  # the components are still shown
+            self.assertNotIn("Differences", said)
+            page = (root / "page.html").read_text()
+            self.assertIn(sentence, page)
+            for words in ("the differences below", "Differences on the same questions", "80.0*", "25.0*", ">all components<"):
+                self.assertNotIn(words, page)
+            for words in ("only-instructions", "only-knowledge", "IFBench", "MMLU-Pro", "80.0%"):
+                self.assertIn(words, page)
+            self.assertEqual(json.loads((root / "pairs.json").read_text())["pairs"], [])
+            # A mark in the table always has its meaning beside it, also when the runs count different sets.
+            panel = index.TIERS["quick"]["bfcl_single"]
+            runs = []
+            for name, components in (("wide", ("ifbench", "mmlu_pro", "bfcl_single")), ("narrow", ("ifbench", "bfcl_single"))):
+                self.write(root / name, "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
+                runs.append(self.quick_run(root / name, name, {"ifbench": 15, "mmlu_pro": 14}, components=tuple(c for c in components if c != "bfcl_single")))
+                record = json.loads((root / name / "index-run.json").read_text())
+                record["setup"]["panels"]["bfcl_single"] = panel
+                (root / name / "index-run.json").write_text(json.dumps(record))
+            code, said = self.compared(*runs)
+            self.assertEqual(code, 0)
+            self.assertIn("These runs do not count the same components", said)
+            self.assertIn("75.0 (59.8 to 85.8) †", said)
+            self.assertIn("† shown, and not counted in that model's index.", said)
+            code, said = self.compared(runs[0], runs[0])
+            self.assertIn("† shown, and not counted in that model's index.", said)
+            self.assertNotIn("†", self.compared(instructions, instructions)[1])
 
     def test_differences_stay_within_a_hundred_points_and_need_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:

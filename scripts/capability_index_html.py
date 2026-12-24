@@ -292,9 +292,11 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
     return _bar({"name": label, "score": score, "interval": interval, "floor": floor})
 
 
-def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None) -> str:
+def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
+                    no_shared: str = "") -> str:
     """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
-    `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several."""
+    `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
+    Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
@@ -303,18 +305,21 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                       "<title>Capability index: %d models</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (len(summaries), STYLE),
                       "<h1>Capability index: %d models</h1>" % len(summaries),
                       '<p class="sub">InferGrade capability index, experimental candidate · tier %s · the same questions, limits and mode for every model</p>' % escape(tier)]
-    out.append('<section class="card"><h2>Index</h2><div class="rows">')
-    for one in ranked:
-        index = one["index"]
-        value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
-        out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-            escape(one["setup"]["model"]["label"]), "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
-            _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
-            "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
-    out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval. Two overlapping intervals decide nothing: '
-               "the differences below, paired by question, do.%s</p></section>" % (
-                   " * An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole."
-                   if any(one["index"].get("estimated") for one in ranked) else ""))
+    if used:
+        out.append('<section class="card"><h2>Index</h2><div class="rows">')
+        for one in ranked:
+            index = one["index"]
+            value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
+            out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+                escape(one["setup"]["model"]["label"]), "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
+                _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
+                "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
+        out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p></section>' % (
+            " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
+            " * An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole."
+            if any(one["index"].get("estimated") for one in ranked) else ""))
+    else:
+        out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p></section>' % escape(no_shared))
     diagnostic = {item["component"] for one in summaries for item in one["components"] if item.get("diagnostic")}
     drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, one["component"] not in diagnostic) for one in _by_category(summaries[0]["components"])],
                    [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]])

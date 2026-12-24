@@ -69,6 +69,7 @@ LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
+NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
 
@@ -1243,29 +1244,36 @@ def compare(args: argparse.Namespace) -> int:
     if unlike:
         for summary in summaries:
             summary["index"] = {**index_of([one for one in summary["components"] if one["component"] in usable]), "shared_only": True}
+    if not usable:  # indexes over sets that share nothing are different quantities: none is shown, so none can be ranked
+        for summary in summaries:
+            summary["index"] = {**summary["index"], "value": None, "interval": None}
     for summary in summaries:  # an index that lacks a category is an estimate, whichever way it was formed
         summary["index"]["estimated"] = summary["index"]["value"] is not None and (
             summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES))
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
-    print("%-30s %-22s %s" % ("model", "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
+    print("%-30s %s%s" % ("model", "%-22s " % "index" if usable else "", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
+    daggers = False
     for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
         index = summary["index"]
         cells = []
         for name in components:
             one = part(summary, name)
+            daggers = daggers or (one["score"] is not None and not one["counted"])
             cells.append("%-22s" % ("%5.1f (%4.1f to %4.1f)%s" % (100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1], "" if one["counted"] else " †")
                                     if one["score"] is not None else "no score"))
         shown = "%5.1f%s (%4.1f to %4.1f)%s" % (index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1],
                                                 "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
-        print("%-30s %-22s %s" % (summary["setup"]["model"]["label"][:30], shown, "  ".join(cells)))
-    if unlike:
+        print("%-30s %s%s" % (summary["setup"]["model"]["label"][:30], "%-22s " % shown if usable else "", "  ".join(cells)))
+    if daggers:
+        print("\n† shown, and not counted in that model's index.")
+    if not usable:
+        print("\n%s" % NO_SHARED)
+    elif unlike:
         print("\nThese runs do not count the same components. The index column is each run's index over the ones that all of them count: %s" % ", ".join(usable))
     elif len(usable) < len(components):
-        print("\n† or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
+        print("\nDifferences below use only the components that every run counts: %s" % ", ".join(usable))
     if any(summary["index"].get("estimated") for summary in summaries):
         print("\n* An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole.")
-    if not usable:
-        print("\nNo component has a counted score in every run, so there is nothing to compare by question.")
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
     # models about two comparisons in five showed at least one. So each interval is widened for the number of pairs.
     pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
@@ -1296,7 +1304,7 @@ def compare(args: argparse.Namespace) -> int:
         write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs_tested": pairs,
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA, "pairs": result})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened, NO_SHARED), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
 
