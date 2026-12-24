@@ -21,7 +21,6 @@ import io
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import signal
@@ -52,6 +51,8 @@ from infergrade.packet_a_verifier import (  # noqa: E402,F401
     _prior_panel_time, _time_problem, _check_stage_files, _libraries, _summary, ARCHIVED,
     read_archive, verify, _verdict,
 )
+# The capability index run does these four too, and it is part of the package. They are word for word what they were here.
+from infergrade.packet_a_machine import command_output, inventory, unpack_server, on_gpus  # noqa: E402,F401
 
 
 class StageTimeout(BaseException):
@@ -71,29 +72,6 @@ def time_limit(seconds: Optional[int]) -> Iterator[None]:
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, before)
-
-
-def command_output(*command: str) -> str:
-    try:
-        return subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def inventory(accelerator: str) -> Dict[str, Any]:
-    """Hardware facts that matter for later packets. No serials, UUIDs, host or user names."""
-    fields = ("index", "name", "memory.total", "memory.free", "driver_version", "pcie.link.gen.max", "pcie.link.width.current",
-              "power.limit", "compute_mode")
-    listing = command_output("nvidia-smi", "--query-gpu=" + ",".join(fields), "--format=csv,noheader,nounits")
-    gpus = [dict(zip(fields, (value.strip() for value in line.split(",")))) for line in listing.splitlines() if line.strip()]
-    release = Path("/etc/os-release").read_text() if Path("/etc/os-release").is_file() else ""
-    named = re.search(r'^PRETTY_NAME="?([^"\n]+)', release, re.M)
-    topology = [line for line in command_output("nvidia-smi", "topo", "-m").splitlines() if re.match(r"\s*GPU\d", line)]
-    return {"accelerator": accelerator, "gpus": gpus, "topology": topology, "system": platform.system(), "machine": platform.machine(),
-            "os": named.group(1) if named else None, "glibc": platform.libc_ver()[1], "cpu_count": os.cpu_count(),
-            "memory_available_mb": lane.machine_sample()["available_mb"], "python": platform.python_version(),
-            "docker": bool(command_output("docker", "info", "--format", "{{.ServerVersion}}").strip()),
-            "nvidia_container_toolkit": shutil.which("nvidia-ctk") is not None}
 
 
 def disk_problem(output: Path, ready: bool) -> Optional[str]:
@@ -190,23 +168,6 @@ def download(url: str, target: Path, sha256: str, size: int, deadline: float) ->
     partial.replace(target)
 
 
-def unpack_server(archive: Path, folder: Path) -> Path:
-    """Unpack the digest-checked runtime. Links may point only inside it."""
-    folder.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as bundle:
-        for member in bundle.getmembers():
-            places = [folder / member.name] + ([(folder / member.name).parent / member.linkname] if member.issym() else [])
-            if not (member.isfile() or member.isdir() or member.issym()) or any(
-                    folder.resolve() not in [p.resolve(), *p.resolve().parents] for p in places):
-                raise PacketError("the runtime archive has an unsafe entry")
-        safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
-        bundle.extractall(folder, **safe)  # noqa: S202 - pinned digest and checked above
-    found = sorted(folder.rglob("llama-server"))
-    if len(found) != 1:
-        raise PacketError("the runtime archive has no single llama-server")
-    return found[0]
-
-
 def _runtime_archive(accelerator: str) -> Mapping[str, Any]:
     releases = json.loads((ROOT / "runtime/llama_cpp_native_releases.json").read_text())["runtimes"]
     return next(entry["archive"] for entry in releases if entry["runtime_id"] == RUNTIMES[accelerator])
@@ -293,21 +254,6 @@ def speed_request(found: Mapping[str, str], accelerator: str, levels: List[int],
             "model": {"label": MODEL["label"], "path": found["model"], "sha256": MODEL["sha256"]},
             "server": server_request(found, accelerator, 4096), "load": {"concurrency": levels, "requests_per_level": requests},
             "reply": {"max_tokens": tokens, "thinking": False}, "limits": {"wall_seconds": wall, "request_timeout_seconds": 60}}
-
-
-def on_gpus(devices: Optional[str], action: Callable[[], Any]) -> Any:
-    """Run with only these GPUs visible, numbered as nvidia-smi numbers them."""
-    wanted = {} if devices is None else {"CUDA_VISIBLE_DEVICES": devices, "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
-    before = {name: os.environ.get(name) for name in wanted}
-    os.environ.update(wanted)
-    try:
-        return action()
-    finally:
-        for name, value in before.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 def short_check(work: Path, found: Mapping[str, str], accelerator: str, name: str, devices: str) -> Dict[str, Any]:
