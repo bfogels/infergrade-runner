@@ -13,10 +13,16 @@ code may run, in the field `model_code`:
 
 | `model_code` | The programs run |
 |---|---|
-| `runs_in_a_sandbox` | Without network and with one folder to write in: in macOS's own sandbox, in Linux's own where the machine allows it, or in a container. See [in a sandbox](#in-a-sandbox) |
+| `runs_in_a_sandbox` | Each problem's program in a sandbox of its own, without network and with one folder to write in: macOS's own sandbox, Linux's own where the machine allows it, or a container. See [in a sandbox](#in-a-sandbox) |
 | `runs_on_this_machine` | As your user, behind the benchmark's own guard only, which is no sandbox. See [on this machine](#on-this-machine) |
 
 Without the field these panels are refused, and no other panel takes it.
+
+**These grades are not for a trusted public score.** The benchmark's test runner executes a
+program inside the process that holds the expected outputs, so a program can pass its own
+problem without solving it, in a sandbox as outside one. Nobody independent has checked the
+arrangement here. Every report of a run says so itself, in `grade_integrity`. See
+[what a program can reach](#what-a-program-can-reach).
 
 ## Use it
 
@@ -42,10 +48,11 @@ infergrade public-benchmark rescore --output runs/one
   later refuse their own sandbox as shipped, and so does the inside of an ordinary
   container. There `prepare --livecodebench` builds a container of 1.5 GB on your machine,
   from a base image pinned by digest and the EvalScope lock, with every package checked
-  against its digest. Nothing is uploaded. Without either, the panels are refused with
-  `runs_in_a_sandbox`, and the refusal names both ways. On Ubuntu the machine's owner can
-  allow its own sandbox with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
-  That is the owner's decision. Runner never changes it.
+  against its digest. Nothing is uploaded. Where the machine's own sandbox works,
+  `prepare --livecodebench` builds nothing and says so. Where neither is there, the panels
+  are refused with `runs_in_a_sandbox`, and the refusal says why the machine's own sandbox
+  was refused. The answer on such a machine is the container, or not to measure coding
+  there. Runner never changes a machine's settings and never tells you to.
 - **Which sandbox graded a run** is in its report, `identity.harness.sandbox.kind`:
   `macos_sandbox_exec`, `linux_confine` or `docker`. `INFERGRADE_LIVECODEBENCH_SANDBOX=docker`
   uses the container where another sandbox would be used.
@@ -57,12 +64,17 @@ infergrade public-benchmark rescore --output runs/one
   meanwhile. `concurrency` above 1 is refused. Managed vLLM is refused too: nobody has
   checked these replies against vLLM's log.
 - **Time besides the model's.** About 3 seconds for each problem whose program passes, and
-  6 more for one that runs out of time. A sandbox adds about 3 seconds for each question in
-  the first pass, in which the harness starts a process only to fail a placeholder. Measured
-  on a busy Apple Silicon Mac with 168 stand-in answers that pass: 922 seconds for both
-  passes, and 455 for the regrade.
+  6 more for one that runs out of time. A sandbox adds about 2 seconds for each question in
+  the first pass, in which the harness starts a process only to fail a placeholder, and
+  about 2 more for each problem in the second, in which the harness is started for that
+  problem alone. Measured on an Apple Silicon Mac with a stand-in server whose replies take
+  no time: the 30-problem panel in 181 seconds, where one start of the harness for the whole
+  pass took 114, and 168 stand-in answers that pass in 955 seconds for both passes and 642
+  for the regrade, where one start took 619 and 312. A model's own time comes on top and is
+  the same either way.
 - **Disk.** A run keeps its panel's rows in its private folder, about 0.3 GB for the whole
-  slice, and with a sandbox every answer of the model server twice.
+  slice, and with a sandbox every answer of the model server twice and two small logs for
+  each problem (`private/harness/000` and so on, by the problem's place in the panel).
 
 ## What is in it
 
@@ -137,16 +149,53 @@ The report adds, beside the lane's usual fields:
 | Field | Meaning |
 |---|---|
 | `model_code` | Where the programs ran, as the request said |
+| `grade_integrity` | What the grades are protected against, as yes or no and in words: `own_grade_protected` (never), `other_grades_protected` and `one_sandbox_per_problem` (in a sandbox), `independently_checked` (not yet), and `open_points`, the sentences to show beside a score |
+| `not_graded_in_the_sandbox` | Only if there are any: problems whose own sandbox gave no grade that could be taken, by reason. Each such item has `sandbox_problem`. A few of them count as not right, more leave no score: see [below](#problems-without-a-grade) |
 | `by_platform`, `by_difficulty`, `by_contest_month` | Scheduled, graded and passed problems of each kind |
 | `no_code_found` | Replies in which the harness found no code |
 | `programs_out_of_time` | Programs that the harness stopped at the time limit. They depend on this machine's speed and on what else it was doing |
 | `programs_without_result` | Failed programs about which the harness noted nothing: the process crashed, was killed, or could not be started |
 | Each item: `platform`, `difficulty`, `contest_month`, `code_found`, `program_ended` | The same for one problem. `program_ended` is `wrong_answer`, `out_of_time`, `runtime_error` or `no_result` for a failed program, as the harness noted it |
 
+### Problems without a grade
+
 **A grader that cannot test is not a wrong answer.** The harness records a program that it
-could not start exactly like one that crashed. So Runner gives a run no score
-(`the_grader_could_not_test_a_program`) if the harness says that it could not test, or if
-not one of two or more programs gave a result.
+could not test as a failed one. In a sandbox each problem is graded by a start of the harness
+of its own, so Runner takes that failure for what it is: the problem has no grade. The same
+holds for a problem whose sandbox gave nothing that could be taken. Its `sandbox_problem` says why:
+
+| `sandbox_problem` | |
+|---|---|
+| `the_grader_could_not_test_the_program` | The harness says that it could not test the program |
+| `program_left_a_process_running` | macOS only: a process outlived the problem's sandbox, so nothing was read from it |
+| `sandbox_folder_over_limit` | The program filled its sandbox's folder |
+| `grading_failed` | The harness ended with an error in the problem's sandbox |
+| `grading_left_no_plain_logs` | The sandbox left something else in place of a log |
+
+**Where the line is between "counted as not right" and "no score":**
+
+- **A few problems without a grade count as not right,** and the run keeps its score. This is
+  the [lane's rule](public_harness_lane.md#items-without-a-grade) for every benchmark: at most
+  one in twenty, which is 1 of 30, 4 of 90 and 8 of 168, and fewer where the score is so near
+  0% or 100% that its interval is narrow. The report's `caveats` says how many, why, and what
+  the score would be if all of them had been right.
+- **More than that, and there is no score** (`too_many_items_without_a_grade`).
+- **No score either where the whole pass failed,** whatever the count: if no problem's sandbox
+  gave a grade, the run ends with the one reason they share, or `grading_failed`. If two or
+  more programs were tested and not one gave a result, because each crashed without a word or
+  could not be tested, it ends as `the_grader_could_not_test_a_program`: that says something
+  about where they ran.
+- **Refused altogether:** a log that speaks of another problem, or a grade for another reply
+  than the kept one.
+- **On the open machine** one start of the harness grades every problem, so one program that
+  it could not test still leaves the run without a score.
+
+`rescore` compares the grades that the run gave. A problem without one has none to compare. If
+a problem that the run did grade gets no grade in the regrade, the regrade ends as
+`could_not_run` and names it. That is no other grade, and says nothing against the score.
+
+A run from before each problem had a sandbox of its own cannot be continued or regraded by
+this version: the sandbox and the lane's code are part of what a run is.
 
 ## In a sandbox
 
@@ -159,9 +208,12 @@ The benchmark's runner executes a program inside the harness's own processes. So
    the reply was: an empty fenced block. Length, ending and timing stay as the server gave
    them. The harness then tests placeholders. It finds no code in one, and fails it without
    running anything.
-2. **Grade.** The unmodified harness runs again, inside the sandbox, beside a small server
-   that can only repeat the kept answers to exactly the same questions. The benchmark's
-   runner tests the real programs there. **These grades are the run's grades.**
+2. **Grade.** The unmodified harness runs again, **once for each problem, each time in a
+   sandbox of its own,** beside a small server that can only repeat the one kept answer to
+   exactly that problem's question. It is given a dataset of that one problem. The
+   benchmark's runner tests the real program there. When the sandbox has ended, Runner takes
+   that problem's two logs out, and only then starts the next. **These grades are the run's
+   grades.**
 
 A report gets its grades and each reply's text from the second pass and its times from the
 first, and only if both passes agree on every reply's length and ending and the second saw
@@ -171,7 +223,7 @@ with the first.
 **The sandbox is tried before the first question.** Runner starts the harness's own Python
 inside it, with a process of its own and a channel to it as the benchmark's runner makes
 them, and refuses the run at once if that fails. On macOS it also starts a process under a
-pass's rules and looks for it, because that search is what a pass's grades rest on.
+sandbox's rules and looks for it, because that search is what a grade taken from a sandbox rests on.
 
 **Stopping and continuing.** A run stopped in the first pass continues from the saved
 replies: the harness asks only what it has no reply to, and the relay listens on the port
@@ -180,27 +232,61 @@ port is taken, the run is refused until it is free. A Runner that was killed whi
 wrote an answer leaves half a line in `replies.jsonl`; the next start drops it and asks
 that question again. If the harness asked a question twice, the kept answer is the one
 whose `id` the harness recorded, not the one that arrived last. A run stopped in the second
-pass starts that pass again from its beginning.
+pass starts that pass again from its first problem.
 
-**What comes out of a pass** is two files: the harness's log of the replies and its log of
-the grades. Runner opens them without following a link, takes them only if they are plain
-files of a size that the kept replies can explain, and looks at nothing else in the pass's
-folder. A pass that leaves anything else in their place has no grades
-(`grading_left_no_plain_logs`).
+**What comes out of a problem's sandbox** is two files: the harness's log of the reply and
+its log of the grade. Runner opens them without following a link, takes them only if they
+are plain files of a size that the kept replies can explain, and looks at nothing else in
+the sandbox's folder. They count for that problem only: a log that speaks of another
+problem, or holds more than one row, is refused. A problem whose sandbox leaves anything
+else in their place has no grade (`grading_left_no_plain_logs`), the report says which
+problem and why (`sandbox_problem`), and [the rule above](#problems-without-a-grade) decides
+about the score. If that happens to every problem, the pass has failed.
+
+### What a program can reach
+
+Until each problem had a sandbox of its own, all programs of a pass shared one. A review
+asked what a program could reach there. Programs that a test wrote tried it, in macOS's
+sandbox:
+
+| | With one sandbox for the pass | Now, with one for each problem |
+|---|---|---|
+| **The hidden tests and expected outputs of other problems** | All 30 rows of the panel could be read | Its own row and no other. The others' are not in its sandbox |
+| **Other problems' programs** | All 30 kept replies could be read | Its own reply and no other |
+| **Other problems' grades** | Read and changed. The harness keeps the grades of a pass in a working file beside its logs until the pass ends. The test's program turned ten failures into passes there, the run reported 11 of 30 instead of 1, and nothing noticed | Nothing of another problem is there to read or change. A wrong program's failure stood |
+| **The harness's code** | Refused: it cannot be written in any of the three | The same |
+| **Its own grade** | **Open.** The program passed without solving anything | **Open, the same** |
+
+**Why a program's own grade cannot be protected here.** The benchmark's runner does not
+start a program and compare what it printed. It executes the program's text inside the
+process that holds the expected output of each test and that decides the result
+(`testing_util.py`: `compile_code` executes it, `grade_stdio` and `grade_call_based` call it
+and compare; `evaluate_utils.py`: `_temp_run` passes the result on). The test's program
+walked up to the function that called it, took the expected output from there and printed
+it. A program could as well write its result itself. No sandbox around that process changes
+this, and neither would reading the harness's output instead of its logs, because the
+program can write there too. Only a grader that keeps the expected outputs away from the
+program would, and that is not this benchmark's runner. A reply does this only on purpose:
+it is not what a model writes when asked to solve a problem. But a score here is only as
+good as that.
+
+**What it costs.** The harness is started once for each problem instead of once for the
+pass, which takes about 2 seconds more for each problem on an Apple Silicon Mac: 67 seconds
+on the 30-problem panel and 336 on all 168. See "Time besides the model's" above.
 
 ### What each sandbox does
 
 | | macOS: `sandbox-exec` with rules written for the run | Linux's own: namespaces, Landlock and a seccomp filter | A container built by `prepare` |
 |---|---|---|---|
 | **Network** | None, except one loopback port, where the repeating server listens | None. A network of its own with only loopback | None. The only interface is the container's own loopback |
-| **Writing** | One folder, made for the pass and removed after it. Everything else is refused, also when a system service is asked to write | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
-| **Reading** | The system's own folders, what the harness is made of, the panel's rows and the kept answers. Nothing else can be opened or listed: not your home folder, not other volumes, not temporary files. That a file exists, its size and its dates can be asked anywhere | System folders, what the harness is made of, the panel's rows and the kept answers. Where a link to the harness's Python leads through another folder, as with a Python that uv installed, that folder too. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
+| **Writing** | One folder, made for the problem and removed after it. Everything else is refused, also when a system service is asked to write | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
+| **Reading** | The system's own folders, what the harness is made of, the problem's own row and its one kept answer. Nothing else can be opened or listed: not your home folder, not other volumes, not temporary files, not another problem's folder. That a file exists, its size and its dates can be asked anywhere | System folders, what the harness is made of, the problem's own row and its one kept answer. Where a link to the harness's Python leads through another folder, as with a Python that uv installed, that folder too. Nothing else is there | The container's own files, the problem's own row and its one kept answer. Nothing else of your machine is there |
 | **System services** | None: no preferences, no launchd, no keychains, no opening of applications, no Apple events, no devices | None are there | None are there |
 | **User** | You | You, without any capability | You, without any capability, or `nobody` if Runner runs as root |
 | **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB of memory for the harness and the programs together, 2 processors, 512 processes, 1 GB of temporary files |
 | **The writable folder's size** | Watched, not walled: see below | The same | The same |
-| **Other programs** | No signals to programs outside, and no word on what they are | Cannot be seen or signalled | None are there |
-| **What a pass leaves running** | Looked for after the pass. Nothing is read while any is alive: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
+| **Other programs** | No signals to programs outside, also not to another problem's sandbox, and no word on what they are | Cannot be seen or signalled | None are there |
+| **What a problem's sandbox leaves running** | Looked for when it has ended. Nothing is read while any is alive, and that problem has no grade: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
 | **Python** | The one the harness was installed with, 3.11 to 3.13 | The same | 3.11.18 |
 
 A test's own program tried these in all three: it could write in its folder, and could not
@@ -220,42 +306,45 @@ no job, `security list-keychains` listed none, and `open` opened no application.
   read what you installed under `/opt`. Memory, processors and processes are not limited.
   Apple calls `sandbox-exec` deprecated. It still ships with macOS 27, and the system and
   other tools still use it. We tried the services listed above and no others.
-- **macOS: a process can outlive its pass, and then the run has no grades.** A pass ends by
-  ending the harness's process group. A program can start a process in a session of its own,
-  which stays. It is still under the pass's rules, and that is how Runner finds it: after a
-  pass it asks macOS, for every process, whether it is in a sandbox that allows writing in
-  this pass's folder and not in the folder above. A new name, session or environment does
-  not hide a process from that. If one is alive five seconds after the pass, **nothing is
-  read from the pass's folder,** the pass ends as `programs_outlived_the_pass`, and the
-  message names the PIDs. Runner does not end them: that is yours to do, with `kill`. They
-  can no longer write anywhere, because the pass's folder is gone, and never could reach
-  the network. Three things remain. A reply whose program does this makes its run
-  impossible to grade on macOS, because every new pass runs that program again. The search
-  uses a function of macOS (`sandbox_check`) that Apple does not document; a Mac without it
-  is refused before the first question. And a process that hid and ended before the pass
-  did could have changed the logs, like any program of the run: see the next point but one.
+- **A program can pass its own problem without solving it,** in every sandbox and outside
+  one. See [what a program can reach](#what-a-program-can-reach).
+- **macOS: a process can outlive its problem's sandbox, and then that problem has no
+  grade.** A sandbox ends by ending the harness's process group. A program can start a
+  process in a session of its own, which stays. It is still under that sandbox's rules, and
+  that is how Runner finds it: it asks macOS, for every process, whether it is in a sandbox
+  that allows writing in this problem's folder and not in the folder above. A new name,
+  session or environment does not hide a process from that. If one is alive five seconds
+  after the sandbox ended, **nothing is read from that problem's folder,** the problem has no
+  grade (`program_left_a_process_running`), and the message names the PIDs. The other
+  problems are tested and graded as usual: the process is under its own problem's rules,
+  cannot write in another problem's folder or signal its processes, and its own folder is
+  gone. Runner does not end it: that is yours to do, with `kill`. Three things remain. Such a
+  reply counts as not right on macOS, and a run with more of them than
+  [the rule](#problems-without-a-grade) allows has no score, however often it is continued. The search uses a function of macOS (`sandbox_check`) that Apple does
+  not document; a Mac without it is refused before the first question. And a process that
+  hid and ended before its sandbox did could have changed that problem's logs, which a
+  program can do to its own grade anyway.
 - **The one writable folder has no size limit of its own** in any of the three. Runner looks
-  at it every two seconds while a pass runs and ends the pass
-  (`sandbox_folder_over_limit`) above 4 GB or 200,000 files. A program that writes faster
+  at it every two seconds while a problem's sandbox runs and ends that sandbox
+  (`sandbox_folder_over_limit`, and no grade for that problem) above 4 GB or 200,000 files. A program that writes faster
   than that can fill the disk first. In Linux's sandbox and in the container, `/tmp` is in
   memory and cannot hold more than 1 GB.
 - **The container's 4 GB of memory are for the harness and the programs together.** A
-  program that takes them all ends the harness with it, and the pass fails.
+  program that takes them all ends the harness with it, and its problem has no grade.
 - **Linux: the kernel is the wall,** in its own sandbox and in a container alike. The
   programs run on your kernel. Keep it and Docker up to date. What Linux's own sandbox
   leaves open is listed in [its own page](confine_linux.md#what-it-does-not-stop): reading
   system folders, using up processors and memory, and kernel bugs.
-- **All programs of a run share one sandbox.** A program can write in the folder where the
-  harness keeps that pass's logs and temporary files. So a program could change what a
-  later program finds there, or even a grade. Nothing here would notice. The repeating
-  server also answers a program that asks it.
+- **Within its own sandbox a program can reach everything of its own problem:** the folder
+  where the harness keeps that problem's logs, the problem's tests, and the repeating
+  server, which answers a program that asks it.
 - **Time limits depend on the machine,** in a sandbox as outside. The container has two
   processors.
 - **Different Pythons.** The same program can pass under one version and fail under another.
   A run's identity names the sandbox, so runs from two kinds are never compared.
 
 If Runner is killed during the second pass, a container or the pass's folder can stay
-behind, and on macOS processes of the pass. The next start for that run, or its next
+behind, and on macOS processes of the problem that was being tested. The next start for that run, or its next
 `rescore`, removes the container and the folder, or use
 `docker rm -f $(docker ps -aq --filter label=infergrade.livecodebench)`. A folder that
 cannot be removed stays on record in the run's private folder (`grading.json`) and is
@@ -263,9 +352,10 @@ tried again each time, with a warning that names it. Processes are never ended b
 
 ## On this machine
 
-`"model_code": "runs_on_this_machine"` means what it says. There is one pass. The harness
-runs each program in a process of its own, **on this machine, as your user**, behind the
-benchmark's own guard. The guard's own text calls it no security sandbox. A model does not
+`"model_code": "runs_on_this_machine"` means what it says. There is one pass and one start
+of the harness. It runs each program in a process of its own, **on this machine, as your
+user**, behind the benchmark's own guard. Nothing keeps one program from another problem's
+tests, program or grade, and the report says so (`grade_integrity`). The guard's own text calls it no security sandbox. A model does not
 have to be hostile for this to matter: a program that deletes or overwrites the wrong files
 is enough. Use it where the machine itself is disposable.
 
@@ -298,6 +388,10 @@ your user.
 
 ## Before you trust a score
 
+- **It is not a trusted public score.** A program can pass its own problem without solving
+  it, and nobody independent has checked the arrangement. See
+  [what a program can reach](#what-a-program-can-reach). The report carries this with every
+  score, in `grade_integrity`.
 - **It is not comparable with published numbers.** Model cards call a row "LiveCodeBench v6"
   and do not say which problems they asked. One card names February to May 2025: 131 of the
   175 problems are from then, 126 of the 168 here, and `by_contest_month` lets you count
@@ -325,11 +419,12 @@ No model ran in any of this, and no program here was written by one.
 
 - **Every kept item can pass where it is tested.** The dataset has no reference solutions.
   So a stand-in "answer" that hands each stored input its stored output was played through
-  a whole run with `runs_in_a_sandbox` for all 168 items, once in each kind of sandbox. Each
-  time all 168 passed, which is 6,741 of 6,741 tests, and the regrade gave the same grades.
-  This shows that every
-  input reaches a program whole and that every stored output is accepted. It says nothing
-  about time limits for real solutions.
+  a whole run with `runs_in_a_sandbox` for all 168 items. With one sandbox for the pass,
+  which is how this was first built, that was done once in each kind of sandbox. With one
+  sandbox for each problem it was done in macOS's. Each time all 168 passed, which is 6,741
+  of 6,741 tests, and the regrade gave the same grades. This shows that every input reaches
+  a program whole and that every stored output is accepted. It says nothing about time
+  limits for real solutions.
 - **The whole path, with the real harness and programs that a test wrote**
   (`test_public_harness_sandbox_real.py`, `test_public_harness_livecodebench_real.py`):
   right programs of both kinds pass, also one that uses `defaultdict` and one that uses
@@ -339,32 +434,46 @@ No model ran in any of this, and no program here was written by one.
   in the container and on the open machine. A run is stopped in each pass and continued,
   and regraded with the same grades. The requests are those of plain EvalScope reading the
   pinned file itself.
+- **What a program can reach** (`test_a_program_reaches_nothing_of_another_problem_and_can_still_pass_its_own`):
+  a program that a test wrote looks for the other problems' tests, replies and grades from
+  inside its sandbox and changes every failed grade that it finds. With one sandbox for the
+  pass it found all of them and the run reported 11 of 30. With one for each problem it
+  finds its own row and reply and nothing to change, and the run reports 1 of 30: the one
+  problem whose program takes the expected output from the grader. On macOS a second test
+  starts a process under one problem's rules and tries another problem's folder and
+  processes from it: every try is refused.
 - **In a sandbox, the harness on the open machine never held a word of a program.** The test
   looks for its own programs' words in the first pass's logs and finds none. The stand-in
   for an answer is built from named fields only: the answer's id, model name and time,
   each ending, and three token counts.
 - **macOS's rules,** with the system's own tools and programs that a test wrote
   (`test_public_harness_sandbox.py`): files, network, signals and the services named above;
-  a process put in a session of its own is found after its group is gone; a pass with such
+  a process put in a session of its own is found after its group is gone; a problem with such
   a process, with a link in place of a log, with a failed harness or with a folder that
-  fills has no grades and leaves no folder.
-- **The container** was built and run on an Apple Silicon Mac under Docker Desktop. For
-  x86-64 it was built there once, emulated, and its files have a pinned digest, but no
-  program was tested in it.
-- **Linux's own sandbox** ran the same test and the 168 stand-in answers inside a Linux
-  container on that Mac (kernel 7.0, arm64), started without Docker's system call filter,
-  because an ordinary container refuses namespaces. The test ran there again with Runner
-  and the harness on a Python 3.12 that uv installed, which both are then linked to
-  through an alias folder. No Linux machine itself has run it with this harness.
-- **Not verified:** any model. Any of this on a Linux machine or on x86-64. The guard on Linux.
-  macOS versions other than 27. Whether a program can get out of macOS's sandbox by a way
-  that we did not try.
+  fills has no grade and leaves no folder, and the problems after it are graded.
+- **One sandbox for each problem** ran these tests in macOS's sandbox, in the container
+  under Docker Desktop on that Mac, and in Linux's own sandbox inside a Linux container on
+  that Mac (kernel 7.0, arm64), which was started without Docker's system call filter,
+  because an ordinary container refuses namespaces. There Runner and the harness ran on a
+  Python 3.12 that uv installed, reached through a link in `/usr/local/bin`.
+- **On Linux machines themselves** only the first arrangement has run, with one sandbox for
+  the pass: on rented Ubuntu 22.04 machines (x86-64, kernel 6.8, as root, uv's Python 3.12)
+  the two-pass test and all 168 stand-in answers in Linux's own sandbox, and the two-pass
+  test in the container, built there in under two minutes.
+- **Not verified:** any model's replies in this arrangement. The rule for
+  [problems without a grade](#problems-without-a-grade) with the real harness: it is tested
+  with made-up logs, and the real test for it
+  (`test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score`)
+  is written and has not run. One sandbox for each problem on
+  a Linux machine itself or on x86-64. The guard on Linux. macOS versions other than 27.
+  Whether a program can get out of a sandbox by a way that we did not try. And nobody
+  independent has checked any of it.
 
 ## Not here yet
 
 - **Linux's own sandbox on Ubuntu 23.10 and later as shipped.** Its lighter level, which
   those systems allow, has no connections even between its own programs, so the harness
-  could not ask the repeating server. Grading there needs Docker or the owner's setting.
+  could not ask the repeating server. Grading there needs the container.
 - **Windows.** Nothing here runs on it.
 - **More at once.** Asking several questions at once would need the tests kept apart from
   the model's load, which the second pass already is. Nobody has measured it.

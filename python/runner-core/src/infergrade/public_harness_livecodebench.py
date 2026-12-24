@@ -8,6 +8,7 @@ on this machine as the user who started Runner. See docs/livecodebench.md.
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -24,6 +25,14 @@ PLATFORMS, DIFFICULTIES = ("atcoder", "leetcode"), ("easy", "medium", "hard")
 ENDINGS = {-2: "wrong_answer", -3: "out_of_time", -4: "runtime_error"}
 # A failed program about which the harness noted nothing: its process crashed, was killed, or could not be started.
 NO_RESULT = "no_result"
+# Why a problem has no grade although the model replied, by the name in its `sandbox_problem`, in words that follow a count.
+# The first is the harness's own word for it, which it records as a failed program. The others are public_harness_sandbox.py's.
+UNTESTED = "the_grader_could_not_test_the_program"
+NOT_GRADED = {UNTESTED: "whose program the grader could not test",
+              "program_left_a_process_running": "whose program left a process running, so nothing was read from its sandbox",
+              "sandbox_folder_over_limit": "whose program filled its sandbox's folder",
+              "grading_failed": "whose test ended with an error in its sandbox",
+              "grading_left_no_plain_logs": "whose sandbox left no log that could be taken"}
 # The harness gives each test 6 seconds and a problem 7 seconds for each test before it gives up on all of them.
 SECONDS_PER_TEST = 7
 # Runs in the harness's own environment, which has a Parquet reader. Prints the file's row count and the digest of the
@@ -41,6 +50,50 @@ ROWS = (
     "for row in chosen.to_pylist(): digest.update((json.dumps(row,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\\n').encode())\n"
     "print(table.num_rows,digest.hexdigest())\n"
 )
+
+
+# The same check, and each wanted row written alone to the file named for its place: {"<place>": "<file>"}. A row is read
+# again after it was written and has to be the pinned row.
+PARTS = (
+    "import hashlib,json,sys,pyarrow as pa,pyarrow.parquet as pq\n"
+    "table=pq.read_table(sys.argv[1]); wanted=json.loads(sys.argv[3]); targets=json.loads(sys.argv[4]); place={}\n"
+    "for n,name in enumerate(table[sys.argv[2]].to_pylist()): place.setdefault(name,[]).append(n)\n"
+    "if any(len(place.get(name,()))!=1 for name in wanted): sys.exit('the file does not hold each wanted row once')\n"
+    "chosen=table.take(pa.array([place[name][0] for name in wanted]))\n"
+    "digest=hashlib.sha256()\n"
+    "for n,row in enumerate(chosen.to_pylist()):\n"
+    "    digest.update((json.dumps(row,sort_keys=True,ensure_ascii=False,separators=(',',':'))+'\\n').encode())\n"
+    "    if str(n) in targets:\n"
+    "        pq.write_table(chosen.slice(n,1),targets[str(n)])\n"
+    "        if pq.read_table(targets[str(n)]).to_pylist()!=[row]: sys.exit('a row was not written as it is')\n"
+    "print(table.num_rows,digest.hexdigest())\n"
+)
+
+# What a run's report says about how far its grades can be trusted. The benchmark's test runner executes a program
+# inside the process that holds the expected outputs and decides the result (EvalScope 1.16.0, live_code_bench:
+# testing_util.py compile_code and grade_stdio, evaluate_utils.py _temp_run). No sandbox around it changes that.
+OWN_GRADE = ("A program can pass its own problem without solving it: the benchmark's test runner executes it inside the process "
+             "that holds the expected outputs and records the result.")
+OTHER_GRADES = {
+    IN_A_SANDBOX: "Each problem's program is tested in a sandbox of its own, so it cannot read or change another problem's tests, program or grade.",
+    ON_THIS_MACHINE: "The programs ran on the open machine, where one program can change any other problem's grade, and the machine itself."}
+UNCHECKED = "Nobody independent has checked this arrangement. Do not use these grades as a trusted public score."
+
+
+def integrity(settings: Mapping[str, Any]) -> Dict[str, Any]:
+    """For the report of a LiveCodeBench run: what its grades are protected against, in words and as yes or no. Empty for every other panel."""
+    if settings.get(FIELD) not in WHERE:
+        return {}
+    alone = settings[FIELD] == IN_A_SANDBOX
+    return {"grade_integrity": {"own_grade_protected": False, "other_grades_protected": alone, "one_sandbox_per_problem": alone, "independently_checked": False,
+                                "open_points": [OWN_GRADE, *([] if alone else [OTHER_GRADES[ON_THIS_MACHINE]]), UNCHECKED],
+                                "closed_points": [OTHER_GRADES[IN_A_SANDBOX]] if alone else []}}
+
+
+def part(panel: Mapping[str, Any], place: int) -> Dict[str, Any]:
+    """The panel of one problem: every list that has one entry for each problem keeps the entry of this one."""
+    size = len(panel["item_ids"])
+    return {name: [value[place]] if isinstance(value, list) and len(value) == size else value for name, value in panel.items()}
 
 
 def applies(panel: Mapping[str, Any]) -> bool:
@@ -158,14 +211,26 @@ def notes(score: Mapping[str, Any]) -> Dict[str, Any]:
     return {"code_found": bool(code.strip()) if isinstance(code, str) else None, "program_ended": ending, "grader_failed": failed}
 
 
+def without_the_untested(item: Mapping[str, Any]) -> Dict[str, Any]:
+    """An item that was graded in a sandbox of its own. If the harness says that it could not test the program, the failure it recorded is no grade."""
+    if not item.get("grader_failed"):
+        return dict(item)
+    return {**item, "status": "ungraded", "scores": None, "sandbox_problem": UNTESTED}
+
+
 def run_problem(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """Why a run gets no score although every item has a grade: a failure of the grader is not a wrong answer.
+    """Why a run gets no score whatever the count of grades says: a failure of the grader is not a wrong answer.
+
+    In a sandbox each problem is graded by a start of the harness of its own. So one that the grader could not test has lost
+    its grade already (`without_the_untested`), and the lane's rule for items without a grade decides. On the open machine one start graded
+    them all, and one such failure is this one's.
 
     The harness records a program that it could not start like one that crashed. One such program proves nothing. If
-    no program at all gave a result, the cause is where they ran.
+    none of two or more programs gave a result, the cause is where they ran, in a sandbox as outside one.
     """
-    programs = [item for item in items if item.get("code_found")]
-    if any(item.get("grader_failed") for item in items) or (len(programs) > 1 and all(item.get("program_ended") == NO_RESULT for item in programs)):
+    programs = [item for item in items if item.get("code_found") or item.get("grader_failed")]
+    if any(item.get("grader_failed") and not item.get("sandbox_problem") for item in programs) or (
+            len(programs) > 1 and all(item.get("grader_failed") or item.get("program_ended") == NO_RESULT for item in programs)):
         return "the_grader_could_not_test_a_program"
     return None
 
@@ -189,7 +254,10 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "no_code_found": sum(item.get("code_found") is False for item in graded),
             # Depends on this machine's speed and on what else it was doing.
             "programs_out_of_time": sum(item.get("program_ended") == "out_of_time" for item in graded),
-            "programs_without_result": sum(item.get("program_ended") == NO_RESULT for item in graded)}
+            "programs_without_result": sum(item.get("program_ended") == NO_RESULT for item in graded),
+            # Problems whose own sandbox gave no grade that could be taken, and why. Only there when there are any.
+            **({"not_graded_in_the_sandbox": dict(collections.Counter(item["sandbox_problem"] for item in items if item.get("sandbox_problem")))}
+               if any(item.get("sandbox_problem") for item in items) else {})}
 
 
 def labels(panel: Mapping[str, Any], index: int) -> Dict[str, str]:

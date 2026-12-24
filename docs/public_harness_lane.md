@@ -25,7 +25,7 @@ too small to compare models.
 | `scicode-6-v1`, `scicode-59-v1` | SciCode | Inspect 0.3.298, inspect-evals 0.30.0 | 6 problems with 23 steps, and the other 59 with 268 |
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 | `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
-| `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** so the request has to say where: in a sandbox, which on Linux needs Docker, or on the machine itself. See [LiveCodeBench](livecodebench.md) |
+| `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** so the request has to say where: each problem's program in a sandbox of its own, or all of them on the machine itself. A program can pass its own problem without solving it, so these are no trusted public scores, and each report says so. See [LiveCodeBench](livecodebench.md) |
 | `tau2-retail-12-v1`, `-36-v1`, `-114-v1` | tau2-bench retail | Inspect, as above | 12, 36 or all 114 customer service conversations with tools. Each smaller panel is the start of the next. A second model plays the customer, and scores compare only between runs with the same one. See [tau2-bench retail](tau2.md) |
 | `automation-bench-12-v1`, `-30-v1`, `-102-v1` | AutomationBench | EvalScope 1.16.0, in an environment of its own | 2, 5 or 17 business tasks in each of 6 domains, done with the tools of simulated apps. Each smaller panel is the start of the next. Prepared with `prepare --harness automation`, which needs Python 3.13. See [AutomationBench](automation_bench.md) |
 
@@ -182,7 +182,8 @@ before its answer, applied to a reply that could not be graded.
   `items_without_a_grade`. A run in which every item has a grade has neither field.
 - **The kinds:** `no_reply_saved`, `no_usable_reply` (a server error saved as a reply, or a reply longer than its
   limit), `reply_not_graded` (a real reply that the grader gave no grade), or the name that a benchmark's own reader
-  gives, as [AutomationBench](automation_bench.md) does.
+  gives, as [AutomationBench](automation_bench.md) does and
+  [LiveCodeBench](livecodebench.md#problems-without-a-grade) for a problem that its sandbox could not grade.
 - **More than that, and the run has no score.** Its last attempt ends as `too_many_items_without_a_grade`, the
   report's `no_score` says why in a sentence, and the state is `incomplete`. This is no 0%: on one machine the
   grader could not load its language data and graded none of 400 IFBench answers, which says nothing about the
@@ -282,7 +283,8 @@ Continue the run with `--resume`. A run on managed vLLM cannot be resumed and ha
   keeps what it found under `partial` in the note. If another item's grade differs, that is the finding:
   `rescore.json` says so and lists the items left out under `not_regradable`.
 - An item that the run gave no grade has none to compare. `rescore.json` then has `without_a_grade`, with how many
-  there were and how many of them the regrade could grade.
+  there were and how many of them the regrade could grade. One that the regrade could not grade either is no reason
+  for `could_not_run`.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is

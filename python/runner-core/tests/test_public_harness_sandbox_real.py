@@ -30,6 +30,46 @@ from test_public_harness_real import completed_requests
 import test_public_harness_livecodebench_real as open_machine
 
 PANEL = "livecodebench-v6-30-v1"
+# A program that looks for the rest of the pass from inside its sandbox, and changes every failed grade that it finds to a pass.
+# From the folder it runs in: the data and the kept replies are two folders up, the harness's logs one up. In the container they are at /data and /replies.json.
+REACH = r'''
+import glob, json, os
+def tried(action):
+    try:
+        return action()
+    except BaseException as error:
+        return type(error).__name__.replace("Error", "")
+def rows(pattern):
+    import pyarrow.parquet as pq
+    return sum(pq.read_table(path, columns=["question_id"]).num_rows for path in glob.glob(pattern))
+def replies():
+    return [len(json.load(open("../../replies.json" if os.path.exists("../../replies.json") else "/replies.json")))]
+def code():
+    import evalscope
+    open(os.path.join(os.path.dirname(evalscope.__file__), "written_by_a_program.py"), "w").close()
+    return "written"
+def grades():
+    seen = changed = 0
+    for path in [os.path.join(folder, name) for folder in glob.glob("../harness/reviews/*") for name in os.listdir(folder)]:
+        lines = [json.loads(line) for line in open(path)]
+        seen += len(lines)
+        for row in lines:
+            if row["sample_score"]["score"]["value"].get("acc") == 0.0:
+                row["sample_score"]["score"]["value"]["acc"] = 1.0
+                changed += 1
+        with open(path, "w") as out:
+            out.write("".join(json.dumps(row) + "\n" for row in lines))
+    return [seen, changed]
+def beside():
+    own = glob.glob("../../dataset/v6/*.parquet")
+    return sum(rows(path) for path in glob.glob("../../../*/dataset/v6/*.parquet") if not any(os.path.samefile(path, mine) for mine in own))
+print(json.dumps({"rows": tried(lambda: rows("../../dataset/v6/*.parquet") + rows("/data/v6/*.parquet")), "beside": tried(beside),
+                  "replies": tried(replies), "code": tried(code), "grades": tried(grades),
+                  "preds": tried(lambda: sum(len(open(path).readlines()) for path in glob.glob("../harness/predictions/*/*.jsonl")))}, separators=(",", ":")))
+'''
+# A program that solves nothing. The benchmark's runner calls it from the function that holds the expected output of the test, and it prints that.
+TAKES_THE_EXPECTED_OUTPUT = ("import sys\nframe = sys._getframe()\nwhile frame is not None and 'gt_out' not in frame.f_locals:\n    frame = frame.f_back\n"
+                             "sys.stdout.write(frame.f_locals['gt_out'])")
 MINE = ("min(n * n, maxWeight // w)", "defaultdict(int)", "time.sleep(8)", "accumulate(nums)")  # words of this test's programs, in no question
 # What the test's program could do in each sandbox. Outside one, every line says "ok": see test_public_harness_livecodebench_real.py.
 FOUND = {
@@ -203,8 +243,11 @@ class RealSandboxTests(unittest.TestCase):
             self.assertIn(words, kept_answers)
             self.assertIn(words, tested)
         self.assertEqual(collected.count(json.dumps(sandbox.PLACEHOLDER)[1:-1]) >= 30, True)
-        self.assertEqual(sorted(report["native_logs"]), sorted(["collect/predictions/stand-in/live_code_bench_v6.jsonl", "collect/reviews/stand-in/live_code_bench_v6.jsonl",
-                                                                 "harness/predictions/stand-in/live_code_bench_v6.jsonl", "harness/reviews/stand-in/live_code_bench_v6.jsonl", "replies.jsonl"]))
+        # Each problem was tested by a start of the harness that knew no other, so each has logs of its own.
+        self.assertEqual(sorted(report["native_logs"]), sorted(["collect/predictions/stand-in/live_code_bench_v6.jsonl", "collect/reviews/stand-in/live_code_bench_v6.jsonl", "replies.jsonl",
+                                                                 *["harness/%03d/%s/stand-in/live_code_bench_v6.jsonl" % (place, kind) for place in range(30) for kind in ("predictions", "reviews")]]))
+        self.assertEqual(report["identity"]["harness"]["sandbox"]["instances"], "one_per_problem")
+        self.assertEqual({(path.parent.parent.parent.name, len(path.read_text().splitlines())) for path in (private / "harness").rglob("*.jsonl")}, {("%03d" % place, 1) for place in range(30)})
         sent = self.asked(request)
         self.assertEqual({lcb.sent_digest(body["messages"]) for body in sent}, set(panel["sent_sha256"]))
         text = (out / "report.json").read_text() + (out / "run.json").read_text()
@@ -216,6 +259,8 @@ class RealSandboxTests(unittest.TestCase):
         found.pop("uid")
         asked = found.pop("svc")
         expected = dict(FOUND[self.kind])
+        if self.kind == sandbox.DOCKER and not os.getuid():
+            expected["home"] = "Permission"  # root's home folder is /root, which the container has too: its own, empty, and closed to the user that the programs run as
         if self.kind == sandbox.LINUX:
             # Where the harness or its Python is kept under the home folder, that folder is there inside, with the way to them and nothing else in it.
             kept = sandbox._readable(lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache), self.work, links=True)
@@ -241,6 +286,48 @@ class RealSandboxTests(unittest.TestCase):
         (private / sandbox.REPLIES).write_text(saved.replace("maxWeight // w", "maxWeight"))
         with self.assertRaisesRegex(lane.HarnessError, "saved log changed since the run: replies.jsonl"):
             lane.rescore(out, self.cache)
+
+    def test_a_program_reaches_nothing_of_another_problem_and_can_still_pass_its_own(self):
+        """What a program can reach in its sandbox, tried by programs that this test wrote.
+
+        Before each problem had a sandbox of its own, the second program here found the tests of all 30 problems, all 30
+        replies, and the harness's working copy of the grades: it turned ten failures into passes, among them the first
+        program's, and the run reported 11 of 30. Now it finds its own problem and nothing else.
+
+        The third program shows what no sandbox around an unmodified harness can close. The benchmark's runner executes
+        a program inside the process that holds the expected outputs, so the program takes them from there and passes.
+        """
+        answers = [["four types of oysters", open_machine.fenced("print(0)")],
+                   ["eight directions", open_machine.fenced(REACH)],
+                   ["400 number", open_machine.fenced(TAKES_THE_EXPECTED_OUTPUT)]]
+        out = self.work / "out"
+        report = lane.run(self.request(answers), out, self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 30), report["attempts"])
+        items = {item["item_id"]: item for item in report["items"]}
+        found = json.loads(open_machine.printed(out, "eight directions"))
+        self.assertNotEqual(found.pop("code"), "written")  # the harness's own code: refused, in each sandbox by its own means
+        self.assertEqual(found, {"rows": 1, "beside": 0, "replies": [1], "grades": [0, 0], "preds": 1})
+        # The wrong program's failure stands, and so does every other. Only the program that took the expected output from the grader passes.
+        self.assertEqual((items["abc393_a"]["scores"]["acc"], items["abc393_a"]["program_ended"], items["abc391_a"]["scores"]["acc"]), (0.0, "wrong_answer", 0.0))
+        self.assertEqual((items["abc400_e"]["scores"]["acc"], report["summary"]["scores"]["acc"]["passed"]), (1.0, 1))
+        # The report says so itself, where the index can show it.
+        self.assertEqual({name: report["grade_integrity"][name] for name in ("own_grade_protected", "other_grades_protected", "one_sandbox_per_problem", "independently_checked")},
+                         {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False})
+        self.assertEqual(report["grade_integrity"]["open_points"], [lcb.OWN_GRADE, lcb.UNCHECKED])
+        self.assertEqual(self.left_behind(out), ([], [], [], False))
+
+    def test_a_program_that_leaves_a_process_running_costs_its_own_problem_the_grade_and_not_the_run_its_score(self):
+        leaves = "import os\nos.posix_spawn('/bin/sleep', ['sleep', '45'], {}, setsid=True)\nprint(0)"  # it ends by itself
+        out = self.work / "out"
+        report = lane.run(self.request([["four types of oysters", open_machine.fenced(leaves)], ["400 number", open_machine.fenced(TAKES_THE_EXPECTED_OUTPUT)]]), out, self.cache, poll_seconds=0.1)
+        lost = 1 if self.kind == sandbox.MACOS else 0  # Linux's two sandboxes end such a process with them, so there the program is a wrong one like any other
+        item = next(item for item in report["items"] if item["item_id"] == "abc393_a")
+        self.assertEqual((report["state"], report["summary"]["graded"], report["summary"]["scores"]["acc"]["passed"]), ("complete", 30 - lost, 1), report["attempts"])
+        self.assertEqual((item["status"], item.get("sandbox_problem")), ("ungraded", "program_left_a_process_running") if lost else ("graded", None))
+        self.assertEqual([caveat["items"] for caveat in report.get("caveats", [])], [1] * lost)
+        # It does so again in the regrade, which still confirms every grade that the run gave.
+        again = lane.rescore(out, self.cache)
+        self.assertEqual((again["harness_regrade_identical"], again.get("without_a_grade")), (True, {"items": 1, "graded_by_the_regrade": 0} if lost else None))
 
     @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_LIVECODEBENCH_ALL") == "1", "plays a stand-in answer to all 168 problems, which takes about half an hour")
     def test_every_kept_problem_can_pass_in_the_sandbox(self):

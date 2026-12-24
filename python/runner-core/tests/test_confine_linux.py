@@ -226,6 +226,32 @@ class PrefixTests(unittest.TestCase):
             command = started.call_args.args[0]
             self.assertEqual(command[command.index("--") + 1], real)
 
+    def test_a_python_reached_through_links_is_given_each_folder_on_the_way(self):
+        """On the rented machines, /usr/local/bin/python3.12 was a link to uv's Python, and 30 tests said "command not found inside the confinement"."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            folder = os.path.realpath(folder)
+            real = os.path.join(folder, "share/uv/python/cpython-3.12.9-linux-x86_64-gnu")
+            os.makedirs(os.path.join(real, "bin"))
+            os.makedirs(os.path.join(folder, "local/bin"))
+            open(os.path.join(real, "bin/python3.12"), "w").close()
+            os.symlink("cpython-3.12.9-linux-x86_64-gnu", os.path.join(folder, "share/uv/python/cpython-3.12-linux-x86_64-gnu"))
+            os.symlink(os.path.join(folder, "share/uv/python/cpython-3.12-linux-x86_64-gnu/bin/python3.12"), os.path.join(folder, "local/bin/python3.12"))
+            started_as = os.path.join(folder, "local/bin/python3.12")
+            self.assertEqual(confine_linux._link_folders(started_as), [os.path.join(folder, "local/bin"), os.path.join(folder, "share/uv/python")])
+            self.assertEqual(confine_linux._link_folders(os.path.join(real, "bin/python3.12")), [])
+            prefixes = {name: real for name in ("prefix", "base_prefix", "exec_prefix", "base_exec_prefix")}
+            with mock.patch.multiple(sys, executable=started_as, **prefixes):
+                self.assertEqual(confine_linux._python_folders(), [real, os.path.join(folder, "local/bin"), os.path.join(folder, "share/uv/python")])
+                # A link in a system folder needs nothing: those folders are inside already. A link in the home folder does not open the home folder.
+                with mock.patch.object(confine_linux, "SYSTEM_FOLDERS", confine_linux.SYSTEM_FOLDERS + (folder.split("/")[1],)):
+                    self.assertEqual(confine_linux._python_folders(), [])
+                with mock.patch.dict(os.environ, {"HOME": os.path.join(folder, "share/uv/python")}):
+                    self.assertEqual(confine_linux._python_folders(), [real, os.path.join(folder, "local/bin")])
+            os.symlink("ring-b", os.path.join(folder, "ring-a"))
+            os.symlink("ring-a", os.path.join(folder, "ring-b"))
+            self.assertEqual(confine_linux._link_folders(os.path.join(folder, "ring-a/python")), [folder])  # ends, and the command is then not found inside
+
     def test_available_always_answers_with_a_reason(self):
         for reduced_ok in (False, True):
             works, words = confine_linux.available(reduced_ok=reduced_ok)

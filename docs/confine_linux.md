@@ -131,10 +131,10 @@ the stated level required. Real hosts are GitHub's runners (workflow `Confine Li
 - **Ubuntu 23.10 and later refuse the full level as shipped.** AppArmor lets a program without a
   profile create a user namespace but gives it no privileges there: the namespaces are created and
   the next step, writing `/proc/self/setgroups`, is denied. The kernel log shows
-  `profile="unprivileged_userns" ... capname="sys_admin"`. `available()` says so. Either the owner
-  of the machine lifts it (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or an
-  AppArmor profile for that Python) or grading there needs Docker. This module does not work
-  around the restriction.
+  `profile="unprivileged_userns" ... capname="sys_admin"`. `available()` says so. On such a
+  machine the answer is a container, or not to use this. This module does not work around the
+  restriction and tells nobody to lift it. See the
+  [note for developers](#note-for-developers-ubuntus-restriction-on-user-namespaces).
 - Inside a container started by Docker with its usual profile the full level is refused, because
   that profile forbids creating user namespaces. Where a container allows them but covers parts
   of `/proc`, the kernel refuses a fresh `/proc`; the command then still cannot signal anything
@@ -180,3 +180,38 @@ PYTHONPATH=python/runner-core/src python3 -m unittest discover \
 On macOS only the filter and argument tests run. On Linux a level the machine cannot provide is
 skipped, unless `INFERGRADE_CONFINE_EXPECT` is `full` or `reduced`: then it must work, and with
 `reduced` the full level must be refused. The workflow sets it for every host.
+
+## Note for developers: Ubuntu's restriction on user namespaces
+
+This is not an instruction for people who run benchmarks. It is here so that a developer who
+meets the refusal knows what is behind it.
+
+Ubuntu 23.10 and later let only programs with an AppArmor profile that says so use a user
+namespace with privileges inside it. Ubuntu's reason is the kernel: a user namespace gives an
+ordinary program access to kernel interfaces that are otherwise root's, and those have been part
+of many privilege escalations. The switch is `kernel.apparmor_restrict_unprivileged_userns`.
+
+- **Setting it to 0 lifts the restriction for every program on the machine,** not for this one:
+  every process of every user can then create user namespaces with full privileges inside, which
+  is exactly the kernel surface that Ubuntu closed. The rows of the table above that name the
+  setting were made on throwaway test machines to learn what the module does there. Runner never
+  sets it, no message of Runner's names it, and the guides do not recommend it.
+- **The narrow way that Ubuntu intends is an AppArmor profile for one program,** by the path of
+  its executable, that allows `userns`. Ubuntu ships such profiles, for bubblewrap for one. For
+  this module it would take more than a file:
+  - **A program of its own at a fixed path.** A profile is tied to an executable. This module is
+    a Python file, so the executable is the Python that runs it: uv's, an environment's, the
+    system's. A profile for that path would allow user namespaces to every script that this
+    Python runs, which is not narrow. It needs a small launcher that does what this module does
+    and nothing else, installed where the profile names it.
+  - **A confining profile, not an unconfined one.** The short form in Ubuntu's own examples,
+    `flags=(unconfined)` with `userns`, would make that launcher a way around the restriction for
+    anyone who can start it, since its purpose is to run a command that it is given. Ubuntu's
+    own notes call such profiles a trivial bypass. The profile would have to allow the
+    namespaces, the mounts and the few capabilities that the launcher uses, and nothing else.
+  - **Root, once, on each machine,** to put the profile in `/etc/apparmor.d/` and load it with
+    `apparmor_parser`, which in practice means a package that installs both. And it has to be
+    tested on each Ubuntu release, because how the restriction is applied has changed from one
+    release to the next.
+
+  None of this is built.

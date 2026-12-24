@@ -1273,7 +1273,7 @@ def checks(queue: Mapping[str, Any], where: Where, facts: Mapping[str, Any]) -> 
         found.append(("stop", "Step %s of an earlier call is still running as process %d: the session around it ended and it did not." % (ident, pid),
                       "Wait for it to end, or stop it in order with `kill -INT %d`. Then type the command again." % pid))
     for level, problem in facts.get("sandbox") or []:  # asked for by name, the script refuses it; brought by the tier, it is left out
-        found.append(("stop" if level == "refused" else "note", problem + ".", "As it says: start Docker, or let the machine's owner allow its own sandbox. Then type the command again."
+        found.append(("stop" if level == "refused" else "note", problem + ".", "As it says: start Docker. Then type the command again."
                       if level == "refused" else "As it says. Nothing to do if an index without that benchmark is fine."))
     for problem in facts["customer"]:  # "step: why", for a benchmark in which a second model plays the customer
         words = (facts["wants"].get(problem.split(":")[0]) or {}).get("without_customer") or "A benchmark with a customer model is left out"

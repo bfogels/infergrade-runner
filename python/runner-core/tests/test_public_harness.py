@@ -650,6 +650,11 @@ class RunTests(unittest.TestCase):
                 mock.patch.object(lane, "_authors_grades", return_value={name: [(item["scores"] or {name: 1.0})[name] for item in report["items"]] for name in lane.METRICS["ifbench"]}):
             again = lane.rescore(self.out, self.work / "cache")
         self.assertEqual((again["harness_regrade_identical"], again["authors_scorer_identical"], again["without_a_grade"]), (True, True, {"items": 1, "graded_by_the_regrade": 1}))
+        # Where the regrade cannot grade it either, nothing is missing from the comparison, so the regrade still ends with grades.
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=[item["scores"] or {lane.NOT_REGRADABLE: "as before"} for item in report["items"]]), \
+                mock.patch.object(lane, "_authors_grades", return_value={name: [(item["scores"] or {name: 0.0})[name] for item in report["items"]] for name in lane.METRICS["ifbench"]}):
+            again = lane.rescore(self.out, self.work / "cache")
+        self.assertEqual((again["harness_regrade_identical"], lane.NOT_REGRADABLE in again, again["without_a_grade"]), (True, False, {"items": 1, "graded_by_the_regrade": 0}))
         self.assertEqual(again["metrics"]["prompt_level_loose"], {"run": 2, "harness_regrade_mismatches": [], "authors_scorer": 2, "authors_scorer_mismatches": []})
         # An edit of the caveat is an edit of the report.
         (self.out / "report.json").write_text(json.dumps({**report, "caveats": []}))

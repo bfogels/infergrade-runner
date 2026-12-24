@@ -286,6 +286,33 @@ class LogTests(unittest.TestCase):
         self.assertEqual(lcb.run_problem(items), "the_grader_could_not_test_a_program")
         self.assertIsNone(lcb.run_problem(items[:1] + items[2:]))  # one program proves nothing
 
+    def test_a_report_says_what_its_grades_are_not_protected_against(self):
+        """A review's finding. The guide alone is not where a reader of a score looks."""
+        sandboxed, open_machine = lcb.integrity({"model_code": "runs_in_a_sandbox"})["grade_integrity"], lcb.integrity({"model_code": "runs_on_this_machine"})["grade_integrity"]
+        self.assertEqual({name: value for name, value in sandboxed.items() if isinstance(value, bool)},
+                         {"own_grade_protected": False, "other_grades_protected": True, "one_sandbox_per_problem": True, "independently_checked": False})
+        self.assertEqual({name: value for name, value in open_machine.items() if isinstance(value, bool)},
+                         {"own_grade_protected": False, "other_grades_protected": False, "one_sandbox_per_problem": False, "independently_checked": False})
+        self.assertEqual((sandboxed["open_points"], sandboxed["closed_points"]), ([lcb.OWN_GRADE, lcb.UNCHECKED], [lcb.OTHER_GRADES["runs_in_a_sandbox"]]))
+        self.assertEqual((open_machine["open_points"], open_machine["closed_points"]), ([lcb.OWN_GRADE, lcb.OTHER_GRADES["runs_on_this_machine"], lcb.UNCHECKED], []))
+        for words in ("can pass its own problem without solving it", "inside the process that holds the expected outputs"):
+            self.assertIn(words, lcb.OWN_GRADE)
+        self.assertIn("Do not use these grades as a trusted public score", lcb.UNCHECKED)
+        # Other panels' reports keep their exact fields.
+        self.assertEqual((lcb.integrity({}), lcb.integrity({"model_code": "elsewhere"})), ({}, {}))
+        # The lane puts it into the report and into a regrade's result, and prints it after a run.
+        source = Path(lane.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count("**lcb.integrity(identity)"), 2)
+        self.assertIn('lcb.FIELD, "grade_integrity"', source)
+
+    def test_the_panel_of_one_problem_keeps_that_problems_entries(self):
+        panel = lane.load_panel("livecodebench-v6-30-v1")
+        one = lcb.part(panel, 7)
+        for name in ("item_ids", "strata", "contest_dates", "tests", "prompt_tokens", "sent_sha256"):
+            self.assertEqual(one[name], [panel[name][7]], name)
+        self.assertEqual({name for name in panel if one[name] != panel[name]}, {"item_ids", "strata", "contest_dates", "tests", "prompt_tokens", "sent_sha256"})
+        self.assertEqual((lcb.labels(one, 0), lcb.binding_problem(one, 0, None) is not None), (lcb.labels(panel, 7), True))
+
     def test_only_the_harness_own_words_about_an_ending_are_read(self):
         for noted, expected in (({"final_metadata": [[json.dumps({"error_code": -2})]]}, "wrong_answer"), ({"final_metadata": [["not json"]]}, None),
                                 ({"final_metadata": [[json.dumps({"error_code": 7})]]}, None), ({"final_metadata": "x"}, None), ({"final_metadata": [[{"error_code": -4}]]}, "runtime_error")):
