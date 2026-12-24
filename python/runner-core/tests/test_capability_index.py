@@ -388,6 +388,24 @@ class ReportTests(unittest.TestCase):
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 75.0%", text)
             self.assertIn("a diagnostic, shown and never counted in the index: it does not tell models apart", text)
+            # Tool use has no counted benchmark, so the index is an estimate: an asterisk, and what was not measured.
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["not_measured"][-1]), (True, "Tool use (no counted benchmark yet)"))
+            self.assertIn("INDEX     50.0*  (95% interval", text)
+            self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: ", text)
+            page = (folder / "index-report.html").read_text()
+            self.assertIn('<div class="value">50.0*</div>', page)
+            self.assertIn("* Estimated. The mean of what was measured stands in for the whole.", page)
+            # Two benchmarks make no spider chart; three do, with a spoke for each and the diagnostic marked.
+            self.assertNotIn("Across the benchmarks", page)
+            self.write(folder / "three", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder / "three", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [500] * 28, 8192))
+            self.write(folder / "three", "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
+            index.write_report(folder / "three", self.setup(components=("ifbench", "mmlu_pro", "bfcl_single")), {})
+            page = (folder / "three" / "index-report.html").read_text()
+            self.assertIn("Across the benchmarks", page)
+            self.assertEqual(page.count("<circle"), 3 + page.count("Within "))  # one mark for each benchmark, beside the reply-limit curves' own
+            self.assertIn("75.0% · not counted", page)
+            self.assertLess(page.index(">MMLU-Pro</text>"), page.index(">IFBench</text>"))  # spokes follow the index's categories
             # A run of this diagnostic alone has no index, says why, and is not a failed run.
             self.write(folder / "alone", "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
             alone = index.write_report(folder / "alone", self.setup(components=("bfcl_single",)), {})
@@ -594,7 +612,9 @@ class ReportTests(unittest.TestCase):
             # The two runs count different components, so each index is taken again over the ones both count.
             self.assertIn("The index column is each run's index over the ones that all of them count: ifbench, mmlu_pro", out.getvalue())
             both = index.index_of([one for one in json.loads((strong / "index-report.json").read_text())["components"] if one["component"] != "bbeh_mini"])
-            self.assertIn("strong                         %5.1f (%4.1f to %4.1f)" % (both["value"], both["interval"][0], both["interval"][1]), out.getvalue())
+            # Each lacks coding and tool use, so each index is an estimate and carries the asterisk.
+            self.assertIn("strong                         %5.1f* (%4.1f to %4.1f)" % (both["value"], both["interval"][0], both["interval"][1]), out.getvalue())
+            self.assertIn("* An estimated index: not every category of the index was measured", out.getvalue())
             self.assertNotEqual(both["value"], json.loads((strong / "index-report.json").read_text())["index"]["value"])
             self.assertIn("no score", out.getvalue())
             self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())

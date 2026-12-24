@@ -737,6 +737,27 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
     return index
 
 
+def not_measured(index: Mapping[str, Any], results: List[Mapping[str, Any]], setup: Mapping[str, Any]) -> List[str]:
+    """What the index is meant to hold and this run lacks, each with its reason. With any of it, the number is an estimate:
+    the mean of the categories that were measured stands in for the whole."""
+    left, lacking = setup.get("left_out") or {}, []
+
+    def why(one: Mapping[str, Any]) -> str:
+        return one.get("problem") or ("no score: %s" % one.get("outcome") if one["score"] is None else "not counted")
+
+    for name, label in CATEGORIES.items():
+        mine = [part for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")]
+        ran = [one for one in results if one["component"] in mine and not one["counted"]]
+        if name not in index["categories"]:
+            reasons = [left[part] for part in mine if part in left] + ["%s, %s" % (one["name"], why(one)) for one in ran] + NOT_IN_THIS_RUN.get(name, [])
+            lacking.append("%s (%s)" % (label, reasons[0] if reasons else "not in this run"))
+        else:
+            lacking += ["%s (%s)" % (one["name"], why(one)) for one in ran]
+            lacking += ["%s (%s)" % (COMPONENTS[part]["name"], left.get(part, "not in this run"))
+                        for part in TIERS.get(setup["tier"], {}) if part in mine and part not in setup["panels"]]
+    return lacking
+
+
 def projections(results: List[Mapping[str, Any]], tier: str) -> Dict[str, Any]:
     """Hours the other tiers would take for this model on this machine, at the tokens per question and the speed seen here."""
     hours: Dict[str, Any] = {}
@@ -781,13 +802,15 @@ def text_report(summary: Mapping[str, Any]) -> str:
         lines.append("INDEX     none: this run holds diagnostics only" if summary["components"] and all(one["diagnostic"] for one in summary["components"])
                      else "INDEX     no component has a score yet")
     else:
-        lines.append("INDEX     %.1f   (95%% interval %.1f to %.1f)   %s" % (
-            index["value"], index["interval"][0], index["interval"][1],
+        lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s" % (
+            index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
             "PARTIAL: missing " + ", ".join(index["components_missing"]) if not index.get("complete")
             else "over the components that every run counts" if index.get("shared_only")
             else "%d of the tier's %d components. Not in this run: %s" % (
                 len(TIERS[setup["tier"]]) - len(index["tier_also_has"]), len(TIERS[setup["tier"]]), ", ".join(index["tier_also_has"])) if index.get("tier_also_has")
             else "all components of this run"))
+        if index.get("estimated"):
+            lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
         lines.append("          Mean of %d of the draft index's 4 categories, each the mean of its components:" % index["categories_measured"])
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
@@ -859,6 +882,8 @@ def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in TIERS.get(setup["tier"], {}) if name not in setup["panels"]]
+    summary["index"]["not_measured"] = not_measured(summary["index"], results, setup)
+    summary["index"]["estimated"] = bool(summary["index"]["not_measured"]) and summary["index"]["value"] is not None
     write_json_atomic(str(output / "index-report.json"), summary)
     (output / "index-report.txt").write_text(text_report(summary), encoding="utf-8")
     (output / "index-report.html").write_text(capability_index_html.page(summary), encoding="utf-8")
@@ -871,7 +896,7 @@ def docker_ready() -> bool:
     return bool(packet.command_output("docker", "info", "--format", "{{.ServerVersion}}").strip())
 
 
-def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None) -> Dict[str, str]:
+def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: None, left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The components of this run. Without --components: all that this machine can run, and a line about any that it cannot."""
     panels = dict(TIERS[args.tier])
     asked_for_agent = getattr(args, "terminal_bench", None)
@@ -898,6 +923,8 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
             raise IndexError_("%s need%s Docker, which is not running here" % (" and ".join(COMPONENTS[name]["name"] for name in needy), "s" if len(needy) == 1 else ""))
         say("Docker is not running here, so %s is left out and coding is not measured" % ", ".join(COMPONENTS[name]["name"] for name in needy))
         names = [name for name in names if name not in needy]
+        if left is not None:  # the report says why its index is an estimate
+            left.update({name: "Docker is not running here" for name in needy})
     return {name: panels[name] for name in names}
 
 
@@ -976,7 +1003,8 @@ def run(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
-    model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say)
+    left: Dict[str, str] = {}
+    model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
     lane._check_sampler(model["sampler"])  # before anything is fetched
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
@@ -996,7 +1024,7 @@ def run(args: argparse.Namespace) -> int:
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
-             "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours,
+             "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
     saved = output / "index-run.json"
     if saved.is_file():
@@ -1146,6 +1174,9 @@ def compare(args: argparse.Namespace) -> int:
     if unlike:
         for summary in summaries:
             summary["index"] = {**index_of([one for one in summary["components"] if one["component"] in usable]), "shared_only": True}
+    for summary in summaries:  # an index that lacks a category is an estimate, whichever way it was formed
+        summary["index"]["estimated"] = summary["index"]["value"] is not None and (
+            summary["index"].get("estimated") or summary["index"]["categories_measured"] < len(CATEGORIES))
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
     print("%-30s %-22s %s" % ("model", "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
@@ -1153,14 +1184,17 @@ def compare(args: argparse.Namespace) -> int:
         cells = []
         for name in components:
             one = part(summary, name)
-            cells.append("%-22s" % ("%5.1f (%4.1f to %4.1f)%s" % (100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1], "" if one["counted"] else "*")
+            cells.append("%-22s" % ("%5.1f (%4.1f to %4.1f)%s" % (100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1], "" if one["counted"] else " †")
                                     if one["score"] is not None else "no score"))
-        shown = "%5.1f (%4.1f to %4.1f)%s" % (index["value"], index["interval"][0], index["interval"][1], "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
+        shown = "%5.1f%s (%4.1f to %4.1f)%s" % (index["value"], "*" if index.get("estimated") else "", index["interval"][0], index["interval"][1],
+                                                "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
         print("%-30s %-22s %s" % (summary["setup"]["model"]["label"][:30], shown, "  ".join(cells)))
     if unlike:
         print("\nThese runs do not count the same components. The index column is each run's index over the ones that all of them count: %s" % ", ".join(usable))
     elif len(usable) < len(components):
-        print("\n* or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
+        print("\n† or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
+    if any(summary["index"].get("estimated") for summary in summaries):
+        print("\n* An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole.")
     if not usable:
         print("\nNo component has a counted score in every run, so there is nothing to compare by question.")
     else:
