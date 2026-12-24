@@ -7,6 +7,14 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- tau2-bench retail holds a score back only when the number would be wrong. A conversation that grew longer
+  than the model's context, or the customer model's, now counts as not passed and the run keeps its score,
+  where it used to end the run without one. So does a conversation that came to nothing that can be trusted,
+  while such conversations are at most one in twenty. The report counts them beside the score, by side and by
+  name, and gives the score if all of them had passed (`summary.conversations.counted_as_not_passed`). A run
+  that ended because a server kept failing on one reply can now be continued with `--resume`: Inspect runs
+  that conversation again. The lane's code changed, and a run's identity covers it, so finish and compare
+  earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
 - Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say

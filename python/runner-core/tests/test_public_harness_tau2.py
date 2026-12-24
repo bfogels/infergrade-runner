@@ -314,6 +314,7 @@ class ConversationTests(unittest.TestCase):
     def test_a_run_has_no_score_after_a_servers_failure_or_when_too_many_conversations_came_to_nothing(self):
         self.assertEqual((len(set(tau2.NO_OUTCOME)), tau2.OUTGREW + tau2.SERVER + tau2.OTHER), (9, tau2.NO_OUTCOME))
         self.assertEqual((len(tau2.OUTGREW), len(tau2.SERVER), len(tau2.OTHER)), (2, 2, 5))
+        self.assertEqual((tau2.FINAL, set(tau2.FINAL) & set(tau2.NO_OUTCOME)), ((tau2.TOO_MANY,), set()), "only this ending cannot be continued, and it is no conversation's own name")
         passed, missing = {"scores": {"correct": 1.0}, "counted_as_failed": None, "no_outcome": None}, {"item_id": "x", "status": "missing", "scores": None}
 
         def counted(name):

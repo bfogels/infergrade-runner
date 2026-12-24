@@ -68,6 +68,9 @@ NO_OUTCOME = (
 OUTGREW, SERVER, OTHER = NO_OUTCOME[:2], NO_OUTCOME[2:4], NO_OUTCOME[4:]
 # How a run ends that has more conversations of the OTHER kind than a score can carry, and the share of a panel that is always too many.
 TOO_MANY = "too_many_conversations_ended_without_an_outcome"
+# The endings of a run that no continued run can change: the harness holds those conversations as finished. After the endings of
+# SERVER the same command continues the run.
+FINAL = (TOO_MANY,)
 SHARE = 0.05
 # Asks Inspect, in the harness's own environment, to mark saved conversations as invalid. Its `eval-retry` then runs them again.
 _AGAIN = r'''
