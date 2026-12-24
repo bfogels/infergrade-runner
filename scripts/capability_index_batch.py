@@ -75,6 +75,25 @@ def how_it_ended(code: int, output: Path) -> str:
     return {2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)
 
 
+def report_mark(output: Path) -> Optional[tuple]:
+    """Which file the report in a run folder is, so that a later look can tell whether a run wrote it anew."""
+    path = output / "index-report.json"
+    return (path.stat().st_ino, path.stat().st_mtime_ns) if path.is_file() else None
+
+
+def left_out_because(one: Dict[str, Any]) -> Optional[str]:
+    """Why a run of this call is not in the comparison, or None if it is. Only a report that this call's run wrote counts:
+    a run that was refused, or that broke before its first report, leaves an earlier call's report in the folder untouched."""
+    path = one["output"] / "index-report.json"
+    if not path.is_file():
+        return "it left no report"
+    if report_mark(one["output"]) == one["report_before"]:
+        return "its run wrote no report (%s); the report in its folder is from an earlier call" % how_it_ended(one["code"], one["output"]).split(",")[0]
+    if (json.loads(path.read_text(encoding="utf-8")).get("index") or {}).get("value") is None:
+        return "it has no index"
+    return None
+
+
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
     words = RUN + ["run", "--model", model["given"], "--tier", args.tier, "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
     if cards is not None:
@@ -153,11 +172,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 free.remove(card)
             output, log = folder / ("%s-%s" % (model["label"], args.tier)), folder / ("%s-%s.log" % (model["label"], args.tier))
             given = ",".join(take) if cards else (model.get("cards") if kind == "cuda" else None)
-            handle = log.open("ab")
+            handle, before = log.open("ab"), report_mark(output)
             # Only a run that leaves a card to another one shares the machine, and then keeps its harnesses in a folder of its own.
             process = subprocess.Popen(command(model, args, given, bool(cards) and len(take) < len(cards), output), stdout=handle, stderr=subprocess.STDOUT,
                                        stdin=subprocess.DEVNULL, start_new_session=True)
-            running.append({"model": model, "process": process, "cards": take, "output": output, "log": log, "handle": handle, "started": time.monotonic()})
+            running.append({"model": model, "process": process, "cards": take, "output": output, "log": log, "handle": handle, "started": time.monotonic(),
+                            "report_before": before})
             print("started %s%s -> %s" % (model["label"], " on card %s" % ",".join(take) if cards else "", log), flush=True)
             continue
         time.sleep(POLL)
@@ -175,18 +195,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("stopped. The same command continues.", flush=True)
         return 3
     reports, left_out = [], []
-    for one in done:  # only runs with an index are compared; one that has none must not take the comparison from the others
-        path = one["output"] / "index-report.json"
-        scored = path.is_file() and (json.loads(path.read_text(encoding="utf-8")).get("index") or {}).get("value") is not None
-        (reports if scored else left_out).append(str(one["output"]) if scored else one["model"]["label"])
+    for one in done:  # only runs that ended with an index in this call are compared; one that did not must not take the comparison from the others
+        why = left_out_because(one)
+        if why:
+            left_out.append("%s (%s)" % (one["model"]["label"], why))
+        else:
+            reports.append(str(one["output"]))
     if left_out:
-        print("without an index, so not in the comparison: %s. See their logs in %s" % (", ".join(left_out), folder), flush=True)
+        print("not in the comparison: %s. See their logs in %s" % ("; ".join(left_out), folder), flush=True)
     if len(reports) > 1:
         page = folder / ("compare-%s.html" % args.tier)
         code = subprocess.run(RUN + ["compare", *reports, "--html", str(page), "--json", str(folder / ("compare-%s.json" % args.tier))]).returncode
         return code if code else (0 if all(one["code"] == 0 for one in done) else 2)
-    for one in done:
-        print((one["output"] / "index-report.txt").read_text(encoding="utf-8") if (one["output"] / "index-report.txt").is_file() else "%s left no report, see %s" % (one["model"]["label"], one["log"]))
+    for one in done:  # never an earlier call's report as if it were this one's
+        fresh = (one["output"] / "index-report.txt").is_file() and report_mark(one["output"]) != one["report_before"]
+        print((one["output"] / "index-report.txt").read_text(encoding="utf-8") if fresh else "%s wrote no report in this call, see %s" % (one["model"]["label"], one["log"]))
     return 0 if done and all(one["code"] == 0 for one in done) else 2
 
 
