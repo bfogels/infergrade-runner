@@ -631,6 +631,29 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def prepare(panels: Mapping[str, str], say: Callable[[str], None]) -> Dict[str, str]:
+    """Install the harnesses, which every component needs, then what single components need on top.
+
+    Returns why a component could not be prepared. Such a component is left without a score, and the others still run.
+    """
+    cache, homes, problems = lane.default_cache(), {}, {}
+    for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
+        say("preparing %s" % harness)
+        homes[harness] = lane.prepare(cache, name=harness)
+    for name, panel in panels.items():
+        try:
+            if "sha256" in lane.load_panel(panel).get("dataset", {}):  # a panel that pins its own data file: MRCR's is about 200 MB
+                say("preparing the data of %s" % panel)
+                lane.prepare(cache, name=COMPONENTS[name]["harness"], panels=(panel,))
+            if name == "scicode":
+                say("preparing SciCode: 1 GB of test data and its test container")
+                scicode.prepare(cache, homes["inspect"])
+        except (lane.HarnessError, OSError, subprocess.SubprocessError, urllib.error.URLError) as error:
+            problems[name] = "could not be prepared: %s" % error
+            say("   %s %s" % (COMPONENTS[name]["name"], problems[name]))
+    return problems
+
+
 def run(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
@@ -642,14 +665,7 @@ def run(args: argparse.Namespace) -> int:
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     output.mkdir(parents=True, exist_ok=True)
     say("capability index: %s, tier %s, %s, %d at once -> %s" % (model["label"], args.tier, kind, slots, output))
-    for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
-        say("preparing %s" % harness)
-        # A panel that pins its own data file has it fetched here: MRCR's is about 200 MB.
-        own_data = tuple(panel for name, panel in panels.items() if COMPONENTS[name]["harness"] == harness and "sha256" in lane.load_panel(panel).get("dataset", {}))
-        home = lane.prepare(lane.default_cache(), name=harness, panels=own_data)
-        if "scicode" in panels and harness == "inspect":
-            say("preparing SciCode: 1 GB of test data and its test container")
-            scicode.prepare(lane.default_cache(), home)
+    unprepared = prepare(panels, say)
     found = server_files(files, kind, args.server_binary, say)
     found["model"], found["model_sha256"] = model_file(model, files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
@@ -670,8 +686,11 @@ def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
-        request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
-        notes[component] = run_component(output / "runs" / component, request, cards, say)
+        if component in unprepared:
+            notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
+        else:
+            request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
+            notes[component] = run_component(output / "runs" / component, request, cards, say)
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)

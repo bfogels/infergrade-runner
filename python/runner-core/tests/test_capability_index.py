@@ -115,6 +115,15 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(index, "docker_ready", return_value=True):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
+    def test_a_component_that_cannot_be_prepared_does_not_stop_the_others(self):
+        panels = {"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1", "scicode": "scicode-6-v1"}
+        with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness, \
+                mock.patch.object(index.scicode, "prepare", side_effect=lane.HarnessError("Docker has less than 8 GB")):
+            self.assertEqual(index.prepare(panels, lambda line: None), {"scicode": "could not be prepared: Docker has less than 8 GB"})
+        # Both harnesses are installed first, then MRCR's own data file is fetched by its panel.
+        self.assertEqual([call.kwargs for call in harness.call_args_list],
+                         [{"name": "evalscope"}, {"name": "inspect"}, {"name": "evalscope", "panels": ("mrcr-8needle-32k-24-v1",)}])
+
     def test_without_docker_the_coding_component_is_left_out_and_said_so_or_refused_when_asked_for(self):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
