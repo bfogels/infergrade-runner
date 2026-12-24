@@ -26,11 +26,12 @@ from pathlib import Path
 import platform
 import re
 import shutil
+from statistics import NormalDist
 import subprocess
 import sys
 import tarfile
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import urllib.error
 import urllib.request
 
@@ -436,6 +437,63 @@ def wilson(passed: float, total: int, z: float = 1.959964) -> List[float]:
     return [max(0.0, middle - half), min(1.0, middle + half)]
 
 
+def _beta_fraction(a: float, b: float, x: float) -> float:
+    """The continued fraction of the incomplete beta function (Lentz's method)."""
+    tiny = 1e-300
+    c, d = 1.0, 1.0 - (a + b) * x / (a + 1)
+    d = 1 / (d if abs(d) > tiny else tiny)
+    value = d
+    for m in range(1, 400):
+        for top in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)), -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
+            d = 1 + top * d
+            d = 1 / (d if abs(d) > tiny else tiny)
+            c = 1 + top / c
+            c = c if abs(c) > tiny else tiny
+            value *= d * c
+        if abs(d * c - 1) < 1e-15:
+            break
+    return value
+
+
+def _incomplete_beta(a: float, b: float, x: float) -> float:
+    if x <= 0 or x >= 1:
+        return 0.0 if x <= 0 else 1.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x))
+    return front * _beta_fraction(a, b, x) / a if x < (a + 1) / (a + b + 2) else 1 - front * _beta_fraction(b, a, 1 - x) / b
+
+
+def student_t(degrees: int, alpha: float = 0.05) -> float:
+    """How many standard errors a two-sided interval reaches when the error itself is estimated from `degrees` + 1
+    groups: 12.71 for 2 groups, 2.57 for 6, 2.09 for 20, and 1.96 for very many. The standard library has no such table."""
+    def outside(t: float) -> float:
+        return _incomplete_beta(degrees / 2, 0.5, degrees / (degrees + t * t))
+
+    low, high = 0.0, 2.0
+    while outside(high) > alpha:
+        high *= 2
+    for _ in range(80):
+        middle = (low + high) / 2
+        low, high = (middle, high) if outside(middle) > alpha else (low, middle)
+    return (low + high) / 2
+
+
+def normal_z(alpha: float = 0.05) -> float:
+    return NormalDist().inv_cdf(1 - alpha / 2)
+
+
+def spread_interval(mean: float, error: Optional[float], groups: int, alpha: float = 0.05) -> List[float]:
+    """The interval of a mean whose error was measured from the spread of its groups: MRCR's scores, SciCode's problems.
+
+    Student's t, because few groups estimate their own spread badly: with 6 problems the interval reaches 2.57 errors,
+    not 1.96. When every group came out the same the spread is zero, yet the score is not known exactly: Wilson's
+    interval for that share of that many groups stands in. One group alone says nothing about its spread.
+    """
+    if error is None or error <= 1e-12:
+        return wilson(mean * groups, groups, normal_z(alpha))
+    reach = student_t(groups - 1, alpha) * error
+    return [max(0.0, mean - reach), min(1.0, mean + reach)]
+
+
 def replies_of(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """One row per reply that the harness graded: the points it earned (0 to 1), its length, and the group it belongs to.
 
@@ -469,21 +527,6 @@ def mean_and_error(groups: Mapping[str, Tuple[float, float]]) -> Tuple[float, Op
         return mean, None
     spread = sum((points - mean * count) ** 2 for points, count in groups.values()) * len(groups) / (len(groups) - 1)
     return mean, math.sqrt(spread) / size
-
-
-def error_for_index(mean: float, error: Optional[float], groups: int) -> Optional[float]:
-    """The error a component brings into the index.
-
-    When every group came out the same, such as 0 of 46, the spread is zero, yet the score is not known exactly:
-    Wilson's interval for that share of that many groups says how well. The distance to its far end, as a
-    standard error, stands in then. Otherwise the measured error is used as it is.
-    """
-    if error is None:
-        return None
-    if error > 1e-12:
-        return error
-    low, high = wilson(mean * groups, groups)
-    return max(high - mean, mean - low) / 1.959964  # so that an interval built from it reaches Wilson's far end
 
 
 def scheduled(panel: Mapping[str, Any]) -> int:
@@ -530,8 +573,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
         return result
     passed = sum(row.get("passed") is True for row in rows)
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
-    result.update(state="complete", score=mean, error=error_for_index(mean, error, len(rows)), passed=passed, groups=len(rows),
-                  interval=wilson(passed, len(rows)), counted=error is not None)
+    result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
     result["remarks"] = remarks(result)
     return result
 
@@ -588,17 +630,19 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         if len(rows) != result["questions"] or abs(mean - told) > 1e-9:  # this command must read a report as the lane wrote it
             result["problem"] = "the report's replies do not add up to its score"
             return result
-        result.update(score=mean, error=error_for_index(mean, error, len(groups)), passed=None if spec.get("continuous") else score["passed"], groups=len(groups),
+        # `error` is the standard error where the groups' spread gives one: for a reader, the index takes the interval below.
+        result.update(score=mean, error=error, passed=None if spec.get("continuous") else score["passed"], groups=len(groups),
                       problem=None)  # a note from a later call that could not prepare this component does not undo a finished run
         if "infergrade_check" in score:  # SciCode: the lane's own hint about steps that passed without a sign of their tests
             result.update(in_doubt=score["infergrade_check"]["in_doubt"], score_without_doubt=score["infergrade_check"]["rate_without_them"],
                           problems_solved=scores["main_problem"]["passed"], tests_out_of_time=sum(item.get("tests_out_of_time") or 0 for item in report["items"]))
+        # One interval for one number: this is the interval of the row, and the one the index is put together from.
         if spec.get("continuous") or spec.get("clustered"):
-            wide = result["error"] if result["error"] is not None else 0.0
-            result["interval"] = score.get("interval_95_by_problem") or (
-                wilson(mean * len(groups), len(groups)) if error is not None and error <= 1e-12 else [max(0.0, mean - 1.96 * wide), min(1.0, mean + 1.96 * wide)])
+            result["interval"] = list(score.get("interval_95_by_problem") or spread_interval(mean, error, len(groups)))
+            result["interval_from"] = "the lane's resampling of whole problems" if score.get("interval_95_by_problem") else \
+                "Wilson, no spread among the %d" % len(groups) if error is None or error <= 1e-12 else "Student's t over %d %s" % (len(groups), "problems" if spec.get("clustered") else "scores")
         else:
-            result["interval"] = score.get("wilson_95") or wilson(score["passed"], len(rows))
+            result["interval"] = list(score.get("wilson_95") or wilson(score["passed"], len(rows)))
         result["counted"] = error is not None
         result["remarks"] = remarks(result)
         # Not counted: thinking graded as answer, a regrade that gave other grades, a diagnostic.
@@ -657,17 +701,31 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     return said
 
 
+def together(parts: List[Tuple[float, float, Sequence[float]]]) -> Tuple[float, float, float]:
+    """A weighted sum of independent scores and its interval, from (weight, score, the score's own interval).
+
+    The distance from each score down to the low end of its interval is weighted, squared and added, and the root is
+    the sum's distance down; the same upwards. Intervals that reach further on one side, as Wilson's do near 0 and
+    100%, keep that shape, and a sum of one score has that score's interval.
+    """
+    value = sum(weight * score for weight, score, _ in parts)
+    below = math.sqrt(sum((weight * max(0.0, score - interval[0])) ** 2 for weight, score, interval in parts))
+    above = math.sqrt(sum((weight * max(0.0, interval[1] - score)) ** 2 for weight, score, interval in parts))
+    return value, value - below, value + above
+
+
 def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
-    """The mean of the measured categories, each the mean of its counted components. A missing component is never a zero."""
+    """The mean of the measured categories, each the mean of its counted components. A missing component is never a zero.
+
+    Its interval is put together from the intervals of the components' rows and from nothing else. Each component's
+    questions are an independent sample, and each reply is one draw of the model.
+    """
     counted = [one for one in results if one["counted"]]
     categories: Dict[str, Any] = {}
     for name in CATEGORIES:
         ones = [one for one in counted if one["category"] == name]
         if ones:
-            value = sum(one["score"] for one in ones) / len(ones)
-            # Each component's questions are an independent sample, and each reply is one draw of the model.
-            error = math.sqrt(sum(one["error"] ** 2 for one in ones)) / len(ones)
-            categories[name] = {"exact": 100 * value, "error": error, "components": [one["component"] for one in ones]}
+            categories[name] = {"exact": 100 * sum(one["score"] for one in ones) / len(ones), "ones": ones, "components": [one["component"] for one in ones]}
     index: Dict[str, Any] = {"index": INDEX, "definition_sha256": DEFINITION["sha256"], "value": None, "interval": None,
                              "components_counted": [one["component"] for one in counted],
                              "components_missing": [one["component"] for one in results if not one["counted"] and not one["diagnostic"]],
@@ -675,9 +733,9 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                              "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN}
     if not categories:
         return index
-    value = sum(one["exact"] for one in categories.values()) / len(categories)  # rounded only where it is shown
-    error = 100 * math.sqrt(sum(one["error"] ** 2 for one in categories.values())) / len(categories)
-    index.update(value=round(value, 1), interval=[round(max(0.0, value - 1.96 * error), 1), round(min(100.0, value + 1.96 * error), 1)],
+    value, low, high = together([(100 / len(categories) / len(category["ones"]), one["score"], one["interval"])
+                                 for category in categories.values() for one in category["ones"]])  # rounded only where it is shown
+    index.update(value=round(value, 1), interval=[round(max(0.0, low), 1), round(min(100.0, high), 1)],
                  complete=all(one["counted"] for one in results if not one["diagnostic"]),
                  categories={name: {"value": round(one["exact"], 1), "components": one["components"]} for name, one in categories.items()})
     return index

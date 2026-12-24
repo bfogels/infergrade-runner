@@ -763,30 +763,93 @@ class ReportTests(unittest.TestCase):
             code, said = self.compared(*agents)
             self.assertEqual((code, "hundred and three differ in their most turns for Terminal-Bench" in said), (2, True), said)
 
-    def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
+    def test_the_index_takes_its_interval_from_the_intervals_of_the_rows(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
-            alone = index.write_report(folder, self.setup(components=("ifbench",)), {})["index"]
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 0, [300] * 28, 8192))
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 0, [900] * 46, 16384))
             summary = index.write_report(folder, self.setup(), {})
-            zero = next(one for one in summary["components"] if one["component"] == "mmlu_pro")
-            # 0 of 28 is not known to be exactly 0: Wilson's interval reaches 12%, and the way to that end is its error,
-            # so an index of this component alone reaches as far as the component's own interval.
-            low, high = index.wilson(0, 28)
-            self.assertAlmostEqual(zero["error"], high / 1.959964)
-            self.assertGreater(zero["error"], 0.05)
-            only = index.index_of([zero])
-            self.assertEqual(only["interval"], [0.0, round(100 * high, 1)])
-            def half(found):
-                return (found["interval"][1] - found["interval"][0]) / 2
-
-            # Two categories of equal weight: the IFBench half alone would halve the width. The zeros add to it.
-            self.assertGreater(half(summary["index"]), half(alone) / 2 + 0.3)
-            exact = 100 * 1.96 * ((0.25 / 29) + ((zero["error"] ** 2 + next(one for one in summary["components"] if one["component"] == "bbeh_mini")["error"] ** 2) / 4)) ** 0.5 / 2
-            self.assertAlmostEqual(half(summary["index"]), exact, delta=0.11)  # the report rounds both ends to one decimal
+            by_name = {one["component"]: one for one in summary["components"]}
+            # Wilson's interval by a textbook figure, not by this command's own function: 0 of 28 reaches z^2 / (28 + z^2).
+            self.assertAlmostEqual(by_name["mmlu_pro"]["interval"][1], 1.959964 ** 2 / (28 + 1.959964 ** 2), places=6)
+            self.assertEqual([round(100 * end, 1) for end in by_name["ifbench"]["interval"]], [33.2, 66.8])
+            # One interval for one number: an index of one component has that component's interval, at 0% as anywhere.
+            for name, row in by_name.items():
+                self.assertEqual(index.index_of([row])["interval"], [round(100 * end, 1) for end in row["interval"]], name)
+            self.assertEqual(index.index_of([by_name["mmlu_pro"]])["interval"], [0.0, 12.1])
+            # All three, by hand. Instructions is IFBench, reasoning the mean of the two zeros, so the weights are 1/2, 1/4, 1/4.
+            # Downwards only IFBench has room; upwards each brings the distance to its interval's high end.
+            (low, high), top = by_name["ifbench"]["interval"], {name: by_name[name]["interval"][1] for name in ("mmlu_pro", "bbeh_mini")}
+            below = 0.5 * (0.5 - low)
+            above = ((0.5 * (high - 0.5)) ** 2 + (0.25 * top["mmlu_pro"]) ** 2 + (0.25 * top["bbeh_mini"]) ** 2) ** 0.5
             self.assertEqual(summary["index"]["value"], 25.0)
+            self.assertEqual(summary["index"]["interval"], [round(25.0 - 100 * below, 1), round(25.0 + 100 * above, 1)])
+            self.assertGreater(summary["index"]["interval"][1] - 25.0, 25.0 - summary["index"]["interval"][0])  # the zeros can only be higher
+            # One right answer more never narrows the far side: 0, 1 and 2 of 46, and the same at the other end.
+            reach = []
+            for passed in (0, 1, 2, 44, 45, 46):
+                self.write(folder / str(passed), "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed, [900] * 46, 16384))
+                found = index.write_report(folder / str(passed), self.setup(components=("bbeh_mini",)), {})
+                self.assertEqual(found["index"]["interval"], [round(100 * end, 1) for end in found["components"][0]["interval"]])
+                reach.append(found["index"]["interval"])
+            self.assertEqual([high for _, high in reach[:3]], [7.7, 11.3, 14.5])
+            self.assertEqual([low for low, _ in reach[3:]], [85.5, 88.7, 92.3])
+
+    def test_a_score_from_few_groups_gets_students_t_and_the_lanes_own_interval_where_there_is_one(self):
+        # 2.5706, 2.0930, 2.0687 and 12.706 are the table's figures for 5, 19, 23 and 1 degrees of freedom at 95%; 4.0321 for 5 at 99%.
+        for degrees, alpha, table in ((5, 0.05, 2.5706), (19, 0.05, 2.0930), (23, 0.05, 2.0687), (1, 0.05, 12.7062), (5, 0.01, 4.0321), (100000, 0.05, 1.9600)):
+            self.assertAlmostEqual(index.student_t(degrees, alpha), table, places=4)
+        self.assertAlmostEqual(index.normal_z(0.05), 1.959964, places=6)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+            passes = [4, 3, 0, 1, 0, 2]  # of 6, 3, 3, 3, 4 and 4 steps
+
+            def report(by_problem):
+                items = []
+                for problem, steps, passed in zip(panel["item_ids"], panel["steps"], passes):
+                    rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False, "inline_think_tag": False,
+                             "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                    items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
+                return {"state": "complete", "identity": {"limits": {"output_tokens_per_item": 16384}}, "thinking": {"verdict": "thinking_observed"},
+                        "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                        "summary": {"output_tokens": 23 * 900, "items_with_reasoning": 6, "scores": {
+                            "subproblems": {"passed": 10, "steps": 23, "rate": 10 / 23, "interval_95_by_problem": by_problem, "infergrade_check": {"in_doubt": 0, "rate_without_them": 10 / 23}},
+                            "main_problem": {"passed": 1, "rate": 1 / 6}}}}
+
+            # Six problems are too few for the lane's resampling, so the row is the ratio estimate with Student's t for 5 degrees.
+            self.write(folder / "few", "scicode", report(None))
+            few = index.write_report(folder / "few", self.setup(components=("scicode",)), {})
+            one, mean = few["components"][0], 10 / 23
+            error = (sum((passed - mean * steps) ** 2 for passed, steps in zip(passes, panel["steps"])) * 6 / 5) ** 0.5 / 23
+            self.assertAlmostEqual(one["error"], error)
+            for end, by_table in zip(one["interval"], (mean - 2.5706 * error, mean + 2.5706 * error)):
+                self.assertAlmostEqual(end, by_table, places=4)
+            self.assertGreater(one["interval"][1] - one["interval"][0], 2 * 1.96 * error)  # wider than the normal figure would make it
+            self.assertEqual(few["index"]["interval"], [round(100 * end, 1) for end in one["interval"]])
+            self.assertEqual(one["interval_from"], "Student's t over 6 problems")
+            # Where the lane resampled whole problems, the row shows that interval and the index is put together from the same one.
+            self.write(folder / "lane", "scicode", report([0.152, 0.625]))
+            resampled = index.write_report(folder / "lane", self.setup(components=("scicode",)), {})
+            self.assertEqual((resampled["components"][0]["interval"], resampled["index"]["interval"]), ([0.152, 0.625], [15.2, 62.5]))
+            # No problem differs from the others: Wilson's interval for that share of six, not a point.
+            passes[:] = [0] * 6
+            nothing = report(None)
+            nothing["summary"]["scores"]["subproblems"].update(passed=0, rate=0.0)
+            self.write(folder / "zero", "scicode", nothing)
+            zero = index.write_report(folder / "zero", self.setup(components=("scicode",)), {})
+            self.assertEqual(([round(100 * end, 1) for end in zero["components"][0]["interval"]], zero["index"]["interval"]), ([0.0, 39.0], [0.0, 39.0]))
+            # MRCR's scores are a mean of 24 similarities: Student's t for 23 degrees on their spread.
+            similar = [1.0] * 6 + [0.5] * 12 + [0.0] * 6
+            long = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(long["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            long["summary"]["scores"] = {"mrcr_score": {"mean": 0.5}}
+            self.write(folder / "long", "mrcr", long)
+            found = index.component_result("mrcr", "mrcr-8needle-32k-24-v1", folder / "long" / "runs" / "mrcr", {})
+            spread = (sum((value - 0.5) ** 2 for value in similar) / 23 / 24) ** 0.5
+            for end, by_table in zip(found["interval"], (0.5 - 2.0687 * spread, 0.5 + 2.0687 * spread)):
+                self.assertAlmostEqual(end, by_table, places=4)
 
     def test_the_index_is_rounded_once_at_the_end(self):
         with tempfile.TemporaryDirectory() as temporary:
