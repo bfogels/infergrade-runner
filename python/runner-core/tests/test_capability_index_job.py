@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import tempfile
@@ -403,12 +404,61 @@ class StandInRun(Worker):
         for private in (home, state, str(self.model.parent), str(self.work)):
             self.assertNotIn(private, text)
         place = "<a folder of this machine>"
-        self.assertEqual(report["components"][1]["problem"], "could not be prepared: Command '['%s/harness/bin/python', '-m', 'pip']' failed in %s/job-00000001/index and %s" % (place, place, place))
+        # A path goes whole, to the end of its word: what follows a folder says as much as the folder does.
+        self.assertEqual(report["components"][1]["problem"], "could not be prepared: Command '['%s', '-m', 'pip']' failed in %s and %s" % (place, place, place))
         self.assertEqual(report["components"][0], self.rows[0])
         # A folder's name is taken out only where it stands as a path. A link or a longer word that holds the same letters stays.
-        kept = {"source": "https://huggingface.co/root/model/blob/%s/README.md" % ("0" * 40), "label": "my-root-model", "n": 1.5, "rows": [None, True, "/rooted"]}
-        self.assertEqual(index_job.without_local_folders(kept, [Path("/root"), Path("/")]), kept)
-        self.assertEqual(index_job.without_local_folders({"why": "no room in /root/.cache, see /root"}, [Path("/root")]), {"why": "no room in %s/.cache, see %s" % (place, place)})
+        kept = {"source": "https://huggingface.co/root/model/blob/%s/README.md" % ("0" * 40), "label": "my-root-model", "n": 1.5, "rows": [None, True, "/rooted", "12/30", "and/or", "n/a", "tok/s"]}
+        self.assertEqual(index_job.without_local_folders(kept, [Path("/root"), Path("/")], ["root"]), kept)
+        self.assertEqual(index_job.without_local_folders({"why": "no room in /root/.cache, see (/root)."}, [Path("/root")]), {"why": "no room in %s, see (%s)." % (place, place)})
+
+    def test_a_path_goes_whole_however_it_is_spelled_or_cut_and_the_users_name_goes_with_it(self):
+        home = Path("/Users/brian")
+        folders = (home, Path("/Users/brian/.infergrade/experimental-jobs"), Path("/Users/brian/Desktop/Code/infergrade/infergrade-runner"),
+                   Path("/Users/brian/.cache/infergrade/harness"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc"), Path("/Volumes/ModelsSSD/hub/models--acme--secret/blobs"))
+        place, user = "<a folder of this machine>", "<the user of this machine>"
+        for text, wanted in (
+                ("No such file: '/Users/brian/.cache/infergrade/harness/x/bin/python'", "No such file: '%s'" % place),
+                # A listed folder inside a longer path: what stands before it is part of the path.
+                ("bind source path does not exist: /host_mnt/Users/brian/.cache/infergrade/harness/scicode", "bind source path does not exist: %s" % place),
+                ("open /System/Volumes/Data/Users/brian/.infergrade/experimental-jobs/j1/index/runs: permission denied", "open %s: permission denied" % place),
+                ("/proc/4242/root/Users/brian/x", place),
+                ("cc -I/Users/brian/include -L/Users/brian/lib", "cc %s %s" % (place, place)),
+                # Everything after the home folder: the name of a project is nobody's business either.
+                ("venv at /Users/brian/Projects/acme-merger-2027/venv/bin/python3.12", "venv at %s" % place),
+                # The file that a linked model file leads to, and a folder beside the model's.
+                ("cannot map /Volumes/ModelsSSD/hub/models--acme--secret/blobs/9f2c", "cannot map %s" % place),
+                ("/Volumes/ModelsSSD/hub/models--acme--secret/snapshots/abc.partial/m.gguf", place),
+                # Other spellings of the same folder.
+                ("/users/brian/x and /Users/Brian/x", "%s and %s" % (place, place)),
+                ("file:///Users/brian%2FDocuments and file:///Users/brian/Documents", "%s and %s" % (place, place)),
+                ("~brian/models and ~/models", "%s and %s" % (place, place)),
+                # A tail that the lane cut inside the path: inside the folder's name, inside the user's name, and under the home folder.
+                ("the harness could not regrade the saved replies: sers/brian/.cache/infergrade/harness/x", "the harness could not regrade the saved replies: %s" % place),
+                ("failed: an/.cache/infergrade/harness/y", "failed: %s" % place),
+                ("failed: ian/Projects/acme/z", "failed: %s" % place),
+                ("failed: fergrade/harness/venv/bin/python", "failed: %s" % place),
+                # The user's name alone, and with the machine's.
+                ("error: could not lock config file for user brian; brian@brians-mbp.local", "error: could not lock config file for user %s; %s" % (user, user))):
+            self.assertEqual(index_job.without_local_folders({"problem": text, "rows": [text]}, folders, ["brian", None, ""]), {"problem": wanted, "rows": [wanted]}, text)
+        # A home folder with a space in its name: as it is, quoted, with a backslash and as in a link.
+        for text, wanted in (("at /Users/John Smith/x", "at %s" % place), ("'/Users/John Smith/x y' z", "'%s' z" % place), ("/Users/John\\ Smith/x", place), ("/Users/John%20Smith/x", place)):
+            self.assertEqual(index_job.without_local_folders(text, [Path("/Users/John Smith")]), wanted, text)
+        # A link to the web stays whole also where it holds the user's name, and so does a word that only begins like a folder.
+        kept = ["see https://huggingface.co/brian/model/blob/%s/README.md" % ("0" * 40), "12 of 30 questions, 87.5%%, sha256 %s" % ("2" * 64), "/Users/brianna and brian-q4_k_m.gguf"]
+        self.assertEqual(index_job.without_local_folders(kept, folders, ["brian"]), kept)
+
+    def test_a_model_file_that_is_a_link_has_the_folder_it_leads_to_taken_out_too(self):
+        # As in Hugging Face's cache: the setup names snapshots/<revision>/model.gguf, and the run names the file under blobs/.
+        hub = self.work / "hub" / "models--acme--secret"
+        (hub / "blobs").mkdir(parents=True)
+        (hub / "snapshots" / "abc").mkdir(parents=True)
+        (hub / "blobs" / "9f2c").write_bytes(b"GGUF")
+        (hub / "snapshots" / "abc" / "model.gguf").symlink_to(hub / "blobs" / "9f2c")
+        folders = index_job.local_folders(self.work / "state" / "job-00000001", {"model": {"path": str(hub / "snapshots" / "abc" / "model.gguf")}})
+        self.assertIn((hub / "blobs").resolve(), folders)
+        self.assertEqual(index_job.without_local_folders("cannot map %s and %s" % ((hub / "blobs" / "9f2c").resolve(), hub / "snapshots" / "abc" / "model.gguf"), folders),
+                         "cannot map <a folder of this machine> and <a folder of this machine>")
 
 
 class VocabularyTests(unittest.TestCase):
@@ -579,6 +629,60 @@ class RealRun(Worker):
             return act(action, claim, payload)
         hub.act = keep
         return bodies
+
+    def test_another_run_of_the_lane_gives_the_job_back_and_uses_no_attempt(self):
+        # The normal listener holds the lane's lock from download to upload, with no model server in the process list. The lane then
+        # raises a plain RuntimeError, which is none of its own refusals.
+        inner, held = lane.run, {"on": True}
+
+        def run(request, folder, cache, **more):
+            if held["on"] and self.asked:  # the lock is taken in the gap after the first benchmark
+                raise RuntimeError("Another public benchmark run is active.")
+            return inner(request, folder, cache, **more)
+
+        with mock.patch.object(lane, "run", run), mock.patch.object(index, "BUSY_MINUTES", 0):
+            hub = FakeHub(self.job)
+            bodies = self.sent(hub)
+            outcome = self.once(hub)
+            self.assertEqual((outcome["status"], outcome["reason"], hub.status, hub.started, (self.folder / "failed.json").exists(), len(self.asked)),
+                             ("released", "not started: this machine stayed busy with another benchmark or model server", "queued", False, False, 1))
+            # The lock is free at the next claim: the same folder continues, and the job is done.
+            held["on"] = False
+            self.assertEqual((self.once(hub)["status"], hub.status, len(bodies)), ("completed", "completed", 1))
+        # The same when the run cannot even prepare beside the other run, and when such an error comes out of the run itself.
+        for fault in (index.IndexError_("%s: Another harness preparation is running." % index.STAYED_BUSY), RuntimeError("Cannot replace a harness during a benchmark.")):
+            with mock.patch.object(index, "prepare", side_effect=fault):
+                shutil.rmtree(self.work / "state")
+                (self.work / "state").mkdir()
+                hub = FakeHub(self.job)
+                outcome = self.once(hub)
+                self.assertEqual((outcome["status"], outcome["reason"], hub.status, hub.started, (self.folder / "failed.json").exists()),
+                                 ("released", "not started: this machine stayed busy with another benchmark or model server", "queued", False, False), fault)
+        # A fault of another kind is still a failed job.
+        with mock.patch.object(index, "prepare", side_effect=RuntimeError("something else")):
+            shutil.rmtree(self.work / "state")
+            (self.work / "state").mkdir()
+            hub = FakeHub(self.job)
+            self.assertEqual((self.once(hub)["status"], hub.status), ("failed", "failed"))
+
+    def test_a_benchmark_that_gave_up_and_can_no_longer_be_asked_does_not_keep_the_job_going_round(self):
+        programs = next(name for name in index.TIERS["quick"] if index.COMPONENTS[name].get("model_code"))
+        order = [name for name in index.RUN_ORDER if name in index.TIERS["quick"] and not index.COMPONENTS[name].get("needs_customer")]
+        busy = {"on": True}
+
+        def wait(say, shared=False):  # the machine is busy when the benchmark of programs is due
+            return "another local model server or benchmark is running" if busy["on"] and len(self.asked) == order.index(programs) else None
+
+        with mock.patch.object(index, "wait_until_free", wait):
+            hub = FakeHub(self.job)
+            bodies = self.sent(hub)
+            first = self.once(hub)
+            self.assertEqual((first["status"], first["reason"], hub.status), ("released", "not started: this machine stayed busy with another benchmark or model server", "queued"))
+            # Before the next claim the sandbox is gone, so that benchmark is left out. Its note that the machine was busy goes with its row.
+            busy["on"], self.no_sandbox = False, "LiveCodeBench's sandbox is a container here, and it is not prepared. That needs Docker"
+            self.assertEqual((self.once(hub)["status"], hub.status, len(bodies)), ("completed", "completed", 1))
+        report = bodies[0]
+        self.assertEqual((programs in report["setup"]["left_out"], programs in report["setup"]["panels"], any(row.get("gave_up") for row in report["components"])), (True, False, False))
 
     def test_this_checkout_carries_the_run_that_the_job_names(self):
         self.assertIsNone(index_job.not_carried())

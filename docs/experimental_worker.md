@@ -210,7 +210,8 @@ page. They stay there.
 | What happens | Then |
 |---|---|
 | The run is stopped, or the job is cancelled in the Hub | As for a panel. The same job, claimed again, continues in its folder, and no finished benchmark is asked again. |
-| The machine stays busy with another benchmark or model server for 30 minutes | The job goes back to the queue with what it has measured. This does not count as an attempt. |
+| The machine stays busy with another benchmark or model server for 30 minutes, or another run holds the benchmark lock, as the normal listener does from download to upload | The job goes back to the queue with what it has measured. This does not count as an attempt. |
+| A benchmark gave up on a busy machine, and by the next claim this machine can no longer ask it | It is left out with that reason and the job is done with what it has: it does not go round as "busy". |
 | The run cannot start: no Python for the benchmark tools, the model file is gone or is not the one the setup names, the pinned server cannot be fetched | The job fails. The Hub gets a short fixed reason, and the run's own sentence is in this worker's output. |
 | The run asks no question at all, for example because the server exits while it loads the model | The job fails in the same way, and no report is sent. |
 | The run ends without a whole index: a benchmark ran out of its time, could not be prepared or was left out | The report is sent. It says what is missing, and whether the index is partial or an estimate. |
@@ -270,8 +271,12 @@ SHA-256. It holds the sampler, the pinned server's name and SHA-256, the label a
 played the customer, the tier, the seed, the cards by number, the time limit and Runner's commit, or from an installed Runner its version. It describes the machine: system, processor, the cards' names, memory and driver,
 the number of processor cores and the Python version. It holds no question and no reply. A benchmark that could
 not be prepared or asked is in it with the reason that the program gave, and such a sentence can name a folder.
-Before the report is sent, the names of the home folder, the worker's state folder, Runner's own folder, the harness
-cache and the model's folder are taken out of every sentence. What was sent is `result.json` in the job's folder.
+Before the report is sent, every path that holds the home folder, the worker's state folder, Runner's own folder,
+the harness cache or the model's folder is taken out of every sentence whole, from the start of its word to its
+end: what follows a folder, such as the name of a project, goes with it. That covers the folder a linked model
+file leads to, other spellings of a folder (other case, `%20` or a backslash for a space, `~name`), a path that
+holds the user's name as a folder, and a path whose beginning another program's output was cut off in. The
+user's name and the machine's name alone go where they stand as a word. Links to the web stay. What was sent is `result.json` in the job's folder.
 The text report and the page end with a line that says the report stays on this machine. That line is from before
 a job could send one, and it is true of those two files.
 
