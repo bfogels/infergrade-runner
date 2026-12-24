@@ -5,6 +5,9 @@ The index run is `capability_index`, in this package, and what it reads beside t
 and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
 benchmarks of its tier and nothing else: none that runs only on request, and no other reply limit.
 
+It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers and the setups that
+allow the index, so that the Hub does not hand out a job that would fail here.
+
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
 See docs/experimental_worker.md.
@@ -20,7 +23,7 @@ import re
 import sys
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from . import capability_index_files as files, cuda_device_policy, public_harness as lane
+from . import capability_index_definition as definition, capability_index_files as files, cuda_device_policy, public_harness as lane
 from .atomic_json import write_json_atomic
 from .paths import runner_root
 
@@ -106,6 +109,32 @@ def not_carried() -> Optional[str]:
 def offer_problem(setups: Mapping[str, Mapping[str, Any]]) -> Optional[str]:
     """Why a worker with these setups does not offer the capability index, or None."""
     return not_carried() or (None if any(SETUP_KEY in setup for setup in setups.values()) else NOT_ALLOWED)
+
+
+def runnable() -> Dict[str, Dict[str, Any]]:
+    """The indexes a job can name here, each with its protocol and its tiers in the definition's order.
+
+    That is the current index and no other: the run asks the index that this copy of Runner defines as its current one,
+    also where the definition file of an older index is still there.
+    """
+    try:
+        found = lane._load(runner_root() / files.current())
+        tiers = [str(tier) for tier in found["tiers"]]
+        return {definition.CURRENT: {"protocol": PROTOCOL, "tiers": tiers}} if tiers and (found["index"], found["protocol"]) == (definition.CURRENT, PROTOCOL) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """What a claim tells the Hub beside the job type's name, as the claim's `capability_index`. Nothing where the type is not offered.
+
+    The Hub's queue knows a job by its type and its setup's name. With this it also knows which index and tiers this
+    Runner runs, which of the offered setups allow the index, and the sampler a setup names as the only one, so it can
+    keep a job that would fail here. A setup's entry is its `capability_index` from the setup file, as it is there.
+    """
+    if JOB_TYPE not in types:
+        return {}
+    return {"capability_index": {"indexes": runnable(), "setups": {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}}}
 
 
 # One job ------------------------------------------------------------------------------------------

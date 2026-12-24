@@ -1,0 +1,293 @@
+{
+ "offer_version": 1,
+ "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. Runner owns this file.",
+ "claim": {
+  "claim_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f",
+  "types": [
+   "endpoint-performance",
+   "public-benchmark",
+   "capability-index"
+  ],
+  "setups": [
+   "any-sampler",
+   "no-index",
+   "one-sampler"
+  ],
+  "ready": [
+   "any-sampler",
+   "no-index",
+   "one-sampler"
+  ],
+  "capability_index": {
+   "indexes": {
+    "capability-index-v1.0-candidate.5": {
+     "protocol": "reference_v1",
+     "tiers": [
+      "quick",
+      "standard",
+      "full"
+     ]
+    }
+   },
+   "setups": {
+    "any-sampler": {},
+    "one-sampler": {
+     "sampler": {
+      "settings": {
+       "temperature": 0.6,
+       "top_p": 0.95,
+       "top_k": 20
+      },
+      "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+     }
+    }
+   }
+  }
+ },
+ "fits": [
+  {
+   "why": "a setup that allows the index with any sampler",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "the same setup, another tier and another sampler",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "full",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 1.0,
+      "min_p": 0.05
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a setup that names its sampler, and a job that quotes it",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "standard",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "the same sampler written another way: 20.0 for 20, and the settings in another order",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md",
+     "settings": {
+      "top_k": 20.0,
+      "top_p": 0.95,
+      "temperature": 0.6
+     }
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  }
+ ],
+ "does_not_fit": [
+  {
+   "why": "an index that the claim does not name",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.4",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a tier that the index does not have",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "any-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "deep",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a setup of the machine that does not allow the index",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "no-index",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "a setup that the machine does not have",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "somewhere-else",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "another sampler than the one the setup names",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.7,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "the setup's sampler with one setting more",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20,
+      "min_p": 0.05
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  },
+  {
+   "why": "the setup's sampler from another source",
+   "job": {
+    "job_version": 1,
+    "type": "capability-index",
+    "setup": "one-sampler",
+    "index": "capability-index-v1.0-candidate.5",
+    "tier": "quick",
+    "protocol": "reference_v1",
+    "sampler": {
+     "settings": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "top_k": 20
+     },
+     "source": "https://huggingface.co/example-org/example-model/blob/0123456789abcdef0123456789abcdef01234567/model_card.md"
+    },
+    "limits": {
+     "component_wall_seconds": 43200
+    }
+   }
+  }
+ ]
+}
