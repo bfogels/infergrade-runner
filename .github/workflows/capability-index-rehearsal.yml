@@ -4,6 +4,8 @@ name: Capability Index Rehearsal
 # harnesses, a real small model with very short replies and two questions at once. Proves that the
 # command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
 # MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
+# tau2 retail is left out too: each reply of a conversation reads the conversation again, and a second model plays the
+# customer on the same processors. Every `run` here names its components, so that a tier's new component never comes in unasked.
 on:
   workflow_dispatch:
   push:
@@ -15,6 +17,7 @@ on:
       - "python/runner-core/src/infergrade/public_harness*.py"
       - "python/runner-core/src/infergrade/agent_tasks.py"
       - "runtime/public_harness/**"
+      - "runtime/capability_index/**"
 
 permissions:
   contents: read
@@ -165,7 +168,7 @@ jobs:
           echo "exit $code"
           cat "$RUNNER_TEMP/index/index-report.txt"
           jq -e '(.components | length) == 1 and .components[0].component == "terminal_bench" and .components[0].questions == 1
-                 and ((.components[0].problem == null and .components[0].answered == 1) or .components[0].problem == "output_token_limit")' \
+                 and ((.components[0].problem == null and .components[0].answered == 1) or .components[0].outcome == "output_token_limit")' \
             "$RUNNER_TEMP/index/index-report.json"
       - name: Keep the reports
         if: always()

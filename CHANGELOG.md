@@ -24,6 +24,10 @@ incremental changes only — see the git history.
   it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
   what was not measured and why, and the report page draws the benchmarks as a spider chart. See
   `docs/capability_index_run.md`.
+- Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
+  conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
+  questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name
+  `infergrade.capability_index_run.candidate_2`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,
@@ -72,6 +76,13 @@ incremental changes only — see the git history.
   now share. Both changed, so finish and compare earlier `public-benchmark` runs with the Runner version that
   made them: this one refuses to resume them and to compare them with new runs.
   See `docs/bfcl_single_turn.md`.
+- Adds tau2-bench retail to `public-benchmark`: three nested panels of 12, 36 and all 114 customer service
+  conversations with tools, run and graded by the unmodified inspect-evals task. A second model plays the
+  customer. The request names it in a new `customer` block, and Runner starts it on processors with the same
+  llama-server. Scores depend on the customer, so they compare only between runs with the same one, and not
+  with published tau2 numbers. A request that either server refuses ends the run without a score instead of
+  becoming a failed conversation. The lane's code changed, and a run's identity covers it, so finish and
+  compare earlier `public-benchmark` runs with the Runner version that made them. See `docs/tau2.md`.
 - Adds BFCL multi-turn to `public-benchmark` as a diagnostic with weight 0: 40 whole
   tool conversations, graded by the unmodified harness, with a tool for auditing how often its
   checker is wrong. Run `public-benchmark prepare` again, as the Inspect environment changed.

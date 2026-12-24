@@ -555,7 +555,9 @@ def runner_identity(request: Mapping[str, Any]) -> Dict[str, Any]:
             **({"kv_cache_sha256": lane._sha256_file(Path(lane.kv_cache.__file__))} if lane.kv_cache.FIELD in request["server"] else {})}
 
 
-def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None) -> Dict[str, Any]:
+def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = lambda line: None, beside_others: bool = False) -> Dict[str, Any]:
+    """`beside_others` starts although another benchmark or model server is running, as the benchmark lane can. The report
+    then says so: times measured beside another load are no timing evidence. Memory pressure still refuses."""
     request = validate_request(payload)
     output = output.resolve()
     if output.exists() and any(output.iterdir()):
@@ -580,7 +582,7 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
         owner = vllm.owner_of(cache) if container else ""
         cards = vllm.check_machine(request, owner) if container else []
         before = lane.machine_sample()
-        problem = lane.readiness_problem(before, lane.competing_benchmark(servers=managed))
+        problem = lane.readiness_problem(before, not beside_others and lane.competing_benchmark(servers=managed))
         if problem:
             raise lane.HarnessError("not started: %s" % problem)
         private = output / "private"
@@ -688,6 +690,8 @@ def run(payload: Any, output: Path, cache: Path, say: Callable[[str], None] = la
             "machine_before": before, "machine_after": lane.machine_sample(),
             "wall_seconds": round(time.monotonic() - started, 3), "levels": levels,
             "client_errors": client_errors(private) if reason else None}
+        if beside_others:  # only where it says something
+            report["beside_others"] = True
         if container:  # only where they say something
             pin = vllm.load_pin()
             report.update(engine_image={key: pin[key] for key in ("image", "digest", "engine_version", "cuda")}, server_removed=process.stopped,
@@ -703,6 +707,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     action.add_argument("--compare", nargs=2, metavar=("FIRST", "SECOND"), help="Put two finished runs side by side. Takes their output folders and asks no model.")
     action.add_argument("--prepare-vllm", metavar="ORG/MODEL@COMMIT", help="Download the pinned vLLM image and one model. The only step that uses the network.")
     parser.add_argument("--output", help="A new folder for the run, or for the model files with --prepare-vllm.")
+    parser.add_argument("--beside-others", action="store_true", help="Start although another benchmark or model server is running. The times are then no timing evidence.")
 
 
 def command(args: argparse.Namespace) -> int:
@@ -718,7 +723,7 @@ def command(args: argparse.Namespace) -> int:
             print(json.dumps(endpoint_compare.run(*map(Path, args.compare)), indent=2))
             return 0
         payload = lane._load(Path(args.request_file))
-        report = run(payload, Path(args.output), lane.default_cache(), say)
+        report = run(payload, Path(args.output), lane.default_cache(), say, beside_others=args.beside_others)
     except (lane.HarnessError, RuntimeError, OSError) as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
@@ -728,6 +733,7 @@ def command(args: argparse.Namespace) -> int:
     if report["state"] != "complete":
         print("details stay on this machine: %s" % (Path(args.output) / "private"), file=sys.stderr)
     print(json.dumps({"state": report["state"], "stopped_by": report["stopped_by"], "server_failure": report.get("server_failure"), "evidence_tier": report["evidence_tier"],
+                      **({"beside_others": True} if report.get("beside_others") else {}),
                       "levels": [{"concurrency": level["concurrency"], **level["summary"], **({key: level[key] for key in ("by_kind", "unexpected_reuse")} if level["by_kind"] else {}),
                                   **{key: level.get(key) for key in ("shortened_prompts", "by_round")}, "slower_at_the_end": slower_at_the_end(level.get("by_round"))}
                                  for level in report["levels"]]}, indent=2))

@@ -59,8 +59,9 @@ def bbeh(per_task: int = 5) -> Dict[str, Any]:
         members = [index for index, name in enumerate(whole["strata"]) if name == task]
         keep += sorted(members, key=lambda index: _rank(panel_id, whole["item_ids"][index]))[:per_task]
     return part(whole, panel_id, sorted(keep),
-                "In each of the %d tasks of bbeh-mini-460-v1, the %d items whose sha256 of '%s:<id>' is smallest, kept in "
-                "the complete panel's order. Fixed before any model was run on this panel." % (len(tasks), per_task, panel_id))
+                "In each of the %d tasks of bbeh-mini-460-v1, the %s whose sha256 of '%s:<id>' is smallest, kept in "
+                "the complete panel's order. Fixed before any model was run on this panel." % (
+                    len(tasks), "%d items" % per_task if per_task > 1 else "item", panel_id))
 
 
 def mrcr(count: int = 48) -> Dict[str, Any]:
@@ -74,7 +75,7 @@ def mrcr(count: int = 48) -> Dict[str, Any]:
 
 
 def planned() -> Dict[str, Dict[str, Any]]:
-    return {"ifbench-100-v1": ifbench(), "bbeh-mini-115-v1": bbeh(), "mrcr-8needle-32k-48-v1": mrcr(),
+    return {"ifbench-100-v1": ifbench(), "bbeh-mini-115-v1": bbeh(), "bbeh-mini-23-v1": bbeh(1), "mrcr-8needle-32k-48-v1": mrcr(),
             "mmlu-pro-compare-200-v1": {"schema_version": "infergrade.public_panel.experimental_v1",
                                         "panel_id": "mmlu-pro-compare-200-v1", "first_of": "mmlu-pro-compare-1000-v1", "count": 200}}
 

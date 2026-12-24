@@ -59,6 +59,11 @@ class OrderTests(unittest.TestCase):
         self.assertNotIn("--share-machine", alone)
         self.assertNotIn("--cards", alone)
         self.assertEqual(alone[-4:], ["--slots", "2", "--terminal-bench", "sample_12"])
+        # The Python for the benchmark tools goes on to every run, and the batch takes the option.
+        named = batch.command(SMALL, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=None, terminal_bench=None, tool_use_diagnostic=False,
+                                                        reply_limit=None, python="/opt/python3.12"), None, False, Path("/runs/s"))
+        self.assertEqual(named[-2:], ["--python", "/opt/python3.12"])
+        self.assertNotIn("--python", alone)
 
 
 STAND_IN = """
@@ -74,6 +79,9 @@ if words[0] == "compare":
 output = Path(words[words.index("--output") + 1])
 cards = words[words.index("--cards") + 1] if "--cards" in words else None
 note(what="start", run=output.name, cards=cards, shared="--share-machine" in words)
+if "minicpm5" in output.name and Path(sys.argv[0]).with_name("refuse-minicpm5").exists():
+    print("capability index: %s holds a run with another setup (reply limit of ifbench)" % output)
+    sys.exit(2)  # refused before anything was written, as `run` refuses a folder with another setup
 time.sleep(0.6)
 output.mkdir(parents=True, exist_ok=True)
 (output / "index-report.json").write_text(json.dumps({"index": {"value": None if "lfm3" in output.name and Path(sys.argv[0]).with_name("no-index-for-lfm3").exists() else 50.0}}))
@@ -82,7 +90,7 @@ note(what="end", run=output.name)
 
 
 class LoopTests(unittest.TestCase):
-    def run_batch(self, cards, extra=(), marker=None):
+    def run_batch(self, cards, extra=(), marker=None, earlier=()):
         import json
         import tempfile
         from unittest import mock
@@ -91,9 +99,13 @@ class LoopTests(unittest.TestCase):
             stand_in.write_text(STAND_IN)
             if marker:
                 (Path(temporary) / marker).write_text("")
+            for name in earlier:  # a report that an earlier call left in this run's folder
+                (Path(temporary) / "runs" / name).mkdir(parents=True)
+                (Path(temporary) / "runs" / name / "index-report.json").write_text(json.dumps({"index": {"value": 61.0}}))
+            self.said = []
             with mock.patch.object(batch, "RUN", [sys.executable, str(stand_in)]), mock.patch.object(batch, "POLL", 0.05), \
                     mock.patch.object(batch, "cards_here", return_value=cards), mock.patch.object(index, "accelerator", return_value="cuda" if cards else "metal"), \
-                    mock.patch("builtins.print"):
+                    mock.patch("builtins.print", lambda *words, **how: self.said.append(" ".join(map(str, words)))):
                 code = batch.main(["--models", "spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b,lfm3-1.7b", "--tier", "quick",
                                    "--folder", str(Path(temporary) / "runs"), *extra])
             events = [json.loads(line) for line in (Path(temporary) / "events.jsonl").read_text().splitlines()]
@@ -126,6 +138,18 @@ class LoopTests(unittest.TestCase):
     def test_a_model_without_an_index_does_not_take_the_comparison_from_the_others(self):
         code, events = self.run_batch(["0", "1"], marker="no-index-for-lfm3")
         self.assertEqual(sorted(name.split("-")[0] for name in events[-1]["runs"]), ["minicpm5", "ornith", "spark"])
+
+    def test_a_refused_run_is_not_compared_by_the_report_an_earlier_call_left(self):
+        # MiniCPM's folder holds a report from an earlier call with another setup. This call's run is refused and writes nothing.
+        code, events = self.run_batch([], marker="refuse-minicpm5", earlier=("minicpm5-15b-a2.5b-q4_k_m-quick", "spark-x2.6-4b-q4_k_m-quick"))
+        self.assertEqual(code, 2)
+        self.assertEqual(sorted(name.split("-")[0] for name in events[-1]["runs"]), ["lfm3", "ornith", "spark"])  # Spark's folder was written anew
+        said = "\n".join(self.said)
+        self.assertIn("not in the comparison: minicpm5-15b-a2.5b-q4_k_m (its run wrote no report (without a full index); the report in its folder is from an earlier call)", said)
+        # A run that ends without an index is named with that reason, and one that leaves nothing with that.
+        code, events = self.run_batch([], marker="no-index-for-lfm3")
+        self.assertIn("not in the comparison: lfm3-1.7b-q4_k_m (it has no index)", "\n".join(self.said))
+        self.assertEqual(batch.left_out_because({"output": Path("/no/such/folder"), "report_before": None, "code": 2}), "it left no report")
 
     def test_one_at_a_time_when_asked_or_without_two_cards(self):
         for cards, extra in ((["0", "1"], ("--one-at-a-time",)), (["0"], ()), ([], ())):

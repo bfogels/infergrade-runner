@@ -25,6 +25,7 @@ too small to compare models.
 | `bfcl-multi-turn-40-v1` | BFCL multi-turn | Inspect, as above | 10 whole tool conversations in each of 4 categories. [Diagnostic only](bfcl_multi_turn.md) |
 | `bfcl-single-turn-40-v1`, `-120-v1`, `-360-v1` | BFCL single-turn | Inspect, as above | 4, 12 or up to 40 single requests with tools in each of 10 categories, 359 in the largest. Each smaller panel is the start of the next. See [BFCL single-turn](bfcl_single_turn.md) |
 | `livecodebench-v6-30-v1`, `-90-v1`, `-168-v1` | LiveCodeBench | EvalScope 1.16.0 | 30, 90 or 168 of the 175 contest problems that release 6 added. Each smaller panel is the start of the next. **Grading runs code that the model wrote,** so the request has to say where: in a sandbox, which on Linux needs Docker, or on the machine itself. See [LiveCodeBench](livecodebench.md) |
+| `tau2-retail-12-v1`, `-36-v1`, `-114-v1` | tau2-bench retail | Inspect, as above | 12, 36 or all 114 customer service conversations with tools. Each smaller panel is the start of the next. A second model plays the customer, and scores compare only between runs with the same one. See [tau2-bench retail](tau2.md) |
 
 **Do not put these scores beside published ones without checking how those were made.** A panel is a part of a benchmark, and
 the settings differ. MMLU-Pro is asked without worked examples, the default of inspect-evals, which also has an option
@@ -273,7 +274,7 @@ that names no `concurrency` is unchanged. Every other panel asks one question at
 
 `model_code` is for [LiveCodeBench](livecodebench.md) panels only: `runs_in_a_sandbox` or `runs_on_this_machine`. They are refused without it, and every other panel is refused with it.
 
-**Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
+**Refused before anything starts:** any protocol but `paired_v1`, SciCode, BFCL, tau2 and LiveCodeBench, fewer `max_sessions` than
 `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),
 and a `prefix_caching` that differs from `prompt_cache`, because vLLM decides about reuse when it starts.
 
@@ -456,7 +457,7 @@ These times are **indicative**. They come from quality runs, on a machine that o
 programs may have used. Use `endpoint-performance` to measure speed. Tokens carry over to
 other machines, but only compare them between files of one model.
 
-BFCL multi-turn conversations and SciCode problems span multiple replies. Their time and token
+BFCL multi-turn conversations, tau2 conversations and SciCode problems span multiple replies. Their time and token
 totals cover the whole item. The token cap applies to each reply, so these reports
 leave the per-item limit and token curve null and record the per-reply limit.
 `check-curve` refuses these panels. SciCode step counts have no binary success label.
@@ -465,8 +466,8 @@ counts distinct problems or conversations and `items_per_side` includes each see
 `reply_counts` counts individual replies on each side. `replies_per_side` is null if
 the counts differ or are unknown. A changed hash identifies a changed item. The number of
 changed replies within it is unknown. BFCL multi-turn timing uses elapsed conversation time
-including tool calls. SciCode uses cumulative model response time and reports
-elapsed problem time separately.
+including tool calls, and tau2 timing also includes the customer's replies. SciCode uses
+cumulative model response time and reports elapsed problem time separately.
 
 `correct_and_finished_within_tokens` is the completion curve of that one run: the share of all
 questions that were correct and finished in fewer than N tokens. It stops at the run's own

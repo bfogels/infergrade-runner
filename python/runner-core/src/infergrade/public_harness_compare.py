@@ -283,9 +283,9 @@ def _valid(score: Any, metric: str) -> bool:
 
 
 def _settings(report: Report, free: Collection[str]) -> Dict[str, Any]:
-    """The recorded settings without the port and without what is free to differ."""
+    """The recorded settings without the ports and without what is free to differ."""
     identity = json.loads(json.dumps(report["identity"]))
-    for path in ("port", *free):
+    for path in ("port", "customer.port", *free):
         *where, last = path.split(".")
         node = identity
         for key in where:
@@ -334,7 +334,7 @@ def weak_spots(report: Report) -> List[str]:
     """
     summary, found = report["summary"], []
     benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
-    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations"}.get(benchmark, "replies")
+    unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations", lane.tau2.BENCHMARK: "conversations"}.get(benchmark, "replies")
     if report["evidence_tier"] != "managed_local_run":
         found.append("the server was not started by Runner, so its model file and settings are unproven")
     if summary["empty_answers"] > MAX_CUT_OFF * summary["scheduled"]:
@@ -459,30 +459,35 @@ def outcome(answer: Mapping[str, Any]) -> Tuple[str, Optional[bool]]:
     return found or ("equivalent_within_margin" if inside else "unresolved"), larger
 
 
-def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: float, alpha: float, withheld: bool, cut_off_counts: Optional[int] = None) -> Dict[str, Any]:
-    """Candidate minus comparator. `cut_off_counts` replaces the change wherever either reply was cut off: -1 lost, 1 won."""
+def changes(before: evidence.Items, after: evidence.Items, metric: str, cut_off_counts: Optional[int] = None) -> Dict[str, List[float]]:
+    """The change of every grade, by question: candidate minus comparator. `cut_off_counts` replaces it wherever either reply was cut off: -1 lost, 1 won."""
     if [item["item_id"] for item in before] != [item["item_id"] for item in after]:  # a pair of two questions would count as a change
         raise lane.HarnessError("the two sides do not hold the same questions in the same order")
-    changes: Dict[str, List[float]] = {}
+    found: Dict[str, List[float]] = {}
     for a, b in zip(before, after):
         cut = a["hit_token_cap"] or b["hit_token_cap"]
-        group = changes.setdefault(str(a["item_id"]), [])
+        group = found.setdefault(str(a["item_id"]), [])
         if metric == lane.scicode.STEPS:
             # Every seed and step of a problem stays in one resampling group.
             steps = lane.scicode.step_changes([a], [b])[a["item_id"]]
             group.extend([cut_off_counts] * len(steps) if cut and cut_off_counts is not None else steps)
         else:
             group.append(cut_off_counts if cut and cut_off_counts is not None else b["scores"][metric] - a["scores"][metric])
-    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS or len(changes) < len(before):  # fractions, or several seeds: whole questions are resampled
-        answer = paired.compare_groups(changes, margin, alpha)
+    return found
+
+
+def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: float, alpha: float, withheld: bool, cut_off_counts: Optional[int] = None) -> Dict[str, Any]:
+    changed = changes(before, after, metric, cut_off_counts)
+    if metric == lane.scicode.STEPS or metric in lane._CONTINUOUS or len(changed) < len(before):  # fractions, or several seeds: whole questions are resampled
+        answer = paired.compare_groups(changed, margin, alpha)
     else:
-        values = [change for (change,) in changes.values()]
+        values = [change for (change,) in changed.values()]
         answer = paired.compare(values.count(1), values.count(-1), len(values), margin, alpha)
     if withheld:
         answer.update(verdict="withheld", change_detected=None)  # also not the "damage" a control has to show
     answer["outcome"], answer["larger_than_margin"] = outcome(answer)
     if metric not in lane._CONTINUOUS:
-        answer["changed_items"] = sorted(item for item, values in changes.items() if any(values))
+        answer["changed_items"] = sorted(item for item, values in changed.items() if any(values))
     return answer
 
 
