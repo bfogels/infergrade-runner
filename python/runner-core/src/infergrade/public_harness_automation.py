@@ -97,8 +97,11 @@ with open(out, "w", encoding="utf-8") as found:
             end = (row["model_output"].get("metadata") or {}).get("end_state")
             grade = {}
             if end is not None:
-                state = {"info": info, "world": WorldState(**end), "initial_state": strip_none_values(info.get("initial_state") or {})}
-                grade = {"partial_credit": partial_credit(state), "pass_rate": task_completed_correctly(state)}
+                try:  # a simulated app can keep a value of the model's that the benchmark's own model of that app refuses to load again
+                    state = {"info": info, "world": WorldState(**end), "initial_state": strip_none_values(info.get("initial_state") or {})}
+                    grade = {"partial_credit": partial_credit(state), "pass_rate": task_completed_correctly(state)}
+                except Exception as error:
+                    grade = {"not_regradable": "%s: %s" % (type(error).__name__, " ".join(str(error).split())[:200])}
             found.write(json.dumps({"domain": domain, "index": row["index"], "task": task, **grade}) + "\n")
 '''
 
@@ -199,14 +202,17 @@ def command(python: Path, panel: Mapping[str, Any], model: str, label: str, gene
 
     The tasks are EvalScope's own choice: its shuffle of each domain with the panel's seed, and the first so many of each.
     The adapter passes the temperature, the reply limit and `extra_body` on to the server, and leaves the seed out. `extra_body`
-    goes into every request as it is, so the seed is put there too.
+    goes into every request as it is, so the seed is put there too. It also leaves out how long the server may be silent, and its
+    client would wait 600 seconds whatever the request says. EvalScope hands `--model-args` to that client as they are, so the
+    time goes there.
     """
     sent = {**generation, "extra_body": {**generation["extra_body"], "seed": generation["seed"]}}
     asked = {BENCHMARK: {"subset_list": list(DOMAINS), "shuffle": True, "extra_params": {"toolset": TOOLSET}}}
     return [str(python), *ISOLATED, "-m", "evalscope.cli.cli", "eval", "--model", model, "--model-id", label, "--eval-type", "openai_api",
             "--api-url", base, "--api-key", "none", "--datasets", BENCHMARK, "--dataset-args", json.dumps(asked),
             "--limit", str(per_domain(panel)), "--seed", str(panel["shuffle_seed"]), "--eval-batch-size", "1",
-            "--generation-config", json.dumps(sent), "--work-dir", str(work), "--no-timestamp", *(["--use-cache", str(work)] if reuse else [])]
+            "--generation-config", json.dumps(sent), "--model-args", json.dumps({"timeout": generation["timeout"]}),
+            "--work-dir", str(work), "--no-timestamp", *(["--use-cache", str(work)] if reuse else [])]
 
 
 def report_fields(panel: Mapping[str, Any]) -> Dict[str, Any]:
@@ -291,13 +297,104 @@ def generations(log: bytes) -> List[Tuple[Optional[int], int]]:
     return found
 
 
-def _accounted(work: Path, order: List[Dict[str, Any]]) -> Dict[int, List[Tuple[Optional[int], int]]]:
+Generation = Tuple[Optional[int], int]  # (tokens of the request, tokens generated), as the server logged them
+
+
+def _read(tasks: Sequence[Mapping[str, Any]], logged: Sequence[Generation], whole: bool, retried: Mapping[int, bool]) -> Tuple[List[Tuple[List[Generation], int]], Optional[int], List[int], Optional[int]]:
+    """Give one attempt's generations to its tasks in order, under one reading of the places that can be read two ways.
+
+    Returns (each task's generations and how many were passed over for it, as far as the reading holds; the number of the task
+    where it stops holding, or None if it holds to the end; the tasks whose last reply can be read two ways; the first task for
+    which a generation was passed over).
+
+    What is certain about a task: its requests grow, because the conversation only grows. A request that was asked again has the
+    length of the try before it, so of several generations in a row with one request length only the last can be a reply that the
+    benchmark took, as long as the task has replies to come. At a task's last reply that is open: the generation after it can be
+    another try, or the next task's first request with the same length by chance. `retried` says for which tasks it is read as a
+    try. After a reply that the server could not read, the tries of that request follow and belong to no reply.
+    """
+    def asked_again(at: int) -> bool:
+        return at + 1 < len(logged) and logged[at][0] is not None and logged[at][0] == logged[at + 1][0]
+
+    blocks, place, open_at, doubt = [], 0, [], None  # type: List[Tuple[List[Generation], int]], int, List[int], Optional[int]
+    for number, task in enumerate(tasks):
+        count, counted = task["model_calls"], task["counted"]
+        if type(count) is not int or count < max(1, task["replies"]) or counted["replies"] > count:
+            return blocks, number, open_at, doubt
+        taken, passed = [], 0  # type: List[Generation], int
+        for reply in range(count):
+            last = reply == count - 1
+            while asked_again(place) and (not last or retried.get(number)):
+                place, passed = place + 1, passed + 1
+            if last and asked_again(place):
+                open_at.append(number)
+            if place >= len(logged):
+                return blocks, number, open_at, doubt
+            taken.append(logged[place])
+            place += 1
+        if _ending(task) == "unreadable_reply" and place < len(logged) and logged[place][0] is not None and (taken[-1][0] is None or logged[place][0] > taken[-1][0]):
+            tries = logged[place][0]
+            while place < len(logged) and logged[place][0] == tries:
+                place, passed = place + 1, passed + 1
+        requests = [request for request, _made in taken if request is not None]
+        if any(before >= after for before, after in zip(requests, requests[1:])) or sum(made for _request, made in taken[:counted["replies"]]) != (counted["output_tokens"] or 0):
+            return blocks, number, open_at, doubt
+        if passed and doubt is None:
+            doubt = number
+        blocks.append((taken, passed))
+    # An attempt that asked everything leaves nothing behind. One that was stopped leaves what its last task had generated.
+    return blocks, (len(tasks) if whole and place != len(logged) else None), open_at, doubt
+
+
+def _assign(tasks: Sequence[Mapping[str, Any]], logged: Sequence[Generation], whole: bool) -> List[Tuple[List[Generation], int]]:
+    """One attempt's generations for its tasks in order, for as many tasks as the log leaves no doubt about.
+
+    Every reading of the open places is tried, the plain one first, in which no generation is passed over at a last reply. If one
+    reading alone holds to the end, that is the answer. If several do, they agree up to the first place that was read two ways,
+    and nothing is said from that task on. If none does, nothing is said from the first task where the plain reading stops
+    holding, or where it passed a generation over or left a place open, and nothing at all if what does not fit is a generation
+    left over at the end.
+    """
+    budget = [200]  # readings tried. Open places are rare, and a log with more than this many readings is not one to trust
+
+    def first_that_holds(fixed: Dict[int, bool]) -> Optional[Tuple[List[Tuple[List[Generation], int]], List[int], Dict[int, bool]]]:
+        """The first reading that holds to the end among those that agree with `fixed`, trying the plain choice first at every later place."""
+        chosen, low = dict(fixed), max(fixed, default=-1)
+        while budget[0] > 0:
+            budget[0] -= 1
+            blocks, failed, open_at, _doubt = _read(tasks, logged, whole, chosen)
+            if failed is None:
+                return blocks, open_at, chosen
+            still = [number for number in open_at if low < number <= failed and not chosen.get(number)]
+            if not still:
+                return None
+            chosen = {number: value for number, value in chosen.items() if number < still[-1]}
+            chosen[still[-1]] = True
+        return None
+
+    found = first_that_holds({})
+    if found is None:
+        blocks, failed, open_at, doubt = _read(tasks, logged, whole, {})
+        if failed == len(tasks):  # every task could be read, and a generation is left over that none of them owns: it can lie anywhere
+            return []
+        return blocks[:min(place for place in (failed, doubt, open_at[0] if open_at else None) if place is not None)]
+    blocks, open_at, chosen = found
+    for number in open_at:  # can this last reply also be read as a try that was asked again, with everything before it read as it is?
+        if budget[0] <= 0 or first_that_holds({**{earlier: value for earlier, value in chosen.items() if earlier < number}, number: True}) is not None:
+            return blocks[:number]
+    return blocks
+
+
+def _accounted(work: Path, order: List[Dict[str, Any]], scheduled: int = 0) -> Dict[int, Tuple[List[Generation], int]]:
     """The server's own record of each saved task's replies, by the task's place in `order`, which is the order in which they were asked.
 
+    For each such task: its replies' generations, and how many generations were passed over for it.
     The harness saves no length of a single reply. A managed server logs every generation, tasks are asked one at a time, and
     run.json says where each attempt begins in that log and how many tasks were saved before it. So the generations of an attempt
-    belong to its tasks in order, as many to each as it had replies. This holds only if their lengths add up to what the
-    benchmark counted for the task. From the first task where they do not, nothing of that attempt is taken.
+    belong to its tasks in order, as many to each as the benchmark says it made calls for. That is held against what is certain:
+    a task's requests grow, the lengths of the replies that the benchmark counted add up to its figure, a request that was asked
+    again left a generation that no reply owns, and an attempt that asked every task leaves nothing over (`_read`, `_assign`).
+    From the first task about which the log leaves a doubt, nothing of that attempt is taken, and those tasks have no outcome.
     A task that was under way when an attempt was stopped left generations behind and was not saved. They come last and are left over.
     So do those of tasks that a later attempt asked again (`ask_again`): an attempt's tasks end where the next one's begin.
     """
@@ -305,24 +402,39 @@ def _accounted(work: Path, order: List[Dict[str, Any]]) -> Dict[int, List[Tuple[
     if not record.is_file() or not log.is_file():
         return {}
     attempts = [attempt for attempt in lane._load(record)["attempts"] if type(attempt.get("server_log_start")) is int and type(attempt.get("items_already_answered")) is int]
-    data, found = log.read_bytes(), {}  # type: bytes, Dict[int, List[Tuple[Optional[int], int]]]
+    data, found = log.read_bytes(), {}  # type: bytes, Dict[int, Tuple[List[Generation], int]]
     for number, attempt in enumerate(attempts):
-        later = attempts[number + 1] if number + 1 < len(attempts) else {"server_log_start": len(data), "items_already_answered": len(order)}
-        logged, place = generations(data[attempt["server_log_start"]:later["server_log_start"]]), 0
+        later = attempts[number + 1] if number + 1 < len(attempts) else {"server_log_start": len(data)}
         end = min([one["items_already_answered"] for one in attempts[number + 1:]] + [len(order)])  # a later attempt can begin before this one did
-        for position in range(attempt["items_already_answered"], end):
-            task = order[position]
-            count, counted = task["model_calls"], task["counted"]
-            taken = logged[place:place + count] if type(count) is int and count >= task["replies"] else []
-            if not taken or len(taken) != count or counted["replies"] > count or sum(made for _request, made in taken[:counted["replies"]]) != (counted["output_tokens"] or 0):
-                break
-            found[position], place = taken, place + count
+        first = attempt["items_already_answered"]
+        # Only the last attempt can have asked every task to its end, and only if every scheduled task is saved.
+        whole = number + 1 == len(attempts) and scheduled > 0 and len(order) == scheduled
+        for offset, block in enumerate(_assign(order[first:end], generations(data[attempt["server_log_start"]:later["server_log_start"]]), whole)):
+            found[first + offset] = block
     return found
 
 
+def _ending(found: Mapping[str, Any]) -> str:
+    """How a saved task ended. The benchmark stops a task when a reply holds no call, after its 50th reply, and at an error.
+
+    A request that a server refused as too long ends it too, with or without an error, and then it holds fewer replies.
+    The model's own errors are looked for first: llama-server's error for a reply that it cannot read quotes the reply, and words
+    of the model's such as "context length" must not pass for a server's refusal.
+    """
+    if found["error"]:
+        own = next((name for name, pattern in _MODELS_OWN if pattern.search(found["error"])), None)
+        return own or ("context" if _CONTEXT.search(found["error"]) else "error")
+    return "stop" if found["ends_with_words"] else "turn_limit" if found["ends_with_calls"] and found["replies"] >= TURNS else \
+        "context" if found["ends_with_calls"] or not found["replies"] else "unfinished"
+
+
 def _outcome(found: Mapping[str, Any], logged: Optional[List[Tuple[Optional[int], int]]], panel: Mapping[str, Any], index: int, token_cap: int,
-             context: Any, review: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
-    """One outcome for one whole task. Raises ValueError if it is not the pinned task, asked and graded as the benchmark does."""
+             context: Any, review: Optional[Mapping[str, Any]], passed_over: int = 0) -> Dict[str, Any]:
+    """One outcome for one whole task. Raises ValueError if it is not the pinned task, asked and graded as the benchmark does.
+
+    `passed_over` is how many generations of the server's log belong to this task and to none of its replies: tries of a request
+    that was asked again.
+    """
     item = panel["item_ids"][index]
     if found["task"] != item or found["sent_sha256"] != panel["sent_sha256"][index]:
         raise ValueError("saved task %s is not the pinned one, or was not asked as the benchmark asks it" % item)
@@ -334,14 +446,7 @@ def _outcome(found: Mapping[str, Any], logged: Optional[List[Tuple[Optional[int]
     if review is not None and ((review["sample_score"].get("sample_metadata") or {}).get("task") != item or _review_talk(review) != found["talk_sha256"]
                                or (value.get(PASS), value.get(PARTIAL)) != (metrics.get("task_completed_correctly"), metrics.get("partial_credit"))):
         raise ValueError("the saved grade for task %s is for another record" % item)
-    own = next((name for name, pattern in _MODELS_OWN if pattern.search(found["error"])), None)
-    # How the task ended. The benchmark stops a task when a reply holds no call, after its 50th reply, and at an error.
-    # A request that a server refused as too long ends it too, with or without an error, and then it holds fewer replies.
-    if found["error"]:
-        ended = "context" if _CONTEXT.search(found["error"]) else own or "error"
-    else:
-        ended = "stop" if found["ends_with_words"] else "turn_limit" if found["ends_with_calls"] and found["replies"] >= TURNS else \
-            "context" if found["ends_with_calls"] or not found["replies"] else "unfinished"
+    ended = _ending(found)
     lengths = [made for _request, made in logged or []]
     read = [request for request, _made in logged or []]
     endings = found["counted"]["endings"] + [None] * (len(lengths) - found["counted"]["replies"])  # the benchmark kept no ending for the rest
@@ -371,6 +476,7 @@ def _outcome(found: Mapping[str, Any], logged: Optional[List[Tuple[Optional[int]
         "largest_request_tokens": max(read) if _total(read) is not None else None,
         "tool_calls": found["tool_calls"], "tool_calls_not_json": found["tool_calls_not_json"],
         "replies_cut_off": cut, "replies_cut_by_the_context": full,
+        "generations_passed_over": passed_over,  # what the server generated for a request of this task that was then asked again
         "empty_answer": found["empty"] or ended == "empty_reply", "reasoning_characters": found["reasoning_characters"], "inline_think_tag": found["inline_think_tag"],
         "checks": found["checks"],  # how many of the task's checks counted and passed. The benchmark leaves out a check that already held before the task began
         "counted_by_the_benchmark": {name: found["counted"][name] for name in ("replies", "input_tokens", "output_tokens")},
@@ -405,7 +511,7 @@ def ingest(work: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[st
     context = lane._load(record)["identity"]["server"].get("context_tokens") if record.is_file() else None
     # Only a start of the asking order can be told apart in the server's log.
     order = [read[place] for place in places] if places == single and places == sorted((d, i) for d in range(len(DOMAINS)) for i in range(count))[:len(places)] else []
-    accounted = _accounted(work, order)
+    accounted = _accounted(work, order, len(panel["item_ids"]))
     items = []
     for index, item in enumerate(panel["item_ids"]):
         place = (index % len(DOMAINS), index // len(DOMAINS))
@@ -413,7 +519,8 @@ def ingest(work: Path, panel: Mapping[str, Any], token_cap: int) -> List[Dict[st
             items.append({"item_id": item, "stratum": panel["strata"][index], "status": "duplicated" if place in places else "missing", "scores": None})
             continue
         review = (logged["reviews"].get(place) or [None])[0]
-        items.append(_outcome(read[place], accounted.get(places.index(place)) if order else None, panel, index, token_cap, context, review))
+        taken, passed_over = accounted.get(places.index(place), (None, 0)) if order else (None, 0)
+        items.append(_outcome(read[place], taken, panel, index, token_cap, context, review, passed_over))
     return items
 
 
@@ -429,6 +536,46 @@ def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> O
     Every other task without a grade is left to the lane's rule for items without a grade.
     """
     return SERVER_FAILED if any(item.get("no_outcome") == SERVER_FAILED for item in items) else None
+
+
+def _most_without_a_grade(panel: Mapping[str, Any]) -> int:
+    """The most tasks without a grade that a score of this panel could stand beside, whatever the score turns out to be."""
+    return max(1, int(lane.MOST_WITHOUT_A_GRADE * len(panel["item_ids"])))
+
+
+def stop_asking(work: Path, panel: Mapping[str, Any], token_cap: int) -> Optional[str]:
+    """While a run is under way: why it can no longer have a score, by the name its attempt then ends with. None while it still can.
+
+    A task that a server's failure ended leaves the run without a score at once, and the same command continues the run from
+    that task. So do more tasks without a usable grade than a score can stand beside: the harness holds them as finished. Only
+    what cannot change any more is counted. What the server's log says about a task can still change while the run goes on.
+    """
+    try:
+        items = ingest(work, panel, token_cap)
+    except ValueError:
+        return None  # not the pinned tasks. The run reads them again when it ends, and refuses with the reason
+    if any(item.get("no_outcome") == SERVER_FAILED for item in items):
+        return SERVER_FAILED
+    settled = sum(item.get("no_outcome") in NO_OUTCOME[3:] for item in items)
+    return lane.TOO_MANY_WITHOUT_A_GRADE if settled > _most_without_a_grade(panel) else None
+
+
+def resume_problem(work: Path, panel: Mapping[str, Any], token_cap: int) -> Optional[str]:
+    """Why the run in this folder cannot be continued to a score: too many of its saved tasks have no grade that can be used.
+
+    The harness holds each of them as finished and would not ask it again, so every continued run would end the same way.
+    Called after `ask_again`, which has taken out the tasks that a server's failure ended.
+    """
+    try:
+        items = ingest(work, panel, token_cap)
+    except ValueError:
+        return None
+    lost = Counter(item["no_outcome"] for item in items if item.get("no_outcome"))
+    if sum(lost.values()) <= _most_without_a_grade(panel):
+        return None
+    return ("this run cannot have a score any more: %d of its saved tasks have no grade that can be used (%s), a score of this panel can stand beside at most %d, "
+            "and the harness would not ask them again. Start again in a new folder" % (
+                sum(lost.values()), ", ".join("%d %s" % (count, name) for name, count in sorted(lost.items())), _most_without_a_grade(panel)))
 
 
 def ask_again(work: Path, panel: Mapping[str, Any], token_cap: int) -> int:
@@ -530,6 +677,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any]) 
     for index, item in enumerate(panel["item_ids"]):
         row = found.get((DOMAINS[index % len(DOMAINS)], index // len(DOMAINS))) or {}
         if row.get("task") != item:
-            raise lane.HarnessError("regrading did not see the saved task %s" % item)
-        grades.append({name: float(row[name]) for name in METRICS if name in row})
+            raise lane.RescoreError("regrading did not see the saved task %s" % item, lane.REGRADE_CONTRADICTED)
+        # One task that cannot be loaded again must not cost the others their regrade. The lane leaves it out and says so.
+        grades.append({lane.NOT_REGRADABLE: row["not_regradable"]} if "not_regradable" in row else {name: float(row[name]) for name in METRICS if name in row})
     return grades

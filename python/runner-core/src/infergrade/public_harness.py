@@ -122,6 +122,7 @@ _KINDS = {"no_reply_saved": "without a saved reply", "no_usable_reply": "whose s
 # The two kinds of a regrade that did not end with grades. Only the first says that a score is wrong.
 REGRADE_CONTRADICTED, REGRADE_NOT_RUN = "report_contradicts_its_saved_files", "could_not_run"
 REGRADE_FAILED = "rescore-failed.json"  # what `rescore` leaves in a run's folder when it ends with neither
+NOT_REGRADABLE = "not_regradable"  # in place of an item's grades in a regrade: why the harness could not grade this one again
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
     "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
@@ -182,6 +183,7 @@ class RescoreError(HarnessError):
     def __init__(self, message: str, kind: str) -> None:
         super().__init__(message)
         self.kind = kind
+        self.partial: Optional[Dict[str, Any]] = None  # what was graded again all the same, where only some items could not be
 
 
 # Request -----------------------------------------------------------------------
@@ -1686,6 +1688,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             _trim_partial_line(path)
     if previous and panel["benchmark"] == automation.BENCHMARK:  # a task that a server's failure ended is asked again, with those after it
         automation.ask_again(asking, panel, request["limits"]["output_tokens_per_item"])
+        if automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]):
+            raise HarnessError(automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]))
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
                       ingest(asking, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
@@ -1775,6 +1779,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if own_check and reason is None:
                         early = ingest(work, label, panel, rows, reply)
                         reason = documents.run_problem(request, panel, early, None) if panel["benchmark"] == documents.BENCHMARK else mrcr.run_problem(reply, panel, early)
+                if answered != shown and reason is None and panel["benchmark"] == automation.BENCHMARK:  # no more tasks are asked for a score that cannot be
+                    reason = automation.stop_asking(asking, panel, reply)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
@@ -2008,7 +2014,8 @@ def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = Fal
         with contextlib.suppress(OSError, ValueError, LookupError, TypeError):  # a folder without a readable report gets no note
             report = _load(output / "report.json")
             write_json_atomic(str(output / REGRADE_FAILED), {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"],
-                                                             "report_sha256": _digest(report), "kind": error.kind, "reason": str(error)})
+                                                             "report_sha256": _digest(report), "kind": error.kind, "reason": str(error),
+                                                             **({"partial": error.partial} if getattr(error, "partial", None) else {})})
         raise
     with contextlib.suppress(OSError):
         (output / REGRADE_FAILED).unlink()
@@ -2081,11 +2088,14 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
         # SuperGPQA pins only a dataset here, not a separate scorer.
         has_scorer = "run_eval.py" in spec["scorers"].get(benchmark, {}).get("files", {})
         official = _authors_grades(home, private, scratch, panel, label) if has_scorer else None
+    # Items that the harness could not grade again are left out of the comparison, by name and with the reason.
+    unread = {str(item): grade[NOT_REGRADABLE] for item, grade in zip(panel["item_ids"], again) if NOT_REGRADABLE in grade}
     comparison = {}
     for metric in metrics:
         first = [(scores or {}).get(metric) for scores in original]  # None: the run gave this item no grade, and counted it as not right
         held = [value for value in first if value is not None]
-        comparison[metric] = {"run": math.fsum(held) / len(first) if metric in _CONTINUOUS else int(sum(held)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
+        compared = [None if NOT_REGRADABLE in g else value for value, g in zip(first, again)]
+        comparison[metric] = {"run": math.fsum(held) / len(first) if metric in _CONTINUOUS else int(sum(held)), "harness_regrade_mismatches": _differences(panel, compared, [g.get(metric) for g in again])}
         if official:
             comparison[metric].update(authors_scorer=int(sum(value for value, own in zip(official[metric], first) if own is not None)),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
@@ -2099,6 +2109,14 @@ def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dic
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
               # None: no separate scorer is pinned for this benchmark, so nothing independent was checked.
               "authors_scorer_identical": not any(v["authors_scorer_mismatches"] for v in comparison.values()) if official else None}
+    if unread and result["harness_regrade_identical"]:
+        # Not a regrade of the whole run, so no rescore.json says that it matched. The rest is in the note that `rescore` leaves.
+        told = RescoreError("%d of %d items could not be graded again (%s). The other %d got the same grades as in the run" % (
+            len(unread), len(original), "; ".join("%s: %s" % one for one in sorted(unread.items())[:3]), len(original) - len(unread)), REGRADE_NOT_RUN)
+        told.partial = {"items": len(original), "regraded": len(original) - len(unread), NOT_REGRADABLE: unread, "metrics": comparison}
+        raise told
+    if unread:
+        result[NOT_REGRADABLE] = unread
     write_json_atomic(str(output / "rescore.json"), result)
     return result
 

@@ -733,8 +733,26 @@ class RunTests(unittest.TestCase):
                         {"_record_problem": "run.json holds other settings"}, {"_saved_log_problem": "server_log_does_not_account_for_every_reply"}):
             self.assertEqual(kind_of(**patched)[0], lane.REGRADE_CONTRADICTED, patched)
         log = self.out / "private/harness/reviews/stand-in/ifbench_default.jsonl"
+        as_saved = log.read_bytes()
         log.write_text(log.read_text().replace("1.0", "0.0"))
         self.assertEqual(kind_of(), (lane.REGRADE_CONTRADICTED, "saved log changed since the run: harness/reviews/stand-in/ifbench_default.jsonl"))
+        log.write_bytes(as_saved)
+        # An item that the harness cannot grade again does not cost the others their regrade. It is named, nothing says that the whole run
+        # matched, and the kind is the one that says nothing against the score.
+        first, rest = report["items"][0]["item_id"], [item["scores"] for item in report["items"][1:]]
+        (self.out / "rescore.json").unlink()
+        kind, said = kind_of(_regrade_evalscope=[{lane.NOT_REGRADABLE: "ValidationError: it cannot be loaded"}, *rest])
+        self.assertEqual((kind, said), (lane.REGRADE_NOT_RUN, "1 of 4 items could not be graded again (%s: ValidationError: it cannot be loaded). The other 3 got the same grades as in the run" % first))
+        left = lane.failed_regrade(self.out, report)["partial"]
+        self.assertEqual((left["items"], left["regraded"], left[lane.NOT_REGRADABLE], left["metrics"]["prompt_level_loose"]["harness_regrade_mismatches"]),
+                         (4, 3, {first: "ValidationError: it cannot be loaded"}, []))
+        self.assertFalse((self.out / "rescore.json").exists())
+        # If another item's grade differs, that is the finding: the regrade ends with grades, says that they differ, and names the item it left out.
+        other = [{lane.NOT_REGRADABLE: "ValidationError: it cannot be loaded"}, {name: 1.0 - value for name, value in rest[0].items()}, *rest[1:]]
+        with mock.patch.object(lane, "_regrade_evalscope", return_value=other), mock.patch.object(lane, "_authors_grades", return_value=grades["_authors_grades"]):
+            again = lane.rescore(self.out, cache)
+        self.assertEqual((again["harness_regrade_identical"], again[lane.NOT_REGRADABLE], again["metrics"]["prompt_level_loose"]["harness_regrade_mismatches"]),
+                         (False, {first: "ValidationError: it cannot be loaded"}, [report["items"][1]["item_id"]]))
         # A folder without a readable report gets no note, and still says which kind it was.
         with self.assertRaises(lane.RescoreError) as refused:
             lane.rescore(self.work / "nothing", cache)

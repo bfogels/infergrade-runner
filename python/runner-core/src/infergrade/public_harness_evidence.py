@@ -103,8 +103,15 @@ def same(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
-def generation_problem(attempts: Sequence[Mapping[str, Any]], items: Items, *, many_replies: bool) -> Optional[str]:
-    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it."""
+def generation_problem(attempts: Sequence[Mapping[str, Any]], items: Items, *, many_replies: bool, most_replies_per_item: Optional[int] = None) -> Optional[str]:
+    """Require server coverage even on resume. An interrupted attempt can lose one reply before saving it.
+
+    Where an item is many replies, an item that was under way when an attempt was stopped is asked again from its first message,
+    so the attempt can have left as many generations as an item has replies: the benchmark's own most (`most_replies_per_item`,
+    for a caller that knows it), and never fewer than the longest item of this run. A request that the harness asked again left
+    a generation too, and each item says how many (`failed_attempts`, `generations_passed_over`). For single replies nothing
+    of this applies, and the allowance stays one reply for each interrupted attempt.
+    """
     if not attempts:
         return "the report has no attempts"
     generated = 0
@@ -114,15 +121,17 @@ def generation_problem(attempts: Sequence[Mapping[str, Any]], items: Items, *, m
         if type(count) is not int or count < 0:
             return "an attempt has no valid server generation count"
         generated += count
-    required = len(items)
+    required, spare = len(items), len(attempts) - 1
     if many_replies:
         lengths = [item.get("reply_tokens") for item in items]
         if any(not isinstance(tokens, list) or not tokens for tokens in lengths):
             return "a multi-reply item lacks its per-reply record"
         required = sum(len(tokens) for tokens in lengths)
+        asked_again = sum(count for item in items for count in (item.get("failed_attempts"), item.get("generations_passed_over")) if type(count) is int and count > 0)
+        spare = (len(attempts) - 1) * max(most_replies_per_item or 0, *map(len, lengths)) + asked_again
     if generated < required:
         return "the server logged only %d generations for %d replies" % (generated, required)
-    if generated > required + len(attempts) - 1:
+    if generated > required + spare:
         return "the server generated %d replies for %d questions, so some were asked again" % (generated, len(items))
     return None
 
