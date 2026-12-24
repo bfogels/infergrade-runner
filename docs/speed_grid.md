@@ -47,8 +47,6 @@ gives no estimate and says why; then nothing is ruled out beforehand.
 ## On the server with two cards
 
 ```bash
-git pull
-python3 scripts/speed_grid.py plan --model ornith-1.5-35b-a3b --cards 0,1
 python3 scripts/speed_grid.py run  --model spark-x2.6-4b --cards 0 --quick     # a few minutes: does it work here?
 python3 scripts/speed_grid.py run  --model spark-x2.6-4b --cards 0             # one card
 python3 scripts/speed_grid.py run  --model spark-x2.6-4b --cards 0,1           # the same model split across both
@@ -58,6 +56,8 @@ python3 scripts/speed_grid.py run  --model /models/my-model.gguf --cards 1 --con
 
 Each choice of cards gets its own folder, `speed-runs/<model>-cards-0` and so on, with
 `speed-grid-report.txt`, `.json` and `.html`. Cards are numbered as `nvidia-smi` numbers them.
+Models and the server are kept in `speed-runs/files`. To use the ones an index run has already
+fetched, add `--files index-runs/files` to every command.
 Run one grid at a time: a second model server on the machine makes the times worthless. If one must run
 beside other work, `--share-machine` starts anyway and the report says that its times are no evidence.
 
