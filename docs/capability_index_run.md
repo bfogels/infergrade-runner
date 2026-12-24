@@ -14,8 +14,8 @@ python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/
 `report` writes the report again from the saved runs.
 
 Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench
-and [MRCR](mrcr.md), Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro, BBEH mini and
-[SciCode](public_harness_lane.md#scicode). The command starts the pinned llama-server,
+and [MRCR](mrcr.md), Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro, BBEH mini,
+[SciCode](public_harness_lane.md#scicode) and [BFCL single-turn](bfcl_single_turn.md). The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
 
@@ -67,18 +67,20 @@ A tier is a time budget. Every panel is fixed, and each is a draw from the same 
 shares per task, never by what a model answered. The standard panels are parts of the full ones; the quick
 panels are smaller draws of their own.
 
-| Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | Interval of one score, about | What it is for |
-|---|---|---|---|---|---|---|---|
-| `quick` | 30 | 28 | 46 | 24 | 6 problems, 23 steps | ±15 to 20 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
-| `standard` | 100 | 200 | 115 | 48 | 20 problems, 83 steps | ±7 to 13 points | A usable first number |
-| `full` | 300 | 1,000 | 460 | 98 | 59 problems, 268 steps | ±3 to 9 points | The complete planned panels |
+| Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | BFCL single-turn | Interval of one score, about | What it is for |
+|---|---|---|---|---|---|---|---|---|
+| `quick` | 30 | 28 | 46 | 24 | 6 problems, 23 steps | 40 | ±15 to 20 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
+| `standard` | 100 | 200 | 115 | 48 | 20 problems, 83 steps | 120 | ±7 to 13 points | A usable first number |
+| `full` | 300 | 1,000 | 460 | 98 | 59 problems, 268 steps | 359 | ±3 to 9 points | The complete planned panels |
 
 The mid-sized panels `ifbench-100-v1` and `bbeh-mini-115-v1` are chosen from the complete ones by a hash of each
 item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`).
 `mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`. MRCR is OpenAI's
 set with 8 needles in conversations of 16,385 to 32,768 tokens, 98 in all, in a fixed hash order; the smaller
 tiers take its first 24 and 48. SciCode's standard tier is the first 20 of the 59 problems of `scicode-59-v1`,
-which are in a hash order too; the quick tier's 6 problems are not among them.
+which are in a hash order too; the quick tier's 6 problems are not among them. BFCL single-turn takes the first
+4, 12 or 40 items of each of its ten categories in one hash order, so each tier's panel is the start of the next.
+Two categories have fewer than 40 items, which makes the largest panel 359.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Where Docker is
 not running, the command says so, leaves SciCode out, and the report shows coding as not measured. Its first
@@ -94,9 +96,9 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 | | |
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
-| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 8,192 for each step. See below. `--reply-limit ifbench=32768` changes one |
+| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192, SciCode 8,192 for each step, BFCL single-turn 8,192. See below. `--reply-limit ifbench=32768` changes one |
 | Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens. SciCode: 49,152, for a whole problem with all its steps |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations and SciCode's problems are always asked one at a time |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations, SciCode's problems and BFCL's requests are always asked one at a time |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
 
@@ -142,11 +144,24 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 - **This path has not run on real hardware from this command yet.** The lane under it ran one task on a Mac
   under emulation. Treat the first run as a test of the path.
 
-## Tool use, as a diagnostic on request
+## Tool use
+
+Every tier asks [BFCL single-turn](bfcl_single_turn.md): one request with tools on offer, one reply. The harness
+offers the tools through the server's own tool-calling interface and compares the model's calls with the
+benchmark's answer key, with its copy of the authors' matcher. Ten categories count the same: one call, a choice
+among several tools, several calls at once, their live-data versions, and two in which no tool fits.
+
+- **A model that never calls a tool scores 20%,** because in those two categories no call is the right reply.
+  The report draws that floor and says when a score is not clearly above it.
+- **58 of the benchmark's 3,475 items are left out of the draw,** fixed before any model ran: 46 for which the
+  harness marks the benchmark's own answer wrong, and 12 that send the same request as another item.
+- **An answer that is right in another way than the key lists counts as wrong.** Nobody has measured how often
+  that happens with this harness, so read small differences between models with care.
+
+### BFCL multi-turn, a diagnostic on request
 
 `--tool-use-diagnostic` adds [BFCL multi-turn](bfcl_multi_turn.md): 40 whole conversations in which the model
-has to call tools. The report shows its score beside the index and never counts it, and the tool-use category
-stays "not measured". The reason is the benchmark's checker, which can fail a good conversation; the lane gives
+has to call tools. The report shows its score beside the index and never counts it. The reason is the benchmark's checker, which can fail a good conversation; the lane gives
 this panel weight 0 everywhere, and this command follows the lane's own list, not only its own. It takes about
 an hour on a fast card, because each of some 400 replies reads the whole conversation again.
 
@@ -183,31 +198,31 @@ to the server.
 The layout, with made-up numbers:
 
 ```
-INDEX     56.2   (95% interval 46.9 to 65.5)   all components of this run
-          Mean of 2 of the draft index's 4 categories, each the mean of its components:
+INDEX     61.7   (95% interval 54.4 to 69.0)   all components of this run
+          Mean of 3 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     62.5   from MMLU-Pro, BBEH mini
             Context and instructions    50.0   from IFBench, MRCR
             Coding                         -   not measured (SciCode, Terminal-Bench)
-            Tool use                       -   not measured (no component yet)
+            Tool use                    72.5   from BFCL single-turn
           Compare it only with an index from the same tier and the same components.
 
-component       panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
-IFBench         ifbench-100-v1               50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
+component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
+IFBench          ifbench-100-v1               50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
 ...
 Read before using a score:
-  BBEH mini       14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that
-                  ended on their own, 31 passed
+  BBEH mini        14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that
+                   ended on their own, 31 passed
 
 Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
 (right answers, or for MRCR the sum of its scores):
-  IFBench         1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, points they earned: 0)
+  IFBench          1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, points they earned: 0)
 ```
 
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
-  category the mean of its components that have a score. The draft has four categories of equal weight. This run
-  measures up to three of them: reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench,
-  MRCR) and coding (SciCode where Docker runs, and Terminal-Bench on request). No tool-use component exists
-  yet, so the number says nothing about tool use, and without Terminal-Bench nothing about agentic coding.
+  category the mean of its components that have a score. The draft has four categories of equal weight:
+  reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench, MRCR), coding (SciCode where
+  Docker runs, and Terminal-Bench on request) and tool use (BFCL single-turn). Tool use is single requests only,
+  and without Terminal-Bench the number says nothing about agentic coding.
 - **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.

@@ -44,7 +44,7 @@ from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.capability_index_run.candidate_1"
-INDEX = "capability-index-v1.0-candidate.1"
+INDEX = "capability-index-v1.0-candidate.2"  # .2 counts tool use: BFCL single-turn
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -75,6 +75,12 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
     # minutes to hours, so it belongs to no tier. Linux on x86_64 with Docker only.
     "terminal_bench": {"name": "Terminal-Bench", "category": "coding", "agent": True, "one_at_a_time": True, "needs_docker": True,
                        "harness": "harbor", "reply": 8192, "context": 65536, "turns": 100, "tokens_guess": 60000, "floor": 0.0},
+    # BFCL single-turn: one request with tools on offer and one reply, checked against the benchmark's answer key by the
+    # harness's copy of the authors' matcher. Ten categories, the same number of items from each where there are enough.
+    # In two of them the right reply calls no tool, so a model that never calls one scores their share of the panel. That
+    # share is the floor here, read from the panel (docs/bfcl_single_turn.md). Asked one at a time, as the lane requires.
+    "bfcl_single": {"name": "BFCL single-turn", "category": "tool_use", "metric": "correct", "one_at_a_time": True,
+                    "harness": "inspect", "reply": 8192, "tokens_guess": 1500, "floor": 0.2, "floor_strata": ("irrelevance", "live_irrelevance")},
     # BFCL multi-turn: whole conversations with tools. A diagnostic: its checker can fail good conversations, so the lane
     # gives it weight 0 everywhere (docs/bfcl_multi_turn.md). Only on request (--tool-use-diagnostic), shown beside the
     # index and never counted in it. About 400 replies that each read the whole conversation again.
@@ -84,22 +90,22 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
 ON_REQUEST = {"bfcl": "bfcl-multi-turn-40-v1"}  # in no tier
 # The order in which a run asks, unless --components names another: the quickest first, so that most of a report is there
 # early. BBEH mini comes last of the tier's own: with thinking on, small models write to the reply limit on most of it.
-RUN_ORDER = ("mmlu_pro", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl", "terminal_bench")
+RUN_ORDER = ("mmlu_pro", "bfcl_single", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl", "terminal_bench")
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
               "coding": "Coding", "tool_use": "Tool use"}
-NOT_IN_THIS_RUN = {"tool_use": ["no component yet"]}
+NOT_IN_THIS_RUN: Dict[str, List[str]] = {}  # a category for which no component exists yet, and why
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 # A tier is a time budget. Each panel is fixed, and the smaller ones are parts of the complete ones.
 TIERS: Dict[str, Dict[str, str]] = {
     "quick": {"ifbench": "ifbench-30-v1", "mmlu_pro": "mmlu-pro-28-v1", "bbeh_mini": "bbeh-mini-46-v1", "mrcr": "mrcr-8needle-32k-24-v1",
-              "scicode": "scicode-6-v1"},
+              "scicode": "scicode-6-v1", "bfcl_single": "bfcl-single-turn-40-v1"},
     "standard": {"ifbench": "ifbench-100-v1", "mmlu_pro": "mmlu-pro-compare-200-v1", "bbeh_mini": "bbeh-mini-115-v1", "mrcr": "mrcr-8needle-32k-48-v1",
-                 "scicode": "scicode-20-v1"},
+                 "scicode": "scicode-20-v1", "bfcl_single": "bfcl-single-turn-120-v1"},
     "full": {"ifbench": "ifbench-300-v1", "mmlu_pro": "mmlu-pro-compare-1000-v1", "bbeh_mini": "bbeh-mini-460-v1", "mrcr": "mrcr-8needle-32k-v1",
-             "scicode": "scicode-59-v1"},
+             "scicode": "scicode-59-v1", "bfcl_single": "bfcl-single-turn-360-v1"},
 }
 PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
 PROMPT_ROOM = 8192  # context beside the reply, for the question and the chat template
@@ -319,7 +325,8 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
     """Context for one question in progress: the reply and room for the question. llama-server rounds each slot's
     context up to a multiple of 256 and the lane wants the exact figure confirmed, so this is a multiple of 1,024."""
     room = int(LONG_PROMPT_MARGIN * max(panel["prompt_tokens"])) if panel and "prompt_tokens" in panel else PROMPT_ROOM
-    return -(-(reply + room) // 1024) * 1024
+    least = (panel or {}).get("min_context_tokens") or 0  # a panel can name the least it runs with, whatever the reply limit
+    return -(-max(reply + room, least) // 1024) * 1024
 
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
@@ -532,6 +539,15 @@ def scheduled(panel: Mapping[str, Any]) -> int:
     return sum(panel["steps"]) if "steps" in panel else len(panel["item_ids"])
 
 
+def floor_of(component: str, panel: str) -> float:
+    """What a model scores on this panel without the skill it measures. See COMPONENTS."""
+    spec = COMPONENTS[component]
+    if "floor_strata" not in spec:
+        return spec["floor"]
+    strata = lane.load_panel(panel)["strata"]
+    return sum(stratum in spec["floor_strata"] for stratum in strata) / len(strata)
+
+
 def size_of(component: str, panel: str) -> int:
     """What a component's score is a share of: questions, SciCode steps or Terminal-Bench tasks."""
     if COMPONENTS[component].get("agent"):
@@ -570,7 +586,7 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
 
 def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any]) -> Dict[str, Any]:
     spec = COMPONENTS[component]
-    result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": spec["floor"],
+    result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": floor_of(component, panel),
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
                               # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic.
                               "diagnostic": bool(spec.get("diagnostic")) or (not spec.get("agent") and lane.load_panel(panel)["benchmark"] in lane.DIAGNOSTIC),
@@ -665,7 +681,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score%s" % (
             one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ","), ended))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
-        said.append("not clearly above %s, which scores %.1f%%" % ("repeating any one of the eight answers" if one["component"] == "mrcr" else "guessing", 100 * one["floor"]))
+        said.append("not clearly above %s, which scores %.1f%%" % ({"mrcr": "repeating any one of the eight answers", "bfcl_single": "never calling a tool"}.get(one["component"], "guessing"), 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if unread:
         said.append("the harness could not read an answer in %d replies and counts them as wrong" % unread)
@@ -765,7 +781,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
                     + NOT_IN_THIS_RUN.get(name, [])
                 lines.append("            %-26s     -   not measured (%s)" % (label, ", ".join(missing)))
         lines.append("          Compare it only with an index from the same tier and the same components.")
-    lines += ["", "%-15s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
+    lines += ["", "%-16s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
         state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
@@ -777,19 +793,19 @@ def text_report(summary: Mapping[str, Any]) -> str:
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
             state = "no score: %s (%s of %d answered)" % (one.get("outcome"), one.get("answered", 0), one["questions"])
-        lines.append("%-15s %-26s %7s %15s %9d %8s %9s %8s %8s  %s" % (
+        lines.append("%-16s %-26s %7s %15s %9d %8s %9s %8s %8s  %s" % (
             one["name"], one["panel"], percent(one["score"]), interval, one["questions"],
             "-" if one.get("cut_off") is None else "%d" % one["cut_off"], one.get("median_tokens") or "-",
             duration(one.get("wall_seconds")), one.get("tokens_per_second") or "-", state))
     noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
-        lines += ["", "Read before using a score:"] + ["  %-15s %s" % pair for pair in noted]
+        lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
     if any(one.get("passed_within") for one in summary["components"]):
         lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
                   "(right answers, or for MRCR the sum of its scores):"]
     for one in summary["components"]:
         if one.get("passed_within"):
-            lines.append("  %-15s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
+            lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
                 format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
@@ -880,13 +896,13 @@ def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
-    print("%-15s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
+    print("%-16s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total = 0
     for component, panel in chosen(args, print).items():
         count = size_of(component, panel)
         guess = count * (COMPONENTS[component]["tokens_guess"] if COMPONENTS[component].get("agent") else min(COMPONENTS[component]["tokens_guess"], limits[component]))
         total += guess
-        print("%-15s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
+        print("%-16s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
     if "bfcl" in chosen(args):

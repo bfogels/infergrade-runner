@@ -44,7 +44,7 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(set(panels), {name for name, spec in index.COMPONENTS.items() if not spec.get("agent") and name not in index.ON_REQUEST})
             for component, name in panels.items():
                 panel = lane.load_panel(name)
-                self.assertEqual(panel["benchmark"], {"mrcr": "openai_mrcr"}.get(component, component))
+                self.assertEqual(panel["benchmark"], {"mrcr": "openai_mrcr", "bfcl_single": "bfcl_single_turn"}.get(component, component))
                 self.assertEqual(panel["harness"], index.COMPONENTS[component]["harness"])
                 self.assertIn(index.COMPONENTS[component]["metric"], lane.METRICS[panel["benchmark"]])
                 self.assertEqual(index.COMPONENTS[component]["metric"] in lane._CONTINUOUS, bool(index.COMPONENTS[component].get("continuous")))
@@ -56,7 +56,8 @@ class PlanTests(unittest.TestCase):
 
     def test_the_mid_sized_panels_are_parts_of_the_complete_ones(self):
         for part, whole in (("ifbench-100-v1", "ifbench-300-v1"), ("bbeh-mini-115-v1", "bbeh-mini-460-v1"), ("mmlu-pro-compare-200-v1", "mmlu-pro-compare-1000-v1"),
-                            ("mrcr-8needle-32k-24-v1", "mrcr-8needle-32k-48-v1"), ("mrcr-8needle-32k-48-v1", "mrcr-8needle-32k-v1"), ("scicode-20-v1", "scicode-59-v1")):
+                            ("mrcr-8needle-32k-24-v1", "mrcr-8needle-32k-48-v1"), ("mrcr-8needle-32k-48-v1", "mrcr-8needle-32k-v1"), ("scicode-20-v1", "scicode-59-v1"),
+                            ("bfcl-single-turn-40-v1", "bfcl-single-turn-120-v1"), ("bfcl-single-turn-120-v1", "bfcl-single-turn-360-v1")):
             small, large = lane.load_panel(part), lane.load_panel(whole)
             self.assertLessEqual(set(small["item_ids"]), set(large["item_ids"]))
             order = [large["item_ids"].index(item) for item in small["item_ids"]]
@@ -204,7 +205,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(set(index.RUN_ORDER), set(index.COMPONENTS))
         args = index.argparse.Namespace(tier="standard", components=None, terminal_bench=None, tool_use_diagnostic=True)
         with mock.patch.object(index, "docker_ready", return_value=True):
-            self.assertEqual(list(index.chosen(args)), ["mmlu_pro", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl"])
+            self.assertEqual(list(index.chosen(args)), ["mmlu_pro", "bfcl_single", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl"])
             args.components = "bbeh_mini,ifbench,bfcl"  # an order that is named is kept
             self.assertEqual(list(index.chosen(args)), ["bbeh_mini", "ifbench", "bfcl"])
 
@@ -363,6 +364,32 @@ class ReportTests(unittest.TestCase):
                 other = index.component_result("terminal_bench", panel, folder / "x" / "runs" / "terminal_bench", {})
                 self.assertEqual((other["state"], other["score"], other["counted"]), ("incomplete", None, False))
                 __import__("shutil").rmtree(folder / "x")
+
+    def test_single_requests_with_tools_are_the_counted_tool_use_component(self):
+        for tier, floor in (("quick", 0.2), ("standard", 0.2), ("full", 80 / 359)):  # what a model scores that never calls a tool
+            panel = index.TIERS[tier]["bfcl_single"]
+            self.assertNotIn(lane.load_panel(panel)["benchmark"], lane.DIAGNOSTIC)
+            self.assertAlmostEqual(index.floor_of("bfcl_single", panel), floor)
+        panel = index.TIERS["quick"]["bfcl_single"]
+        for reply in (8192, 2048):  # the panel names the least context it runs with, whatever the reply limit
+            checked = lane.validate_request(index.request_for("bfcl_single", panel, index.MODELS["spark-x2.6-4b"], FOUND, "cuda", 4, 1, reply, 12))
+            self.assertEqual((checked["server"]["context_tokens"], "concurrency" in checked), (lane.load_panel(panel)["min_context_tokens"], False))
+        self.assertEqual(index.request_for("bfcl_single", panel, index.MODELS["spark-x2.6-4b"], FOUND, "cuda", 4, 1, 16384, 12)["server"]["context_tokens"], 24576)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
+            summary = index.write_report(folder, self.setup(components=("ifbench", "bfcl_single")), {})
+            tools = next(one for one in summary["components"] if one["component"] == "bfcl_single")
+            self.assertEqual((tools["score"], tools["counted"], tools["diagnostic"], tools["floor"], tools["passed_within"]["1024"]), (0.75, True, False, 0.2, 30.0))
+            self.assertEqual((summary["index"]["value"], summary["index"]["categories"]["tool_use"]["value"]), (62.5, 75.0))
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("Tool use                    75.0   from BFCL single-turn", text)
+            self.assertNotIn("never calling a tool", text)
+            # At the floor, the report says what the floor is: two of the ten categories want no call.
+            self.write(folder / "low", "bfcl_single", lane_report(panel, "correct", 9, [700] * 40, 8192))
+            index.write_report(folder / "low", self.setup(components=("bfcl_single",)), {})
+            self.assertIn("not clearly above never calling a tool, which scores 20.0%", (folder / "low" / "index-report.txt").read_text())
 
     def test_a_diagnostic_is_shown_and_can_never_be_counted(self):
         self.assertIn(lane.load_panel(index.ON_REQUEST["bfcl"])["benchmark"], lane.DIAGNOSTIC)
@@ -554,7 +581,9 @@ class ReportTests(unittest.TestCase):
             self.assertGreater(zero["error"], 0.05)
             only = index.index_of([zero])
             self.assertEqual(only["interval"], [0.0, round(100 * high, 1)])
-            half = lambda found: (found["interval"][1] - found["interval"][0]) / 2
+            def half(found):
+                return (found["interval"][1] - found["interval"][0]) / 2
+
             # Two categories of equal weight: the IFBench half alone would halve the width. The zeros add to it.
             self.assertGreater(half(summary["index"]), half(alone) / 2 + 0.3)
             exact = 100 * 1.96 * ((0.25 / 29) + ((zero["error"] ** 2 + next(one for one in summary["components"] if one["component"] == "bbeh_mini")["error"] ** 2) / 4)) ** 0.5 / 2

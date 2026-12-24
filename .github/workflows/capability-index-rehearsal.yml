@@ -40,8 +40,8 @@ jobs:
       - name: Stop the run in the middle of the first component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
+            --components ifbench,mmlu_pro,bbeh_mini,bfcl_single \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index" > "$RUNNER_TEMP/first.log" 2>&1 &
           run=$!
           # Stop it once a few IFBench questions are answered, however fast this machine is.
           for _ in $(seq 1800); do
@@ -59,9 +59,9 @@ jobs:
       - name: The same command finishes it
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
-            --components ifbench,mmlu_pro,bbeh_mini \
-            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
-          jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
+            --components ifbench,mmlu_pro,bbeh_mini,bfcl_single \
+            --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --reply-limit bfcl_single=384 --output "$RUNNER_TEMP/index"
+          jq -e '.index.complete == true and (.components | length) == 4 and all(.components[]; .state == "complete" and .regrade == "matches")' \
             "$RUNNER_TEMP/index/index-report.json"
           # IFBench was continued, not asked again from the start: its report holds both attempts.
           test "$(jq '.attempts | length' "$RUNNER_TEMP/index/runs/ifbench/report.json")" = 2
