@@ -47,6 +47,9 @@ _ANSWERED = ("stop", "max_tokens", "tool_calls")
 # How the scorer's explanation of a failure starts, and the word a report uses for it.
 _REASONS = {"The retail database does not match": "database", "The agent did not communicate": "information"}
 _CONTEXT = re.compile(r"context (size|length)")
+# What Inspect logs when llama-server answers 500 because its chat parser could not read a finished reply, such as a broken tool
+# call: the status and the first words of the server's message, "Failed to parse input at pos <n>: <the text it stopped at>".
+_UNREADABLE = re.compile(r"Error code: 500 - Failed to parse input at pos \d+")
 # Why a saved conversation has no outcome, most telling first. The harness holds such a conversation as finished and a continued
 # run would not ask it again, so the first one ends the run under its name. The first four are a server's failure, not a model's.
 NO_OUTCOME = (
@@ -405,8 +408,14 @@ def _lost(talk: List[Mapping[str, Any]]) -> List[str]:
 
 
 def _side(talk: List[Mapping[str, Any]], kept: Optional[set] = None) -> Dict[str, Any]:
-    """One side of a conversation: every reply's length, time and ending, and the requests that failed. No text."""
+    """One side of a conversation: every reply's length, time and ending, and the requests that failed. No text.
+
+    `kept` makes it the agent's side. There a reply that the server could not read is the model's failure and no server's: the
+    harness drops the turn and goes on, and the conversation keeps its grade. It is counted apart from the requests that failed for good.
+    """
     replies, lost = [exchange for exchange in talk if not exchange["error"]], _lost(talk)
+    unreadable = [error for error in lost if kept is not None and _UNREADABLE.match(error)]
+    lost = [error for error in lost if error not in unreadable]
     said = [_said(exchange["reply"]) for exchange in replies]
     return {
         "replies": [{"stop": exchange["stop"], "input_tokens": exchange["usage"].get("input_tokens"), "output_tokens": exchange["usage"].get("output_tokens"),
@@ -415,6 +424,7 @@ def _side(talk: List[Mapping[str, Any]], kept: Optional[set] = None) -> Dict[str
                     for exchange, (text, calls) in zip(replies, said)],
         # Every try that did not get a reply: the ones the client repeated by itself, and the request's last one if it has no reply either.
         "failed_attempts": sum(bool(exchange["error"]) + exchange["retries"] for exchange in talk), "gave_up": len(lost), "did_not_fit": sum(bool(_CONTEXT.search(error)) for error in lost),
+        "unreadable": len(unreadable),
         "said_sha256": _canonical(said)}
 
 
@@ -550,6 +560,9 @@ def conversation(found: Mapping[str, Any], panel: Mapping[str, Any], index: int,
         "replies_cut_by_the_context": full,  # ended where the context did. The conversation then has no outcome
         # Replies that the harness threw away with their turn, because an error ended it. What their calls changed in the shop stays changed.
         "replies_dropped": sum(not reply["kept"] for reply in replies),
+        # Replies that the server could not read, such as a broken tool call, each time it was asked. The model's failure: its turn is dropped
+        # by the harness, the conversation goes on and is graded. The replies themselves are in no other count, as the server gave none.
+        "replies_the_server_could_not_read": agent["unreadable"],
         "empty_answer": any(reply["empty"] for reply in replies),
         "reasoning_characters": sum(reply["reasoning_characters"] for reply in replies),
         "inline_think_tag": any(reply["inline_think_tag"] for reply in replies),
@@ -594,8 +607,10 @@ def failure(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
     The harness catches every error inside a conversation and goes on, so a request that a server refused becomes a turn that never
     happened, and the conversation is graded all the same. The line is drawn at the request: if a request to either model failed for good,
-    the conversation has no outcome. Everything else the harness swallows, such as an error inside a tool, stays the model's: the dropped
-    replies are counted and the grade stands.
+    the conversation has no outcome. One failure is the model's and not a server's: a reply of the agent that llama-server could not read,
+    such as a broken tool call. With the same seed the model writes it again at every try, so a model that wrote one anywhere would never
+    get a score. There the harness's own way stands: the turn is dropped, the conversation goes on and is graded, and the reply is counted.
+    Everything else the harness swallows, such as an error inside a tool, stays the model's as well.
     A conversation that itself ended in an error says nothing here: a stopped run leaves one behind, and a retry asks it again.
     """
     reason = no_outcome(items)
@@ -651,7 +666,7 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "elapsed_seconds_with_customer_and_tools": total([item["seconds"] for item in done]), "model_response_seconds": total([item["response_seconds"] for item in done]),
             "without_known_time": sum(item["seconds"] is None for item in done), "ended": dict(sorted(Counter(item["finish_reason"] for item in done).items())),
             **{name: sum(item[name] for item in done) for name in ("rounds", "replies", "tool_calls", "refused_tool_calls", "replies_cut_off", "replies_cut_by_the_context",
-                                                                    "replies_dropped", "failed_attempts")},
+                                                                    "replies_dropped", "replies_the_server_could_not_read", "failed_attempts")},
             # A server's failure, not the model's. Any of these leaves the run without a score.
             "with_a_request_that_failed_for_good": {"agent": sum(item["gave_up"] for item in done), "customer": sum(item["customer"]["gave_up"] for item in done)},
             "without_an_outcome": dict(sorted(Counter(item["no_outcome"] for item in done if item["no_outcome"]).items())),
@@ -674,8 +689,10 @@ def replay(path: Path) -> Iterator[str]:
 
     Two conversations can ask the agent the same and get different replies, as every one begins with the same instructions. The
     customer's first request holds the task's scenario, so it says which conversation is being played. They are played one at a time.
+    A request whose reply the server could not read gets the server's error again, as the conversation went on from there.
     """
     saved: Dict[str, Dict[str, Any]] = {}
+    unread: Dict[str, Dict[str, str]] = {}
     first: Dict[str, str] = {}
     for row in _read(path.parent, {}, [path.name]):
         if "member" not in row:
@@ -683,6 +700,8 @@ def replay(path: Path) -> Iterator[str]:
         sample, replies = row["sample"], {}  # type: Dict[str, Any], Dict[str, Any]
         for exchange in exchanges(sample):
             if exchange["error"]:
+                if exchange["messages"] and not exchange["customer"] and _UNREADABLE.match(str(exchange["error"])):
+                    unread.setdefault(sample["id"], {})[_canonical([exchange["messages"], exchange["tools"]])] = str(exchange["error"]).split(" - ", 1)[1]
                 continue
             key = _canonical([exchange["messages"], exchange["tools"]])
             if exchange["customer"] and not replies and first.setdefault(key, sample["id"]) != sample["id"]:
@@ -701,10 +720,11 @@ def replay(path: Path) -> Iterator[str]:
             if key in first:
                 playing[:] = [first[key]]
             reply = saved[playing[0]].get(key) if playing else None
-            if reply is None:
+            failed = unread.get(playing[0], {}).get(key) if playing and reply is None else None
+            if reply is None and failed is None:
                 return self.send_error(404, "no saved reply to this request")
-            body = json.dumps(reply).encode()
-            self.send_response(200)
+            body = json.dumps(reply if failed is None else {"error": {"code": 500, "message": failed, "type": "server_error"}}).encode()
+            self.send_response(200 if failed is None else 500)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

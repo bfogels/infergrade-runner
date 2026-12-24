@@ -190,7 +190,7 @@ class ConversationTests(unittest.TestCase):
 
     def test_a_request_that_a_server_refused_for_good_leaves_no_outcome_and_names_whose_it_was(self):
         refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
-        for error, flag, reason in ((OVERFLOW, "did_not_fit", "a_conversation_did_not_fit_the_context"), ("Error code: 500 - Failed to parse input at pos 12", "gave_up", "the_server_kept_failing_on_one_reply")):
+        for error, flag, reason in ((OVERFLOW, "did_not_fit", "a_conversation_did_not_fit_the_context"), ("Error code: 500 - busy", "gave_up", "the_server_kept_failing_on_one_reply")):
             rounds = (refused[0][:2] + ({"error": error},), refused[1])
             # The harness graded it as passed, with a turn that never happened.
             item = self.ingest(talk("7", rounds=rounds), self.good[1])[0]
@@ -209,6 +209,29 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(tau2.failure([item]), "a_conversation_did_not_fit_the_customers_context")
         sample["events"][-1]["error"] = "Connection error."
         self.assertEqual(tau2.failure(self.ingest(sample)), "the_customers_server_kept_failing_on_one_reply")
+
+    def test_a_reply_that_the_server_could_not_read_is_the_models_failure_and_the_grade_stands(self):
+        unread = "Error code: 500 - Failed to parse input at pos 12: <tool_call>\n<function=cancel_order"
+        rounds = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": unread}), ("Hello? Are you there?", [], "Yes."))
+        item = self.ingest(talk("7", rounds=rounds, score="I", why="The retail database does not match"), self.good[1])[0]
+        self.assertEqual((item["status"], item["scores"], item["no_outcome"], item["gave_up"], item["did_not_fit"]), ("graded", {"correct": 0.0}, None, False, False))
+        self.assertEqual((item["replies_the_server_could_not_read"], item["replies"], item["replies_dropped"], item["failed_attempts"]), (1, 2, 1, 1), "the call before it was made and then dropped")
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        shown = lane.summarize(items, ("correct",))
+        self.assertEqual((tau2.no_outcome(items), shown["scores"]["correct"]["passed"], shown["conversations"]["replies_the_server_could_not_read"],
+                          shown["conversations"]["with_a_request_that_failed_for_good"]), (None, 1, 1, {"agent": 0, "customer": 0}))
+        # Exactly that failure and nothing wider: the status, and the first words of the server's message.
+        for error in ("Error code: 500 - busy", "Error code: 400 - Failed to parse input at pos 12", "Error code: 500 - Failed to parse tools: x",
+                      "Connection error.", "Error code: 500 - failed to parse input at pos 12", "x Error code: 500 - Failed to parse input at pos 12"):
+            item = self.ingest(talk("7", rounds=(rounds[0][:2] + ({"error": error},), rounds[1])), self.good[1])[0]
+            self.assertEqual((item["status"], item["gave_up"], item["replies_the_server_could_not_read"], item["no_outcome"]), ("ungraded", True, 0, "the_server_kept_failing_on_one_reply"), error)
+        # The customer has no tools to call. A reply of its that the server cannot read is the customer's server failing.
+        sample = talk("7", last=None)
+        asked = [event for event in sample["events"] if event.get("role") == "user"][-1]
+        sample["events"] += [{**copy.deepcopy(asked), "error": unread, "output": {"choices": []}, "call": {**asked["call"], "call_refs": [[0, 3]], "response": None}}]
+        item = self.ingest(sample, self.good[1])[0]
+        self.assertEqual((item["status"], item["customer"]["gave_up"], item["replies_the_server_could_not_read"], item["no_outcome"]),
+                         ("ungraded", True, 0, "the_customers_server_kept_failing_on_one_reply"))
 
     def test_a_failed_try_that_is_sent_again_and_answered_changes_nothing_but_a_count(self):
         plain = self.ingest(*self.good)[0]
@@ -483,6 +506,19 @@ class ConversationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "begin with the same request"):
             with tau2.replay(write_log(self.logs, [one, {**two, "input": one["input"], "events_data": one["events_data"]}])):
                 pass
+        # A reply that the server could not read: the regrade gets the server's own error again, for that request of that conversation only.
+        unread = "Error code: 500 - Failed to parse input at pos 12: <tool_call>"
+        dropped = talk("7", rounds=(("Hello.", [["find_user", {"name": "Ann"}]], {"error": unread}), ("Are you there?", [], "Yes.")))
+        refused = opening + [{"role": "assistant", "content": "", "tool_calls": ["find_user"]}, {"role": "tool", "content": "done"}]
+        with tau2.replay(write_log(self.logs, [dropped, two])) as base:
+            self.assertEqual(ask(base, begin("7")), "Hello.")
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                ask(base, refused, TOOLS)
+            self.assertEqual((error.exception.code, json.load(error.exception)["error"]), (500, {"code": 500, "message": "Failed to parse input at pos 12: <tool_call>", "type": "server_error"}))
+            self.assertEqual(ask(base, begin("9")), "Hello.")
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                ask(base, refused, TOOLS)
+            self.assertEqual(error.exception.code, 404)
 
 
 class RequestTests(unittest.TestCase):
@@ -846,6 +882,26 @@ class RealHarnessTests(unittest.TestCase):
         report = lane.run(self.request(behavior={"fails_every": 1}), self.work / "broken", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_server_kept_failing_on_one_reply"))
         self.assertGreater(report["summary"]["missing"], 0)
+
+    def test_a_reply_that_the_server_cannot_read_costs_the_model_its_turn_and_not_the_run_its_score(self):
+        # llama-server answers such a reply with an error, also when it is asked again: with the same seed the model writes the same.
+        # The harness drops the turn. Here the customer then asks again, and the agent does the task in its second go.
+        broken = next(item for item in self.panel["item_ids"] if len(solution(self.tasks[item])) > 2)
+        request, out = self.request(customer={broken: [opening(self.tasks[broken]), "Hello? Are you still there?", "###STOP###"]},
+                                    behavior={"breaks": {"question": opening(self.tasks[broken]), "messages": 4, "times": 9}}), self.work / "out"
+        report = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 12))
+        self.assertEqual(len(Path(request["model"]["path"] + ".broken").read_text()), 9, "the client sends a request three times, and Inspect makes three tries of that")
+        item = next(item for item in report["items"] if item["item_id"] == broken)
+        steps = len(solution(self.tasks[broken]))
+        self.assertEqual((item["status"], item["replies_the_server_could_not_read"], item["replies_dropped"], item["replies"], item["rounds"], item["gave_up"]),
+                         ("graded", 1, 1, steps + 1, 3, False), "its first call was made and dropped with the turn")
+        self.assertGreaterEqual(item["failed_attempts"], 3)
+        shown = report["summary"]["conversations"]
+        self.assertEqual((shown["replies_the_server_could_not_read"], shown["with_a_request_that_failed_for_good"], shown["without_an_outcome"]), (1, {"agent": 0, "customer": 0}, {}))
+        self.assertEqual((out / "private/harness.log").read_text().count("Error in user_simulator_agent loop"), 1, "the harness printed a line and went on")
+        regraded = lane.rescore(out, self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == 12, regraded)
 
     def test_a_customer_that_is_no_customer_or_goes_away_gives_no_score(self):
         hasty = self.panel["item_ids"][3]
