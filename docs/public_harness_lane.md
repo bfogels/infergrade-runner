@@ -159,10 +159,41 @@ Unknown fields are refused. There is no simulated mode.
 
 | Exit | Meaning |
 |---|---|
-| 0 | Every scheduled item was answered and graded, or the regrade matched |
+| 0 | The run has a score: every scheduled item was graded, or all but [a few](#items-without-a-grade). Or the regrade matched |
 | 2 | Refused or failed; nothing to score |
-| 3 | Stopped early; `--resume` continues it |
+| 3 | No score yet: stopped early, or too many items without a grade. `--resume` continues it |
 | 4 | The regrade did not match |
+
+### Items without a grade
+
+A scheduled item can end without a grade: the harness saved no reply for it, the saved reply is a server error or is
+longer than its limit, or the grader gave a real reply no grade. Until now one such item cost the whole run its score.
+
+**A few of them now count as not right, and the run keeps its score.** That is the rule for a reply that was cut off
+before its answer, applied to a reply that could not be graded.
+
+- **How many:** at most one item in twenty (`MOST_WITHOUT_A_GRADE`, 5%), and one item on a panel of fewer than
+  twenty. And never more than half the width of the score's own 95% interval, in questions. What is missing then
+  moves the score by less than the choice of questions already leaves open. On 300 questions with half of them right
+  that is 15. With none or nearly all right the interval is narrow and it is 1 or 2.
+- **What the report says:** `summary.without_a_grade` has how many (`items`, `share`), of which kind (`kinds`), the
+  limit that applied (`limit`), and `scores_if_all_were_right`: the upper bound, each score as it would be if every
+  one of them had been right. The same in a sentence is in the report's `caveats`, under the name
+  `items_without_a_grade`. A run in which every item has a grade has neither field.
+- **The kinds:** `no_reply_saved`, `no_usable_reply` (a server error saved as a reply, or a reply longer than its
+  limit), `reply_not_graded` (a real reply that the grader gave no grade), or the name that a benchmark's own reader
+  gives, as [AutomationBench](automation_bench.md) does.
+- **More than that, and the run has no score.** Its last attempt ends as `too_many_items_without_a_grade`, the
+  report's `no_score` says why in a sentence, and the state is `incomplete`. This is no 0%: on one machine the
+  grader could not load its language data and graded none of 400 IFBench answers, which says nothing about the
+  model. `--resume` has the harness grade the saved replies again, so once the cause is gone the same folder
+  finishes.
+- **An item that was recorded twice still leaves no score** (`an_item_was_recorded_twice`): a question that is
+  graded twice is a wrong count, however few. So does a panel whose items are not the scheduled ones.
+- **Not for SciCode.** Its score is of steps inside problems, so every problem still needs its grade.
+- **A comparison still needs every question.** `compare` pairs each question with itself, so it refuses a run that
+  counts a question without a grade as not right, and says so.
+- A run with a score cannot be continued. One reply that a second try might have graded stays as it is.
 
 ## What is checked
 
@@ -196,7 +227,8 @@ Unknown fields are refused. There is no simulated mode.
   fixes the sampler order. A managed run gets no score unless the server's log shows
   the same settings and greedy selection. It stops after two replies if they differ.
 - **One outcome per item.** Missing, repeated and failed items are counted over
-  all scheduled items. There is no score unless every item was graded.
+  all scheduled items. A score needs a grade for every item, or for all but
+  [a few](#items-without-a-grade), which count as not right and are named.
 - **Limits.** Output tokens, total tokens and wall time, including model loading,
   earlier attempts and killed ones. The total-token limit is checked after each
   reply, so one reply can pass it; that run gets no score.
@@ -231,6 +263,26 @@ someone who changes every file to fit is not found out.
 
 If Runner was killed in the moment between writing the report and `run.json`, `rescore` refuses and says so.
 Continue the run with `--resume`. A run on managed vLLM cannot be resumed and has to be made again.
+
+**A regrade that ends without grades says which of two things happened.** `rescore` raises `RescoreError`, and its
+`kind` is one of two words:
+
+| `kind` | Means | For a score |
+|---|---|---|
+| `report_contradicts_its_saved_files` | A saved log changed since the run, the report does not say what its logs say, its attempts are not those of `run.json`, the server's log does not show its replies, or the regrade did not see the saved replies | The number is in doubt |
+| `could_not_run` | The harness is not prepared or is another one, the panel's data is missing, the regrade ran out of time or the harness failed, another version of the lane made the run, or some items could not be graded again | Nothing is known against the number. It is not verified |
+
+- A report that this version reads differently from its logs contradicts them only if this version of the lane also
+  made the run (`identity.runner.lane_sha256`). Otherwise the kind is `could_not_run`.
+- `rescore` leaves the kind and the reason in the run's folder as `rescore-failed.json`, with the digests of the
+  report it was about, and removes the file when a regrade ends with grades. `public_harness.failed_regrade` reads
+  it for exactly one report. So commands that read folders and ask no harness can tell the two apart.
+- **An item that the harness cannot grade again** does not cost the others their regrade. If the others get the
+  same grades, the regrade ends as `could_not_run` with the item's name and reason, writes no `rescore.json`, and
+  keeps what it found under `partial` in the note. If another item's grade differs, that is the finding:
+  `rescore.json` says so and lists the items left out under `not_regradable`.
+- An item that the run gave no grade has none to compare. `rescore.json` then has `without_a_grade`, with how many
+  there were and how many of them the regrade could grade.
 
 - **IFBench:** by the harness, and by the benchmark authors' own code at a pinned
   commit. EvalScope carries its own version of the IFBench scorer, so agreement is
@@ -391,9 +443,14 @@ start again with each container, so they could not account for the earlier repli
 infergrade public-benchmark compare --comparator runs/q8 --candidate runs/q4 --margin 0.03 --repeat runs/q4-again
 ```
 
-Every run must be finished, and regraded as it is now: the regrade holds a digest of
-the report. The command asks no model and grades nothing. It recomputes the totals from
+Every run must be finished. The command asks no model and grades nothing. It recomputes the totals from
 the items and refuses a report that does not add up.
+
+**The regrade.** A regrade holds a digest of the report it is about. If the run's folder has a regrade of this very
+report, it has to agree, or the pair is refused. So is a run whose regrade found that the report contradicts its
+saved files. A regrade that has not run, that is of another report, or that could not be done is a caveat: the
+run is compared, and `caveats` names it with the reason (`regrade_missing`, `regrade_of_another_report`,
+`regrade_could_not_run`).
 Choose the margin, the loss you accept, before the runs. For several planned claims,
 divide the error rate: `--alpha 0.01` for five.
 
@@ -447,7 +504,30 @@ directions, from the interval of candidate minus comparator (95% unless you set 
 | `improvement_detected`, `loss_detected` | The whole interval is on one side of zero. `change_detected` says the same as `gain` or `loss` |
 | `equivalent_within_margin` | The whole interval is within the margin, and includes zero |
 | `unresolved` | None of these |
-| `withheld` | Not judged, because a run is too weak: over 10% of replies cut off or empty, over 2% with thinking that was switched off, no thinking although it was switched on, two seeds with the same replies, or a server that Runner did not start |
+| `withheld` | Not judged, because the number itself would be in doubt: a server that Runner did not start, two seeds with the same replies, or over 10% of a side's replies cut off **and** an answer that changes with how they are counted |
+
+**What is said beside a result and takes nothing away.** `caveats` lists, for each side, with a name, the count and
+a sentence:
+
+| Caveat | When |
+|---|---|
+| `replies_cut_off` | Over 10% of the side's replies were cut off. The result stands if it is the same as graded, with every cut-off reply counted as lost, and with every one counted as won. If not, it is withheld, `budget_label` says so, and `cut_off_check` shows what each of the three gives |
+| `replies_empty` | Over 10% of the side's replies were empty. An empty reply that ended by itself is the model's answer, and its grade stands |
+| `thinking_although_switched_off` | Thinking was switched off, and over 2% of the replies hold some |
+| `no_thinking_although_switched_on` | Thinking was switched on, and no reply holds any |
+| `regrade_missing`, `regrade_of_another_report`, `regrade_could_not_run` | See above |
+
+At 10% of replies cut off and below, nothing changed: a result that the cut-off replies could decide is marked
+`budget_specific` and not withheld.
+
+**In practice many cut-off replies still withhold most results.** Counting them as lost or as won moves the
+difference by up to their share, so the three ways agree only where the difference is larger than that. On a
+real ladder with 16% to 37% of MMLU-Pro replies cut off at 2,048 tokens, none of three comparisons agreed. Such
+runs need more room, not another rule.
+
+`public-benchmark compare` and [setup effects](setup_effects.md) ask for these rules. Code that calls
+`public_harness_compare.compare` without `with_caveats`, as the planned comparison and the index rules do, gets the
+earlier ones: every entry above withholds the verdict and is listed in `weak_spots`.
 
 A `default_v1` run asked for nothing about thinking, so nothing its replies hold can contradict
 the request: neither thinking rule applies to it. How many replies hold thinking is shown and is
@@ -700,7 +780,9 @@ experimental worker to a Hub, the Hub can queue this panel, but only after you p
 ## Files
 
 `report.json` holds counts, settings, token totals, lengths, times and per-item outcomes without
-question or reply text. `private/` (owner-only) holds the native logs, questions,
+question or reply text. Where there is something to say beside a score that stands, `caveats` lists it: each entry
+has a name (`caveat`), the count (`items`, `of`) and a sentence (`words`). A run that asked everything and has no
+score has `no_score`, with a `reason` and a sentence. `private/` (owner-only) holds the native logs, questions,
 replies and server log. `run.json` records identity and attempts, and is what
 `--resume` checks. EvalScope saves replies at once but publishes grades only when
 it finishes, so an interrupted run shows its replies as `ungraded`.

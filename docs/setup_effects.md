@@ -45,7 +45,8 @@ written to `effects-report.txt`, `.json` and `.html` in the output folder.
   them apart. Every setup of such a ladder then names its cache types, the reference `f16`,
   because a run that names them can only be compared with one that does.
 - `--reply-limit` is 2,048 tokens for every setup. If more than 10% of a setup's replies are cut
-  off, that benchmark gets no result: run the ladder again with more room, in a new folder.
+  off and the answer changes with how they are counted, that benchmark gets no result: run the
+  ladder again with more room, in a new folder. See [caveats](#what-stands-beside-a-result).
 - **A variant of another model is refused** before anything is asked: by its label, and by the
   architecture and number of tokens that its file declares.
 
@@ -60,8 +61,9 @@ python3 scripts/setup_effects.py report --reference runs/q8 --variant runs/q4 --
 ```
 
 Each folder holds one setup's run folders of the [public benchmark lane](public_harness_lane.md),
-one for each panel. You can also name the run folders themselves. Every run must be finished and
-regraded (`rescore`). No model is asked.
+one for each panel. You can also name the run folders themselves. Every run must be finished. A
+run whose regrade (`rescore`) has not run or could not be done is compared, and the report says
+so beside its result. No model is asked.
 
 ## Read a result
 
@@ -71,7 +73,7 @@ regraded (`rescore`). No model is asked.
 | no loss shown | The whole interval is above minus 3 points, so any loss is smaller than that. Also if the variant scored higher |
 | not enough questions to tell | The interval reaches past minus 3 points and includes zero |
 | depends on the reply limit | Counting the cut-off replies as lost, or as won, gives another answer |
-| no result | A run is too weak to carry one, most often because over 10% of its replies were cut off |
+| no result | The number itself would be in doubt. Most often: over 10% of a setup's replies were cut off, and counting them as lost or as won gives another answer. The line says what each way gives |
 
 - **The table** shows each benchmark and the pool: how many questions both setups got right, both
   wrong, only the reference and only the variant. Equal totals can hide changed answers.
@@ -87,12 +89,39 @@ regraded (`rescore`). No model is asked.
 - **Tolerated** is 3 points, from the [draft index rules](index_components.md)
   (`margins.same_checkpoint`). `--margin 0.05` sets another. Choose it before the runs.
 
+## What stands beside a result
+
+A result is withheld only where the number itself is in doubt. Everything else is shown, counted in
+the pooled figure, and said beside the result in a line "beside the result, the variant: ...". In
+`effects-report.json` each benchmark has `caveats`, a list with the side, a name, the count and a
+sentence, and the same lines in words as `beside_the_result`.
+
+| Caveat | Means |
+|---|---|
+| `replies_cut_off` | Over 10% of that setup's replies were cut off. The lane works the difference out three ways: as graded, with every cut-off reply counted as lost, and with every one counted as won. **If all three say the same, the result stands** and this is a caveat. If not, the benchmark has no result, and the line says what each of the three gives. `cut_off_check` holds the three in points |
+| `replies_empty` | Over 10% of its replies were empty |
+| `thinking_although_switched_off` | Over 2% of its replies hold thinking, although it was switched off |
+| `no_thinking_although_switched_on` | No reply holds thinking, although it was switched on |
+| `regrade_missing`, `regrade_of_another_report` | No offline regrade of this report is in the run's folder, so its grades rest on the run's own grading |
+| `regrade_could_not_run` | The regrade could not be done: the harness was not prepared, it ran out of time, another Runner version made the run. The reason is given |
+
+**Many cut-off replies still cost most results.** Counting them as lost or as won moves a difference
+by up to their share, so the three ways agree only where the loss is larger than that. On a real
+ladder with 16% to 37% of the MMLU-Pro replies cut off, none of the three variants kept its
+MMLU-Pro result. The fix is more room for the replies.
+
+**A run that asked everything and has no score** is named with its reason, for example that the
+grader gave none of its 100 replies a grade. It is not compared, and it is no 0%.
+
 ## What is refused
 
 A benchmark is not compared, and the report says why, if the two runs differ in anything but the
 setup: other panels, another reply limit, protocol or seed, another harness, Runner version or
-server build, another chat template, context or number of GPU layers. These are the rules of
-`public-benchmark compare`. A variant is not compared at all if nothing shows that it is the same
+server build, another chat template, context or number of GPU layers. So is a run on a server that
+Runner did not start, a run whose regrade gave other grades or found that the report contradicts its
+saved files, and a run that counts questions without a grade as not right, because every question is
+paired with itself. These are the rules of `public-benchmark compare`: this report measures small
+differences, and they protect exactly that. A variant is not compared at all if nothing shows that it is the same
 model: both labels must name a quantization that Runner knows, such as `q8_0` or `fp16`, and be
 equal without it. `f16` is not known yet, so name such a file `-fp16`.
 
