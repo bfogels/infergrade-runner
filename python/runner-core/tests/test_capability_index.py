@@ -288,6 +288,11 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((code, text.strip().splitlines()[-1]), (2, "capability index: tau2 retail needs a second model as the customer, and " + said))
         code, text = planned(16.0, "--components", "ifbench")
         self.assertEqual((code, "left out" in text), (0, False))
+        # A definition whose customer is no listed model is refused before anything else is done, in plan as in run.
+        with mock.patch.dict(index.CUSTOMER, {"model": "some-other-model"}):
+            code, text = planned(64.0)
+        self.assertEqual((code, text.strip().splitlines()[-1]),
+                         (2, "capability index: the index's definition names some-other-model as the customer, which is not a listed model with a pinned file"))
         # With room, the plan says who plays the customer and what that needs, and counts a conversation's tokens as a conversation's.
         code, text = planned(64.0, kind="cuda")
         self.assertEqual(code, 0)

@@ -363,6 +363,8 @@ def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapp
     """
     needs = [name for name in panels if COMPONENTS[name].get("needs_customer")]
     no_room = customer_problem(kind, model, shared) if needs else None
+    if needs and CUSTOMER.get("model") not in MODELS:  # the customer's file is pinned in the list of models, like any other
+        raise IndexError_("the index's definition names %s as the customer, which is not a listed model with a pinned file" % CUSTOMER.get("model"))
     if not no_room:
         return dict(panels)
     if named:
