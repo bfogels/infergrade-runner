@@ -108,5 +108,10 @@ def described(definition: Mapping[str, Any]) -> str:
         if category.get("no_counted_component"):
             lines.append("  no counted component: %s" % category["no_counted_component"])
         lines.append("")
+    customer = definition.get("customer")
+    if customer:
+        needs = ", ".join(one["name"] for one in definition["components"].values() if one.get("needs_customer"))
+        lines += ["The customer of %s: %s, on the processor with %d threads, a context of %s tokens, about %d GB of memory." % (
+            needs, customer["model"], customer["threads"], format(customer["context_tokens"], ","), customer["memory_gb"]), "  " + customer["why"], ""]
     lines += ["A benchmark is taken in when:"] + ["  - " + rule for rule in definition["admission"]] + ["", "It is retired: " + definition["retirement"]]
     return "\n".join(lines)

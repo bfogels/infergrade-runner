@@ -75,7 +75,7 @@ def _state(one: Mapping[str, Any]) -> str:
         return "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
     if one["state"] == "not_run":
         return "Not run"
-    return "No score: %s (%s of %d answered)" % (one.get("outcome"), one.get("answered", 0), one["questions"])
+    return "No score: %s (%s of %d answered)" % (one.get("outcome_in_words") or one.get("outcome"), one.get("answered", 0), one["questions"])
 
 
 def _bar(one: Mapping[str, Any]) -> str:
@@ -222,8 +222,9 @@ def page(summary: Mapping[str, Any]) -> str:
     out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
                       "<title>Capability index: %s</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (escape(setup["model"]["label"]), STYLE),
                       '<h1 title="%s">%s</h1>' % (escape(setup["model"]["label"]), escape(setup["model"]["label"])),
-                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s · thinking on, the makers\' sampler · seed %s · written %s</p>' % (
-                          escape(setup["tier"]), escape(machine), escape(str(setup["seed"])), escape(summary["written"]))]
+                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s · thinking on, the makers\' sampler · seed %s%s · written %s</p>' % (
+                          escape(setup["tier"]), escape(machine), escape(str(setup["seed"])),
+                          escape(" · customer %s" % setup["customer"]["label"]) if setup.get("customer") else "", escape(summary["written"]))]
     # The headline number and its categories.
     out.append('<section class="card"><div class="hero">')
     if index["value"] is None:
@@ -266,7 +267,7 @@ def page(summary: Mapping[str, Any]) -> str:
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "no score"))
     out.append('<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
         '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100)))
-    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks the floor where it is not zero: what guessing scores, for MRCR repeating any one of the eight answers, for BFCL single-turn never calling a tool.</p></section>')
+    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks the floor where it is not zero: what guessing scores, for MRCR repeating any one of the eight answers, for tau2 retail doing nothing at all, for BFCL single-turn never calling a tool.</p></section>')
     # What a reader must know first.
     noted = [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
         (one["name"], _state(one)) for one in components if one["score"] is None]

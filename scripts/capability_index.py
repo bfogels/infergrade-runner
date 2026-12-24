@@ -49,7 +49,12 @@ from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
-VERSION = "infergrade.capability_index_run.candidate_1"
+# The name of the report's format. From candidate_2 on the rule is: any change to what a number in a report means, or to the
+# report's shape, gets a new name, so that a reader made for the old rule says "newer format" and not "does not add up". A new
+# index definition alone does not: a report names its definition and that file's sha256. candidate_2: the index's interval is
+# put together from the rows' intervals, MRCR and SciCode carry Student's t, a pair's difference has `interval_from`, `level`
+# and `questions` in place of `error`, the setup can name a customer, and a row of conversations carries what the lane saw of them.
+VERSION = "infergrade.capability_index_run.candidate_2"
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -347,6 +352,25 @@ def customer_problem(kind: str, model: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def with_room_for_the_customer(panels: Mapping[str, str], kind: str, model: Mapping[str, Any], named: bool, say: Callable[[str], None],
+                               left: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The panels this machine can ask: all of them, or all but those that need a customer model where memory is too little for one.
+
+    As with Docker: a component that was named with --components is refused in a sentence, and one that only the tier brings
+    is left out with a line, and the report then says why tool use was not measured.
+    """
+    needs = [name for name in panels if COMPONENTS[name].get("needs_customer")]
+    no_room = customer_problem(kind, model) if needs else None
+    if not no_room:
+        return dict(panels)
+    if named:
+        raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[needs[0]]["name"], no_room))
+    say("%s is left out and tool use is not measured: %s" % (", ".join(COMPONENTS[name]["name"] for name in needs), no_room))
+    if left is not None:
+        left.update({name: "no room for the customer model: %s" % no_room for name in needs})
+    return {name: panel for name, panel in panels.items() if name not in needs}
+
+
 NO_ROOM = "the server exited while loading the model"
 
 
@@ -423,6 +447,11 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
 def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
     """Run or continue one panel, then grade its saved replies again offline. Returns what the report needs."""
     record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
+    ended = ended_for_good(folder)
+    if ended:  # the harness holds the conversation as finished: a continued run would load both models and end the same way
+        say("   not asked again: %s" % ENDINGS[ended])
+        note["outcome"] = ended
+        return note
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
@@ -459,6 +488,16 @@ def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], s
         except lane.HarnessError as error:
             note["regrade"] = "failed: %s" % error
     return note
+
+
+def ended_for_good(folder: Path) -> Optional[str]:
+    """The ending of the run in this folder, if it is one after which the lane cannot continue it. See ENDINGS."""
+    path = folder / "report.json"
+    if not path.is_file():
+        return None
+    report = json.loads(path.read_text(encoding="utf-8"))
+    outcome = (report.get("attempts") or [{}])[-1].get("outcome")
+    return outcome if report.get("state") != "complete" and CANNOT_CONTINUE in ENDINGS.get(str(outcome), "") else None
 
 
 def regraded_before(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -562,7 +601,10 @@ def replies_of(report: Mapping[str, Any], spec: Mapping[str, Any]) -> List[Dict[
             rows.append({"group": str(item["item_id"]), "points": value if spec.get("continuous") else float(value >= 1.0), "source": item})
     for row in rows:
         source = row.pop("source")
-        row.update(tokens=source.get("output_tokens") or 0, cut_off=bool(source.get("hit_token_cap")), thinking_inside=bool(source.get("inline_think_tag")),
+        # A conversation is cut off when a reply of the model in it was. The lane's own mark is also set when a limit of turns
+        # or messages ended the conversation, which is no cut-off reply and is said apart.
+        cut_off = source["replies_cut_off"] > 0 if type(source.get("replies_cut_off")) is int else bool(source.get("hit_token_cap"))
+        row.update(tokens=source.get("output_tokens") or 0, cut_off=cut_off, thinking_inside=bool(source.get("inline_think_tag")),
                    note=source.get("grading_note"), graded=source.get("status") == "graded")
     return rows
 
@@ -726,12 +768,13 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     said, questions = [], one["questions"]
     if one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
+    holding = "conversations hold thinking text inside a reply" if COMPONENTS[one["component"]].get("conversations") else "replies hold thinking text inside the answer"
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
-        said.append("NOT COUNTED: %d replies hold thinking text inside the answer, %s" % (
-            one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
+        said.append("NOT COUNTED: %d %s, %s" % (
+            one["thinking_in_answers"], holding, "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
             else "which the harness then grades as answer"))
     elif one["thinking_in_answers"]:
-        said.append("%d replies hold thinking text inside the answer; the score can be off by that many questions" % one["thinking_in_answers"])
+        said.append("%d %s; the score can be off by that many %ss" % (one["thinking_in_answers"], holding, unit_of(one["component"])))
     if one.get("regrade") == "graded once":
         said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
         if one.get("without_tests"):
@@ -748,8 +791,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
         if one.get("ended") and not COMPONENTS[one["component"]].get("conversations") and one.get("passed") is not None:
             ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
-        said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score%s" % (
-            one["cut_off"], questions, "conversations had a reply that" if COMPONENTS[one["component"]].get("conversations") else "replies", format(one["reply_limit"], ","), ended))
+        said.append("%d of %d %s cut off at %s tokens, so the reply limit may decide this score%s" % (
+            one["cut_off"], questions, "conversations had a reply" if COMPONENTS[one["component"]].get("conversations") else "replies were", format(one["reply_limit"], ","), ended))
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
         said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
             one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
@@ -770,7 +813,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
                     "A reply graded here can be a later try" % one["failed_attempts"])
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
-        said.append("not clearly above %s, which scores %.1f%%" % ({"mrcr": "repeating any one of the eight answers", "bfcl_single": "never calling a tool"}.get(one["component"], "guessing"), 100 * one["floor"]))
+        said.append("not clearly above %s, which scores %.1f%%" % ({"mrcr": "repeating any one of the eight answers", "bfcl_single": "never calling a tool", "tau2_retail": "doing nothing at all"}.get(one["component"], "guessing"), 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if unread:
         said.append("the harness could not read an answer in %d replies and counts them as wrong" % unread)
@@ -825,7 +868,24 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
 
 
 def unit_of(component: str) -> str:
-    return "task" if COMPONENTS[component].get("agent") else "problem" if COMPONENTS[component].get("clustered") else "question"
+    spec = COMPONENTS[component]
+    return "task" if spec.get("agent") else "problem" if spec.get("clustered") else "conversation" if spec.get("conversations") else "question"
+
+
+# How a run ended, in the lane's word and in words for a reader. Only endings that need explaining are here.
+CANNOT_CONTINUE = "The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/"
+ENDINGS = {
+    "a_conversation_did_not_fit_the_context": "a conversation grew longer than the model's context. " + CANNOT_CONTINUE,
+    "a_conversation_did_not_fit_the_customers_context": "a conversation grew longer than the customer model's context. " + CANNOT_CONTINUE,
+    "the_server_kept_failing_on_one_reply": "the model's server failed on one reply every time it was asked. " + CANNOT_CONTINUE,
+    "the_customers_server_kept_failing_on_one_reply": "the customer model's server failed on one reply every time it was asked. " + CANNOT_CONTINUE,
+    "the_customer_ended_a_conversation_before_the_agent_replied": "the customer model ended a conversation before the model was asked anything. " + CANNOT_CONTINUE,
+    "customer_server_exited": "the customer model's server went away. The same command continues",
+}
+
+
+def in_words(outcome: Optional[str]) -> Optional[str]:
+    return ENDINGS.get(str(outcome), outcome)
 
 
 def why_not_counted(one: Mapping[str, Any]) -> str:
@@ -833,11 +893,11 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
     if one.get("problem"):
         return str(one["problem"])
     if one["score"] is None:
-        return "not run" if one["state"] == "not_run" else "no score: %s" % one.get("outcome")
+        return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one.get("outcome"))
     if one["diagnostic"]:
         return "a diagnostic"
     if one.get("thinking_in_answers", 0) > THINKING_LEFT * one["questions"]:
-        return "thinking text inside %d answers" % one["thinking_in_answers"]
+        return "thinking text inside %d %s" % (one["thinking_in_answers"], "conversations" if COMPONENTS[one["component"]].get("conversations") else "answers")
     if one.get("regrade") == "differs":
         return "the offline regrade gave other grades"
     if one.get("error") is None:
@@ -948,7 +1008,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
         if one.get("problem"):
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
-            state = "no score: %s (%s of %d answered)" % (one.get("outcome"), one.get("answered", 0), one["questions"])
+            state = "no score: %s (%s of %d answered)" % (in_words(one.get("outcome")), one.get("answered", 0), one["questions"])
         lines.append("%-16s %-26s %7s %15s %9d %8s %9s %8s %8s  %s" % (
             one["name"], one["panel"], percent(one["score"]), interval, one["questions"],
             "-" if one.get("cut_off") is None else "%d" % one["cut_off"], one.get("median_tokens") or "-",
@@ -1001,7 +1061,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
         ("all counted components of this tier" if len(here) == len(counted_in_tier) else "%d of the tier's %d counted components. Not in this run: %s" % (
             len(here), len(counted_in_tier), ", ".join(summary["index"]["tier_also_has"])))
         + (". Also counted, on request: %s" % ", ".join(beyond) if beyond else ""))
-    summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else one.get("outcome")))
+    summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else in_words(one.get("outcome"))))
                                                   for one in results if one["diagnostic"] and (one["state"] != "complete" or one["score"] is None)]
     shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None]
     absent = [COMPONENTS[name]["name"] for name in tier if COMPONENTS[name].get("diagnostic") and name not in setup["panels"]]
@@ -1013,6 +1073,8 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     for one in results:
         if not one["counted"]:
             one["why_not_counted"] = why_not_counted(one)
+        if one.get("outcome") in ENDINGS:  # the page prints these words; `outcome` keeps the lane's own
+            one["outcome_in_words"] = ENDINGS[one["outcome"]]
     summary["other_versions"] = other_versions(summary)
     return summary
 
@@ -1086,23 +1148,34 @@ def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
+    panels = with_room_for_the_customer(chosen(args, print), kind, model, bool(args.components), print)  # what `run` would ask on this machine
     print("%-16s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total = 0
-    for component, panel in chosen(args, print).items():
-        count = size_of(component, panel)
-        guess = count * (COMPONENTS[component]["tokens_guess"] if COMPONENTS[component].get("agent") else min(COMPONENTS[component]["tokens_guess"], limits[component]))
+    for component, panel in panels.items():
+        spec, count = COMPONENTS[component], size_of(component, panel)
+        # A conversation and an agent's task are many replies: the guess is for the whole of one, and no single reply's limit bounds it.
+        whole = spec.get("agent") or spec.get("conversations")
+        guess = count * (spec["tokens_guess"] if whole else min(spec["tokens_guess"], limits[component]))
         total += guess
-        print("%-16s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
+        print("%-16s %-26s %9d %11s %s" % (spec["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
-    for component in chosen(args):
+    for component in panels:
         if COMPONENTS[component].get("diagnostic"):
             print("%s is a diagnostic: shown beside the index, never counted.%s" % (
-                COMPONENTS[component]["name"], " Each of its replies reads the whole conversation again." if component == "bfcl" else ""))
-    if "terminal_bench" in chosen(args):
+                COMPONENTS[component]["name"], " Each of its replies reads the whole conversation again." if COMPONENTS[component].get("conversations") else ""))
+    customer = MODELS.get(CUSTOMER.get("model", ""))
+    for component in panels:
+        if COMPONENTS[component].get("needs_customer") and customer:
+            print("%s is whole conversations with a customer, one at a time. A second model plays the customer: %s, on the processor with %d threads,"
+                  % (COMPONENTS[component]["name"], customer["label"], CUSTOMER["threads"]))
+            print("in about %d GB of memory beside the model. Its replies are in no figure above, and waiting for them is not in the hours either." % CUSTOMER["memory_gb"])
+    if "terminal_bench" in panels:
         print("Terminal-Bench is not in that estimate: each task runs until it is done or its own time is up, from 15 minutes to hours.")
-    if not model.get("path"):
-        print("Downloads: the model (%.1f GB), the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % (model["bytes"] / 1e9))
+    fetched_too = customer and any(COMPONENTS[component].get("needs_customer") for component in panels) and customer["file"] != model.get("file")
+    if not model.get("path") or fetched_too:
+        files = (["the model (%.1f GB)" % (model["bytes"] / 1e9)] if not model.get("path") else []) + (["the customer model (%.1f GB)" % (customer["bytes"] / 1e9)] if fetched_too else [])
+        print("Downloads: %s, the pinned llama-server, and about 1.2 GB of benchmark tools on first use." % ", ".join(files))
     return 0
 
 
@@ -1192,15 +1265,8 @@ def run(args: argparse.Namespace) -> int:
     left: Dict[str, str] = {}
     model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
     lane._check_sampler(model["sampler"])  # before anything is fetched
+    panels = with_room_for_the_customer(panels, kind, model, bool(args.components), say, left)
     with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
-    no_room = customer_problem(kind, model) if with_customer else None
-    if no_room:
-        if args.components:
-            raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[with_customer[0]]["name"], no_room))
-        say("%s is left out and tool use is not measured: %s" % (", ".join(COMPONENTS[name]["name"] for name in with_customer), no_room))
-        left.update({name: "no room for the customer model: %s" % no_room for name in with_customer})
-        panels = {name: panel for name, panel in panels.items() if name not in with_customer}
-        with_customer = []
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
@@ -1240,6 +1306,10 @@ def run(args: argparse.Namespace) -> int:
         changed += [key for key in ("sha256", "label", "sampler") if before["model"].get(key) != setup["model"].get(key)]
         changed += ["reply limit of %s" % name for name, limit in setup["reply_limits"].items() if before["reply_limits"].get(name) not in (None, limit)]
         changed += ["panel of %s" % name for name, panel in panels.items() if before["panels"].get(name) not in (None, panel)]
+        # Another customer is another benchmark. A call that asks nothing with a customer keeps the folder's record of it.
+        changed += ["customer model"] if before.get("customer") and setup.get("customer") and before["customer"] != setup["customer"] else []
+        if before.get("customer") and "customer" not in setup:
+            setup["customer"] = before["customer"]
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = {**before["panels"], **panels}
@@ -1282,7 +1352,7 @@ def run(args: argparse.Namespace) -> int:
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
         say("   %s: %s" % (COMPONENTS[component]["name"], "score %s" % percent(one["score"]).strip() if one["score"] is not None
-                           else "no score (%s)" % (one.get("problem") or one.get("outcome"))))
+                           else "no score (%s)" % (one.get("problem") or in_words(one.get("outcome")))))
         if notes[component].get("outcome") in ("interrupted", "killed"):
             say("stopped. The same command continues.")
             return 3
