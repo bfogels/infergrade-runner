@@ -8,9 +8,9 @@ The module is a wrapper that goes in front of a command line::
     python3 -I /path/to/confine_linux.py --write /path/scratch -- python3 grade.py
 
 It confines itself and then runs the command, so the exit status, stdout and
-stderr are the command's own. ``command_prefix``
-returns that argument list; ``available`` says whether it works on this
-machine by running it once in a child process.
+stderr are the command's own. ``command_prefix`` returns that argument list;
+``available`` says whether it works on this machine, by running it once in a
+child process.
 
 Two levels, never mixed without the caller asking:
 
@@ -74,8 +74,8 @@ class ConfineError(Exception):
 
 
 # --------------------------------------------------------------------------
-# Numbers from the kernel's headers. Checked against linux-libc-dev for both
-# architectures; see docs/confine_linux.md for how.
+# Numbers from the kernel's headers, read from linux-libc-dev for both
+# architectures and from the kernel's own system call tables.
 
 _MACHINE = os.uname().machine if hasattr(os, "uname") else ""
 _ARCH = {"x86_64": 0, "aarch64": 1}.get(_MACHINE) if struct.calcsize("P") == 8 else None
@@ -90,7 +90,7 @@ _SYSCALLS = {
     "mount_setattr": (442, 442),
     "pivot_root": (155, 41),
     "capset": (126, 91),
-    # Looked at by the seccomp filter, see RULES below.
+    # Looked into by the seccomp filter: see rules() below.
     "ioctl": (16, 29),
     "socket": (41, 198),
     "socketpair": (53, 199),
@@ -98,6 +98,13 @@ _SYSCALLS = {
     "clone3": (435, 435),
     "unshare": (272, 97),
     "kill": (62, 129),
+    "prlimit64": (302, 261),
+    "setpriority": (141, 140),
+    "ioprio_set": (251, 30),
+    "sched_setaffinity": (203, 122),
+    "sched_setscheduler": (144, 119),
+    "sched_setparam": (142, 118),
+    "sched_setattr": (314, 274),
     # Refused at both levels. The kernel's key store is shared with the user's session;
     # io_uring can open sockets without the socket call that the filter looks at.
     "add_key": (248, 217),
@@ -179,6 +186,16 @@ def rules(level):
     else:
         # Only where Landlock is too old does this reach anyone outside; refused all the same.
         listed.append(("kill", 0, "one of", (_EVERYONE,), errno.EPERM))
+        # Limits, priority and CPUs of the calling process only (process 0), never of
+        # another process by number: the kernel lets one user do that to all its processes.
+        for name in ("prlimit64", "sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr"):
+            listed.append((name, 0, "other than", (0,), errno.EPERM))
+        listed += [
+            ("setpriority", 0, "other than", (0,), errno.EPERM),  # PRIO_PROCESS
+            ("setpriority", 1, "other than", (0,), errno.EPERM),
+            ("ioprio_set", 0, "other than", (1,), errno.EPERM),  # IOPRIO_WHO_PROCESS
+            ("ioprio_set", 1, "other than", (0,), errno.EPERM),
+        ]
     return listed
 
 _CLONE_NEWNS = 0x00020000
@@ -664,7 +681,10 @@ def _run_full(abi, read, write, options, command):
     passed_on = [getattr(signal, name) for name in _PASSED_ON]
     start = os.getcwd()
     _enter_namespaces()
-    _step("build the root folder", _build_root, read, write, options.tmpfs_mb)
+    try:
+        _build_root(read, write, options.tmpfs_mb)
+    except OSError as error:
+        raise ConfineError("could not build the root folder of the full level: %s" % error)
     try:
         os.chdir(start)
     except OSError:

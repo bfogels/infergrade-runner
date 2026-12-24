@@ -95,7 +95,9 @@ class FilterTests(unittest.TestCase):
     def test_refuses_exactly_the_listed_calls(self):
         for machine, level, program in self.each():
             arch = MACHINES.index(machine)
-            self.assertLess(len(program), 256)
+            self.assertLess(len(program), 4096)
+            for code, if_true, if_false, k in program:
+                self.assertLess(max(if_true, if_false), 256)
             names = confine_linux.DENIED_ALWAYS + (confine_linux.DENIED_REDUCED if level == "reduced" else ())
             refused = {confine_linux._SYSCALLS[name][arch] for name in names} - {None}
             looked_into = {confine_linux._SYSCALLS[rule[0]][arch] for rule in confine_linux.rules(level)}
@@ -144,6 +146,19 @@ class FilterTests(unittest.TestCase):
             self.assertEqual(self.action(program, machine, "kill", -1, 15), expected)
             for target in (0, 1, 4321, -4321):
                 self.assertEqual(self.action(program, machine, "kill", target, 15), self.ALLOW)
+
+    def test_reduced_level_leaves_limits_and_priority_of_the_caller_only(self):
+        for machine, level, program in self.each():
+            other = self.REFUSE if level == "reduced" else self.ALLOW
+            for name in ("prlimit64", "sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr"):
+                self.assertEqual(self.action(program, machine, name, 0), self.ALLOW, name)
+                self.assertEqual(self.action(program, machine, name, 4321), other, name)
+            self.assertEqual(self.action(program, machine, "setpriority", 0, 0, 5), self.ALLOW)
+            self.assertEqual(self.action(program, machine, "setpriority", 0, 4321, 5), other)
+            self.assertEqual(self.action(program, machine, "setpriority", 2, 0, 5), other)  # all of the user's
+            self.assertEqual(self.action(program, machine, "ioprio_set", 1, 0), self.ALLOW)
+            self.assertEqual(self.action(program, machine, "ioprio_set", 1, 4321), other)
+            self.assertEqual(self.action(program, machine, "ioprio_set", 3, 0), other)
 
     def test_kills_calls_made_another_way(self):
         for level in ("full", "reduced"):
@@ -331,6 +346,30 @@ class Confined(object):
             self.assertEqual(process.stdout.readline(), b"ready\n")
             process.terminate()
             self.assertEqual(process.wait(30), expected)
+
+    def test_one_signal_to_the_group_stops_everything_inside(self):
+        ticks = os.path.join(self.scratch, "ticks")
+        code = (
+            "import os, subprocess, sys, time\n"
+            "tick = 'import time\\nwhile True:\\n    open(%r, \"a\").write(\"x\"); time.sleep(0.02)' % sys.argv[1]\n"
+            "subprocess.Popen([sys.executable, '-I', '-c', tick])\n"
+            "while not os.path.exists(sys.argv[1]):\n    time.sleep(0.02)\n"
+            "print('ready', flush=True)\ntime.sleep(300)\n"
+        )
+        process = subprocess.Popen(
+            self.prefix() + [sys.executable, "-I", "-c", code, ticks], stdout=subprocess.PIPE, start_new_session=True
+        )
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.assertEqual(process.stdout.readline(), b"ready\n")
+        os.killpg(process.pid, signal.SIGKILL)
+        self.assertEqual(process.wait(30), -signal.SIGKILL)
+        time.sleep(0.5)
+        size = os.path.getsize(ticks)
+        self.assertGreater(size, 0)
+        time.sleep(0.5)
+        self.assertEqual(os.path.getsize(ticks), size, "a process inside is still running")
 
     def test_command_is_told_the_level(self):
         results = self.inside("results['level'] = os.environ['%s']" % confine_linux.LEVEL_VARIABLE)
@@ -676,6 +715,7 @@ results["pair"] = attempt(__import__("socket").socketpair)
 
     def test_cannot_touch_processes_outside(self):
         outsider = self.outsider()
+        scoped = confine_linux.status()["signals_stay_inside"][self.level]
         time.sleep(0.3)
         results = self.inside(
             """
@@ -684,12 +724,24 @@ pid = given["pid"]
 results["environment"] = attempt(read, "/proc/%d/environ" % pid)
 results["root"] = attempt(os.listdir, "/proc/%d/root" % pid)
 results["memory"] = attempt(open, "/proc/%d/mem" % pid, "rb")
+import resource
+results["priority"] = attempt(os.setpriority, os.PRIO_PROCESS, pid, 19)
+results["limits"] = attempt(resource.prlimit, pid, resource.RLIMIT_NOFILE, (64, 64))
+results["processors"] = attempt(os.sched_setaffinity, pid, {0})
+results["probe"] = attempt(os.kill, pid, 0)  # signal 0 only asks whether a signal could be sent
 if given["scoped"]:
-    results["probe"] = attempt(os.kill, pid, 0)
     results["signal"] = attempt(os.kill, pid, signal.SIGTERM)
+results["own priority"] = attempt(os.nice, 1)
+results["own limits"] = attempt(resource.setrlimit, resource.RLIMIT_NOFILE, (64, 64))
+results["own processors"] = attempt(os.sched_setaffinity, 0, os.sched_getaffinity(0))
 """,
-            {"pid": outsider.pid, "scoped": confine_linux.status()["signals_stay_inside"][self.level]},
+            {"pid": outsider.pid, "scoped": scoped},
         )
+        for name in ("own priority", "own limits", "own processors"):
+            self.assertEqual(results.pop(name), "done", name)
+        if not scoped:
+            # The known gap of the reduced level before Linux 6.12: a signal would have gone through.
+            self.assertEqual(results.pop("probe"), "done")
         self.assertRefused(results, *results)
         time.sleep(0.3)
         self.assertIsNone(outsider.poll())
@@ -723,7 +775,10 @@ results["unmount in a namespace"] = libc.umount2(b"/tmp", 2)
         names = confine_linux.DENIED_ALWAYS + (confine_linux.DENIED_REDUCED if self.level == "reduced" else ())
         numbers = {name: confine_linux._SYSCALLS[name][arch] for name in names}
         requests = confine_linux.IOCTLS_ALWAYS + (confine_linux.IOCTLS_REDUCED if self.level == "reduced" else ())
-        numbers.update((name, confine_linux._SYSCALLS[name][arch]) for name in ("socket", "socketpair", "unshare", "kill"))
+        looked_into = ["socket", "socketpair", "unshare", "kill"]
+        if self.level == "reduced":
+            looked_into += ["prlimit64", "setpriority", "ioprio_set", "sched_setaffinity", "sched_setattr"]
+        numbers.update((name, confine_linux._SYSCALLS[name][arch]) for name in looked_into)
         results = self.inside(
             """
 import ctypes, errno
@@ -756,6 +811,32 @@ results["getpid"] = call(given["getpid"])
             self.assertNotEqual(results.pop("kill"), "EPERM")  # let through; -1 is no signal, so nothing is sent
         self.assertGreater(len(results), 4)
         self.assertEqual(set(results.values()), {"EPERM"}, results)
+
+    def test_calls_made_the_32_bit_way_end_the_process(self):
+        if os.uname().machine != "x86_64":
+            self.skipTest("only x86_64 has a second way in that is worth trying here")
+        # getpid, asked for through the 32-bit entry (int 0x80) and with the x32 bit set.
+        code = """
+import ctypes, mmap, os, sys
+if sys.argv[1] == "x32":
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    print(libc.syscall(ctypes.c_long(0x40000000 + 39)), flush=True)
+else:
+    page = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+    page.write(bytes([0xB8, 20, 0, 0, 0, 0xCD, 0x80, 0xC3]))  # mov eax, 20; int 0x80; ret
+    address = ctypes.addressof(ctypes.c_char.from_buffer(page))
+    print(ctypes.CFUNCTYPE(ctypes.c_int)(address)() == os.getpid(), flush=True)
+"""
+        for way in ("x32", "int 0x80"):
+            plain = subprocess.run([sys.executable, "-I", "-c", code, way], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            confined = subprocess.run(
+                self.prefix() + [sys.executable, "-I", "-c", code, way], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            self.assertEqual((confined.returncode, confined.stdout), (-signal.SIGSYS, b""), (way, confined.stderr))
+            if way == "int 0x80" and plain.returncode == 0:
+                # Where the kernel offers that entry at all, it works without the confinement.
+                self.assertEqual(plain.stdout, b"True\n")
 
     def test_memory_and_file_size_limits(self):
         results = self.inside(
