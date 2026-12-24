@@ -110,7 +110,17 @@ that digest. The harness saves no item id with a reply, because the tests are la
 - **The code** is whatever stands between the last two lines that hold three backticks.
   A reply without two such lines has no code, and fails. That is how a reply cut off
   before its closing fence is graded: it fails, and is counted as cut off.
+- **A cut-off reply with an earlier fenced block still runs something.** The harness does
+  not know which fence opens and which closes. In a reply that holds one whole block and
+  is cut off inside a second, the last two fence lines are the end of the first block and
+  the start of the second, so the words between the blocks are run as the program. They
+  fail. In a reply that is cut off after its only whole block, that block is run, and can
+  pass. Both are counted as cut off.
 - **Thinking** that the server returns apart from the answer is never searched for code.
+  **Thinking that stays inside the answer is.** If a server leaves a `<think>` block in the
+  reply's text and the answer after it holds no fenced block, a block inside the thinking
+  is the program, and it is run. The report counts replies with such tags
+  (`inline_think_tag` for each item). Start the server so that it takes thinking apart.
 - **Names that LeetCode offers without an import** are offered here too: the runner puts
   `from collections import *`, `from math import *`, `from typing import *` and 15 more
   such lines before the program, and sets the recursion limit to 50,000. A program can
@@ -136,8 +146,7 @@ The report adds, beside the lane's usual fields:
 **A grader that cannot test is not a wrong answer.** The harness records a program that it
 could not start exactly like one that crashed. So Runner gives a run no score
 (`the_grader_could_not_test_a_program`) if the harness says that it could not test, or if
-not one of two or more programs gave a result. Before a sandbox is used, Runner also starts
-a process in it the way the benchmark's runner does, and refuses a sandbox that forbids it.
+not one of two or more programs gave a result.
 
 ## In a sandbox
 
@@ -156,34 +165,82 @@ The benchmark's runner executes a program inside the harness's own processes. So
 
 A report gets its grades and each reply's text from the second pass and its times from the
 first, and only if both passes agree on every reply's length and ending and the second saw
-exactly the kept text. A run stopped in the first pass continues from the saved replies. A
-run stopped in the second pass starts that pass again. `rescore` is the second pass again,
-without a model server, compared with the first.
+exactly the kept text. `rescore` is the second pass again, without a model server, compared
+with the first.
+
+**The sandbox is tried before the first question.** Runner starts the harness's own Python
+inside it, with a process of its own and a channel to it as the benchmark's runner makes
+them, and refuses the run at once if that fails. On macOS it also starts a process under a
+pass's rules and looks for it, because that search is what a pass's grades rest on.
+
+**Stopping and continuing.** A run stopped in the first pass continues from the saved
+replies: the harness asks only what it has no reply to, and the relay listens on the port
+it had, because the harness continues only against the address it started with. If that
+port is taken, the run is refused until it is free. A Runner that was killed while it
+wrote an answer leaves half a line in `replies.jsonl`; the next start drops it and asks
+that question again. If the harness asked a question twice, the kept answer is the one
+whose `id` the harness recorded, not the one that arrived last. A run stopped in the second
+pass starts that pass again from its beginning.
+
+**What comes out of a pass** is two files: the harness's log of the replies and its log of
+the grades. Runner opens them without following a link, takes them only if they are plain
+files of a size that the kept replies can explain, and looks at nothing else in the pass's
+folder. A pass that leaves anything else in their place has no grades
+(`grading_left_no_plain_logs`).
 
 ### What each sandbox does
 
 | | macOS: `sandbox-exec` with rules written for the run | Linux's own: namespaces, Landlock and a seccomp filter | A container built by `prepare` |
 |---|---|---|---|
 | **Network** | None, except one loopback port, where the repeating server listens | None. A network of its own with only loopback | None. The only interface is the container's own loopback |
-| **Writing** | One folder, made for the pass and removed after it. Everything else is refused | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
-| **Reading** | Nothing in your home folder, except what the harness is made of. Names there can be looked up, not listed or opened | System folders, what the harness is made of, the panel's rows and the kept answers. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
+| **Writing** | One folder, made for the pass and removed after it. Everything else is refused, also when a system service is asked to write | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
+| **Reading** | The system's own folders, what the harness is made of, the panel's rows and the kept answers. Nothing else can be opened or listed: not your home folder, not other volumes, not temporary files. That a file exists, its size and its dates can be asked anywhere | System folders, what the harness is made of, the panel's rows and the kept answers. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
+| **System services** | None: no preferences, no launchd, no keychains, no opening of applications, no Apple events, no devices | None are there | None are there |
 | **User** | You | You, without any capability | You, without any capability, or `nobody` if Runner runs as root |
-| **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB, 2 processors, 512 processes, 1 GB of temporary files |
-| **Other programs** | No signals to programs outside, no Apple events | Cannot be seen or signalled | None are there |
+| **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB of memory for the harness and the programs together, 2 processors, 512 processes, 1 GB of temporary files |
+| **The writable folder's size** | Watched, not walled: see below | The same | The same |
+| **Other programs** | No signals to programs outside, and no word on what they are | Cannot be seen or signalled | None are there |
+| **What a pass leaves running** | Looked for after the pass. Nothing is read while any is alive: see below | Nothing: the sandbox ends everything in it with its first process | Nothing: the container is removed before its logs are read |
 | **Python** | The one the harness was installed with, 3.11 to 3.13 | The same | 3.11.18 |
 
-A test's own program tried each of these in all three: it could write in its folder, and
-could not write outside it, list the home folder or reach a listener on the machine.
+A test's own program tried these in all three: it could write in its folder, and could not
+write outside it, list the home folder or reach a listener on the machine. On macOS it and
+the system's own tools also asked the services, under the rules of a pass: `defaults write`
+made no file, `defaults read` and `launchctl print` said nothing, `launchctl submit` started
+no job, `security list-keychains` listed none, and `open` opened no application.
 
 ### What a sandbox does not do
 
-- **macOS: the rest of the disk can be read.** Only the home folder is closed. Other users'
-  shared files, external drives and system files are as readable as they are for you.
-- **macOS: it is no wall against a program built to get out.** The rules allow everything
-  that they do not name, so system services stay reachable, and memory, processors and
-  processes are not limited. It stops what a program does by mistake or by habit:
-  deleting, overwriting, uploading, downloading. Apple calls `sandbox-exec` deprecated. It
-  still ships with macOS 27, and the system and other tools still use it.
+- **macOS: the rules name what is allowed, and the kernel is the wall.** Nothing is allowed
+  that the rules do not name. What they name: starting programs, which stay under the same
+  rules; reading the system's folders (`/System`, `/usr`, `/bin`, `/sbin`, `/opt`,
+  `/Library/Frameworks`, `/Library/Developer`, `/Library/Apple`, `/dev`, `/private/etc`) and
+  the machine's own description; and asking whether a file exists, how large it is and when
+  it changed, anywhere. So a program can learn the names it guesses in your home folder, and
+  read what you installed under `/opt`. Memory, processors and processes are not limited.
+  Apple calls `sandbox-exec` deprecated. It still ships with macOS 27, and the system and
+  other tools still use it. We tried the services listed above and no others.
+- **macOS: a process can outlive its pass, and then the run has no grades.** A pass ends by
+  ending the harness's process group. A program can start a process in a session of its own,
+  which stays. It is still under the pass's rules, and that is how Runner finds it: after a
+  pass it asks macOS, for every process, whether it is in a sandbox that allows writing in
+  this pass's folder and not in the folder above. A new name, session or environment does
+  not hide a process from that. If one is alive five seconds after the pass, **nothing is
+  read from the pass's folder,** the pass ends as `programs_outlived_the_pass`, and the
+  message names the PIDs. Runner does not end them: that is yours to do, with `kill`. They
+  can no longer write anywhere, because the pass's folder is gone, and never could reach
+  the network. Three things remain. A reply whose program does this makes its run
+  impossible to grade on macOS, because every new pass runs that program again. The search
+  uses a function of macOS (`sandbox_check`) that Apple does not document; a Mac without it
+  is refused before the first question. And a process that hid and ended before the pass
+  did could have changed the logs, like any program of the run: see the next point but one.
+- **The one writable folder has no size limit of its own** in any of the three. Runner looks
+  at it every two seconds while a pass runs and ends the pass
+  (`sandbox_folder_over_limit`) above 4 GB or 200,000 files. A program that writes faster
+  than that can fill the disk first. In Linux's sandbox and in the container, `/tmp` is in
+  memory and cannot hold more than 1 GB.
+- **The container's 4 GB of memory are for the harness and the programs together.** A
+  program that takes them all ends the harness with it, and the pass fails.
 - **Linux: the kernel is the wall,** in its own sandbox and in a container alike. The
   programs run on your kernel. Keep it and Docker up to date. What Linux's own sandbox
   leaves open is listed in [its own page](confine_linux.md#what-it-does-not-stop): reading
@@ -198,8 +255,11 @@ could not write outside it, list the home folder or reach a listener on the mach
   A run's identity names the sandbox, so runs from two kinds are never compared.
 
 If Runner is killed during the second pass, a container or the pass's folder can stay
-behind. The next start for that run, or its next `rescore`, removes it, or use
-`docker rm -f $(docker ps -aq --filter label=infergrade.livecodebench)`.
+behind, and on macOS processes of the pass. The next start for that run, or its next
+`rescore`, removes the container and the folder, or use
+`docker rm -f $(docker ps -aq --filter label=infergrade.livecodebench)`. A folder that
+cannot be removed stays on record in the run's private folder (`grading.json`) and is
+tried again each time, with a warning that names it. Processes are never ended by Runner.
 
 ## On this machine
 
@@ -231,7 +291,10 @@ paths stays in that folder. None of this is a wall.
 
 `rescore` runs the saved programs again, in the way the run did.
 **Regrading a folder that someone else made runs their saved programs:** in a sandbox if
-the run was made in one, on your machine if it was not.
+the run was made in one. If it was made on the open machine, the folder's word is not
+enough: `rescore` refuses unless you say so yourself, with
+`rescore --model-code-on-this-machine`, and then the programs run on your machine as
+your user.
 
 ## Before you trust a score
 
@@ -277,7 +340,14 @@ No model ran in any of this, and no program here was written by one.
   and regraded with the same grades. The requests are those of plain EvalScope reading the
   pinned file itself.
 - **In a sandbox, the harness on the open machine never held a word of a program.** The test
-  looks for its own programs' words in the first pass's logs and finds none.
+  looks for its own programs' words in the first pass's logs and finds none. The stand-in
+  for an answer is built from named fields only: the answer's id, model name and time,
+  each ending, and three token counts.
+- **macOS's rules,** with the system's own tools and programs that a test wrote
+  (`test_public_harness_sandbox.py`): files, network, signals and the services named above;
+  a process put in a session of its own is found after its group is gone; a pass with such
+  a process, with a link in place of a log, with a failed harness or with a folder that
+  fills has no grades and leaves no folder.
 - **The container** was built and run on an Apple Silicon Mac under Docker Desktop. For
   x86-64 it was built there once, emulated, and its files have a pinned digest, but no
   program was tested in it.
@@ -286,6 +356,8 @@ No model ran in any of this, and no program here was written by one.
   because an ordinary container refuses namespaces. No Linux machine itself has run it with
   this harness.
 - **Not verified:** any model. Any of this on a Linux machine or on x86-64. The guard on Linux.
+  macOS versions other than 27. Whether a program can get out of macOS's sandbox by a way
+  that we did not try.
 
 ## Not here yet
 

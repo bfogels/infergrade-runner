@@ -14,7 +14,8 @@ incremental changes only — see the git history.
   macOS's own sandbox, in Linux's own where the machine allows it (Ubuntu 22.04 as shipped does), and otherwise
   in a container that `prepare --livecodebench` builds with Docker.
   `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
-  is no sandbox. Without the field the panels are refused. See `docs/livecodebench.md`. Finish and compare
+  is no sandbox, and a regrade of such a run needs `rescore --model-code-on-this-machine`. Without the field
+  the panels are refused. See `docs/livecodebench.md`. Finish and compare
   earlier runs of any panel with the Runner version that made them, because a run's identity covers the
   lane's code.
 - Experimental, from a source checkout only: `scripts/capability_index.py run --model … --tier quick|standard|full`
