@@ -720,6 +720,9 @@ class ReportTests(unittest.TestCase):
             curve = page.split("<h3>MRCR</h3>")[1].split("</svg>")[0]
             self.assertIn(">34.5%</text>", curve)
             self.assertNotIn("34.6%", page)
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("  MRCR             1024: 8.3  2048: 8.3", text)  # the text rounds what it shows; the saved sums stay as they are
+            self.assertIn("The index's interval is put together from the intervals\nof the rows above and from nothing else.", text)
             # A benchmark without a score is a gap: its neighbours are not joined across it, and nothing is filled.
             self.write(folder / "gap", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.write(folder / "gap", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))

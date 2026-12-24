@@ -913,7 +913,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     for one in summary["components"]:
         if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
-                one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
+                one["name"], "  ".join("%s: %g" % (step, round(count, 1)) for step, count in one["passed_within"].items()),
                 format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, the components of this run would need about: " +
@@ -926,7 +926,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if setup.get("shared_machine"):
         lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
     lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
-              "luck of this one run together. More seeds would narrow it.",
+              "luck of this one run together. More seeds would narrow it. The index's interval is put together from the intervals",
+              "of the rows above and from nothing else.",
               "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it.",
               "They are not comparable with published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro uses",
               "no worked examples and another answer reader than the benchmark's authors.", "", STAYS_HERE, ""]
@@ -1361,7 +1362,7 @@ def compare(args: argparse.Namespace) -> int:
     if any(summary["index"].get("estimated") for summary in summaries):
         print("\n* An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole.")
     # Each pair is a test of its own, and among many tests some come out "higher" by luck alone: with six equally good
-    # models about two comparisons in five showed at least one. So each interval is widened for the number of pairs.
+    # models about one comparison in three showed at least one. So each interval is widened for the number of pairs.
     pairs = len(folders) * (len(folders) - 1) // 2 if usable else 0
     alpha = FAMILY_ALPHA / max(1, pairs)
     widened = None if pairs < 2 else "%d pairs are tested, so each interval of a difference is widened, to %s%%, for all %d to hold together at 95%%" % (
