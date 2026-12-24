@@ -257,7 +257,11 @@ machine needs, options and names of failures are described there. Take `model` a
 "concurrency": 4
 ```
 
-`concurrency` is for [document panels](document_questions.md) only. Every other panel asks one question at a time.
+`concurrency` is the number of questions asked at once, 1 to 8. [Document panels](document_questions.md) measure and
+check that load. IFBench, MMLU-Pro, BBEH mini and SuperGPQA also take it, on llama.cpp too, only to save time: it is
+handed to the harness's own option (`--eval-batch-size`, `--max-connections`), the server gets as many slots with the
+full context each, and nothing about the load is checked. Replies are then not reproducible from the seed. A request
+that names no `concurrency` is unchanged. Every other panel asks one question at a time.
 
 **Refused before anything starts:** any protocol but `paired_v1`, SciCode and BFCL, fewer `max_sessions` than
 `concurrency`, less context than 2,048 tokens plus one reply (for documents, than the longest one plus a reply),

@@ -15,6 +15,8 @@ from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tup
 
 BENCHMARK = "longbench_v2"
 MAX_CONCURRENCY = 8
+# Benchmarks of single, independent questions. Their harnesses take a number of questions to ask at once.
+SEVERAL_AT_ONCE = ("ifbench", "mmlu_pro", "bbeh_mini", "super_gpqa")
 # Token counts differ between models, but none reads English in much fewer tokens than o200k_base.
 READ_AT_LEAST = 0.75
 _LOAD = ("concurrency", "prompt_cache")
@@ -53,7 +55,13 @@ def asked_whole(row: Mapping[str, Any], text: str) -> bool:
 def with_load(request: Mapping[str, Any], panel: Mapping[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
     """(the request with its load spelled out, why it cannot run)."""
     if panel["benchmark"] != BENCHMARK:
-        return dict(request), "only document panels take " + " and ".join(_LOAD) if set(_LOAD) & set(request) else None
+        # Other panels may be asked several at once to save time. Nothing about their load is measured or checked,
+        # and replies are then not reproducible from the seed. Only the harnesses' own option for it is used.
+        if "prompt_cache" in request:
+            return dict(request), "only document panels take prompt_cache"
+        if request.get("concurrency", 1) > 1 and panel["benchmark"] not in SEVERAL_AT_ONCE:
+            return dict(request), "%s is asked one question at a time" % panel["panel_id"]
+        return dict(request), None
     server, room = request["server"], max(panel["prompt_tokens"]) + request["limits"]["output_tokens_per_item"]
     problem = None
     if server["mode"] != "attach" and server["context_tokens"] < room:

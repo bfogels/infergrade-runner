@@ -24,24 +24,24 @@ def environment(base: str, home: Path, silent_seconds: int) -> Dict[str, str]:
             "INSPECT_LOG_LEVEL": "warning"}
 
 
-def _options(panel: Mapping[str, Any], logs: Path) -> List[str]:
+def _options(panel: Mapping[str, Any], logs: Path, at_once: int = 1) -> List[str]:
     # Saved after every reply, also on a large panel. A finished reply that a stop loses is asked again, and a run with
     # more such replies than stops is not counted. Rewriting the file costs a fraction of a second.
-    return ["--log-dir", str(logs), "--log-buffer", "1", "--display", "none", "--max-connections", "1",
-            "--max-samples", "1", "--max-retries", "2"]
+    return ["--log-dir", str(logs), "--log-buffer", "1", "--display", "none", "--max-connections", str(at_once),
+            "--max-samples", str(at_once), "--max-retries", "2"]
 
 
-def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapping[str, Any], logs: Path) -> List[str]:
-    """A first run, or a resume when an earlier log holds finished items."""
+def command(python: Path, panel: Mapping[str, Any], model: str, generation: Mapping[str, Any], logs: Path, at_once: int = 1) -> List[str]:
+    """A first run, or a resume when an earlier log holds finished items. `at_once` is how many questions Inspect asks together."""
     earlier = latest_log(logs)
     if earlier:
-        return [str(python), "-I", "-m", "inspect_ai", "eval-retry", str(earlier), *_options(panel, logs)]
+        return [str(python), "-I", "-m", "inspect_ai", "eval-retry", str(earlier), *_options(panel, logs, at_once)]
     task = [str(python), "-I", "-m", "inspect_ai", "eval", panel["task"]]
     for name, value in sorted(panel["task_args"].items()):
         task += ["-T", "%s=%s" % (name, json.dumps(value))]
     return task + [
         "--sample-id", ",".join(map(str, panel["item_ids"])), "--model", "openai-api/%s/%s" % (PROVIDER, model),
-        "--log-format", "json", *_options(panel, logs), "--temperature", str(generation["temperature"]),
+        "--log-format", "json", *_options(panel, logs, at_once), "--temperature", str(generation["temperature"]),
         "--seed", str(generation["seed"]), "--max-tokens", str(generation["max_tokens"]),
         "--timeout", str(generation["timeout"]), "--extra-body", json.dumps(generation["extra_body"])]
 

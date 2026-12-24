@@ -890,7 +890,9 @@ def harness_command(home: Path, request: Mapping[str, Any], panel: Mapping[str, 
     """The harness's own command line. Only public options; nothing is patched."""
     name = request["server"].get("model_name") or request["model"]["label"]
     if panel["harness"] == "inspect":
-        return _OWN.get(panel["benchmark"], inspect_log).command(home / "venv/bin/python", panel, name, generation_config(request), work)
+        if panel["benchmark"] in _OWN:
+            return _OWN[panel["benchmark"]].command(home / "venv/bin/python", panel, name, generation_config(request), work)
+        return inspect_log.command(home / "venv/bin/python", panel, name, generation_config(request), work, request.get("concurrency", 1))
     command = [str(home / "venv/bin/python"), "-I", "-m", "evalscope.cli.cli", "eval",
                "--model", name, "--model-id", request["model"]["label"], "--eval-type", "openai_api",
                "--api-url", base, "--api-key", "none", "--datasets", panel["benchmark"],
