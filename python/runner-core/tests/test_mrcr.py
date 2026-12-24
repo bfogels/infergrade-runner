@@ -99,7 +99,10 @@ class LengthTests(unittest.TestCase):
 
         self.assertIsNone(problem())
         self.assertIsNone(problem(finish_reason="max_tokens", output_tokens=2048), "a reply at its own limit is upstream's to grade")
-        self.assertEqual(problem(finish_reason="max_tokens"), "context_was_full_before_a_reply_ended")
+        for tokens in (300, None):
+            self.assertEqual(problem(finish_reason="max_tokens", output_tokens=tokens), "context_was_full_before_a_reply_ended")
+        self.assertIsNone(problem(output_tokens=None))
+        self.assertEqual(problem(finish_reason="max_tokens", output_tokens=None, input_tokens=None), "server_did_not_show_that_it_read_a_whole_conversation")
         for tokens in (None, 22499):
             self.assertEqual(problem(input_tokens=tokens), "server_did_not_show_that_it_read_a_whole_conversation")
         self.assertIsNone(problem(input_tokens=None, model_reply=False), "no reply is already no score")

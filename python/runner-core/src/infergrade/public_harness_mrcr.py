@@ -34,8 +34,8 @@ def run_problem(reply: int, panel: Mapping[str, Any], items: Sequence[Mapping[st
     for item, expected in zip(items, panel.get("prompt_tokens", ())):
         if not item.get("model_reply"):
             continue
-        if item["finish_reason"] == "max_tokens" and item["output_tokens"] < reply:
-            return "context_was_full_before_a_reply_ended"
         if item["input_tokens"] is None or item["input_tokens"] < READ_AT_LEAST * expected:
             return "server_did_not_show_that_it_read_a_whole_conversation"
+        if item["finish_reason"] == "max_tokens" and (item["output_tokens"] or 0) < reply:  # also if the server gave no length
+            return "context_was_full_before_a_reply_ended"
     return None
