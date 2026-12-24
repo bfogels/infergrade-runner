@@ -43,8 +43,10 @@ from infergrade.process_locks import file_lock  # noqa: E402
 VERSION = "infergrade.reply_budget.experimental_1"
 RECORD, REPORT = "budget-run.json", "budget-report"
 LOWEST, HIGHEST = 64, lane.LIMITS["output_tokens_per_item"][1]  # what the index run takes as a reply limit
-# What may differ between two rungs: the limit, what the lane works out from it, and the context that the index sizes for it.
-MAY_DIFFER = ("generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds", "server.context_tokens")
+# What may differ between two rungs: the limit, what the lane works out from it, the context that the index sizes for it, and how
+# many questions were asked at once. That number changes which replies are drawn, not what they are drawn from: two rungs are then
+# two draws, as two rungs asked several at once already are, and the report says so from the replies themselves.
+MAY_DIFFER = ("generation.max_tokens", "limits.output_tokens_per_item", "limits.total_output_tokens", "limits.wall_seconds", "server.context_tokens", "concurrency")
 SCOPE = ("This is not a capability score and not a recommendation of a reply limit. A result holds for this model file, this sampler, "
          "this seed and these questions.")
 REACHED = ("The score among the replies that reached an answer is a diagnostic. It is biased by which questions got answered: the replies "
@@ -54,8 +56,9 @@ DERIVED = ("A derived point is worked out from one run's token counts, as the in
            "same, and it says nothing above the run's own limit.")
 INTERVAL = ("An interval treats the questions as a random draw from questions like them. Where two rungs hold the same replies it covers the "
             "choice of questions alone; where they are separate draws it also holds the luck of both.")
-MANY_AT_ONCE = ("Questions were asked %d at once. The lane's guide says that replies are then not reproducible from the seed, so two rungs "
-                "are two draws, and a derived point need not be what a run at that limit scores.")
+MANY_AT_ONCE = ("Questions were asked several at once (%s). The lane's guide says that replies are then not reproducible from the seed, so two "
+                "rungs are two draws, and a derived point need not be what a run at that limit scores.")
+FEW_CHECKED = 10  # below this many replies that could be checked, "the same replies" rests on little, and the report says so
 THINKING_UNIT = "The lane records the characters of a reply's thinking text, not its tokens."
 
 
@@ -188,13 +191,14 @@ def read_rung(component: str, panel: str, folder: Path, limit: Optional[int] = N
 # Two rungs on the same questions ------------------------------------------------------------------------------
 
 def differs_otherwise(first: Mapping[str, Any], second: Mapping[str, Any]) -> Optional[str]:
-    """What two runs differ in beside the reply limit and the context sized for it, by the lane's own rule, or None.
+    """What two runs differ in beside the reply limit, the context sized for it and the number asked at once, by the lane's own
+    rule, or None.
 
-    The lane also compares the context that each server reported. Here it differs by design, so it is left out of that look;
-    every other value that the servers reported, and every other setting, has to be the same.
+    The lane also compares the context and the slots that each server reported. Here they may differ, so they are left out of that
+    look; every other value that the servers reported, and every other setting, has to be the same.
     """
     def without_context(report: Mapping[str, Any]) -> Dict[str, Any]:
-        return {**report, "reported_server": {**(report.get("reported_server") or {}), "context_tokens_per_slot": None}}
+        return {**report, "reported_server": {**(report.get("reported_server") or {}), "context_tokens_per_slot": None, "slots": None}}
 
     return pair.unfair(without_context(first), without_context(second), MAY_DIFFER)
 
@@ -248,7 +252,7 @@ def between(low: Mapping[str, Any], high: Mapping[str, Any], spec: Mapping[str, 
         ended_at_the_smaller_limit={"questions": len(ended), "same_reply": same, "another_reply": len(ended) - same,
                                     "gained": sum(change_ > 0 for _, _, change_ in ended), "lost": sum(change_ < 0 for _, _, change_ in ended)},
         # True: every reply that could be checked is the same reply. None: no reply had ended at the smaller limit, so nothing shows it.
-        replies_repeat=False if differ else True if ended else None,
+        replies_repeat=False if differ else True if ended else None, at_once=[low["at_once"], high["at_once"]],
         derived_check={"limit": low["limit"], "from": high["limit"], "derived_points": below["points"], "derived_share": below["share"],
                        "measured_points": round(math.fsum(row["points"] for row in low["_rows"]), 9), "measured_share": low["score"],
                        "questions_that_differ": len(unlike), "cut_off_and_scored_all_the_same": unseen, "another_reply": len(unlike) - unseen, "matches": not unlike})
@@ -290,7 +294,9 @@ def pair_words(found: Mapping[str, Any], spec: Mapping[str, Any]) -> List[str]:
         one = out["cannot_be_the_same_reply"] == 1
         said.append("%d of the replies that had run out %s shorter at %s than at %s, so %s another reply too." % (
             out["cannot_be_the_same_reply"], "is" if one else "are", high, low, "it is" if one else "they are"))
-    said.append({True: "The larger limit continued the same replies, so the difference comes from the replies that had run out.",
+    if found["at_once"][0] != found["at_once"][1]:
+        said.append("The smaller limit was asked %d at once and the larger %d, so nothing but the seed ties their replies together." % tuple(found["at_once"]))
+    said.append({True: "Every reply that could be checked is the same under the larger limit, so the difference comes from the replies that had run out.",
                  False: "These two runs are in part separate draws, so part of the difference is the luck of the draw.",
                  None: "No reply had ended at the smaller limit, so nothing shows whether the larger limit continued the same replies."}[found["replies_repeat"]])
     said.append("Derived against measured at %s: the run at %s says %s, the run at %s scored %s. %s" % (
@@ -362,11 +368,14 @@ def about_derived(pairs: Sequence[Mapping[str, Any]]) -> str:
     if not checked and not any(found["replies_repeat"] is False for found in compared):
         return "On these rungs no reply had ended under a smaller limit, so nothing shows whether a larger limit continues the same replies. %s" % DERIVED
     if not any(found["replies_repeat"] is False for found in compared):
-        return ("Checked on these rungs: %d of the %d replies that had ended under a smaller limit are the same reply under the next larger one, and no reply that had "
+        return ("Checked on these rungs: %s under the next larger one, and no reply that had "
                 "run out came back shorter. So here a smaller limit gave the same replies cut short, and a derived point is what a run at that limit scores%s. "
-                "That holds for this machine, this server build and this way of asking; it is checked, not proven: llama-server does not log the seed." % (
-                    same, checked, ", except for cut-off replies that are graded right all the same (%d here), which it cannot see and which make it too low" % unseen
-                    if unseen else ", except that it cannot see a cut-off reply that is graded right all the same"))
+                "That holds for this machine, this server build and this way of asking; it is checked, not proven: llama-server does not log the seed.%s" % (
+                    "the 1 reply that had ended under a smaller limit is the same reply" if checked == 1 else
+                    "%d of the %d replies that had ended under a smaller limit are the same reply" % (same, checked),
+                    ", except for cut-off replies that are graded right all the same (%d here), which it cannot see and which make it too low" % unseen
+                    if unseen else ", except that it cannot see a cut-off reply that is graded right all the same",
+                    " With %d repl%s to check, that rests on little." % (checked, "y" if checked == 1 else "ies") if checked < FEW_CHECKED else ""))
     return ("Checked on these rungs: %d of the %d replies that had ended under a smaller limit are the same reply under the next larger one. The others are "
             "another reply, so these rungs are in part separate draws. A derived point then says what this run's replies would have scored if cut short, "
             "not what another run at that limit scores, and a difference between two rungs holds the luck of the draw as well." % (same, checked))
@@ -383,8 +392,9 @@ def one_benchmark(panel: str, component: str, folders: Mapping[int, Path], margi
         rung["derived"] = [derived(rung["_rows"], step, bool(spec.get("continuous"))) for step in steps]
     pairs = [between(low, high, spec, margin, alpha) for low, high in zip(have, have[1:])]
     below = have[0]["derived"] if have else []
-    many = max((rung["at_once"] for rung in have), default=1)
-    notes = [MANY_AT_ONCE % many] if many > 1 else []
+    several = [rung for rung in have if rung["at_once"] > 1]
+    notes = [MANY_AT_ONCE % ("%d at once at every limit" % several[0]["at_once"] if len(several) == len(have) and len({rung["at_once"] for rung in several}) == 1 else
+                             ", ".join("%d at once at %s tokens" % (rung["at_once"], tokens(rung["limit"])) for rung in several))] if several else []
     for rung in have:
         if rung["thinking"]["inside_answers"]:
             notes.append("At %s tokens %d replies hold thinking text inside the answer, which the harness then grades as answer." % (tokens(rung["limit"]), rung["thinking"]["inside_answers"]))
@@ -577,7 +587,8 @@ def plan(args: argparse.Namespace) -> int:
     for panel, one in panels.items():
         spec = index.COMPONENTS[one["component"]]
         if spec.get("model_code"):
-            print("%s is graded by running the programs that the model writes, in a sandbox and nowhere else: here %s." % (spec["name"], index.SANDBOXES[index.sandbox.kind()]))
+            none = index.sandbox_problem(lane.default_cache())
+            print("%s is graded by running the programs that the model writes, in a sandbox and nowhere else.%s" % (spec["name"], " This machine has none: %s" % none if none else ""))
     if not model.get("path"):
         print("Downloads: the model (%.1f GB), the pinned llama-server, and the benchmark tools and data on first use." % (model["bytes"] / 1e9))
     return 0

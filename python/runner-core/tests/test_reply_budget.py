@@ -56,7 +56,7 @@ def seal(folder):
 
 
 def finished(folder, panel, limit, lengths=LENGTHS, right=RIGHT, label="m-q4_k_m", sha="a" * 64, seed=1, slots=1, context=None, other=None, cut_but_right=(),
-             points=None, sealed=True, **report):
+             points=None, sealed=True, harness="0" * 64, **report):
     """A finished and regraded run of the stand-in model under one reply limit.
 
     `other` gives single questions another reply at this limit: {question: (its length, whether it is right)}. `cut_but_right`
@@ -74,7 +74,7 @@ def finished(folder, panel, limit, lengths=LENGTHS, right=RIGHT, label="m-q4_k_m
     context = context or index.context_for(limit, pinned)
     known = {"panel_id": panel, "panel_sha256": lane._digest(pinned), "protocol": "reference_v1", "sampler": SAMPLER, "port": 8123,
              "limits": {"output_tokens_per_item": limit, "total_output_tokens": min(50_000_000, (len(rows) + 8) * limit), "wall_seconds": 43200, "request_timeout_seconds": 3600},
-             "model": {"label": label, "sha256": sha}, "harness": {"name": pinned["harness"], "lock_sha256": "0" * 64}, "runner": {"version": "test", "lane_sha256": "1" * 64},
+             "model": {"label": label, "sha256": sha}, "harness": {"name": pinned["harness"], "lock_sha256": harness}, "runner": {"version": "test", "lane_sha256": "1" * 64},
              "server": {"mode": "managed", "context_tokens": context, "gpu_layers": 99}, **({"concurrency": slots} if slots > 1 else {})}
     known["generation"] = lane.generation_config({**known, "seed": seed})
     seen = {"build": "b13368", "chat_template_sha256": "t" * 64, "context_tokens_per_slot": context, "slots": slots, "gpu_layers_offloaded": 9, "gpu_layers_total": 9}
@@ -163,7 +163,7 @@ class LadderTests(Made):
             "From 16,384 to 32,768 tokens: +12.0 points (95% interval +4.0 to +23.8) on the same 50 questions.",
             "Of the 16 replies that had run out at 16,384, 11 ended at 32,768, and 6 became right.",
             "Of the 34 that had ended, all 34 are the same reply at 32,768 (same text, same length, same thinking).",
-            "The larger limit continued the same replies, so the difference comes from the replies that had run out.",
+            "Every reply that could be checked is the same under the larger limit, so the difference comes from the replies that had run out.",
             "Derived against measured at 16,384: the run at 32,768 says 62.0%, the run at 16,384 scored 62.0%. They agree on every question."])
         self.assertEqual((first["gained"], first["lost"], round(first["difference_points"], 6), first["ran_out_at_the_smaller_limit"]["ended_at_the_larger"]), (8, 0, 16.0, 10))
 
@@ -200,6 +200,13 @@ class LadderTests(Made):
         self.assertIn("At 8,192 tokens none of 50 replies ran out and the score was 74.0%. At 16,384 tokens no reply ran out, and the score stayed at 74.0% (difference +0.0 points, 95% interval -7.1 to +7.1 on the same 50 questions; not told apart from no change).",
                       same["conclusion"])
         self.assertEqual(same["pairs"][0]["words"][1], "No reply had run out at 8,192.")
+        # One reply alone ended under the smaller limit: it is the same one, and the report says how little that is.
+        thin = self.one(8192, 16384, lengths=[1000] + [9000] * 49)
+        self.assertIn("Checked on these rungs: the 1 reply that had ended under a smaller limit is the same reply under the next larger one", thin["about_derived"])
+        self.assertTrue(thin["about_derived"].endswith("With 1 reply to check, that rests on little."))
+        none = self.one(8192, 16384, lengths=[9000] * 50)
+        self.assertIs(none["pairs"][0]["replies_repeat"], None)
+        self.assertTrue(none["about_derived"].startswith("On these rungs no reply had ended under a smaller limit, so nothing shows whether a larger limit continues the same replies."))
         # Two replies gained among fifty: +4 points, and the interval reaches below zero.
         two = self.one(8192, 16384, lengths=[1000] * 48 + [9000] * 2, right=set(range(50)))
         self.assertEqual((two["pairs"][0]["gained"], two["pairs"][0]["change"], two["pairs"][0]["exact_check"]), (2, None, None))
@@ -234,19 +241,21 @@ class AnotherDrawTests(Made):
     def test_several_questions_at_once_are_said_with_the_report(self):
         found = budget.build_report(self.rungs(8192, 16384, slots=4))
         self.assertEqual(found["at_once"], [4])
-        self.assertTrue(found["benchmarks"][0]["notes"][0].startswith("Questions were asked 4 at once. The lane's guide says that replies are then not reproducible from the seed"))
+        self.assertTrue(found["benchmarks"][0]["notes"][0].startswith("Questions were asked several at once (4 at once at every limit). The lane's guide says that replies are then not reproducible from the seed"))
         self.assertEqual(found["notes"], [])
         self.assertIn("Asked     thinking on, the makers' sampler (reference_v1) · seed 1 · 4 questions at once", budget.text_report(found))
 
 
 class RefusalTests(Made):
     def test_two_rungs_that_differ_in_more_than_the_limit_are_not_paired(self):
-        for label, change, reason in (("another seed", {"seed": 2}, "the runs also differ in: generation"), ("another number at once", {"slots": 2}, "the runs also differ in: concurrency"),
-                                      ("another context than the index sizes", {"context": 65536}, None)):
+        for label, change, reason in (("another seed", {"seed": 2}, "the runs also differ in: generation"), ("another harness", {"harness": "9" * 64}, "the runs also differ in: harness"),
+                                      ("another number at once", {"slots": 2}, None), ("another context than the index sizes", {"context": 65536}, None)):
             with self.subTest(label):
                 one = self.one(8192, 16384, at_16384=change)
-                if reason is None:  # the context differs between rungs by design, and decides nothing
-                    self.assertEqual(one["pairs"][0]["state"], "compared")
+                if reason is None:  # the context differs between rungs by design, and the number at once decides which replies are drawn, not whether two rungs may be set side by side
+                    self.assertEqual((one["pairs"][0]["state"], one["pairs"][0]["at_once"]), ("compared", [1, change.get("slots", 1)]))
+                    self.assertEqual("The smaller limit was asked 1 at once and the larger 2, so nothing but the seed ties their replies together." in one["pairs"][0]["words"], "slots" in change)
+                    self.assertEqual(one["notes"], ["Questions were asked several at once (2 at once at 16,384 tokens). " + budget.MANY_AT_ONCE.split(". ", 1)[1]] if "slots" in change else [])
                     continue
                 self.assertEqual((one["pairs"][0]["state"], one["pairs"][0]["reason"]), ("refused", reason))
                 self.assertIn("At 16,384 tokens 16 ran out and the score was 62.0%%. The two runs are not compared question by question: %s." % reason, one["conclusion"])
@@ -411,6 +420,11 @@ class RunTests(unittest.TestCase):
         code, said = self.call("plan", "--limits", "4096,8192", "--slots", "4")
         self.assertIn("4 questions at once", said)
         self.assertNotIn("32,768", said)
+        with mock.patch.object(index, "sandbox_problem", return_value="no sandbox here"):  # a benchmark that runs the model's programs says where
+            code, said = self.call("plan", "--panels", "livecodebench-v6-30-v1")
+        self.assertEqual(code, 0, said)
+        self.assertIn("LiveCodeBench v6 is graded by running the programs that the model writes, in a sandbox and nowhere else. This machine has none: no sandbox here", said)
+        self.assertIn("LiveCodeBench v6 livecodebench-v6-30-v1 30 32,768", " ".join(said.split()))
         self.assertEqual(self.call("plan", "--limits", "12")[0], 2)
 
     def test_every_rung_is_the_index_runs_own_request_and_only_the_limit_and_its_context_differ(self):
@@ -467,7 +481,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(self.asked), 3)
         code, said = self.call("run", "--slots", "4", "--limits", "8192,16384", output="at-once")
         self.assertEqual((code, [request["concurrency"] for request in self.requests[3:]]), (0, [4, 4]))
-        self.assertIn("Questions were asked 4 at once.", said)
+        self.assertIn("Questions were asked several at once (4 at once at every limit).", said)
 
     def test_what_cannot_be_asked_is_refused_before_anything_is_fetched(self):
         with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched the server")):

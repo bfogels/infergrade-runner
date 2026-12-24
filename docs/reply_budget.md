@@ -99,13 +99,14 @@ can prove it. Every report therefore checks it on its own rungs: each reply that
 smaller limit must be the same reply under the larger one, and the score derived for the smaller limit from
 the larger run is set against the score measured there, question by question.
 
-What runs on disk showed when this was built, none of them through this command:
+What runs on disk showed when this was built. None was asked through this command; the third row is its
+`report --runs` on two of them:
 
 | Runs | Finding |
 |---|---|
 | LFM3-1.7B on an Apple GPU, one at a time, temperature 0.1: the same limit twice | 122 of 122 replies the same on IFBench, MMLU-Pro, MRCR and BFCL single-turn |
 | The same model on SciCode, 8,192 against 16,384 tokens a step, one at a time | All 10 steps that ended under 8,192 were the same reply at 16,384. The 5 that were cut off went on, three of them to an end |
-| The same model on MMLU-Pro, 1,024 with two at once against 8,192 one at a time | Of 5 replies that ended under 1,024 tokens, 4 were the same reply and 1 was not |
+| The same model on MMLU-Pro, 1,024 with two at once against 8,192 one at a time | Of the 6 replies that had ended at 1,024, 4 are the same reply at 8,192. Derived for 1,024: 3 of 28 right. Measured: 4 of 28 |
 | Spark-X2.6-4B on IFBench on rented cards, four at once | The 16,384 run derives 8 of 30 right and 20 replies not ended at 8,192. A separate run at 8,192 scored 8 of 30 with 20 cut off. Only the totals could be compared |
 
 So one at a time, a smaller limit gave the same replies cut short. With several at once it did not always,
@@ -129,9 +130,11 @@ A ladder needs one reply for each question, because a limit bounds a reply.
 ## What is refused
 
 Two rungs are paired only if nothing but the limit differs, by the rules of `public-benchmark compare`:
-the same model file, protocol, sampler, seed, number at once, harness, Runner version, server build and chat
-template. The context differs by design, because the index sizes it for the limit. A pair that is refused
-still shows both rungs, with the reason. Runs of two model files, and two runs of one panel with the same
+the same model file, protocol, sampler, seed, harness, Runner version, server build and chat template. Two
+things may differ. The context does by design, because the index sizes it for the limit. The number of
+questions at once may, so that a run you already have can be a rung: it changes which replies are drawn,
+not what they are drawn from, and the report says from the replies themselves whether two rungs hold the
+same ones. A pair that is refused still shows both rungs, with the reason. Runs of two model files, and two runs of one panel with the same
 limit, are refused altogether. A rung without a finished and regraded run has no score.
 
 ## How the numbers are made
@@ -147,6 +150,7 @@ both. It does not cover what a whole run shares, such as a busy machine.
 
 ## Not here yet
 
-- Nobody has run `run` on a real model yet. Its tests replace the lane with a stand-in.
+- Nobody has run `run` on a real model yet. Its tests replace the lane with a stand-in. `report --runs` has
+  read real runs of the lane.
 - One seed. More seeds would say how much of a score at one limit is the luck of the draw.
 - No estimate of a rung's tokens from the rung below it. `plan` gives a guess and an upper figure.
