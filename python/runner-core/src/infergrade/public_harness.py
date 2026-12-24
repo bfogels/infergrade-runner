@@ -1343,7 +1343,9 @@ def _trim_partial_line(path: Path) -> None:
 
 
 def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False,
-        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0) -> Dict[str, Any]:
+        say: Callable[[str], None] = lambda line: None, poll_seconds: float = 1.0, beside_others: bool = False) -> Dict[str, Any]:
+    """`beside_others` starts although another benchmark or model server is running. Only a caller that has given this run
+    cards of its own may say so. The other run needs its own cache folder, and times measured beside it are no timing evidence."""
     if os.name != "posix":
         raise HarnessError("this experimental command supports macOS and Linux only")
     request = validate_request(request_payload, cache_types=True, vllm=True)
@@ -1358,7 +1360,7 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
     # Both locks come before anything is read: one per machine cache, one per run folder.
     with file_lock(cache / "benchmark.lock", blocking=False, busy_message=busy), \
             file_lock(output / ".lock", blocking=False, busy_message=busy):
-        return _run_locked(request, output, cache, resume, say, poll_seconds)
+        return _run_locked(request, output, cache, resume, say, poll_seconds, beside_others)
 
 
 def check_files(request: Mapping[str, Any]) -> None:
@@ -1369,7 +1371,7 @@ def check_files(request: Mapping[str, Any]) -> None:
 
 
 def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool,
-                say: Callable[[str], None], poll_seconds: float) -> Dict[str, Any]:
+                say: Callable[[str], None], poll_seconds: float, beside_others: bool = False) -> Dict[str, Any]:
     panel = load_panel(request["panel"])
     request, problem = documents.with_load(request, panel)
     reply = request["limits"]["output_tokens_per_item"]
@@ -1424,7 +1426,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     if spent >= request["limits"]["wall_seconds"]:
         raise HarnessError("the wall time limit for this run is already used up")
     before = machine_sample()
-    problem = readiness_problem(before, competing_benchmark(servers=managed or container))
+    problem = readiness_problem(before, not beside_others and competing_benchmark(servers=managed or container))
     if problem:
         raise HarnessError("not started: %s" % problem)
     own = _OWN.get(panel["benchmark"])

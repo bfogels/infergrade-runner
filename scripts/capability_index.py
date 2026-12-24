@@ -39,6 +39,7 @@ from infergrade import agent_tasks  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_scicode as scicode  # noqa: E402
 from infergrade.atomic_json import write_json_atomic  # noqa: E402
+from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.capability_index_run.candidate_1"
 INDEX = "capability-index-v1.0-candidate.1"
@@ -284,11 +285,14 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
     return request
 
 
-def wait_until_free(say: Callable[[str], None]) -> None:
-    """The lane refuses to start beside another model server or benchmark, or under memory pressure. Wait for it instead of failing."""
+def wait_until_free(say: Callable[[str], None], shared: bool = False) -> None:
+    """The lane refuses to start beside another model server or benchmark, or under memory pressure. Wait for it instead of failing.
+
+    On a shared machine another run on other cards is expected, so only memory pressure is waited for.
+    """
     waited, told = 0.0, False
     while waited < BUSY_MINUTES * 60:
-        problem = lane.readiness_problem(lane.machine_sample(), lane.competing_benchmark())
+        problem = lane.readiness_problem(lane.machine_sample(), not shared and lane.competing_benchmark())
         if not problem:
             return
         if not told:
@@ -298,9 +302,18 @@ def wait_until_free(say: Callable[[str], None]) -> None:
         waited += BUSY_POLL
 
 
-def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None]) -> Dict[str, Any]:
-    """Run or continue the agent tasks. The lane tries a task without a grade again itself, and nothing is graded twice."""
-    cache, record_path, note = lane.default_cache(), folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
+def cache_for(cards: Optional[str], shared: bool) -> Path:
+    """Where the harnesses live. Two runs at once each need their own folder, because a cache folder serves one run at a time."""
+    cache = lane.default_cache()
+    return cache.with_name("%s-cards-%s" % (cache.name, cards.replace(",", "-"))) if shared and cards else cache
+
+
+def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
+    """Run or continue the agent tasks. The lane tries a task without a grade again itself, and nothing is graded twice.
+
+    The agent-tasks lane never starts beside another run, so on a shared machine this waits for the other run to end.
+    """
+    record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("complete") and (folder / "report.json").is_file():
@@ -324,16 +337,17 @@ def run_agent(folder: Path, request: Dict[str, Any], cards: Optional[str], say: 
     return note
 
 
-def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None]) -> Dict[str, Any]:
+def run_component(folder: Path, request: Dict[str, Any], cards: Optional[str], say: Callable[[str], None], cache: Path, shared: bool = False) -> Dict[str, Any]:
     """Run or continue one panel, then grade its saved replies again offline. Returns what the report needs."""
-    cache, record_path, note = lane.default_cache(), folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
+    record_path, note = folder / "run.json", {"outcome": None, "regrade": None, "problem": None}
     for _ in range(MOST_BREAKDOWNS):
         record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else None
         if record and record.get("state") == "complete" and (folder / "report.json").is_file():
             break
-        wait_until_free(say)
+        wait_until_free(say, shared)
         try:
-            report = packet.on_gpus(cards, lambda: lane.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line)))
+            report = packet.on_gpus(cards, lambda: lane.run(request, folder, cache, resume=record is not None, say=lambda line: say("   " + line),
+                                                            beside_others=shared))
         except lane.HarnessError as error:
             if str(error).startswith("interrupted"):  # stopped while the model was loading
                 note["outcome"] = "interrupted"
@@ -646,6 +660,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, this model on this machine would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
+    if setup.get("shared_machine"):
+        lines += ["", "This run shared the machine with other work on other cards. Its scores stand, its times and speeds are no timing evidence."]
     lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
               "luck of this one run together. More seeds would narrow it.",
               "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it.",
@@ -732,12 +748,12 @@ def plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def prepare(panels: Mapping[str, str], say: Callable[[str], None]) -> Dict[str, str]:
+def prepare(panels: Mapping[str, str], say: Callable[[str], None], cache: Optional[Path] = None) -> Dict[str, str]:
     """Install the harnesses, which every component needs, then what single components need on top.
 
     Returns why a component could not be prepared. Such a component is left without a score, and the others still run.
     """
-    cache, homes, problems = lane.default_cache(), {}, {}
+    cache, homes, problems = cache or lane.default_cache(), {}, {}
     for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
         say("preparing %s" % harness)
         homes[harness] = lane.prepare(cache, name=harness)
@@ -771,13 +787,19 @@ def run(args: argparse.Namespace) -> int:
     files = Path(args.files).resolve() if args.files else output.parent / "files"
     output.mkdir(parents=True, exist_ok=True)
     say("capability index: %s, tier %s, %s, %d at once -> %s" % (model["label"], args.tier, kind, slots, output))
-    unprepared = prepare(panels, say)
-    found = server_files(files, kind, args.server_binary, say)
-    found["model"], found["model_sha256"] = model_file(model, files, say)
+    shared = bool(args.share_machine)
+    if shared and kind != "cuda":
+        raise IndexError_("--share-machine is for a machine with several NVIDIA cards, one run on each")
+    cache = cache_for(cards, shared)
+    unprepared = prepare(panels, say, cache)
+    files.mkdir(parents=True, exist_ok=True)
+    with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
+        found = server_files(files, kind, args.server_binary, say)
+        found["model"], found["model_sha256"] = model_file(model, files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
-             "machine": machine(kind), "commit": commit()}
+             "machine": machine(kind), "commit": commit(), "shared_machine": shared}
     saved = output / "index-run.json"
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
@@ -796,7 +818,7 @@ def run(args: argparse.Namespace) -> int:
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
         else:
             request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
-            notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(output / "runs" / component, request, cards, say)
+            notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(output / "runs" / component, request, cards, say, cache, shared)
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
         one = next(item for item in summary["components"] if item["component"] == component)
@@ -927,6 +949,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             sub.add_argument("--seed", type=int, default=1)
             sub.add_argument("--hours", type=float, default=12.0, help="Most hours for one component. Default 12.")
             sub.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
+            sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
+                                                                          "Times measured this way are no timing evidence.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")

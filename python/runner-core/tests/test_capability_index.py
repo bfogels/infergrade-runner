@@ -115,6 +115,22 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(index, "docker_ready", return_value=True):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
+    def test_two_runs_at_once_each_get_their_own_harness_folder(self):
+        with mock.patch.dict(index.os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": "/c/harness"}):
+            self.assertEqual(index.cache_for("0", False), lane.default_cache())
+            self.assertEqual(index.cache_for(None, True), lane.default_cache())
+            first, second = index.cache_for("0", True), index.cache_for("1", True)
+            self.assertEqual((first.name, second.name, first.parent), ("harness-cards-0", "harness-cards-1", lane.default_cache().parent))
+            self.assertEqual(index.cache_for("0,1", True).name, "harness-cards-0-1")
+
+    def test_the_lane_starts_beside_another_run_only_when_told(self):
+        busy = {"system": "Linux", "pressure_level": None}
+        with mock.patch.object(lane, "competing_benchmark", return_value=True):
+            self.assertIn("another local model server", lane.readiness_problem(busy, lane.competing_benchmark()))
+            self.assertIsNone(lane.readiness_problem(busy, False and lane.competing_benchmark()))
+        import inspect
+        self.assertIs(inspect.signature(lane.run).parameters["beside_others"].default, False)
+
     def test_terminal_bench_runs_only_on_request_and_only_where_it_can(self):
         from infergrade import agent_tasks
         model, arguments = index.MODELS["spark-x2.6-4b"], ["plan", "--model", "spark-x2.6-4b", "--terminal-bench", "sample_12"]

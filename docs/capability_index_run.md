@@ -44,6 +44,22 @@ network, and `index-report.json` for programs. Questions, replies and logs stay 
 Start with `--tier quick`. Its report ends with the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured.
 
+### Two models at once, one on each card
+
+A model that fits one card leaves the other idle. Two runs can share the machine if each gets its own card and
+says so. In two tmux windows:
+
+```bash
+python3 runner-index/scripts/capability_index.py run --model spark-x2.6-4b --tier standard --cards 0 --share-machine
+python3 runner-index/scripts/capability_index.py run --model minicpm5-15b-a2.5b --tier standard --cards 1 --share-machine
+```
+
+Each such run keeps its harnesses in its own folder, about 1.2 GB more, because one folder serves one run at a
+time. Scores are not affected. Times and tokens per second are no timing evidence, since the two runs share the
+processor and the disk, and the report says so. Without `--share-machine` a run waits up to 30 minutes for the
+machine to be free and then gives up. Terminal-Bench never runs beside another run. A model that needs both
+cards runs alone.
+
 ## Tiers
 
 A tier is a time budget. Every panel is fixed, and the smaller ones are parts of the complete ones.

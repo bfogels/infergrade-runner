@@ -203,6 +203,8 @@ Unknown fields are refused. There is no simulated mode.
   stops at critical pressure. No run starts beside another benchmark. A managed run
   also refuses to start beside another local model server. An attached run cannot
   tell which server is being measured, so other servers are your responsibility.
+  The [capability index run](capability_index_run.md) can start a run beside another one that holds
+  other cards (`--share-machine`). Its scores stand, and its times are no timing evidence.
 
 `rescore` grades the saved replies again without a model server. First it reads every reply's
 length, time, ending, thinking and grade from the saved logs again, and refuses a report that says
