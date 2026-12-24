@@ -1254,6 +1254,24 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(index.write_report(folder / "agent", setup, {})["index"]["holds"],
                              "1 of the tier's 5 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode. Also counted, on request: Terminal-Bench")
 
+    def test_a_report_says_at_the_top_that_it_is_experimental_and_not_for_publishing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.save(folder, {**self.setup(components=("ifbench",)), "protocol": "reference_v1"})
+            saved = json.loads((folder / "index-report.json").read_text())
+            self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
+            # Whether an estimated number may travel is not decided here: the field stays, and stays true.
+            self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
+            words = "This report is experimental and stays on this machine: nothing uploads it."
+            self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
+            self.assertIn('<p class="note">%s</p></div></body></html>' % words, (folder / "index-report.html").read_text())
+            self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
+            code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
+            pairs = json.loads((folder / "pairs.json").read_text())
+            self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
+            self.assertIn("This comparison is experimental and stays on this machine: nothing uploads it.", (folder / "pairs.html").read_text())
+
     def test_no_report_at_all_gives_no_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})

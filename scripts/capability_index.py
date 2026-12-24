@@ -69,6 +69,7 @@ LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
 MOST_BREAKDOWNS = 3  # attempts in one call: the first, and two that continue after a breakdown
 FAMILY_ALPHA = 0.05  # what all the differences of one comparison may be wrong by together: each pair gets an equal share of it
+STAYS_HERE = "This report is experimental and stays on this machine: nothing uploads it."
 NO_SHARED = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them, and there is nothing to compare by question."
 FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a handful of answers, and the comparison says so
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
@@ -907,7 +908,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
               "luck of this one run together. More seeds would narrow it.",
               "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it.",
               "They are not comparable with published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro uses",
-              "no worked examples and another answer reader than the benchmark's authors.", ""]
+              "no worked examples and another answer reader than the benchmark's authors.", "", STAYS_HERE, ""]
     return "\n".join(lines)
 
 
@@ -915,7 +916,8 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     """What a run folder holds, read with the index definition of this version. Writes nothing."""
     results = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
                for component in COMPONENTS if component in setup["panels"]]
-    summary = {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
+    # As the lane's reports do, this one says at the top what it is: experimental, and not for publishing.
+    summary = {"version": VERSION, "experimental": True, "publishable": False, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
     # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
@@ -1364,7 +1366,7 @@ def compare(args: argparse.Namespace) -> int:
                     part["groups"], unit))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
-        write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs_tested": pairs,
+        write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "tier": first["tier"], "components_used": usable, "pairs_tested": pairs,
                                       "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA, "pairs": result})
     if args.html:
         Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened, NO_SHARED), encoding="utf-8")
