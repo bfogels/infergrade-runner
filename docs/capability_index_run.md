@@ -225,13 +225,14 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
 ## Comparing models
 
 ```bash
-python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard index-runs/model-c-standard
+python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard index-runs/model-c-standard --html models.html
 ```
 
 Prints the models in the order of their index, each score with its interval, and for every pair the difference
 on the same questions: for the index and for each component, with a 95% interval and how many questions only one
 of the two got right. A pair counts as different only when that interval excludes zero. Otherwise it says "no
-clear difference", which is the usual answer on the quick tier.
+clear difference", which is the usual answer on the quick tier. `--html` writes the same as one page with the
+models as rows on one scale, and `--json` the differences for programs.
 
 It refuses runs that differ in panels, reply limits or mode, because those are different measurements. A component
 that one of the models has no counted score for is left out of all differences. Each question's difference is one

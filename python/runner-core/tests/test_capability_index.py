@@ -466,6 +466,15 @@ class ReportTests(unittest.TestCase):
             self.assertLess(text.index("strong"), text.index("weak"))  # the higher index first
             self.assertIn("weak  vs  strong:  index -", text)
             self.assertIn("->  strong is higher", text)
+            page = Path(temporary) / "both.html"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(index.main(["compare", str(weak), str(strong), "--html", str(page)]), 0)
+            markup = page.read_text()
+            self.assertLess(markup.index(">strong<"), markup.index(">weak<"))
+            for words in ("Capability index: 2 models", "weak − strong", "strong is higher", "IFBench", "BBEH mini"):
+                self.assertIn(words, markup)
+            for forbidden in ("<script", "http://", "https://"):
+                self.assertNotIn(forbidden, markup)
             # Another reply limit is another measurement.
             self.write(other, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 12, [500] * 30, 8192))
             index.write_report(other, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}}, {})

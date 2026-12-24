@@ -951,7 +951,7 @@ def difference(first: Path, second: Path, components: List[str]) -> Dict[str, An
         if {name: count for name, (_, count) in a.items()} != {name: count for name, (_, count) in b.items()}:
             raise IndexError_("the two runs did not ask the same %s questions" % COMPONENTS[component]["name"])
         mean, error = mean_and_error({name: (a[name][0] - b[name][0], a[name][1]) for name in a})
-        parts[component] = {"difference": mean, "error": error, "questions": int(sum(count for _, count in a.values())),
+        parts[component] = {"difference": mean, "error": error, "questions": int(sum(count for _, count in a.values())), "groups": len(a),
                             "better_for_first": sum(a[name][0] > b[name][0] for name in a), "better_for_second": sum(a[name][0] < b[name][0] for name in a)}
     categories: Dict[str, List[Dict[str, Any]]] = {}
     for component, part in parts.items():
@@ -1005,11 +1005,16 @@ def compare(args: argparse.Namespace) -> int:
                 result[-1]["first"], result[-1]["second"], found["index_difference"], found["interval"][0], found["interval"][1],
                 found["verdict"].replace("first", result[-1]["first"]).replace("second", result[-1]["second"])))
             for name, part in found["components"].items():
-                print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first: %d, for the second: %d (questions, or problems for SciCode), of %d replies" % (
-                    COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"], part["questions"]))
+                unit = "tasks" if COMPONENTS[name].get("agent") else "problems" if COMPONENTS[name].get("clustered") else "questions"
+                print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first on %d, for the second on %d, of %d %s" % (
+                    COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"],
+                    part["groups"], unit))
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
         write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs": result})
+    if args.html:
+        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable), encoding="utf-8")
+        print("\n%s" % Path(args.html).resolve())
     return 0
 
 
@@ -1046,6 +1051,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
+    both.add_argument("--html", help="Also write one page with the models side by side to this file.")
     args = parser.parse_args(argv)
     try:
         return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)

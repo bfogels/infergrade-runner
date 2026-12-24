@@ -193,3 +193,53 @@ def page(summary: Mapping[str, Any]) -> str:
     out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
                "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p></div></body></html>")
     return "\n".join(out)
+
+
+def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]], floor: float = 0.0) -> str:
+    return _bar({"name": label, "score": score, "interval": interval, "floor": floor})
+
+
+def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str]) -> str:
+    """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference."""
+    ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
+    names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
+    axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
+        '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100))
+    out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+                      "<title>Capability index: %d models</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (len(summaries), STYLE),
+                      "<h1>Capability index: %d models</h1>" % len(summaries),
+                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · the same questions, limits and mode for every model</p>' % escape(tier)]
+    out.append('<section class="card"><h2>Index</h2><div class="rows">')
+    for one in ranked:
+        index = one["index"]
+        value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
+        out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+            escape(one["setup"]["model"]["label"]), "all components" if index.get("complete") else "partial",
+            _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f" % index["value"],
+            "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
+    out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95% interval. Two overlapping intervals decide nothing: '
+               "the differences below, paired by question, do.</p></section>")
+    out.append('<section class="card"><h2>Components</h2>')
+    for component, name, floor in names:
+        out.append('<h3 style="font-size:13px;margin:14px 0 6px">%s</h3><div class="rows">' % escape(name))
+        for one in ranked:
+            part = next(item for item in one["components"] if item["component"] == component)
+            out.append('<div class="meta" style="color:var(--ink)">%s</div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+                escape(one["setup"]["model"]["label"]), _row_bar(one["setup"]["model"]["label"], part["score"], part.get("interval"), floor), _percent(part["score"]),
+                escape(_state(part)) if part["score"] is None or not part["counted"] else "%s to %s" % (_percent(part["interval"][0]), _percent(part["interval"][1]))))
+        out.append("</div>")
+    out.append('<div class="rows">%s</div></section>' % axis)
+    if pairs:
+        out.append('<section class="card"><h2>Differences on the same questions</h2><div class="scroll"><table><thead><tr><th>First minus second</th><th>Index</th>'
+                   '<th>95%% interval</th><th class="words">Verdict</th>%s</tr></thead><tbody>' % "".join("<th>%s</th>" % escape(name) for component, name, _ in names if component in used))
+        for pair in pairs:
+            verdict = pair["verdict"].replace("first", pair["first"]).replace("second", pair["second"])
+            cells = "".join("<td>%+.1f<br><span style=\"color:var(--ink-2)\">%+.1f to %+.1f</span></td>" % (
+                pair["components"][component]["difference"], *pair["components"][component]["interval"]) for component, _, _ in names if component in used)
+            out.append('<tr><td>%s − %s</td><td>%+.1f</td><td>%+.1f to %+.1f</td><td class="words">%s</td>%s</tr>' % (
+                escape(pair["first"]), escape(pair["second"]), pair["index_difference"], pair["interval"][0], pair["interval"][1], escape(verdict), cells))
+        out.append('</tbody></table></div><p class="note">In points. A pair counts as different only when the interval of its difference excludes zero. '
+                   "Only components that every model has a counted score for are used: %s.</p></section>" % escape(", ".join(name for component, name, _ in names if component in used)))
+    out.append('<p class="note">Each interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together. '
+               "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p></div></body></html>")
+    return "\n".join(out)
