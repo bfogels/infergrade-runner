@@ -208,7 +208,7 @@ A 4B model, 8 needles, 400 tokens per answer:
 | One RTX 4090, thinking off | 2 to 4 min | 5 to 6 min | 6 to 9 min | 10 to 16 min | 24 to 42 min | 1.0 to 1.9 h |
 | One RTX 4090, 4,000 tokens of thinking per item | 15 to 24 min | 42 to 58 min | 44 to 64 min | 1.0 to 1.6 h | 1.7 to 2.8 h | 3.0 to 5.4 h |
 
-With 4,000 tokens of thinking per item, the M1 Pro needs about 3 h more for every 100 items. How long current models really think here is unknown.
+With 4,000 tokens of thinking per item, the M1 Pro needs about 3.5 h more for every 100 items. How long current models really think here is unknown.
 
 **Context to ask for** (longest conversation, plus 13% for the tokenizer, plus the reply):
 
