@@ -215,7 +215,8 @@ def page(summary: Mapping[str, Any]) -> str:
     # The headline number and its categories.
     out.append('<section class="card"><div class="hero">')
     if index["value"] is None:
-        out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">No component has a score yet.</p>')
+        out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">None: no component is counted. %s.</p>' % escape(
+            "; ".join("%s: %s" % (one["name"], one.get("why_not_counted") or "not counted") for one in components)))
     else:
         out.append('<div><div class="label">Index%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
             ", estimated" if index.get("estimated") else "" if index.get("complete") else ", partial", index["value"],

@@ -677,7 +677,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     elif one.get("regrade") != "matches":
         said.append("the offline regrade %s, so the score rests on the run's own grading alone" % (one.get("regrade") or "has not run"))
     if one.get("error") is None:
-        said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % ("task" if one["component"] == "terminal_bench" else "problem" if one["component"] == "scicode" else "question"))
+        said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
         if one.get("ended") and one["component"] != "bfcl" and one.get("passed") is not None:
@@ -745,13 +745,31 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
     return index
 
 
+def unit_of(component: str) -> str:
+    return "task" if COMPONENTS[component].get("agent") else "problem" if COMPONENTS[component].get("clustered") else "question"
+
+
+def why_not_counted(one: Mapping[str, Any]) -> str:
+    """In a few words, why this component is not in the index. Every way out of the index has its own words."""
+    if one.get("problem"):
+        return str(one["problem"])
+    if one["score"] is None:
+        return "not run" if one["state"] == "not_run" else "no score: %s" % one.get("outcome")
+    if one["diagnostic"]:
+        return "a diagnostic"
+    if one.get("thinking_in_answers", 0) > THINKING_LEFT * one["questions"]:
+        return "thinking text inside %d answers" % one["thinking_in_answers"]
+    if one.get("regrade") == "differs":
+        return "the offline regrade gave other grades"
+    if one.get("error") is None:
+        return "one %s alone" % unit_of(one["component"])
+    return "not counted"
+
+
 def not_measured(index: Mapping[str, Any], results: List[Mapping[str, Any]], setup: Mapping[str, Any]) -> List[str]:
     """What the index is meant to hold and this run lacks, each with its reason. With any of it, the number is an estimate:
     the mean of the categories that were measured stands in for the whole."""
-    left, lacking = setup.get("left_out") or {}, []
-
-    def why(one: Mapping[str, Any]) -> str:
-        return one.get("problem") or ("no score: %s" % one.get("outcome") if one["score"] is None else "not counted")
+    left, lacking, why = setup.get("left_out") or {}, [], why_not_counted
 
     for name, label in CATEGORIES.items():
         mine = [part for part in COMPONENTS if COMPONENTS[part]["category"] == name and not COMPONENTS[part].get("diagnostic")]
@@ -807,8 +825,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
             others.setdefault(one["commit"], []).append(one["name"])
     lines += ["          %s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()] + [""]
     if index["value"] is None:
-        lines.append("INDEX     none: this run holds diagnostics only" if summary["components"] and all(one["diagnostic"] for one in summary["components"])
-                     else "INDEX     no component has a score yet")
+        lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"]))
     else:
         lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
@@ -893,6 +910,9 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in TIERS.get(setup["tier"], {}) if name not in setup["panels"]]
     summary["index"]["not_measured"] = not_measured(summary["index"], results, setup)
     summary["index"]["estimated"] = bool(summary["index"]["not_measured"]) and summary["index"]["value"] is not None
+    for one in results:
+        if not one["counted"]:
+            one["why_not_counted"] = why_not_counted(one)
     return summary
 
 

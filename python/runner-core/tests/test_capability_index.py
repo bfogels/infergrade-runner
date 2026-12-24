@@ -471,7 +471,9 @@ class ReportTests(unittest.TestCase):
             self.write(folder / "alone", "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
             alone = index.write_report(folder / "alone", self.setup(components=("bfcl_single",)), {})
             self.assertEqual((alone["index"]["value"], alone["index"]["components_missing"]), (None, []))
-            self.assertIn("INDEX     none: this run holds diagnostics only", (folder / "alone" / "index-report.txt").read_text())
+            self.assertIn("INDEX     none: no component is counted (BFCL single-turn: a diagnostic)", (folder / "alone" / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. BFCL single-turn: a diagnostic.", (folder / "alone" / "index-report.html").read_text())
+            self.assertNotIn("has a score yet", (folder / "alone" / "index-report.html").read_text())
             self.assertIn("not measured: no counted benchmark yet. Diagnostic, not counted: BFCL single-turn 75.0%", (folder / "index-report.html").read_text())
             self.assertNotIn("never calling a tool", text)
             # At the floor, the report says what the floor is: two of the ten categories want no call.
@@ -1058,7 +1060,30 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})
             self.assertIsNone(summary["index"]["value"])
-            self.assertIn("no component has a score yet", (Path(temporary) / "index-report.txt").read_text())
+            self.assertIn("INDEX     none: no component is counted (IFBench: not run; MMLU-Pro: not run; BBEH mini: not run)", (Path(temporary) / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. IFBench: not run; MMLU-Pro: not run; BBEH mini: not run.", (Path(temporary) / "index-report.html").read_text())
+
+    def test_without_an_index_the_report_says_why_each_component_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # Every component has a score and none is counted: thinking text in answers, a regrade that differs, a diagnostic, a run that broke off.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [300] * 28, 8192), regrade=False)
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 3, [900] * 10, 16384, state="incomplete"))
+            self.write(folder, "bfcl_single", lane_report(index.TIERS["quick"]["bfcl_single"], "correct", 30, [700] * 40, 8192))
+            notes = {"bbeh_mini": {"outcome": "wall_time_limit", "regrade": None, "problem": None}}
+            summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "bfcl_single")), notes)
+            self.assertIsNone(summary["index"]["value"])
+            why = "IFBench: thinking text inside 3 answers; MMLU-Pro: the offline regrade gave other grades; BBEH mini: no score: wall_time_limit; BFCL single-turn: a diagnostic"
+            self.assertIn("INDEX     none: no component is counted (%s)" % why, (folder / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. %s." % why, (folder / "index-report.html").read_text())
+            for words in ("has a score yet", "diagnostics only"):
+                self.assertNotIn(words, (folder / "index-report.txt").read_text() + (folder / "index-report.html").read_text())
+            # The same words say what an index with a value lacks.
+            self.write(folder / "some", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder / "some", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [300] * 28, 8192), regrade=False)
+            some = index.write_report(folder / "some", self.setup(components=("ifbench", "mmlu_pro")), {})
+            self.assertIn("Reasoning and knowledge (MMLU-Pro, the offline regrade gave other grades)", some["index"]["not_measured"])
 
 
 class RunTests(unittest.TestCase):
