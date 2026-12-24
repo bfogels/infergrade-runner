@@ -131,7 +131,7 @@ asked the customer to confirm, and not what the customer said.
 | `message_limit` | The customer was asked 100 times and never said a closing word. This is the harness's own limit |
 | `turn_limit` | Both sides together had replied 200 times. This is Runner's limit, see below |
 | `error` | The conversation itself ended in an error, or the run was stopped while it was under way. It is not counted, and a continued run asks it again |
-| `unfinished` | None of the above. No outcome, and the run has no score |
+| `unfinished` | None of the above. It counts as not passed, see [below](#a-score-is-held-back-only-when-the-number-would-be-wrong) |
 
 All but the last two are graded by the harness as the conversation stands, also when that is a
 pass: see [what can turn a wrong conversation into a pass](#what-can-turn-a-wrong-conversation-into-a-pass-or-a-right-one-into-a-fail).
@@ -149,19 +149,28 @@ next round. So a request that a server refused becomes a turn that never happene
 conversation is graded all the same, and the harness's own log reports success. Runner reads
 every request of every conversation from Inspect's log and draws the line **at the request**.
 
-**A request to either model that failed for good gives the conversation no outcome,** and the
-run ends without a score after that conversation. "For good" means that the same request was
-not answered afterwards. Inspect sends a request that failed again, as for BFCL, except one
-that the server refused as too long. And the harness asks the customer the same again in its
-next round. The reason names the server and the cause:
+"For good" means that the same request was not answered afterwards. Inspect sends a request
+that failed again, as for BFCL, except one that the server refused as too long. And the harness
+asks the customer the same again in its next round.
 
-| Reason | What happened |
+### A score is held back only when the number would be wrong
+
+Whatever else happens is shown, counted, and carries its caveat. So what keeps the harness's
+grade of a conversation from being its result falls into three kinds.
+
+**1. The conversation outgrew a context: it counts as not passed, and the run keeps its score.**
+The model did not complete the task within the context it was given. That is the same
+convention as for a reply that is cut off at its token limit. It holds for the customer's
+context too: the request declares both sizes.
+
+| Name | What happened |
 |---|---|
-| `a_conversation_did_not_fit_the_context` | The agent's server refused a request as too long, or a reply of the agent ended because the context was full. Start again with more context |
+| `a_conversation_did_not_fit_the_context` | The agent's server refused a request as too long, or a reply of the agent ended because the context was full. More context may change the result |
 | `a_conversation_did_not_fit_the_customers_context` | The same for the customer. Raise `customer.context_tokens` |
-| `the_server_kept_failing_on_one_reply` | Another error for a request to the agent, each time it was tried: no connection, a time-out, any other error of the server |
-| `the_customers_server_kept_failing_on_one_reply` | The same for the customer |
-| `customer_server_exited` | The customer's server went away |
+
+There is no limit on how many conversations may end like this. The report says how many did,
+for which side, and what the score would be if all of them had passed, see
+[what is recorded](#what-is-recorded). No score of this run could be higher than that.
 
 **A reply that the context cut short counts as one that did not fit.** llama-server refuses a
 request that is longer than its context. One that fits with too little room it answers, and
@@ -169,8 +178,56 @@ the reply ends where the context does, with the same finish reason as a reply th
 limit. On b13368 a request of 625 tokens in a context of 768, with 512 tokens asked for, came
 back with 143 tokens and `length`. The harness passes such a reply on as it is. Runner tells it
 from the model's own cut-off: for either side, a reply that was cut off below that side's limit,
-or a request that fills the context together with its reply, leaves the conversation without an
-outcome. Such replies are counted as `replies_cut_by_the_context`, not as `replies_cut_off`.
+or a request that fills the context together with its reply. Such replies are counted as
+`replies_cut_by_the_context`, not as `replies_cut_off`.
+
+**2. A server kept failing on one reply: no grade, no score, and the run can be continued.**
+This is not the model's failure, so the conversation is not counted against it.
+
+| Name | What happened |
+|---|---|
+| `the_server_kept_failing_on_one_reply` | An error for a request to the agent, each time it was tried, that is not a refusal as too long: no connection, a time-out, any other error of the server |
+| `the_customers_server_kept_failing_on_one_reply` | The same for the customer |
+| `customer_server_exited` | The customer's server went away |
+
+The run ends after that conversation, under the name. The conversation carries the name as
+`no_outcome`, and the summary counts such conversations as `without_an_outcome`. **Continue
+the run with `--resume`:** before the harness is started again, Runner has Inspect mark that
+conversation as invalid in its log, with Inspect's own `invalidate_samples`, and Inspect's
+`eval-retry` then runs it again from its first message. Every other finished conversation is
+kept. If the server fails on it again, the run ends the same way again. Inspect reads and
+writes its whole log for that mark, which takes time and memory for a long run: more than four
+minutes and 4.8 GB for a log of 114 short conversations, see
+[what was verified](#what-was-verified-and-what-was-not).
+
+**3. Nothing that can be trusted came out of the conversation: it counts as not passed, and the
+run keeps its score while such conversations are few.** The harness holds each of these as
+finished and would not ask it again.
+
+| Name | What happened |
+|---|---|
+| `the_customer_ended_a_conversation_before_the_agent_replied` | A customer model that says its closing word at once. Nothing of the agent was measured, and the harness would pass such a conversation whenever the task needs no change |
+| `a_conversation_ended_without_a_closing_word_or_a_known_limit` | It ended in no way listed above, or by a limit that Runner did not set |
+| `a_reply_of_the_agent_has_no_known_ending_or_length` | A reply with another finish reason than a normal end, a cut-off or a call, or without a token count, or longer than its limit |
+| `a_reply_of_the_customer_has_no_known_ending_or_length` | The same for the customer, and a reply of the customer that is a tool call |
+| `the_harness_gave_a_conversation_no_single_grade` | Not exactly one grade of passed or failed |
+
+**The limit.** The run has no score, and ends as `too_many_conversations_ended_without_an_outcome`,
+when such conversations are more than 5% of the panel's, or, at the end, a larger share of
+them than half the width of the score's 95% interval. Below that, the bound they put on the
+score is small beside what the score leaves open anyway. In numbers: none of 12 conversations,
+one of 36, and five of 114, or fewer of 114 when the score is close to 0 or 1. The run ends as
+soon as more than 5% are of this kind, as the rest could not change that. This limit is the
+starting point of a rule that is being set for all panels of the lane, and follows it when it
+is set.
+
+A conversation of kind 1 or 3 carries its name as `counted_as_failed`, its `scores.correct` is
+0, and `harness_grade` holds what the harness itself gave it. If a conversation is of more than
+one kind, a server's failure decides: it has no grade and is asked again.
+
+**These stay gates, and take the score away whatever else is true:** the floor in the report
+differing from the panel's, replies that the server logs do not account for, settings other
+than the declared ones, and a regrade that disagrees.
 
 **A reply that the server could not read is the model's failure, not the server's.** When
 llama-server cannot read a finished reply of the agent, such as a broken tool call, it answers
@@ -202,26 +259,8 @@ harness's grade.
 repeated by itself and that were then answered, and the last try of a request that never was.
 With sampled replies a try that was answered later means that a model got more than one chance.
 
-**Every other conversation without a grade has a name too,** which ends the run in the same way:
-
-| Reason | What happened |
-|---|---|
-| `the_customer_ended_a_conversation_before_the_agent_replied` | A customer model that says its closing word at once. Nothing of the agent was measured, and the harness would pass such a conversation whenever the task needs no change. Use another customer |
-| `a_conversation_ended_without_a_closing_word_or_a_known_limit` | It ended in no way listed above, or by a limit that Runner did not set |
-| `a_reply_of_the_agent_has_no_known_ending_or_length` | A reply with another finish reason than a normal end, a cut-off or a call, or without a token count, or longer than its limit |
-| `a_reply_of_the_customer_has_no_known_ending_or_length` | The same for the customer, and a reply of the customer that is a tool call |
-| `the_harness_gave_a_conversation_no_single_grade` | Not exactly one grade of passed or failed |
-
-Each conversation without an outcome carries its reason as `no_outcome`, and the summary counts
-them as `without_an_outcome`.
-
-The conversation in which this happens still runs to its end first. Runner sees a conversation
-only when the harness has saved it.
-
-**Such a run cannot be continued.** The harness saved the conversation as finished, so a
-`--resume` would not ask it again and would end the same way. Start again in a new folder, with
-more context or another customer if that was the cause. This differs from BFCL, where such a
-conversation is asked again.
+The conversation in which any of this happens still runs to its end first. Runner sees a
+conversation only when the harness has saved it.
 
 ## What is recorded
 
@@ -230,8 +269,10 @@ first message.
 
 | Field | Meaning |
 |---|---|
-| `scores.correct` | The harness's grade, 1 or 0 |
-| `grading_note` | Why it failed: `database` or `information` |
+| `scores.correct` | 1 or 0: the harness's grade, or 0 for a conversation that counts as not passed for another reason |
+| `counted_as_failed` | That other reason, by one of the names of kind 1 or 3 above. Null where the harness's grade is the result |
+| `harness_grade` | What the harness itself gave the conversation, 1 or 0, also where it does not count. Null where it gave no single grade |
+| `grading_note` | Why the harness failed it: `database` or `information` |
 | `finish_reason` | How it ended, as above |
 | `seconds` | **Time per task:** elapsed time of the whole conversation, with the customer's replies and the tools |
 | `response_seconds` | Time the agent spent on its replies, summed. The summary calls the total `generation_seconds` |
@@ -244,7 +285,7 @@ first message.
 | `replies_the_server_could_not_read` | Requests to the agent that the server answered with its parse error each time. They are in no other count of replies, as the server gave none |
 | `empty_answer` | Some reply of the agent had neither words nor a call |
 | `failed_attempts`, `gave_up`, `did_not_fit` | Tries of requests to the agent that got no reply, whether a request failed for good, and whether the conversation did not fit the context |
-| `no_outcome` | Why the conversation has no grade, by one of the names above. Null for a graded one and for one that is asked again |
+| `no_outcome` | The server's failure that leaves the conversation without a grade, by name. Null for every other conversation, also for one that was marked to be asked again |
 | `customer` | The same for the customer, kept apart: its replies, their lengths, its tokens and time, replies cut off at 1,024 tokens or by its context, and failed tries. **The customer's tokens are not the model's** and are in no total of the run |
 
 - **No partial sums.** If one reply has no valid time or length, the total of that conversation is null,
@@ -254,6 +295,16 @@ first message.
 - The summary's `conversations` section has the totals, how the conversations `ended`,
   `failed_because_of`, `without_an_outcome`, `by_category`, the customer's totals,
   `passed_without_a_tool_call` and `passed_on_a_limit`.
+- **`conversations.counted_as_not_passed` is the caveat beside the score:**
+
+  | Field | Meaning |
+  |---|---|
+  | `outgrew_the_context.agent`, `.customer` | Conversations that outgrew the model's context, and the customer model's |
+  | `came_to_nothing` | Conversations of kind 3, by name |
+  | `conversations` | All of them together |
+  | `passed_by_the_harness` | How many of them the harness itself had passed |
+  | `passed_if_they_had_passed`, `rate_if_they_had_passed` | The upper bound: the score if every one of them had passed. Null while the run has no score |
+  | `in_words` | The same as a sentence, for a report |
 - The report's `passes_when_nothing_is_done` is the panel's floor: how many of its tasks the
   harness passes when nothing is done at all.
 - `attempts[].customer` says what the customer's server reported about itself and what its log
@@ -272,14 +323,15 @@ the run's `private/` folder, and removes it when the harness has ended.
 
 - `--resume` continues with the harness's own `eval-retry`. Finished conversations are kept.
   The one that was under way is saved by Inspect with an error, is not counted, and is asked
-  again from its first message.
+  again from its first message. So is a conversation in which a server kept failing on one
+  reply: Runner has Inspect mark it as invalid first, see above.
 - **A continued run needs the customer's port free.** Inspect keeps the customer's address in
   its log and reads it back, so the customer's server has to come back on the port of the first
   start. If another program holds it, Runner says so and starts nothing: free the port, or start
   again in a new folder. A resume with another customer, or other settings of it, is refused.
 - `rescore` runs the whole task again without any model server. A local endpoint plays both
   sides: it repeats a saved reply only to exactly the same request of the same conversation, and
-  the server's error for a reply that it could not read. The harness runs every tool call again
+  the server's refusal of a request that was too long or of a reply that it could not read. The harness runs every tool call again
   on a fresh shop and grades again. `rescore.json` says whether the grades are the same
   (`harness_regrade_identical`) and lists the conversations that differ. A difference does not
   stop the command: it ends with exit code 4.
@@ -313,8 +365,8 @@ Found by reading the harness and by playing scripted conversations through it.
 - **A dropped turn leaves its changes behind.** See `replies_dropped` above. An agent that made
   the right change and then lost its turn passes, although the customer never heard of it.
 - **A reply that the context cut short looks like one that reached its limit.** The harness
-  passes it on and grades the conversation. Runner gives such a conversation no outcome, see
-  [above](#errors-do-not-hide). It can only tell by the reply's length, so a reply that the
+  passes it on and grades the conversation. Runner counts such a conversation as not passed, see
+  [above](#a-score-is-held-back-only-when-the-number-would-be-wrong). It can only tell by the reply's length, so a reply that the
   context cut at exactly its limit counts as the model's own cut-off.
 - **In 18 tasks the task's own solution holds a call that the shop refuses,** such as a look-up
   of a customer under a wrong e-mail address. The harness skips refused calls when it builds the
@@ -335,10 +387,20 @@ Without any model, with one stand-in server that makes scripted calls and one th
   agents get the harness's grade, and the regrade agrees. An agent that never stops calling is
   stopped after 200 replies and graded. A run that is stopped in the second round of a
   conversation goes on with the customer on its port, asks that conversation again and no
-  finished one. A request that either server refuses, a reply that ends below its limit, a
-  customer that ends at once and a customer's server that goes away end the run without a
-  score and with the reasons above. A reply that the stand-in server refuses to read costs the
-  agent its turn, the conversation is graded, and the regrade agrees.
+  finished one. A reply that the stand-in server refuses to read costs the agent its turn, the
+  conversation is graded, and the regrade agrees.
+- The three kinds of [conversations without the harness's grade](#a-score-is-held-back-only-when-the-number-would-be-wrong),
+  through the lane and the real harness. Requests that either stand-in server refuses as too
+  long, and replies that end below their limit: those conversations count as not passed, the run
+  finishes with a score and the upper bound beside it, and the regrade gets the same refusals
+  and agrees. A request that the model's server fails on nine times: the run ends without a
+  score; continued, Inspect runs that conversation again and no finished one, the run completes,
+  and the regrade agrees. A customer that ends one conversation at once: of 12 conversations
+  that ends the run without a score, of 36 the run keeps its score, says 35 of 36 and that it
+  would be 36 of 36, and the regrade agrees. A customer's server that goes away ends the run.
+- Marking one conversation of a log of 114 as invalid, with Inspect's own functions, took
+  4 minutes and 20 seconds and 4.8 GB of memory on the machine these checks ran on. The log was
+  the one of the 114 solutions: 52 MB on disk and 1.2 GB as text. Real conversations are longer.
 - On the real llama-server b13368, with a small model on processors: a request with only a
   temperature of 0 gets that model file's own repetition penalty of 1.1, and with the sampler
   named on the command line it gets none and the chain is `logits -> temp-ext -> greedy`. A reply
