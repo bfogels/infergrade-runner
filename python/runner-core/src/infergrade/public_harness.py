@@ -310,11 +310,21 @@ def list_panels() -> Dict[str, Dict[str, Any]]:
     return {path.stem: load_panel(path.stem) for path in sorted((_resources() / "panels").glob("*.json"))}
 
 
+def data_pin(panel: Mapping[str, Any]) -> Dict[str, Any]:
+    """Digest and size of the file that a panel is drawn from.
+
+    A panel can carry them itself. Then a new data file does not rename the prepared harness, which other panels use.
+    """
+    own = panel["dataset"]
+    return own if "sha256" in own else load_pins()["scorers"][panel["benchmark"]]["files"][own["file"]]
+
+
 def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The panel's rows from the prepared copy of the pinned file."""
     path = home / "scorers" / panel["benchmark"] / panel["dataset"]["file"]
+    fetch = "--panel %s" % panel["panel_id"] if "sha256" in panel["dataset"] else "--data %s" % panel["benchmark"]
     if not path.is_file():
-        raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+        raise HarnessError("this panel's data is not here yet; run `infergrade public-benchmark prepare %s`" % fetch)
     if path.suffix == ".jsonl":
         raw = path.read_bytes()
         if panel.get("panel_id") == IFBENCH_PILOT:
@@ -322,8 +332,8 @@ def read_rows(home: Path, panel: Mapping[str, Any]) -> List[Dict[str, Any]]:
             if hashlib.sha256(raw).hexdigest() != IFBENCH_DATA_SHA:
                 raise HarnessError("the prepared dataset differs from its pin")
         return panel_rows(panel, raw)
-    if _sha256_file(path) != load_pins()["scorers"][panel["benchmark"]]["files"][panel["dataset"]["file"]]["sha256"]:
-        raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare --data %s`" % panel["benchmark"])
+    if _sha256_file(path) != data_pin(panel)["sha256"]:
+        raise HarnessError("this panel's data is damaged; run `infergrade public-benchmark prepare %s`" % fetch)
     if path.suffix == ".json":
         return panel_rows(panel, *documents.records(path, panel["item_ids"]))
     done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _PARQUET_ROWS, str(path), _ROW_ID[panel["benchmark"]], json.dumps(panel["item_ids"])],
@@ -409,23 +419,26 @@ def _python_for(spec: Mapping[str, Any], requested: Optional[str]) -> str:
     raise HarnessError("the harness needs Python %d.%d to %d.%d; pass one with --python" % (low + high))
 
 
-def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = ()) -> Path:
-    """Install one harness, then fetch any large dataset that was asked for by name."""
+def prepare(cache: Path, python: Optional[str] = None, name: str = "evalscope", data: Tuple[str, ...] = (), panels: Tuple[str, ...] = ()) -> Path:
+    """Install one harness, then fetch any large dataset that was asked for by name, or the one file that a named panel is drawn from."""
     spec = harness_pins(load_pins(), name)
+    chosen = [load_panel(item) for item in panels]
     unknown = [item for item in data if not spec["scorers"].get(item, {}).get("on_request")]
+    unknown += [panel["panel_id"] for panel in chosen if not spec["scorers"].get(panel["benchmark"], {}).get("on_request")]
     if unknown:
         raise HarnessError("no separate dataset is called %s" % ", ".join(unknown))
     home = _install(cache, python, name)
-    if data:
+    wanted = [(item, rel, pin) for item in data for rel, pin in spec["scorers"][item]["files"].items()]
+    wanted += [(panel["benchmark"], panel["dataset"]["file"], data_pin(panel)) for panel in chosen]
+    if wanted:
         with file_lock(cache / "prepare.lock", blocking=False, busy_message="Another harness preparation is running."):
-            for item in data:
-                for rel, pin in spec["scorers"][item]["files"].items():
-                    target = home / "scorers" / item / rel
-                    if not target.is_file() or _sha256_file(target) != pin["sha256"]:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        partial = target.with_name(target.name + ".partial")
-                        partial.write_bytes(_download(spec["scorers"][item]["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
-                        os.replace(partial, target)
+            for item, rel, pin in wanted:
+                target = home / "scorers" / item / rel
+                if not target.is_file() or _sha256_file(target) != pin["sha256"]:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    partial = target.with_name(target.name + ".partial")
+                    partial.write_bytes(_download(spec["scorers"][item]["base_url"] + rel, pin["sha256"], pin["size_bytes"]))
+                    os.replace(partial, target)
     return home
 
 
@@ -1860,6 +1873,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     ready.add_argument("--python", help="Python 3.11 to 3.13 to build the harness environment with.")
     ready.add_argument("--scicode", action="store_true", help="Also fetch SciCode (1 GB) and build its test container. Needs Docker.")
     ready.add_argument("--data", action="append", default=[], choices=("openai_mrcr", documents.BENCHMARK, "cuad"), help="Also fetch this large dataset (MRCR: 191 MB, LongBench v2: 466 MB, CUAD contracts: 40 MB).")
+    ready.add_argument("--panel", action="append", default=[], help="Also fetch the one large file that this panel is drawn from.")
     execute = actions.add_parser("run", help="Run one request against a real local model server.")
     execute.add_argument("--request-file", required=True)
     execute.add_argument("--output", required=True, help="A new folder, or the folder of the run to resume.")
@@ -1917,12 +1931,17 @@ def command(args: argparse.Namespace) -> int:
             for item in args.data:
                 if args.harness not in (owner[item], "all"):
                     raise HarnessError("--data %s belongs to the %s harness" % (item, owner[item]))
+            drawn = {item: load_panel(item)["harness"] for item in args.panel}
+            for item in args.panel:
+                if args.harness not in (drawn[item], "all"):
+                    raise HarnessError("--panel %s belongs to the %s harness" % (item, drawn[item]))
             if args.scicode and args.harness not in ("inspect", "all"):
                 raise HarnessError("--scicode belongs to the inspect harness")
             names = ["aiperf", "evalscope", "inspect"] if args.harness == "all" else [args.harness]  # Harbor has its own command
             for name in names:
                 say("preparing %s" % name)
-                home = prepare(cache, args.python, name, tuple(item for item in args.data if owner[item] == name))
+                home = prepare(cache, args.python, name, tuple(item for item in args.data if owner[item] == name),
+                               tuple(item for item in args.panel if drawn[item] == name))
                 if args.scicode and name == "inspect":
                     say("preparing scicode")
                     scicode.prepare(cache, home)
