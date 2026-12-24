@@ -26,6 +26,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import urllib.error
@@ -198,8 +199,40 @@ def server_files(files: Path, kind: str, binary: Optional[str], say: Callable[[s
     pin = runtime_pin(kind)
     archive = files / (RUNTIMES[kind] + ".tar.gz")
     fetch(pin["url"], archive, pin["sha256"], pin["size_bytes"], say)
-    server = packet.unpack_server(archive, files / RUNTIMES[kind])
+    server = unpacked_server(archive, files / RUNTIMES[kind], pin["sha256"])
     return {"server": str(server), "server_sha256": sha256_of(server), "runtime": RUNTIMES[kind]}
+
+
+def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
+    """The pinned server, unpacked once and never written over.
+
+    Another run may be using the folder. macOS kills every later start of a program whose file was rewritten while it
+    ran, and Linux refuses the write. So a folder that is already there is only compared with the archive, file by file.
+    """
+    marker = folder / ".infergrade-unpacked.json"
+    if marker.is_file():
+        note = json.loads(marker.read_text(encoding="utf-8"))
+        if note.get("archive_sha256") == digest and (folder / note["server"]).is_file():
+            return folder / note["server"]
+    if folder.exists():
+        with tarfile.open(archive) as bundle:
+            for member in bundle.getmembers():
+                target = folder / member.name
+                if member.isfile() and (target.is_symlink() or not target.is_file() or target.stat().st_size != member.size
+                                        or sha256_of(target) != hashlib.sha256(bundle.extractfile(member).read()).hexdigest()):
+                    raise IndexError_("%s holds another or a damaged copy of the server. Remove that folder when no run is using it, and run this again" % folder)
+        found = sorted(folder.rglob("llama-server"))
+        if len(found) != 1:
+            raise IndexError_("%s has no single llama-server. Remove that folder when no run is using it, and run this again" % folder)
+        server = found[0]
+    else:
+        fresh = folder.with_name("%s.unpacking-%d" % (folder.name, os.getpid()))
+        shutil.rmtree(fresh, ignore_errors=True)
+        inside = packet.unpack_server(archive, fresh).relative_to(fresh)
+        fresh.rename(folder)
+        server = folder / inside
+    write_json_atomic(str(marker), {"archive_sha256": digest, "server": str(server.relative_to(folder))})
+    return server
 
 
 def load_model(name: str) -> Dict[str, Any]:

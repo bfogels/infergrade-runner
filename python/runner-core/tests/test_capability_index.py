@@ -115,6 +115,36 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(index, "docker_ready", return_value=True):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
+    def test_the_server_is_unpacked_once_and_a_folder_in_use_is_never_written_over(self):
+        import hashlib
+        import tarfile
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "pack/build/bin").mkdir(parents=True)
+            (root / "pack/build/bin/llama-server").write_bytes(b"server")
+            (root / "pack/build/bin/libllama.dylib").write_bytes(b"library")
+            archive = root / "runtime.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                bundle.add(root / "pack/build", arcname="build")
+            digest, folder = hashlib.sha256(archive.read_bytes()).hexdigest(), root / "files/runtime"
+            folder.parent.mkdir()
+            server = index.unpacked_server(archive, folder, digest)
+            self.assertEqual((server, server.read_bytes()), (folder / "build/bin/llama-server", b"server"))
+            before = {path: path.stat().st_ino for path in (folder / "build").rglob("*") if path.is_file()}
+            # A second run, and one from a version of this command that left no note, find the same files and write nothing.
+            self.assertEqual(index.unpacked_server(archive, folder, digest), server)
+            (folder / ".infergrade-unpacked.json").unlink()
+            with mock.patch.object(index.packet, "unpack_server", side_effect=AssertionError("unpacked again")):
+                self.assertEqual(index.unpacked_server(archive, folder, digest), server)
+            self.assertEqual({path: path.stat().st_ino for path in before}, before)
+            self.assertTrue((folder / ".infergrade-unpacked.json").is_file())
+            # A changed file is refused, not repaired in place.
+            (folder / ".infergrade-unpacked.json").unlink()
+            (folder / "build/bin/libllama.dylib").write_bytes(b"another")
+            with self.assertRaisesRegex(index.IndexError_, "another or a damaged copy"):
+                index.unpacked_server(archive, folder, digest)
+            self.assertEqual((folder / "build/bin/libllama.dylib").read_bytes(), b"another")
+
     def test_two_runs_at_once_each_get_their_own_harness_folder(self):
         with mock.patch.dict(index.os.environ, {"INFERGRADE_HARNESS_CACHE_DIR": "/c/harness"}):
             self.assertEqual(index.cache_for("0", False), lane.default_cache())
