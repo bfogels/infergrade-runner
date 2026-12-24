@@ -40,7 +40,7 @@ h2 { font-size:15px; margin:0 0 12px; font-weight:600; }
 .rows .figure { font-variant-numeric:tabular-nums; text-align:right; }
 svg { display:block; width:100%; height:auto; overflow:visible; }
 svg text { fill:var(--ink-2); font:11px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-.multiples { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:16px; }
+.multiples { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:16px; }
 .multiples h3 { font-size:13px; font-weight:600; margin:0 0 4px; }
 table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
 th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--grid); white-space:nowrap; }

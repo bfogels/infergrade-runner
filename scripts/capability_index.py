@@ -780,7 +780,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             index["value"], index["interval"][0], index["interval"][1],
             "PARTIAL: missing " + ", ".join(index["components_missing"]) if not index.get("complete")
             else "over the components that every run counts" if index.get("shared_only")
-            else "the %d components of this run. The tier also has %s" % (len(summary["components"]), ", ".join(index["tier_also_has"])) if index.get("tier_also_has")
+            else "%d of the tier's %d components. Not in this run: %s" % (
+                len(TIERS[setup["tier"]]) - len(index["tier_also_has"]), len(TIERS[setup["tier"]]), ", ".join(index["tier_also_has"])) if index.get("tier_also_has")
             else "all components of this run"))
         lines.append("          Mean of %d of the draft index's 4 categories, each the mean of its components:" % index["categories_measured"])
         for name, label in CATEGORIES.items():

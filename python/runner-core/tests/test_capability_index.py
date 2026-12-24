@@ -430,7 +430,7 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (BFCL single-turn). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
-            self.assertIn("the 2 components of this run. The tier also has", text)
+            self.assertIn("1 of the tier's 6 components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode, BFCL single-turn", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
