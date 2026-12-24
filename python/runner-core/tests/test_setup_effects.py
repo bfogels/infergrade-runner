@@ -358,7 +358,7 @@ class LadderTests(Made):
     def test_the_token_level_measure_stands_beside_the_variant_whose_file_it_is(self):
         files = {}
         for name, record in (("q4", divergence_record("a" * 64, "b" * 64)), ("itself", divergence_record("a" * 64, "a" * 64)), ("elsewhere", divergence_record("9" * 64, "b" * 64)),
-                             ("broken", {"format": divergence.FORMAT})):
+                             ("broken", {"format": divergence.FORMAT}), ("q3", divergence_record("a" * 64, "d" * 64))):
             files[name] = self.work / (name + ".json")
             files[name].write_text(json.dumps(record))
         found = self.report(self.setup("q4", "m-q4_k_m", "b" * 64, Q4), self.setup("q2", "m-q2_k", "c" * 64, Q4), divergence_files=list(files.values()))
@@ -366,7 +366,8 @@ class LadderTests(Made):
         self.assertEqual((measure["same_top_token_pct"], measure["kld_mean"], measure["tokens"], measure["reference_against_itself"], none),
                          (81.863, 0.152489, 4080, {"same_top_token_pct": 100.0, "kld_mean": 0.0}, []))
         self.assertEqual({Path(one["file"]).stem: one["reason"] for one in found["token_level_not_used"]},
-                         {"elsewhere": "it was measured against another reference file", "broken": found["token_level_not_used"][1]["reason"]})
+                         {"elsewhere": "it was measured against another reference file", "broken": found["token_level_not_used"][1]["reason"],
+                          "the record of file": "no variant of this report is that file"})
         text = effects.text_report(found)
         self.assertIn("Token level      The same next token first as the reference on 81.9% of 4,080 tokens (+/- 0.6). Mean KL divergence 0.152 nats per token. "
                       "The reference against itself: 100.0%. Invented values, not a measurement.", text)

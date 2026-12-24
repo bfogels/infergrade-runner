@@ -425,8 +425,11 @@ def token_level(files: Sequence[Any], reference: Mapping[str, Any], variants: Se
     for group in groups:
         floor = next((row["statistics"] for row in group["rows"] if row["role"] == "self_control"), None)
         for row in group["rows"]:
-            for variant in variants:
-                if row["role"] == "candidate" and variant["sha256"] == row["candidate"]["sha256"] and variant["differs_in"] == "model_file":
+            mine = [variant for variant in variants if variant["sha256"] == row["candidate"]["sha256"] and variant["differs_in"] == "model_file"]
+            if row["role"] == "candidate" and not mine:
+                unused.append({"file": "the record of %s" % row["candidate"]["label"], "reason": "no variant of this report is that file"})
+            for variant in mine:
+                if row["role"] == "candidate":
                     variant["token_level"].append({
                         "reference_key": group["reference_key"], "text_sha256": group["corpus"]["sha256"], "tokens": group["scored_tokens"],
                         "synthetic": group["synthetic"], **{key: row["statistics"][key] for key in (
