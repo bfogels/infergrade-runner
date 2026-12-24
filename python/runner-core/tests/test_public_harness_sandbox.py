@@ -106,6 +106,19 @@ class RelayTests(unittest.TestCase):
                 pass
         self.assertEqual(json.loads((self.work / "relay.json").read_text()), {"port": int(first.split(":")[2].split("/")[0])})
 
+    def test_an_answer_kept_after_a_killed_write_is_not_lost_in_the_half_line(self):
+        """A review reproduced it: after a kill in the middle of a write, every continuation said that the relay never kept the reply."""
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            post(base, {"messages": QUESTION})
+        whole = self.kept.read_text()
+        self.kept.write_text(whole + whole[:len(whole) // 2])  # killed in the middle of the second answer
+        other = [QUESTION[0], {"role": "user", "content": "### Question:\nq1"}]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            post(base, {"messages": other})
+        rows = lane._jsonl(self.kept)
+        self.assertEqual([row["sent_sha256"] for row in rows], [lcb.sent_digest(QUESTION), lcb.sent_digest(other)])
+        self.assertEqual(self.kept.read_text().count("\n"), 2)
+
     def test_the_placeholder_holds_no_code_for_the_harness_to_run(self):
         lines = sandbox.PLACEHOLDER.split("\n")
         fences = [number for number, line in enumerate(lines) if "```" in line]  # as the harness looks for code: between the last two fence lines

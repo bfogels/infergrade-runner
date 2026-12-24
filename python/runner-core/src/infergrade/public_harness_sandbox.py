@@ -261,6 +261,7 @@ def relay(upstream: str, kept: Path, silent_seconds: float) -> Iterator[str]:
             pass
 
     kept.touch(mode=0o600)
+    lane._trim_partial_line(kept)  # a Runner that was killed while it wrote left half a line, and the next answer would be lost in it
     place = kept.with_name(HEARD)
     port = lane._load(place)["port"] if place.is_file() else 0
     try:
