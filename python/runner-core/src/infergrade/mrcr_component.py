@@ -66,19 +66,19 @@ def _held(folder: Path) -> bool:
     if not (folder / ".lock").is_file():
         return False
     try:
-        with file_lock(folder / ".lock", blocking=False):
+        with file_lock(folder / ".lock", shared=True, blocking=False):
             return False
     except RuntimeError:
         return True
 
 
-def _verified(folder: Path, definition: Mapping[str, Any], recorded: Mapping[str, Any]) -> Dict[str, Any]:
+def _verified(folder: Path, definition: Mapping[str, Any]) -> Dict[str, Any]:
     from . import public_harness_compare as compare
     report, _ = compare.load_with_parity(folder)
     identity, items = report["identity"], report["items"]
-    problem = evidence.generation_problem(report["attempts"], items, many_replies=False)
-    if problem or report["evidence_tier"] != "managed_local_run" or len(items) != definition["items"] or lane._digest(identity) != lane._digest(recorded):
-        raise lane.HarnessError(problem or "not a whole run on a server that Runner started")
+    problem = lane._record_problem(folder, report, lane.load_panel(definition["panel"])) or evidence.generation_problem(report["attempts"], items, many_replies=False)
+    if problem or len(items) != definition["items"]:
+        raise lane.HarnessError(problem or "not a whole run")
     read = [item["input_tokens"] for item in items if item["input_tokens"] is not None]
     return _shape(definition, "complete", identity, answered=len(items), mean_score=report["summary"]["scores"]["mrcr_score"]["mean"],
                   cut_off=sum(item["hit_token_cap"] for item in items), regrade="harness_only", input_tokens=[min(read), max(read)] if read else None,
@@ -108,10 +108,14 @@ def result(folder: Path, definition: Mapping[str, Any]) -> Dict[str, Any]:
         # Other words are codes, except a refusal, which can hold paths.
         code = "killed" if outcome in ("running", "finished") else outcome if re.fullmatch("[a-z_]{1,80}", outcome) else "refused_before_the_first_question"
         return _open(definition, "incomplete", identity, stopped_by=code, **known)
+    if any(item["inline_think_tag"] for item in lane._load(folder / "report.json")["items"]):
+        # EvalScope takes out one closed <think> block. What is left, a block without its first or last tag, stands before
+        # the code, and such a reply gets 0. That would show a server's setting as a weak model.
+        return _open(definition, "refused", identity, regrade="unresolved", stopped_by="thinking_left_in_replies", **known)
     if not (folder / "rescore.json").is_file():
         return _open(definition, "incomplete", identity, regrade="pending", **known)
     try:
-        return _verified(folder, definition, identity)
+        return _verified(folder, definition)
     except (lane.HarnessError, KeyError, TypeError):
         again, report = lane._load(folder / "rescore.json"), lane._load(folder / "report.json")
         differs = again.get("harness_regrade_identical") is False and again.get("report_sha256") == lane._digest(report)

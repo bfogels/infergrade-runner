@@ -138,14 +138,20 @@ class ComponentTests(unittest.TestCase):
         spec = lane.harness_pins(lane.load_pins(), "evalscope")
         self.harness = {"name": spec["name"], "lock_sha256": spec["lock_sha256"], "packages": spec["packages"]}
 
-    def made(self, name, scores, panel=SHORT, identity=(), state="complete", outcome="finished", generations=None, **more):
+    def made(self, name, scores, panel=SHORT, identity=(), state="complete", outcome="finished", generations=None, regrade=(), **more):
         attempts = [{"started_unix": 1766500000, "wall_seconds": 600.2, "outcome": outcome, "server_logged": {"generations": len(scores) if generations is None else generations}}]
-        server = {"context_tokens": 40960, **dict(identity).get("server", {})}
+        server = {"context_tokens": 40960, "gpu_layers": 9, **dict(identity).get("server", {})}
+        launch = lane.server_command({"model": {"label": "a", "path": "<model>"}, "server": {"binary": "<llama-server>", **server}}, 5000, 1) if server.get("mode") != "attach" else None
         limits = {"output_tokens_per_item": 4096, "wall_seconds": 3600}
-        folder = self.case.made(name, panel=panel, scores=scores, temperature=1.0, attempts=attempts, state=state, server={"context_tokens_per_slot": 40960},
-                                identity={"protocol": "reference_v1", "harness": self.harness, "limits": limits, **dict(identity), "server": server}, **more)
+        folder = self.case.made(name, panel=panel, scores=scores, temperature=1.0, attempts=attempts, state=state, server={"context_tokens_per_slot": 40960}, seal=False, model_label="a",
+                                identity={"protocol": "reference_v1", "harness": self.harness, "port": 5000, "limits": limits, **dict(identity), "server": server}, **more)
         report = lane._load(folder / "report.json")
-        (folder / "run.json").write_text(json.dumps({"identity": report["identity"], "identity_sha256": report["identity_sha256"], "state": state, "attempts": attempts}))
+        report["attempts"][0]["server"], report["requested_server"] = report["reported_server"], launch and {"arguments": launch}
+        (folder / "report.json").write_text(json.dumps(report))
+        self.case.seal(folder, ("mrcr_score",), regrade)
+        (folder / "private").mkdir(exist_ok=True)
+        (folder / "private/server.log").touch()
+        (folder / "run.json").write_text(json.dumps({"identity": report["identity"], "identity_sha256": report["identity_sha256"], "state": state, "attempts": report["attempts"]}))
         return folder
 
     def read(self, folder, panel=SHORT):
@@ -202,6 +208,11 @@ class ComponentTests(unittest.TestCase):
                                      ("replies without a server", self.made("few", half, generations=23), "unresolved")):
             with self.subTest(name):
                 self.assertEqual([self.read(folder)[key] for key in ("state", "regrade")], ["refused", wanted])
+        leaks = self.made("leaks", half, items=[{"inline_think_tag": True}])
+        self.assertEqual([self.read(leaks)[key] for key in ("state", "regrade", "stopped_by")], ["refused", "unresolved", "thinking_left_in_replies"])
+        moved = self.made("moved", half)
+        (moved / "private/server.log").unlink()
+        self.assertEqual([self.read(moved)[key] for key in ("state", "regrade")], ["refused", "unresolved"], "no sign that Runner started the server")
         edited = self.made("edited", half)
         report = lane._load(edited / "report.json")
         (edited / "report.json").write_text(json.dumps({**report, "model_label": "other"}))
@@ -212,7 +223,7 @@ class ComponentTests(unittest.TestCase):
         cases = {"thinking off": self.made("off", half, identity={"protocol": "paired_v1"}),
                  "another harness": self.made("other", half, identity={"harness": {**self.harness, "lock_sha256": "0" * 64}}),
                  "attached server": self.made("attached", half, evidence_tier="community_observation", identity={"server": {"mode": "attach"}}),
-                 "a named cache type, which no field would show": self.made("cache", half, identity={"server": {lane.kv_cache.FIELD: {"type_k": "q4_0", "type_v": "q4_0"}}}),
+                 "a named cache type, which no field would show": self.made("cache", half, identity={"server": {lane.kv_cache.FIELD: {"k": "q4_0", "v": "q4_0"}}}),
                  "another bin": self.made("bin", [0.5] * 98, panel=WHOLE)}
         for name, folder in cases.items():
             with self.subTest(name), self.assertRaises(lane.HarnessError):
@@ -236,8 +247,9 @@ class ComponentTests(unittest.TestCase):
         for change in ({"panel": WHOLE}, {"protocol": "paired_v1", "sampler": None}, {"unknown": 1}):
             with self.subTest(change), self.assertRaises(lane.HarnessError):
                 check(server=server(65536), **change)
-        with self.assertRaises(lane.HarnessError):
-            plans.component(asked(SHORT, self.case.work, request_file=path), None)
+        for panel, output in ((SHORT, self.case.work), ("mmlu-pro-28-v1", None), ("mmlu-pro-compare-1000-v1", None), (None, None)):
+            with self.subTest(panel), self.assertRaises(lane.HarnessError):
+                plans.component(asked(panel, output, request_file=path), None)
 
 
 @unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
@@ -307,6 +319,18 @@ class RealTests(unittest.TestCase):
         found = self.result(self.work / "out")
         self.assertEqual((found["state"], found["stopped_by"], found["answered"], found["attempts"]), ("does_not_fit", "context_too_small", 0, 1))
         self.assertGreater(found["needs_context_tokens"], 40960)
+
+    def test_thinking_left_in_the_replies_gives_no_score(self):
+        """EvalScope takes out a closed block. If the first tag is missing, as with templates that write it into the prompt, a right reply gets 0."""
+        text = {row["random_string_to_prepend"]: row["answer"] for row in lane.read_rows(self.home, self.panel)}
+        found = {}
+        for name, thinking in (("closed", "<think>hidden</think>"), ("first tag missing", "hidden</think>")):
+            replies = [["Prepend %s " % code, thinking + answer] for code, answer in text.items()]
+            lane.run(self.request(replies=replies), self.work / name, self.cache, poll_seconds=0.1)
+            lane.rescore(self.work / name, self.cache)
+            result = self.result(self.work / name)
+            found[name] = (round(lane._load(self.work / name / "report.json")["summary"]["scores"]["mrcr_score"]["mean"], 2), *(result.get(key) for key in ("state", "regrade", "stopped_by", "answered")))
+        self.assertEqual(found, {"closed": (1.0, "complete", "harness_only", None, 24), "first tag missing": (0.0, "refused", "unresolved", "thinking_left_in_replies", 24)})
 
     def test_a_chat_template_that_insists_on_turns_is_refused_before_the_first_question(self):
         """Upstream's conversations open with two user messages. The templates of Gemma 2 and Mistral Small 3.2 refuse that."""
