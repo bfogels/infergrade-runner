@@ -60,6 +60,7 @@ jobs:
             ${{ runner.temp }}/citations/citations.json
             ${{ runner.temp }}/citations/citations.txt
           retention-days: 90
-      # After the report is kept: a count that could not ask every maker is not a count.
+      # After the report is kept: a count that could not ask every maker, read every card it should or look up every
+      # repository, or that holds too few releases for the definition's rules, is not a count to act on.
       - name: Nothing went wrong while collecting
-        run: jq -e '.problems | length == 0' "$RUNNER_TEMP/citations/citations.json"
+        run: jq -e '(.problems | length == 0) and .fit_for_the_rules.fit' "$RUNNER_TEMP/citations/citations.json"

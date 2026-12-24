@@ -1,7 +1,7 @@
 """The capability index as a job of the experimental worker.
 
 No model, GPU, server or real Hub. In the first classes the index run is a stand-in that only records how it was called. In
-the last one it is the real `scripts/capability_index.py`, with the lane, the downloads and the machine replaced.
+the last one it is the real run, `infergrade.capability_index`, with the lane, the downloads and the machine replaced.
 """
 import contextlib
 import copy
@@ -28,7 +28,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
 from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
-REAL_SCRIPT = index_job.script
+REAL_RUN = index_job.index_run
+OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json").read_text())  # what a claim says of the index, and the jobs that fit it
 JOB = next(job for job in EXAMPLES["valid"] if job["type"] == index_job.JOB_TYPE)
 CURRENT = index.definition.CURRENT  # the index this Runner runs: whatever its current definition is
 CARD = SimpleNamespace
@@ -87,8 +88,9 @@ class StandInRun(Worker):
     def setUp(self):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
-        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main)
-        patch = mock.patch.object(index_job, "script", side_effect=lambda: self.run)
+        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main,
+                                   VERSION="infergrade.capability_index_run.stand_in")
+        patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -196,7 +198,7 @@ class StandInRun(Worker):
         self.assertEqual(self.model_named["sampler"], JOB["sampler"])  # the report repeats the job's own, which the Hub compares
 
     def test_a_copy_of_runner_without_the_run_refuses_and_does_not_offer(self):
-        for patch in (mock.patch.object(index_job, "script", REAL_SCRIPT), mock.patch.object(index_job, "runner_root", return_value=self.work)):
+        for patch in (mock.patch.object(index_job, "index_run", REAL_RUN), mock.patch.object(index_job, "runner_root", return_value=self.work)):
             patch.start()
             self.addCleanup(patch.stop)
         self.assertEqual((index_job.not_carried(), index_job.known_tiers(CURRENT)), (index_job.NOT_CARRIED, ()))
@@ -216,6 +218,81 @@ class StandInRun(Worker):
         self.once(hub)
         self.assertEqual(hub.offer["types"], both)
         self.assertEqual(index_job.offer_problem(self.setups), index_job.NOT_ALLOWED)
+
+    def test_a_claim_says_which_index_and_tiers_run_here_and_which_setups_allow_the_index(self):
+        quoted = {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}, "source": JOB["sampler"]["source"]}
+        self.setups["named"] = {**copy.deepcopy(self.setups["small-q4"]), index_job.SETUP_KEY: {"sampler": quoted}}
+        self.setups["plain"] = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
+        hub = FakeHub(dict(JOB, setup="nobody"))
+        self.once(hub)
+        self.assertEqual(set(hub.offer), {"claim_id", "types", "setups", "ready", "capability_index"})
+        self.assertEqual((hub.offer["setups"], hub.offer["ready"]), (["named", "plain", "small-q4"],) * 2)  # every setup by name, as before
+        self.assertEqual(hub.offer["capability_index"], {"report_format": self.run.VERSION,  # the format of the report this Runner's run would write
+                                                         "indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
+                                                         "setups": {"named": {"sampler": quoted}, "small-q4": {}}})
+        self.assertEqual(index_job.runnable(), {index.INDEX: {"protocol": index.PROTOCOL, "tiers": list(index.TIERS)}})  # the index the run asks, and no other
+        self.assertNotIn(str(self.work), json.dumps(hub.offer))  # names, numbers and a link to a model card: no file and no folder
+        with mock.patch.object(index_job, "index_run", REAL_RUN):  # the real run names the format its reports carry
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"]["report_format"], index.VERSION)
+        # A run that cannot be loaded writes no report. The claim then names no index, so no job fits, and no format.
+        with mock.patch.object(index_job, "index_run", side_effect=lane.HarnessError("the capability index run could not be loaded: a file is being edited")):
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"], {"indexes": {}, "setups": hub.offer["capability_index"]["setups"]})
+        # Only what a worker started with --only-ready could use now.
+        self.model.rename(self.model.with_suffix(".away"))
+        gone = FakeHub(dict(JOB, setup="nobody"))
+        self.once(gone, experimental_setup.Usable(self.setups, self.work / "cache"))
+        self.assertEqual((gone.offer["setups"], index_job.JOB_TYPE in gone.offer["types"], "capability_index" in gone.offer), ([], False, False))
+        self.model.with_suffix(".away").rename(self.model)
+        # A machine without a setup for the index does not name the type, and its claim is word for word what it was before the field.
+        for name in ("named", "small-q4"):
+            del self.setups[name][index_job.SETUP_KEY]
+        self.once(hub)
+        self.assertEqual((set(hub.offer), hub.offer["types"]), ({"claim_id", "types", "setups", "ready"}, ["endpoint-performance", "public-benchmark"]))
+        self.assertEqual(index_job.offer(hub.offer["types"], self.setups), {})
+
+    def test_the_offer_stays_small_and_says_nothing_of_setups_that_are_not_offered(self):
+        longest = {"settings": {name: high for name, (_low, high) in lane.SAMPLER_RANGES.items()}, "source": JOB["sampler"]["source"] + "x" * (300 - len(JOB["sampler"]["source"]))}
+        self.assertIsNone(index_job.sampler_problem(longest))
+        many = {"setup-%02d-%s" % (number, "x" * 55): {**self.setups["small-q4"], index_job.SETUP_KEY: {"sampler": longest}} for number in range(jobs.MOST_SETUPS)}
+        types, offered, missing = jobs.offer_now(many)
+        field = index_job.offer(types, offered)["capability_index"]
+        self.assertEqual((len(field["setups"]), missing), (jobs.MOST_SETUPS, None))
+        self.assertLess(len(json.dumps(field)), 40_000)
+        # One setup more and the worker offers no setup at all. The type is still named, as before, and no setup is said to allow it.
+        many["one-more"] = self.setups["small-q4"]
+        types, offered, missing = jobs.offer_now(many)
+        self.assertEqual((index_job.JOB_TYPE in types, index_job.offer(types, offered)["capability_index"]["setups"], missing), (True, {}, jobs.TOO_MANY))
+
+    def test_the_examples_of_an_offer_are_what_this_runner_claims_and_what_it_then_runs(self):
+        """experimental_offer_v1.examples.json is for the Hub as well. Here: a machine with these setups makes this claim, every
+        job that fits it runs, and every job that does not fit fails before the run is called."""
+        claim, field = OFFER["claim"], OFFER["claim"]["capability_index"]
+        (named, one), = field["indexes"].items()
+        base = {key: value for key, value in self.setups["small-q4"].items() if key != index_job.SETUP_KEY}
+        setups = {name: {**base, **({index_job.SETUP_KEY: field["setups"][name]} if name in field["setups"] else {})} for name in claim["setups"]}
+
+        def fits(job):  # the rule of docs/experimental_worker.md, as a Hub applies it to the claim
+            index_named, allowed = field["indexes"].get(job["index"]), field["setups"].get(job["setup"])
+            return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
+                        and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"])
+
+        self.setups, self.run.INDEX, self.run.TIERS, self.run.VERSION = setups, named, dict.fromkeys(one["tiers"], {}), field["report_format"]
+        self.assertRegex(field["report_format"], r"^infergrade\.capability_index_run\.[a-z0-9_]+$")  # as the run names its formats
+        with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
+            hub = FakeHub(dict(JOB, setup="nobody"))
+            self.once(hub)
+            self.assertEqual({key: value for key, value in hub.offer.items() if key != "claim_id"}, {key: value for key, value in claim.items() if key != "claim_id"})
+        self.assertTrue(OFFER["fits"] and OFFER["does_not_fit"])
+        for rows, expected in ((OFFER["fits"], True), (OFFER["does_not_fit"], False)):
+            for row in rows:
+                with self.subTest(row["why"]), tempfile.TemporaryDirectory() as folder:
+                    self.work, self.calls, job = Path(folder), [], row["job"]
+                    self.assertEqual(fits(job), expected)
+                    hub = FakeHub(job)
+                    act = hub.act  # a Hub that hands the job out whatever the claim says, as one from before the field does
+                    hub.act = lambda action, claim_id, payload: act(action, claim_id, dict(payload, ready=[job["setup"]]) if action == "claim" else payload)
+                    outcome = self.once(hub)
+                    self.assertEqual((outcome["status"], hub.status, len(self.calls)), ("completed", "completed", 1) if expected else ("failed", "failed", 0))
 
     def test_a_worker_that_offers_only_what_can_run_offers_the_index_without_a_prepared_benchmark(self):
         with mock.patch.object(experimental_setup, "_benchmark_problem", return_value="the harness is not prepared"):
@@ -609,7 +686,7 @@ class RealRun(Worker):
 
     def test_this_checkout_carries_the_run_that_the_job_names(self):
         self.assertIsNone(index_job.not_carried())
-        self.assertIs(index_job.script(), index)
+        self.assertIs(index_job.index_run(), index)
         self.assertEqual((index.INDEX, index.PROTOCOL, sorted(index.TIERS)), (CURRENT, index_job.PROTOCOL, sorted(index_job.known_tiers(CURRENT))))
 
     def test_a_job_runs_its_tier_and_nothing_else_and_its_report_is_the_runs_own(self):

@@ -18,13 +18,22 @@ incremental changes only — see the git history.
   the panels are refused. See `docs/livecodebench.md`. Finish and compare
   earlier runs of any panel with the Runner version that made them, because a run's identity covers the
   lane's code.
-- Experimental, from a source checkout only: `scripts/capability_index.py run --model … --tier quick|standard|full`
+- Experimental: `scripts/capability_index.py run --model … --tier quick|standard|full`
   asks one model file IFBench, MMLU-Pro, BBEH mini, MRCR, SciCode and BFCL single-turn with the pinned public
   harnesses and writes one report with an index number, each score's interval, cut-off replies and time. Panels of
   single questions can be asked several at once. BFCL single-turn is shown beside the index and not counted, as
   it does not tell small and large models apart. An index that lacks a category is marked `*` as an estimate, with
   what was not measured and why, and the report page draws the benchmarks as a spider chart. See
   `docs/capability_index_run.md`.
+- Experimental: the capability index run is part of the installed Runner as `infergrade capability-index
+  plan|run|report|compare|describe`, with the script's options. A Runner installed on Linux with
+  `scripts/install.sh` has the files the run reads, and the desktop app's bundle list now names them; no desktop
+  release with them has been built yet. A copy without the files says so and runs nothing. A report from an
+  installed Runner names its version, such as `v0.3.75`, where a checkout names its commit. The experimental
+  worker can therefore run a `capability-index` job without a checkout, and each time it asks the Hub for work it
+  says which index and tiers it runs, which setups allow the index, with the sampler a setup names, and the format
+  of the report it would send, so that a Hub can keep a job that would fail on that machine. See `docs/capability_index_run.md` and
+  `docs/experimental_worker.md`.
 - Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
   conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH
   questions in place of 46, MMLU-Pro's floor is named for each panel, and reports carry the format name

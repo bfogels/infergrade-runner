@@ -7,11 +7,13 @@ no real card's text is in this file.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -133,28 +135,36 @@ ELSEWHERE = [  # what the Hub's lists of the most downloaded and trending models
 
 
 class StandIn:
-    """Answers like huggingface.co from the tables above, and remembers what it was asked."""
+    """Answers like huggingface.co from the tables above, and remembers what it was asked. `readme` and `lookup` give the
+    status with which it refuses a README or the question whether a repository exists."""
 
-    def __init__(self, cards=None):
+    def __init__(self, cards=None, listed=None, readme=None, lookup=None):
         self.cards, self.asked, self.requests = dict(CARDS if cards is None else cards), [], 0
+        self.listed, self.readme, self.lookup = LISTED if listed is None else listed, readme, lookup
 
-    def get(self, url):
+    def get(self, url, most=citations.LARGEST_REPLY):
         assert url.startswith("https://huggingface.co/"), url
         self.asked.append(url)
         self.requests += 1
         address = url[len("https://huggingface.co/"):]
         if address.startswith("api/models?"):
             query = dict(pair.split("=", 1) for pair in address.split("?", 1)[1].split("&") if not pair.startswith("expand"))
-            if "author" in query:
-                found = [one for one in LISTED if one["id"].startswith(query["author"] + "/")]
-                return 200, {}, json.dumps(sorted(found, key=lambda one: one["createdAt"], reverse=True)).encode()
+            if "author" in query:  # newest first, as asked; a repository without a date wherever the table has it
+                dated = sorted((one for one in self.listed if one["id"].startswith(query["author"] + "/")), key=lambda one: one.get("createdAt") or "9", reverse=True)
+                return 200, {}, json.dumps(dated).encode()
             return 200, {}, json.dumps(ELSEWHERE).encode()
         if address.startswith("api/models/"):
             known = {"acme/Heron-9B": repo("acme/Heron-9B", "2030-06-01")}
             name = address[len("api/models/"):]
+            if self.lookup:
+                return self.lookup, {}, b""
             return (200, {}, json.dumps(known[name]).encode()) if name in known else (404, {}, b"")
         name = address.split("/raw/")[0]
         assert address.endswith("/README.md") and "/raw/main/" not in address, url  # a card is read at the listed revision
+        if self.readme:
+            return self.readme, {}, b""
+        if len(self.cards.get(name, "")) > most:
+            raise citations.Problem("the reply to %s is larger than %d MB" % (url, most // 1_000_000))
         return (200, {}, self.cards[name].encode()) if name in self.cards else (404, {}, b"")
 
     def json(self, url):
@@ -162,13 +172,13 @@ class StandIn:
         return status, headers, json.loads(body) if status == 200 else None
 
 
-def collected(folder, cards=None, makers=MAKERS):
-    hub = StandIn(cards)
+def collected(folder, cards=None, makers=MAKERS, **more):
+    hub = StandIn(cards, **more)
     return citations.collect(hub, makers, SINCE, UNTIL, Path(folder)), hub
 
 
-def counted(folder, index=None, cards=None):
-    collection, _ = collected(folder, cards)
+def counted(folder, index=None, cards=None, **more):
+    collection, _ = collected(folder, cards, **more)
     texts = {entry["card"]["file"]: (Path(folder) / entry["card"]["file"]).read_text() for release in collection["releases"]
              for entry in release["models"] if entry["card"]}
     return citations.tally(collection, texts, NAMES, index)
@@ -203,6 +213,29 @@ class ReadingACard(unittest.TestCase):
         self.assertEqual(newer["unrecognised"], ["BFCL v9", "Terminal-Bench 7.0"])
         self.assertEqual(sorted(newer["evaluations"]), ["bfcl", "terminal_bench"])
 
+    def test_no_passage_of_a_card_is_kept_as_an_unrecognised_name(self):
+        row = "## Results\n\n| Benchmark | Score |\n|---|---|\n| MMLU-Pro | 71.2 |\n| %s | 3.1 |\n"
+        passage = "Zed-Bench (" + "the author's own words, at any length, " * 80 + ")"
+        self.assertEqual(citations.read_card(row % passage, NAMES)["unrecognised"], [])  # the brackets do not hide its length
+        longest = "Zed-Bench " + "v" * (citations.LONGEST_LABEL - 10)
+        self.assertEqual(citations.read_card(row % longest, NAMES)["unrecognised"], [longest])
+        self.assertEqual(citations.read_card(row % (longest + "v"), NAMES)["unrecognised"], [])
+        collection = {"since": SINCE, "until": UNTIL, "releases": [{"release": "acme/A-4B", "maker": "acme", "created": SINCE, "models": [
+            {"model": "A-4B", "size_class": "small", "repositories": [], "card": {"file": "a", "repository": "acme/A-4B", "revision": "0" * 40, "sha256": "0" * 64}}]}]}
+        kept = citations.written(citations.tally(collection, {"a": row % passage}, NAMES))
+        self.assertNotIn("the author's own words", kept)
+
+    def test_a_card_of_unclosed_tags_takes_no_longer_than_its_length(self):
+        for piece in ("<h2>results \n", "<table><tr><td>GPQA \n", "<!-- note \n", "<img alt=\"results\" \n", "[![results \n", "```\n| IFBench | 1 |\n"):
+            card = (piece + "word " * 20 + "\n") * 8000  # 800 KB and more; the old reader needed 24 seconds for the first of these
+            started = time.monotonic()
+            citations.read_card(card, NAMES)
+            self.assertLess(time.monotonic() - started, 2, piece)
+        # What is closed is read as before, whatever stands open around it.
+        card = "<h2>Open\n<h2>Evaluation</h2>\n<table><tr><td>IFBench<td>70</tr><tr><td>Koala-Bench</td><td>1</td></table>\n<!-- MRCR --><!-- open\n```\nMMLU-Pro stays: the block never closes\n"
+        self.assertEqual(citations.read_card(card, NAMES), {"evaluations": {"ifbench": "table", "mmlu_pro": "evaluation section"}, "training_data": [],
+                                                           "unrecognised": ["Koala-Bench"], "result_pictures": 0})
+
     def test_which_sections_are_training_data(self):
         def kinds(card):
             return [(line["text"], line["kind"]) for line in citations.lines_of(card)[0] if line["heading"]]
@@ -220,6 +253,11 @@ class ReadingACard(unittest.TestCase):
             ("Evaluation", "evaluation"), ("Post-training", "evaluation"), ("Pre-training", "evaluation"), ("Public text (40 datasets)", "evaluation"),
             ("Fine-tuning", "evaluation"), ("Results of training on our data", "evaluation"), ("Teacher and dataset", "training"),
             ("Training", "training"), ("Usage", "")])
+        # "Retrieval" holds the letters of "eval" and is no evaluation.
+        self.assertEqual(kinds("## Retrieval datasets\n## Retrieval corpus\n## Retrieval\n## Evals\n"),
+                         [("Retrieval datasets", "training"), ("Retrieval corpus", "training"), ("Retrieval", ""), ("Evals", "evaluation")])
+        self.assertEqual(citations.read_card("## Retrieval datasets\n\nBuilt from MMLU-Pro and GPQA Diamond questions.\n", NAMES),
+                         {"evaluations": {}, "training_data": ["gpqa_diamond", "mmlu_pro"], "unrecognised": [], "result_pictures": 0})
 
     def test_spellings_and_versions(self):
         def found(text):
@@ -241,8 +279,8 @@ class ReadingACard(unittest.TestCase):
         data = json.loads(citations.NAMES.read_text())
         ids = [one["id"] for one in data["benchmarks"]]
         self.assertEqual(len(ids), len(set(ids)))
-        # Every component of the current definition and of the one before has a benchmark, by the names file or by its own name.
-        for index in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4"):
+        # Every component of the current definition and of those before has a benchmark, by the names file or by its own name.
+        for index in ("capability-index-v1.0-candidate.3", "capability-index-v1.0-candidate.4", "capability-index-v1.0-candidate.5", definition.CURRENT):
             rows = citations.against(definition.load(index), {"benchmarks": []}, NAMES)["components"]
             self.assertTrue(all(row["benchmark"] for row in rows), [row["component"] for row in rows if not row["benchmark"]])
         with tempfile.TemporaryDirectory() as temporary:
@@ -287,6 +325,51 @@ class TheReleaseRule(unittest.TestCase):
         self.assertIn({"id": "birch/Finch-12B", "created": "2031-04-20", "why": "a fine-tune of another organisation's model", "of": "elsewhere/Seed-12B"}, left_out)
         self.assertIn("acme/Lark-2-4B", [release["release"] for release in releases])  # a fine-tune of the maker's own stays
 
+    def test_a_format_of_a_model_that_is_left_out_is_left_out_with_it(self):
+        gguf = repo("acme/Wren-4B-GGUF", "2031-03-16", tags=["gguf", "base_model:quantized:acme/Wren-4B"])
+        for wren, makers, why in (
+                (repo("acme/Wren-4B", "2031-03-15"), {**MAKERS, "skip": [{"id": "acme/Wren-4B", "why": "a test"}]}, "left out by the makers file: a test"),
+                (repo("acme/Wren-4B", "2031-03-15", tags=["base_model:adapter:acme/Old-4B"]), MAKERS, "an adapter of the maker's own model"),
+                (repo("acme/Wren-4B", "2031-03-15", tags=["base_model:quantized:elsewhere/Wren-4B"]), MAKERS, "a quantisation of another organisation's model"),
+                (repo("acme/Wren-4B", "2031-03-15", pipeline="any-to-any"), MAKERS, None)):
+            releases, left_out, other = citations.releases_of([wren, gguf], makers, SINCE, UNTIL)
+            self.assertEqual(releases, [], why)
+            self.assertEqual({one["id"]: one["why"] for one in left_out},
+                             {**({"acme/Wren-4B": why} if why else {}), "acme/Wren-4B-GGUF": "a format of acme/Wren-4B, which is left out"})
+            self.assertEqual(other, {} if why else {"any-to-any": 1})
+        # A repository without a pipeline tag says nothing about its kind, so a tagged format of it still counts.
+        releases, left_out, _ = citations.releases_of([repo("acme/Wren-4B", "2031-03-15", pipeline=None), gguf], MAKERS, SINCE, UNTIL)
+        self.assertEqual(([release["release"] for release in releases], left_out), (["acme/Wren-4B"], []))
+
+    def test_one_model_under_two_organisations_of_one_company_is_one_model(self):
+        both = [repo("acme/Heron-8B", "2031-03-10", downloads=5), repo("acme-research/Heron-8B", "2031-03-11", downloads=50),
+                repo("acme-research/Heron-8B-GGUF", "2031-03-12", tags=["base_model:quantized:acme/Heron-8B"]), repo("birch/Heron-8B", "2031-03-10")]
+        one = {**MAKERS, "makers": [{"organisation": "acme", "who": "Acme"}, {"organisation": "acme-research", "who": "Acme"}, {"organisation": "birch"}]}
+        releases, left_out, _ = citations.releases_of(both, one, SINCE, UNTIL)
+        self.assertEqual([(release["release"], release.get("who"), [[repository["id"] for repository in entry["repositories"]] for entry in release["models"]]) for release in releases],
+                         [("acme/Heron-8B", "Acme", [["acme/Heron-8B", "acme-research/Heron-8B", "acme-research/Heron-8B-GGUF"]]), ("birch/Heron-8B", None, [["birch/Heron-8B"]])])
+        self.assertEqual(left_out, [])
+        # Without the shared name they are two makers, and a quantisation across them is someone else's model.
+        apart = {**MAKERS, "makers": [{"organisation": "acme"}, {"organisation": "acme-research"}, {"organisation": "birch"}]}
+        releases, left_out, _ = citations.releases_of(both, apart, SINCE, UNTIL)
+        self.assertEqual(sorted(release["release"] for release in releases), ["acme-research/Heron-8B", "acme/Heron-8B", "birch/Heron-8B"])
+        self.assertEqual([one["why"] for one in left_out], ["a quantisation of another organisation's model"])
+        collection = {"since": SINCE, "until": UNTIL, "releases": [  # and a count names one maker, not two
+            {"release": "%s/X-8B" % maker, "maker": maker, "who": "Acme", "created": SINCE, "models": []} for maker in ("acme", "acme-research")]}
+        self.assertEqual(citations.tally(collection, {}, NAMES)["counts"]["makers_with_a_release"], 1)
+
+    def test_variants_join_a_release_within_the_days_of_its_first_model(self):
+        def grouped(days, *models):
+            releases, _, _ = citations.releases_of([repo("acme/" + name, day) for name, day in models], {**MAKERS, "together_days": days}, SINCE, UNTIL)
+            return [[entry["model"] for entry in release["models"]] for release in releases]
+        family = (("Crane-15B", "2031-03-02"), ("Crane-15B-Base", "2031-03-02"), ("Crane-15B-Long", "2031-03-10"), ("Crane-4B", "2031-03-25"), ("Crane-9B", "2031-04-03"))
+        self.assertEqual(grouped(30, *family), [["Crane-15B", "Crane-15B-Base", "Crane-15B-Long", "Crane-4B"], ["Crane-9B"]])
+        # Counted from the first model, not from the one before: a maker that publishes every week is not one release for ever.
+        self.assertEqual(grouped(7, *family), [["Crane-15B", "Crane-15B-Base"], ["Crane-15B-Long"], ["Crane-4B"], ["Crane-9B"]])
+        self.assertEqual(grouped(8, ("Crane-4B", "2031-03-02"), ("Crane-9B", "2031-03-09"), ("Crane-15B", "2031-03-16")), [["Crane-4B", "Crane-9B"], ["Crane-15B"]])
+        self.assertEqual(grouped(30, ("Crane-15B", "2031-03-02"), ("Crane-2-15B", "2031-03-03")), [["Crane-15B"], ["Crane-2-15B"]])  # another base name
+        self.assertEqual(citations.load_makers()["together_days"], 30)
+
     def test_names_stems_and_sizes(self):
         self.assertEqual(citations.model_name("acme/Lark-2-8B-Q4_K_M-GGUF", MAKERS), "Lark-2-8B")
         self.assertEqual(citations.model_name("acme/Lark-2-8B-MLX-4bit", MAKERS), "Lark-2-8B")
@@ -302,6 +385,88 @@ class TheReleaseRule(unittest.TestCase):
         self.assertEqual(citations.size_in_card("A 1.1 trillion parameter model with 55 billion active parameters."), (1.1e12, 55e9))
         self.assertEqual([citations.size_class(value) for value in (None, 1.7e9, 8e9, 8.1e9, 20e9, 20.1e9, 1e12)],
                          ["unknown", "small", "small", "medium", "medium", "large", "large"])
+
+
+class WhenTheHubDoesNotAnswerAsExpected(unittest.TestCase):
+    """A count that could not see what it should have seen has to say so: the monthly job goes by `problems`."""
+
+    def test_a_readme_the_hub_refuses_is_a_problem_and_one_that_is_not_there_is_not(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            collection, _ = collected(temporary)
+            self.assertEqual(collection["problems"], [])  # Plover has no README, and Untagged-Chat-3B is gated: neither is a problem
+        for status in (401, 403, 451):
+            with tempfile.TemporaryDirectory() as temporary:
+                collection, hub = collected(temporary, readme=status)
+                refused = [problem for problem in collection["problems"] if "to its README" in problem]
+                # Every ungated repository that was asked, and never the gated one.
+                self.assertEqual(len(refused), sum(1 for url in hub.asked if "/raw/" in url))
+                self.assertIn("acme/Lark-2-8B is not gated and the Hub answered %d to its README" % status, refused)
+                self.assertNotIn("Untagged-Chat-3B", " ".join(collection["problems"]))
+                self.assertFalse(any(entry["card"] for release in collection["releases"] for entry in release["models"]))
+
+    def test_a_card_that_is_too_large_or_cut_short_is_a_problem_and_the_rest_is_still_read(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cards = {**CARDS, "acme/Lark-2-30B": "# Lark\n" + "x" * (citations.LARGEST_CARD + 1)}
+            collection, _ = collected(temporary, cards)
+            models = {entry["model"]: entry for release in collection["releases"] for entry in release["models"]}
+            self.assertEqual(len(collection["problems"]), 1)
+            self.assertRegex(collection["problems"][0], r"^acme/Lark-2-30B: its README could not be read: .* larger than 2 MB$")
+            self.assertEqual((models["Lark-2-30B"]["card"], models["Lark-2-30B"]["not_read"]), (None, "acme/Lark-2-30B: its README could not be read"))
+            self.assertEqual(models["Finch-12B"]["card"]["repository"], "birch/Finch-12B")
+
+    def test_a_refused_lookup_is_a_problem_and_no_new_release_for_certain(self):
+        # Heron-9B-GGUF is a new format of a model from last year. Whether Heron-9B exists has to be asked.
+        for status, problem in ((403, True), (500, True), (401, False), (404, False)):
+            with tempfile.TemporaryDirectory() as temporary:
+                collection, _ = collected(temporary, lookup=status)
+                asked = [one for one in collection["problems"] if "when asked whether it exists" in one]
+                self.assertEqual(bool(asked), problem, status)
+                if problem:
+                    self.assertEqual(asked, ["acme/Heron-9B: the Hub answered %d when asked whether it exists, so a format of it may be counted as a new model" % status,
+                                             "acme/Wren-4B: the Hub answered %d when asked whether it exists, so a format of it may be counted as a new model" % status])
+
+    def test_a_maker_the_hub_does_not_know_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            makers = {**MAKERS, "makers": [*MAKERS["makers"], {"organisation": "acme-labs"}]}  # renamed, removed or misspelled: the Hub answers []
+            collection, _ = collected(temporary, makers=makers)
+            self.assertEqual(collection["problems"], ["acme-labs: the Hub lists no model of this organisation. Is it renamed, removed or misspelled in the makers file?"])
+        with tempfile.TemporaryDirectory() as temporary:  # a maker whose models are all older than the window is no problem
+            collection, _ = collected(temporary, listed=[repo("acme/Old-8B", "2030-01-01"), *(one for one in LISTED if one["id"].startswith("birch/"))])
+            self.assertEqual((collection["problems"], [release["release"] for release in collection["releases"]]), ([], ["birch/Finch-12B"]))
+
+    def test_a_repository_without_a_date_is_a_problem_and_does_not_end_the_list(self):
+        undated = {key: value for key, value in repo("acme/No-Date-8B", "2031-03-12").items() if key != "createdAt"}
+        with tempfile.TemporaryDirectory() as temporary:
+            collection, _ = collected(temporary, listed=[*LISTED, undated])
+            self.assertEqual(collection["problems"], ["acme: the Hub gave no creation date for acme/No-Date-8B, so it could not be placed in or out of the window"])
+            self.assertEqual(len(collection["releases"]), 6)  # everything listed after it is still there
+            self.assertNotIn("No-Date", json.dumps(collection["releases"]))
+
+    def test_a_count_that_is_plainly_broken_flags_nothing(self):
+        index = definition.load("capability-index-v1.0-candidate.4")
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(citations, "FIT_CITING", 1):
+            # With every README refused no card names anything. That says nothing about the benchmarks.
+            result = counted(temporary, index, readme=403)
+            self.assertEqual(result["counts"]["releases_with_a_card_read"]["all"], 0)
+            fit = result["fit_for_the_rules"]
+            self.assertEqual(fit["fit"], False)
+            self.assertEqual(fit["why_not"], ["8 problems while collecting", "a card was read for 0 of 6 releases, fewer than half", "0 releases cite a known benchmark, fewer than 1"])
+            found = result["definition"]
+            self.assertEqual((found["rules_applied"], [row["flags"] for row in found["components"]]), (False, [[]] * len(found["components"])))
+            self.assertNotIn("citation_count", found)
+            self.assertTrue(found["what_was_applied"].startswith("Nothing: this count is not fit for the definition's rules (8 problems while collecting; "))
+            text = citations.report(result)
+            self.assertIn("NOT A COUNT TO ACT ON: 8 problems while collecting; a card was read for 0 of 6 releases, fewer than half", text)
+            self.assertNotIn("retirement rule", text)
+            self.assertIn("Problems while collecting\n  acme/Lark-2-30B is not gated and the Hub answered 403 to its README", text)
+        with tempfile.TemporaryDirectory() as temporary:
+            # The same cards, read: still too few releases for the rules, by the number a real count is held to.
+            result = counted(temporary, index)
+            self.assertEqual(result["fit_for_the_rules"]["why_not"], ["3 releases cite a known benchmark, fewer than 10"])
+            self.assertFalse(any(row["flags"] for row in result["definition"]["components"]))
+            self.assertFalse(any(one["meets_the_citation_test"] for one in result["definition"]["not_held"]))
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(citations, "FIT_CITING", 1):
+            self.assertEqual(counted(temporary, index)["fit_for_the_rules"], {"fit": True, "why_not": [], "needs": mock.ANY})
 
 
 class Collecting(unittest.TestCase):
@@ -350,7 +515,7 @@ class Collecting(unittest.TestCase):
         with self.assertRaisesRegex(citations.Problem, "only huggingface.co is asked"):
             citations.Hub(pause=0).get("https://example.org/api/models")
         self.assertNotRegex(citations.AGENT, r"@|infergrade")
-        waits, replies = [], [("slow", 429), ("slow", 429), ("fine", 200)]
+        waits, replies = [], [("slow", 429), ("slow", 429), ("[]", 200)]
 
         class Opener:
             def open(self, request, timeout):
@@ -359,8 +524,10 @@ class Collecting(unittest.TestCase):
                 text, status = replies.pop(0)
                 if status == 429:
                     raise citations.urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {"Retry-After": "7"}, io.BytesIO(b""))
+                if status == "cut":
+                    raise http.client.IncompleteRead(b"[")
                 reply = mock.MagicMock(status=200, headers={"link": '<https://huggingface.co/api/models?cursor=2>; rel="next"'})
-                reply.read.return_value = b"[]"
+                reply.read.side_effect = lambda most: text.encode()[:most]
                 reply.__enter__.return_value = reply
                 return reply
 
@@ -371,9 +538,28 @@ class Collecting(unittest.TestCase):
         self.assertEqual(waits, [1.5, 7.0, 1.5, 7.0, 1.5])  # a pause before every request, and the wait the Hub asked for
         self.assertEqual((hub._opener.agent, hub._opener.authorised), (citations.AGENT, None))
         self.assertEqual(citations._next_page(headers), "https://huggingface.co/api/models?cursor=2")
+        # A reply that is cut short is asked for again, and is no traceback.
+        replies[:] = [("", "cut"), ("[1]", 200)]
+        self.assertEqual(hub.json("https://huggingface.co/api/models?author=acme")[2], [1])
+        replies[:] = [("", "cut")] * 5
+        with self.assertRaisesRegex(citations.Problem, "did not answer .*IncompleteRead"):
+            hub.get("https://huggingface.co/api/models?author=acme")
+        # No reply is read past its limit, and one that is no JSON is a problem and not a traceback.
+        replies[:] = [("x" * 50, 200)]
+        with self.assertRaisesRegex(citations.Problem, "larger than"):
+            hub.get("https://huggingface.co/acme/Lark/raw/main/README.md", most=10)
+        replies[:] = [("<html>busy</html>", 200)]
+        with self.assertRaisesRegex(citations.Problem, "is not JSON"):
+            hub.json("https://huggingface.co/api/models?author=acme")
 
 
 class Counting(unittest.TestCase):
+    def setUp(self):
+        # The made-up window has three releases that cite anything. A real count needs ten before the rules are applied to it.
+        few = mock.patch.object(citations, "FIT_CITING", 1)
+        few.start()
+        self.addCleanup(few.stop)
+
     def test_counts_by_release_and_by_size_class(self):
         with tempfile.TemporaryDirectory() as temporary:
             result = counted(temporary)
@@ -428,6 +614,14 @@ class Counting(unittest.TestCase):
             self.assertEqual((held["gpqa_diamond"]["evaluation"]["all"], held["gpqa_diamond"]["meets_the_citation_test"]), (3, True))
             self.assertFalse(held["hle_diamond"]["meets_the_citation_test"])
             self.assertIn("needs a person", found["what_was_applied"])
+            # The count in the shape the definition records it, for a person to paste into the next definition file.
+            block = found["citation_count"]
+            self.assertEqual((block["window"], block["releases"], block["releases_that_cite_a_benchmark"]),
+                             ({"since": SINCE, "until": UNTIL}, 6, {"all": 3, "small": 2, "medium": 1, "large": 1}))
+            self.assertRegex(block["counted_on"], r"^\d{1,2} [A-Z][a-z]{2} \d{4}$")
+            self.assertEqual(sorted(block["cited_by"]), sorted(index["components"]))
+            self.assertEqual((block["cited_by"]["terminal_bench"], block["counted_as"]["terminal_bench"]), ({"all": 2, "small": 1, "medium": 1, "large": 1}, "Terminal-Bench 2.1"))
+            self.assertEqual((block["cited_by"]["tau2_retail"]["all"], block["counted_as"]["tau2_retail"], block["named_as_training_data"]), (1, "tau2-bench", {"mmlu_pro": 1}))
             # A component that no benchmark of the names file belongs to is said to be uncounted, not shown as never cited.
             more = json.loads(json.dumps({key: value for key, value in index.items() if key != "sha256"}))
             more["components"]["made_up"] = {"name": "Made-up Component", "category": "coding", "role": "counted", "measures": "nothing"}
@@ -439,6 +633,8 @@ class Counting(unittest.TestCase):
             result = counted(temporary, definition.load("capability-index-v1.0-candidate.4"))
             text = citations.report(result)
             for words in ("Tables published as images are not read", "Gated repositories are not read", "The release rule", "acme/Untagged-Chat-3B: gated, not read",
+                          "created before the window and made public inside it", "first published within 7 days of the first of them",
+                          "in the shape a definition records them, are in citations.json under definition.citation_count",
                           "acme/Plover: no README", "Against capability-index-v1.0-candidate.4", "* GPQA Diamond", "(2 more that look like a benchmark, in one release, in citations.json)",
                           "retirement rule: no card in the window cites it"):
                 self.assertIn(words, text)
@@ -487,6 +683,8 @@ class WhatIsCommitted(unittest.TestCase):
             self.assertEqual(result["schema_version"], citations.TALLY_SCHEMA)
             self.assertEqual(folder.name, "%s_%s" % (result["window"]["since"], result["window"]["until"]))
             self.assertEqual(result["problems"], [])
+            self.assertEqual(result["fit_for_the_rules"]["fit"], True)
+            self.assertLessEqual(max(len(one["name"]) for one in result["unrecognised"]), citations.LONGEST_LABEL)
             for one in result["benchmarks"]:
                 self.assertEqual(one["evaluation"]["all"], len(one["evaluation_releases"]), one["id"])
             for release in result["releases"]:
@@ -511,6 +709,8 @@ class WhatIsCommitted(unittest.TestCase):
         self.assertIn("citations.json", workflow)
         for words in ("secrets.", "HF_TOKEN", "git push", "git commit", "gh pr", "contents: write", "pull-requests"):
             self.assertNotIn(words, workflow)
+        # Red when a maker, a card or a lookup could not be asked, or the count is too thin for the rules.
+        self.assertIn("jq -e '(.problems | length == 0) and .fit_for_the_rules.fit'", workflow)
 
 
 if __name__ == "__main__":
