@@ -102,18 +102,20 @@ The current definition is `capability-index-v1.0-candidate.5`:
 | Reasoning and knowledge | GPQA Diamond | MMLU-Pro, BBEH mini | |
 | Context and instructions | IFBench, and MRCR from the standard tier on | | |
 | Coding | LiveCodeBench v6 | SciCode | Terminal-Bench, counted when asked |
-| Tool use | tau2 retail | | BFCL single-turn and multi-turn, shown |
+| Tool use | tau2 retail | | AutomationBench, BFCL single-turn and BFCL multi-turn, shown |
 
 Against `candidate.4`: GPQA Diamond is counted in place of MMLU-Pro and BBEH mini, and LiveCodeBench v6 in place of
 SciCode; those three are still asked in the full tier and shown beside the index. BFCL single-turn runs only on
 request. The quick tier asks one counted benchmark for each category and leaves out MRCR. The agent of tau2 retail
-gets a context of 49,152 tokens in place of 32,768. The file's `changes` says the same.
+gets a context of 49,152 tokens in place of 32,768. IFBench keeps its reply limit of 16,384 tokens, and its entry
+now records the runs that show why. AutomationBench, which came into the lane on the day of this definition, runs
+on request and is shown. The file's `changes` says the same.
 
 **Why these.** The counted benchmarks are ones that current model cards cite. The definition holds a count
 (`citation_count`): on 24 December 2026, of 31 open-weight releases since 14 October 2026, 11 cited GPQA Diamond,
 10 IFBench, 7 LiveCodeBench v6, 5 MMLU-Pro, 5 SciCode, 2 MRCR, 2 tau2-bench and none BBEH. Each benchmark's entry
-carries its own line of that count, and `describe` prints it. 17 cited AutomationBench, which the lane does not
-have yet.
+carries its own line of that count, and `describe` prints it. 17 cited AutomationBench. It is the most cited and
+not counted yet: no model has run it here, so it is [asked on request](#automationbench-shown-on-request) and shown.
 
 Benchmarks age: models reach the top of them, or learn their questions, or model cards stop citing them. So a
 benchmark can be replaced without touching the rest. A change is a new file with a new index name, never an edit,
@@ -125,7 +127,8 @@ diagnostic for one version, so the old and the new number can be set side by sid
 What a definition can say without new code: which benchmarks a tier asks, also if that leaves a counted one out;
 that a benchmark is graded by running the model's programs, which the run then only does in a sandbox; that a
 floor is read from the panel file; in words, what scores a benchmark's floor and how published numbers of it were
-made; and which benchmark runs only with an option of its own.
+made; that a benchmark reports a second number beside the one that counts; and which benchmark runs only with an
+option of its own, on one panel or on a choice of several.
 
 The files of `candidate.3` and `candidate.4` are still there, unchanged, for the reports that name them. A folder
 that was begun under one of them is still reported and compared, by today's definition: its MMLU-Pro, BBEH mini,
@@ -166,9 +169,9 @@ is not a finding.
   minutes, and tau2 retail then had a context of 32,768 tokens.
 - **No model has run `candidate.5` through this command.** GPQA Diamond and LiveCodeBench have no measured time
   and no measured reply length here.
-- `plan` prints a guess in tokens: about 0.9, 2.8 and 9.4 million for the three tiers, which is 0.5, 1.5 and 5.2
-  hours at 500 tokens a second and five times that at 100. The figures for GPQA Diamond and LiveCodeBench in it
-  are guesses and marked as such; the others are what small models wrote when measured. Not in it: the customer's
+- `plan` prints a guess in tokens: about 1.0, 3.1 and 10.3 million for the three tiers, which is 0.6, 1.7 and 5.7
+  hours at 500 tokens a second and five times that at 100. The figures for GPQA Diamond, IFBench and LiveCodeBench
+  in it are guesses, and `plan` marks each and says why; the others are what small models wrote when measured. Not in it: the customer's
   replies in tau2 retail, and the time to test LiveCodeBench's programs. For that, the lane measured 922 seconds
   for a run and 455 for its regrade with 168 stand-in answers on a busy Mac, which `plan` turns into about 4, 12
   and 22 minutes for the three tiers.
@@ -206,9 +209,9 @@ asks it, and it is not counted. Where Docker is not running, the command says so
 index does not need. Its first use fetches 1 GB of test data and builds the container.
 
 `--components gpqa_diamond,ifbench` runs only some, and only ones that the tier asks: the quick tier refuses
-`mrcr`. With `--terminal-bench`, `--bfcl-single-turn` or `--tool-use-diagnostic`, name `terminal_bench`,
-`bfcl_single` or `bfcl` in that list too: an option and the list have to agree, and the command says so if they
-do not.
+`mrcr`. With `--terminal-bench`, `--automation-bench`, `--bfcl-single-turn` or `--tool-use-diagnostic`, name
+`terminal_bench`, `automation_bench`, `bfcl_single` or `bfcl` in that list too: an option and the list have to
+agree, and the command says so if they do not.
 
 ## What every run uses
 
@@ -239,7 +242,12 @@ never end. On the earlier 16,384-token runs of three small models on this lane's
 | MMLU-Pro, 28 questions, 3 models | 0 of 57 | 9 of 84, none right |
 | IFBench, 30 questions, 2 models | 6 of 39 | 6 of 60, none right |
 
-So MMLU-Pro gets 8,192 and IFBench 16,384. The limits of BBEH mini, SciCode and MRCR rest on one small model so
+So MMLU-Pro gets 8,192 and IFBench 16,384. Three later runs of the 30 IFBench questions say the same more
+plainly. Spark-X2.6-4B at Q4_K_M, under thinking and with its makers' sampler, at a limit of 8,192 tokens: 11 of
+30 replies cut off in the first run, a number that was not recorded in the second, and 20 of 30 in the third,
+each while the model was still thinking. The scores were 40.0%, 50.0% and 26.7%, and the median reply of the first
+run had 10,852 tokens, above that limit. A score that mostly counts how often a model stops thinking in time is
+not what the benchmark measures. The limits of BBEH mini, SciCode and MRCR rest on one small model so
 far, LFM3-1.7B with thinking on, on the quick panels of the earlier definitions:
 
 | Panel | What the limit did |
@@ -356,6 +364,32 @@ and starts nothing.
 same grade, and in one quick-tier run of `candidate.4` (a 4B model on an RTX 3090, with the context of 32,768
 tokens that it had then) the 12 conversations took 18 minutes. **Not verified yet:** a run with the context of
 49,152 tokens, the larger panels, and how well this customer plays its part across many tasks.
+
+### AutomationBench, shown on request
+
+```bash
+python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick --automation-bench 12
+```
+
+`--automation-bench 12`, `30` or `102` adds [AutomationBench](automation_bench.md): business tasks in simulated
+apps, which the model does by calling their APIs with three tools, within 50 replies. Code then checks the state
+the apps are left in. The report shows it beside the index and does not count it. More current model cards cite
+it than any other benchmark here, and it is to take tau2 retail's place as the counted benchmark for tool use in
+a later definition. It is not counted now because it came into the lane on the day of this definition and **no
+model has run it**, here or in the lane.
+
+- **Two numbers.** The row's score is the pass rate: a task passes only if every one of its checks holds, which
+  is rare. The share of checks that hold (`partial_credit`) is reported beside it, in the row's remarks and as
+  `also_reported` in the JSON. The index run counts one number for a benchmark, the one its definition names.
+- One task at a time, each reply limited to 8,192 tokens, with a context of 65,536 where the panels need 32,768.
+  A task that outgrows the context ends the component without a score, and the lane cannot continue such a run:
+  remove `runs/automation_bench` to ask it again.
+- No second model, no Docker, and no code of the model's is run.
+- **Its tools are an environment of their own,** about 0.8 GB, and need Python 3.13. Where there is none, the
+  command says so before it fetches anything, as for the other tools. On the day of this definition the
+  environment did not install on Linux yet.
+- A score from these public tasks is not a published AutomationBench score: those are made on held-out private
+  tasks.
 
 ### BFCL single-turn, a diagnostic on request
 
@@ -484,6 +518,12 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   what was measured and carries `*`, and the line below it names what is missing and why. It stands in for the
   whole only if the model is about as good at what was not measured. So every index of the quick tier has an
   asterisk, and a standard or full run with all five counted benchmarks has none.
+- **A reply limit that may decide a counted score is said with the index.** Every row with more than a tenth of
+  its replies cut off says so under "Read before using a score", with what the replies that ended scored. Where
+  more than a quarter of a counted benchmark's replies were cut off, a line `REPLY LIMIT:` stands directly under
+  the index, in the text report and on the page, and `cut_off_much` holds it in the JSON: such a score may say how
+  often the model stops in time and not what its benchmark measures, and it is part of the index. No number is
+  changed by it.
 - **The words after the interval say what the index holds of its tier,** and count only counted components: "all
   counted components of this tier", or "4 of the tier's 5 counted components. Not in this run: LiveCodeBench v6",
   with Terminal-Bench named apart when it was asked for. Diagnostics have lines of their own: what is shown
@@ -553,7 +593,8 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   with `candidate.5`, because `estimated` and `not_measured` changed their meaning: an index is now also an
   estimate when its tier does not ask a counted benchmark, where a reader of `candidate_2` looks only for the
   tier's own. It also added `tier_leaves_out`, what scores a row's floor (`floor_is`), where a row's programs
-  were tested and how they ended (`model_code`, `sandbox`, `programs`), and `projection_lacks`. `report` and
+  were tested and how they ended (`model_code`, `sandbox`, `programs`), a benchmark's second number
+  (`also_reported`), `cut_off_much` and `projection_lacks`. `report` and
   `compare` read the run folders again, so a folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
@@ -650,9 +691,9 @@ Start it inside tmux: a lost terminal stops the runs in order too.
   guesses and every time for a tier of `candidate.5` are unmeasured.
 - LiveCodeBench in a container on x86-64, and in Linux's own sandbox on a Linux machine itself: see
   [what the lane verified](livecodebench.md#what-was-verified-and-what-was-not).
-- AutomationBench, which more current model cards cite than tau2-bench (17 against 2 of the 31 counted). The
-  lane does not have it yet. When it does, it is to take tau2 retail's place as the counted benchmark for tool
-  use, in a new definition.
+- AutomationBench as the counted benchmark for tool use. More current model cards cite it than tau2-bench (17
+  against 2 of the 31 counted), and it runs on request today. No model has run it, and its tools do not install
+  on Linux yet. Counting it in tau2 retail's place is a new definition file and no change to this command.
 - A run of tau2 retail with the context of 49,152 tokens, and on its larger panels. How the customer holds up over
   a whole panel is not known yet.
 - A second tool-use domain. tau2-bench's telecom tasks are graded by code too, but their customer has tools of

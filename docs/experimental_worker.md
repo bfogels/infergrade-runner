@@ -172,7 +172,7 @@ questions at once is the run's own choice.
 
 **What runs.** The benchmarks of the job's tier in the index's own order, with the index's own reply limits, and
 `component_wall_seconds` as the most time for one benchmark (the run's `--hours`). Nothing that runs only on
-request: no Terminal-Bench, no BFCL. As in a run started by hand, LiveCodeBench is left out where the machine has
+request: no Terminal-Bench, no AutomationBench, no BFCL. As in a run started by hand, LiveCodeBench is left out where the machine has
 no sandbox for the model's programs, tau2 retail where memory is too little for the second model, and in the full
 tier SciCode where Docker is not running. The report then names what was not measured, and its index is an
 estimate, as every index of the quick tier is, because that tier does not ask MRCR.
