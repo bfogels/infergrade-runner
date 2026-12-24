@@ -221,7 +221,7 @@ class PinTests(unittest.TestCase):
                           "bfcl-multi-turn-40-v1": 40, "scicode-6-v1": 6, "scicode-59-v1": 59,
                           "mmlu-pro-compare-350-v1": 350, "mmlu-pro-compare-700-v1": 700, "mmlu-pro-compare-1000-v1": 1000,
                           "longbench-v2-docs-24-v1": 24, "longbench-v2-docs-88-v1": 88, "ifbench-300-v1": 300, "bbeh-mini-460-v1": 460,
-                          "ifbench-100-v1": 100, "bbeh-mini-115-v1": 115, "mmlu-pro-compare-200-v1": 200})
+                          "ifbench-100-v1": 100, "bbeh-mini-115-v1": 115, "mmlu-pro-compare-200-v1": 200, "scicode-20-v1": 20})
         pins = lane.load_pins()
         for name, panel in panels.items():
             self.assertIn(panel["benchmark"], lane.METRICS)

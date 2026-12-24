@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -54,7 +55,7 @@ class PlanTests(unittest.TestCase):
 
     def test_the_mid_sized_panels_are_parts_of_the_complete_ones(self):
         for part, whole in (("ifbench-100-v1", "ifbench-300-v1"), ("bbeh-mini-115-v1", "bbeh-mini-460-v1"), ("mmlu-pro-compare-200-v1", "mmlu-pro-compare-1000-v1"),
-                            ("mrcr-8needle-32k-24-v1", "mrcr-8needle-32k-48-v1"), ("mrcr-8needle-32k-48-v1", "mrcr-8needle-32k-v1")):
+                            ("mrcr-8needle-32k-24-v1", "mrcr-8needle-32k-48-v1"), ("mrcr-8needle-32k-48-v1", "mrcr-8needle-32k-v1"), ("scicode-20-v1", "scicode-59-v1")):
             small, large = lane.load_panel(part), lane.load_panel(whole)
             self.assertLessEqual(set(small["item_ids"]), set(large["item_ids"]))
             order = [large["item_ids"].index(item) for item in small["item_ids"]]
@@ -84,6 +85,10 @@ class PlanTests(unittest.TestCase):
         self.assertGreaterEqual(long["server"]["context_tokens"], int(1.2 * longest) + 8192)
         self.assertEqual(long["server"]["context_tokens"] % 1024, 0)
         lane.validate_request(long)
+        # SciCode holds a whole problem in one conversation, and its limits count steps, not problems.
+        code = index.request_for("scicode", "scicode-20-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        self.assertEqual((code["server"]["context_tokens"], code["limits"]["total_output_tokens"], "concurrency" in code), (49152, (83 + 8) * 8192, False))
+        lane.validate_request(code)
         # A sampler that draws nothing takes no seed.
         greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
         self.assertNotIn("seed", index.request_for("ifbench", "ifbench-30-v1", greedy, FOUND, "metal", 1, 1, 16384, 1))
@@ -102,12 +107,21 @@ class PlanTests(unittest.TestCase):
 
     def test_plan_prints_every_component_without_touching_anything(self):
         out = io.StringIO()
-        with redirect_stdout(out):
+        with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard", "--reply-limit", "ifbench=32768"]), 0)
         text = out.getvalue()
-        for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "mrcr-8needle-32k-48-v1", "32,768"):
+        for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "mrcr-8needle-32k-48-v1", "scicode-20-v1", "32,768"):
             self.assertIn(word, text)
-        self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
+        with mock.patch.object(index, "docker_ready", return_value=True):
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
+
+    def test_without_docker_the_coding_component_is_left_out_and_said_so_or_refused_when_asked_for(self):
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard"]), 0)
+            self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--components", "ifbench,scicode"]), 2)
+        self.assertIn("Docker is not running here, so SciCode is left out and coding is not measured", out.getvalue())
+        self.assertNotIn("scicode-20-v1", out.getvalue())
 
 
 class ReportTests(unittest.TestCase):
@@ -142,7 +156,8 @@ class ReportTests(unittest.TestCase):
             text = (folder / "index-report.txt").read_text()
             self.assertIn("INDEX     56.2", text)
             self.assertIn("Mean of 2 of the draft index's 4 categories", text)
-            self.assertIn("not measured (Terminal-Bench, SciCode)", text)
+            self.assertIn("not measured (SciCode, Terminal-Bench)", text)
+            self.assertIn("(not in this run: MRCR)", text)
             # MRCR joins IFBench in its category. Its score is a mean of similarities, with an error from their spread.
             similar = [1.0] * 6 + [0.5] * 12 + [0.0] * 6
             report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
@@ -173,6 +188,38 @@ class ReportTests(unittest.TestCase):
             self.assertIn("PARTIAL: missing mmlu_pro, bbeh_mini", text)
             self.assertIn("10 of 28 answered", text)
             self.assertIn("refused: the model does not fit", text)
+
+    def test_scicode_counts_steps_and_takes_whole_problems_as_its_sample(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+            # Problems of 6, 3, 3, 3, 4 and 4 steps. The model passes 4, 3, 0, 1, 0 and 2 of them: 10 of 23.
+            passes, items = [4, 3, 0, 1, 0, 2], []
+            for problem, steps, passed in zip(panel["item_ids"], panel["steps"], passes):
+                rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False,
+                         "inline_think_tag": False, "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)},
+                              "tests_out_of_time": 1 if problem == panel["item_ids"][0] else 0})
+            check = {"in_doubt": 2, "rate_without_them": 8 / 23}
+            report = {"state": "complete", "identity": {"limits": {"output_tokens_per_item": 8192}}, "thinking": {"verdict": "thinking_observed"},
+                      "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                      "summary": {"hit_token_cap": 0, "output_tokens": 23 * 900, "generation_seconds": 500.0, "empty_answers": 0, "items_with_reasoning": 6,
+                                  "scores": {"subproblems": {"passed": 10, "steps": 23, "rate": 10 / 23, "interval_95_by_problem": None, "infergrade_check": check},
+                                             "main_problem": {"passed": 1, "rate": 1 / 6}}}}
+            self.write(folder, "scicode", report)
+            one = index.component_result("scicode", "scicode-6-v1", folder / "runs" / "scicode", {})
+            self.assertEqual((one["questions"], one["answered"], one["groups"], one["passed"], one["problems_solved"]), (23, 23, 6, 10, 1))
+            self.assertAlmostEqual(one["score"], 10 / 23)
+            # The ratio estimate over problems: wider than if the 23 steps were independent.
+            mean = 10 / 23
+            expected = (sum((passed - mean * steps) ** 2 for passed, steps in zip(passes, panel["steps"])) * 6 / 5) ** 0.5 / 23
+            self.assertAlmostEqual(one["error"], expected)
+            self.assertGreater(one["error"], (mean * (1 - mean) / 23) ** 0.5)
+            self.assertTrue(one["counted"])
+            self.assertIn("2 passed steps may not have been tested", " ".join(one["remarks"]))
+            self.assertIn("1 steps were stopped by the 5-minute test clock", " ".join(one["remarks"]))
+            summary = index.write_report(folder, self.setup(components=("scicode",)), {})
+            self.assertEqual(summary["index"]["categories"], {"coding": {"value": round(100 * mean, 1), "components": ["scicode"]}})
+            self.assertIn("(not in this run: Terminal-Bench)", (folder / "index-report.txt").read_text())
 
     def test_what_makes_a_score_doubtful_is_said_and_thinking_inside_answers_takes_it_out_of_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -232,7 +279,7 @@ class ReportTests(unittest.TestCase):
             # Instructions: 80 - 40. Reasoning: the mean of (24 - 12) / 28 and (30 - 12) / 46. The index is the mean of the two.
             self.assertEqual(found["index_difference"], round(100 * ((24 - 12) / 30 + ((24 - 12) / 28 + (30 - 12) / 46) / 2) / 2, 1))
             self.assertEqual(found["verdict"], "first is higher")
-            self.assertEqual(found["components"]["ifbench"]["only_first_right"], 12)
+            self.assertEqual(found["components"]["ifbench"]["better_for_first"], 12)
             self.assertEqual(index.difference(weak, strong, three)["verdict"], "second is higher")
             self.assertEqual(index.difference(strong, strong, three)["verdict"], "no clear difference")
             out = io.StringIO()
