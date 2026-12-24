@@ -1,0 +1,65 @@
+name: Benchmark Citations
+
+# Which benchmarks do the model cards of the last 60 days cite, and how does that sit with the capability index's
+# current definition? Asks huggingface.co without a token, slowly, and reads only public model cards. The report goes
+# into the job summary and the counts into an artifact. It commits nothing and opens nothing: a person reads the
+# report and decides whether the definition changes. docs/benchmark_citations.md is the guide.
+#
+# A schedule fires only from the repository's default branch. On any other branch this runs by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days up to today"
+        default: "60"
+      definition:
+        description: "Index definition to compare with (empty: the current one)"
+        default: ""
+  schedule:
+    - cron: "23 5 3 * *" # the 3rd of every month, 05:23 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  count:
+    name: Count the citations
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DAYS: ${{ inputs.days || '60' }}
+      DEFINITION: ${{ inputs.definition }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Collect the model cards
+        run: python3 scripts/benchmark_citations.py collect --days "$DAYS" --output "$RUNNER_TEMP/citations"
+      - name: Count
+        run: |
+          python3 scripts/benchmark_citations.py tally "$RUNNER_TEMP/citations" ${DEFINITION:+--definition "$DEFINITION"} > /dev/null
+          {
+            echo '```text'
+            cat "$RUNNER_TEMP/citations/citations.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The counts and the report, not the cards: card text stays out of what is kept.
+      - name: Keep the counts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: benchmark-citations
+          path: |
+            ${{ runner.temp }}/citations/citations.json
+            ${{ runner.temp }}/citations/citations.txt
+          retention-days: 90
+      # After the report is kept: a count that could not ask every maker is not a count.
+      - name: Nothing went wrong while collecting
+        run: jq -e '.problems | length == 0' "$RUNNER_TEMP/citations/citations.json"

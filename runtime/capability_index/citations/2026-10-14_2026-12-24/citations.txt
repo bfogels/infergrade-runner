@@ -1,0 +1,211 @@
+Benchmarks cited in the model cards of open-weight text models, 2026-10-14 to 2026-12-24
+From huggingface.co on 2026-12-24. 124 releases of 42 makers; a card was read for 116, and 66 of those cite at least one known benchmark.
+Size classes by total parameters: small up to 8B, medium over 8B to 20B, large over 20B. A release with models in two classes is in both.
+
+                                       all   small  medium   large
+Releases with a card read              116      47      20      63  +1 of unknown size
+... that cite a known benchmark         66      15      10      43
+... with a picture of results           52      15      10      35
+
+Cited as an evaluation, in how many releases
+                                       all   small  medium   large
+AutomationBench                         26       3       5      18
+Terminal-Bench 2.1                      26       4       8      15
+HLE                                     25       7       1      17
+GPQA Diamond                            21       6       4      11
+MMLU-Pro                                20       3       4      13
+DeepSWE                                 19       1       0      18
+BrowseComp                              18       2       1      15
+SWE-bench Pro                           18       1       4      13
+AA-LCR                                  17       4       3      10
+SWE-bench Verified                      17       3       5      10
+tau3-bench                              17       3       4      10
+IFBench                                 17       5       4       8
+AIME 2026                               15       2       5       8
+LiveCodeBench v6                        15       3       6       6
+MMLU                                    14       3       3       8
+AA-Omniscience                          14       3       1      10
+GDPval                                  14       3       3       8
+SciCode                                 14       4       3       7
+AA-Briefcase                            13       1       2      10
+NL2Repo                                 13       1       3       9
+MBPP                                    12       2       3       7
+SWE-bench (no variant)                  12       3       3       6
+BFCL v4                                 12       1       5       6
+Terminal-Bench 4.0                      12       1       0      11
+Agents' Last Exam                       11       1       0      10
+GDP.pdf                                 11       1       0      10
+GSM8K                                   10       5       2       3
+IFEval                                   9       3       3       4
+AIME 2025                                9       1       4       4
+Artificial Analysis Intelligence Ind     9       0       2       7
+... and 105 more with 9 or fewer, in citations.json
+
+Versions taken together
+                                       all   small  medium   large
+Terminal-Bench                          37       4       8      26
+HLE                                     31       7       3      21
+SWE-bench                               26       4       6      17
+Terminal-Bench 2.x                      26       4       8      15
+MMLU                                    25       4       7      15
+GPQA                                    23       7       4      12
+tau-bench                               20       4       4      12
+BrowseComp                              19       3       1      15
+Terminal-Bench 4.x                      18       2       0      16
+LiveCodeBench                           17       3       6       8
+BFCL                                    16       4       5       7
+AIME                                    15       2       5       8
+LongBench                               11       1       3       7
+ARC (AI2)                                7       2       1       4
+GAIA                                     6       1       1       4
+MRCR                                     4       0       0       4
+ARC-AGI                                  3       0       0       3
+
+Named in a training-data section, in how many releases (a reason to look, not proof)
+  HLE                                2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  AA-LCR                             2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  MMLU                               2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  GSM8K                              2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  IFEval                             2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  Terminal-Bench (no version)        2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  RULER                              2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  ARC-AGI-2                          2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  MRCR                               2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  ARC-AGI (no version)               2  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B, nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  SWE-rebench                        2  (amazon/LAR-27B, nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  MMLU-Pro                           1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  SWE-bench Verified                 1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  tau3-bench                         1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  MBPP                               1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  SWE-bench (no variant)             1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  GraphWalks                         1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  PIQA                               1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  tau2-bench                         1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  GPQA (no variant)                  1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  WinoGrande                         1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  AIME (no year)                     1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  LiveCodeBench (no version)         1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+  MMLU-ProX                          1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  TruthfulQA                         1  (nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B)
+  SWE-Gym                            1  (nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B)
+
+Against capability-index-v1.0-candidate.4
+  Of the admission rules only the first, as: cited by at least 3 releases in the window, overall or within one size class. Of the retirement rule: no longer cited (no release in the window), and questions in training data (named in a training-data section). Whether a benchmark still tells models apart, and every other admission test, needs a person.
+
+Components                             all   small  medium   large
+IFBench (counted)                       17       5       4       8
+MMLU-Pro (counted)                      20       3       4      13
+    retirement rule: 1 release names it in a training-data section; check what was used
+BBEH mini (counted)                      1       0       0       1
+MRCR (counted)                           1       0       0       1
+    retirement rule: 2 releases name it in a training-data section; check what was used
+    cards cite another version more: MRCR v2 3
+SciCode (counted)                       14       4       3       7
+Terminal-Bench (counted)                26       4       8      15
+tau2 retail (counted)                    6       1       1       4
+    retirement rule: 1 release names it in a training-data section; check what was used
+    cards cite another version more: tau3-bench 17
+BFCL single-turn (diagnostic)           12       1       5       6
+BFCL multi-turn (diagnostic)            12       1       5       6
+
+Most cited benchmarks the definition does not hold (* meets the citation test of the admission rules; a person applies the rest)
+                                       all   small  medium   large
+* AutomationBench                       26       3       5      18
+* HLE                                   25       7       1      17
+* GPQA Diamond                          21       6       4      11
+* DeepSWE                               19       1       0      18
+* BrowseComp                            18       2       1      15
+* SWE-bench Pro                         18       1       4      13
+* AA-LCR                                17       4       3      10
+* SWE-bench Verified                    17       3       5      10
+* AIME 2026                             15       2       5       8
+* LiveCodeBench v6                      15       3       6       6
+* AA-Omniscience                        14       3       1      10
+* GDPval                                14       3       3       8
+* AA-Briefcase                          13       1       2      10
+* NL2Repo                               13       1       3       9
+* MBPP                                  12       2       3       7
+* SWE-bench (no variant)                12       3       3       6
+* Agents' Last Exam                     11       1       0      10
+* GDP.pdf                               11       1       0      10
+* GSM8K                                 10       5       2       3
+* IFEval                                 9       3       3       4
+
+Names in result tables that are in no list of spellings, in two or more releases (174 more that look like a benchmark, in one release, in citations.json)
+  PerceptionBench                          6
+  CV-Bench                                 4
+  MuirBench                                4
+  BabyVision (w/tools)                     3
+  BVB                                      3
+  HallusionBench                           3
+  InfographicVQA (val)                     3
+  MMMU Pro Standard 10                     3
+  MMMU-Pro                                 3
+  OmniDocBench v1.6                        3
+  PMPP-Hard (AUC, 0–10h) pi v0.83.0        3
+  RealWorldQA                              3
+  12 distractors                           2
+  AA-AnalystAgent                          2
+  Abstractive Summarisation                2
+  ACOS                                     2
+  Aerospace (DE)                           2
+  Agentic Retrieval                        2
+  Agentic Search, Tool Use, and Knowledge  2
+  Agentic Wiki QA (DE)                     2
+
+A picture that looks like results and no known benchmark in the text (17 releases; their tables may be pictures)
+  aisingapore/Gemma-SEA-LION-Guard-v2-E2B, ibm-granite/granite-vision-5.0-4b, inclusionAI/ZwZ2-9B, tencent/Hy-Memory-30B-A3B
+  XHToken/Spark-X2.6-4B, openbmb/MiniCPM-OCR-1.0, tencent/Hy-SimulMT-30B-A3B, openbmb/MiniCPM-OCR-Jev
+  baidu/Unlimited-OCR-2, inclusionAI/LBS-27B, inclusionAI/ZoomGain-9B, tencent/WePocketModel1.0-4B
+  inclusionAI/LingSante-3.1-air-VL, tencent/WeMM-Ecom-35B-A3B, inclusionAI/LingSante-3.1-flash, inclusionAI/ZwZ2-27B-Qwen3.8
+  inclusionAI/finerich_27B
+
+Not read
+  BSC-LT/salamandra-7b-fc-2610-evo: gated, not read
+  tencent/WeMM-Decision-27B: gated, not read
+  tencent/WeMM-Decision-35B-A3B: gated, not read
+  tencent/WeMM-Decision-4B: gated, not read
+  tencent/WeMM-Decision-9B: gated, not read
+  facebook/MobileLLM-R2-2.5B: gated, not read; facebook/MobileLLM-R2-2.5B-GGUF: gated, not read
+  facebook/MobileLLM-R2-2.5B-base: gated, not read
+  google/medgemma-2-26B-A4B-it: gated, not read
+  allenai/LitAgent-Single-SFT-9B-lgb6a0-2n-12-04-2026: no README
+  allenai/Olmo-Research-Preview-72B-A4B-Base: gated, not read
+  sensenova/SenseNova-U1.6-PE-T2I: gated, not read
+  thinkingmachines/TML-d24-reward-seeker-research: gated, not read
+
+Organisations outside the makers file with much-downloaded new models of their own (for the makers file, or its not_makers)
+  Cactus-Compute                    139,309 downloads  mirage
+  KRAFTON                           139,030 downloads  Raon-1-mini, Raon-1-nano
+  CrowdGPT                           95,405 downloads  Crowd-v1.5, Crowd-v1.6, Crowd-v1.7
+  pbomaster                          90,687 downloads  Qwen4-35B-A3B-Heretic-v3-KO-Gate-Basalt
+  Zyphra                             81,488 downloads  ZAYA1.5-8B-Diffusion
+  stefanruseti                       65,507 downloads  newsvibe-categories-custom-qwen3.5-0.8b
+  JSon-AI                            64,697 downloads  Qwen3.8-Flash-Next-Basalt-Uncensored
+  xtools-at                          32,295 downloads  Qwensploit-V2-27B-CyberSecurity-Qwen3.8, Qwensploit-V2-4B-CyberSecurity-Qwen3.5, Qwen3.5-4B-DeepThought-STEM
+  Maincode                           25,601 downloads  Matilda-Quokka-1-40B
+  Akahsizrr                          25,282 downloads  voltron-1.4-mini, voltron-1.3-mini
+  OVHaiLLM                           25,066 downloads  Olala-v1.0-mini-7A1B, Olala-v1.0-mini-7A1B-SFT
+
+What this cannot see
+  - Tables published as images are not read. A card with a picture that looks like results is counted as such, and its benchmarks are under-counted.
+  - Gated repositories are not read. They are listed.
+  - Only the README is read: not a paper, a blog post, or the card's metadata block.
+  - A benchmark counts as an evaluation when a card names it anywhere outside a training-data section. Most such names stand in tables or evaluation sections; the number of releases that name one only elsewhere is in citations.json, and may include a passing remark.
+  - Training data is found by section headings that name data (training data, datasets, corpus). A card that names its training data under a heading such as 'Training', or in running text, is missed.
+  - A name in a training-data section is a reason to look, not proof: a card may list a benchmark's separate training split, or tasks 'like' a benchmark.
+  - Only the makers file's organisations are counted. Unlisted organisations are looked for only among the Hub's most downloaded and trending text models.
+  - The release rule goes by names, dates, tags and declared base models. Makers also publish checkpoints, helper models and narrow fine-tunes, which count as releases when nothing declares what they are; most cite no benchmark, so shares are given of the releases that cite at least one. Versions published together (4 and 4.1) are two releases. Two models whose names differ before the size are two releases.
+  - A model's size is what its name states, else the Hub's parameter count, else the card's text. The Hub's count can differ from the name.
+  - Unrecognised names come from tables only, and include row labels that are not benchmarks. A label in one release is kept only when it looks like a benchmark's name (bench, eval, QA ...), so a new benchmark with another kind of name shows up with its second release.
+
+The release rule
+  - A release is one model, or several variants of one model published together, by a maker in the makers file.
+  - Its repositories were created in the window (Hugging Face createdAt, UTC) and are public. Each has one of the makers file's pipeline tags, or no pipeline tag and a chat template.
+  - Left out: a quantisation, adapter, merge or draft model of another organisation's model; an adapter, merge or draft model of the maker's own; and a helper model, which has one of the makers file's helper tags (speculative-decoding) or helper words in its name (draft).
+  - Kept: a fine-tune, of the maker's own base model or of another organisation's. Makers publish such models under their own names with their own evaluations. The makers file can leave fine-tunes of other organisations' models out.
+  - Formats are one model: repositories whose names differ only by a format word of the makers file (GGUF, MLX, NVFP4, BF16 ...), or that declare themselves a quantisation of the maker's own repository, count as that model. A new format of a model from before the window is left out.
+  - Variants are one release: models of one maker whose names are the same up to the first size (35B, A3B, E2B), the makers file's variant words (mini, flash, base, preview ...) aside, each first published within the makers file's number of days of the one before it.
+  - One card is read for each model: the repository named like the model, else its other repositories, full copies before quantised ones and the oldest first. A gated repository is never read; a model whose repositories are all gated is 'gated, not read'.
+
+69 text-model repositories of listed makers were left out by the rule, each with its reason in citations.json.
