@@ -136,7 +136,18 @@ or none. It needs Linux on x86_64 with Docker, and about 30 GB of free disk for 
 ## Models
 
 Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
-`minicpm5-15b-a2.5b` and `ornith-1.5-35b-a3b`, all Q4_K_M. Any other GGUF file takes a small JSON file as `--model`:
+`minicpm5-15b-a2.5b` and `ornith-1.5-35b-a3b`, all Q4_K_M.
+
+Any other GGUF file on the machine takes its sampler on the command line, quoted from its model card:
+
+```bash
+python3 scripts/capability_index.py run --model /models/my-model-Q4_K_M.gguf --tier quick \
+  --sampler temperature=0.6,top_p=0.95,top_k=20 \
+  --sampler-source https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md
+```
+
+A file of 18 GB or more gets both cards unless `--cards` says otherwise, and `--label` gives it another name in reports. Or describe it once in a small JSON file
+and pass that as `--model`:
 
 ```json
 {"label": "my-model-q4_k_m",

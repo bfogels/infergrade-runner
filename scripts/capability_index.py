@@ -23,6 +23,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -235,13 +236,35 @@ def unpacked_server(archive: Path, folder: Path, digest: str) -> Path:
     return server
 
 
-def load_model(name: str) -> Dict[str, Any]:
-    """A listed model, or a JSON file: label, sampler {settings, source}, and either url + sha256 + bytes or path."""
+def sampler_from(words: str, source: Optional[str]) -> Dict[str, Any]:
+    """`temperature=0.6,top_p=0.95` and the link to the model card that names it."""
+    settings: Dict[str, Any] = {}
+    for word in words.split(","):
+        name, _, value = word.strip().partition("=")
+        try:
+            settings[name] = int(value) if name == "top_k" else float(value)
+        except ValueError:
+            raise IndexError_("--sampler takes settings such as temperature=0.6,top_p=0.95") from None
+    if not source:
+        raise IndexError_("--sampler needs --sampler-source: the Hugging Face link, at a fixed revision, to the model card that names these settings")
+    return {"settings": settings, "source": source}
+
+
+def load_model(name: str, sampler: Optional[str] = None, source: Optional[str] = None, label: Optional[str] = None) -> Dict[str, Any]:
+    """A listed model, a GGUF file with its sampler given on the command line, or a JSON file:
+    label, sampler {settings, source}, and either url + sha256 + bytes or path."""
     if name in MODELS:
         return dict(MODELS[name])
     path = Path(name).expanduser()
     if not path.is_file():
-        raise IndexError_("%s is neither a listed model (%s) nor a model JSON file" % (name, ", ".join(sorted(MODELS))))
+        raise IndexError_("%s is neither a listed model (%s) nor a file" % (name, ", ".join(sorted(MODELS))))
+    if path.suffix.lower() == ".gguf":
+        if not sampler:
+            raise IndexError_("a GGUF file needs --sampler and --sampler-source, quoted from its model card")
+        named = label or re.sub(r"[^a-z0-9._-]+", "-", path.stem.lower()).strip("-.")[:64]
+        # A file that leaves no room for a context on one 24 GB card gets both, unless --cards says otherwise.
+        return {"label": named, "path": str(path), "file": path.name, "cards": "0,1" if path.stat().st_size >= 18e9 else "0",
+                "sampler": sampler_from(sampler, source)}
     model = json.loads(path.read_text(encoding="utf-8"))
     missing = [key for key in ("label", "sampler") if key not in model]
     if missing or not ("path" in model or all(key in model for key in ("url", "sha256", "bytes"))):
@@ -763,7 +786,7 @@ def default_slots(kind: str, model: Mapping[str, Any]) -> int:
 
 
 def plan(args: argparse.Namespace) -> int:
-    model, limits, kind = load_model(args.model), reply_limits(args), accelerator()
+    model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
     print("%-10s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
@@ -814,7 +837,8 @@ def run(args: argparse.Namespace) -> int:
     def say(text: str) -> None:
         print(text, flush=True)
 
-    model, limits, kind, panels = load_model(args.model), reply_limits(args), accelerator(), chosen(args, say)
+    model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say)
+    lane._check_sampler(model["sampler"])  # before anything is fetched
     slots = args.slots or default_slots(kind, model)
     cards = (args.cards or model["cards"]) if kind == "cuda" else None
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
@@ -970,7 +994,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("plan", "run"):
         sub = commands.add_parser(name)
-        sub.add_argument("--model", required=True, help="One of: %s. Or a model JSON file." % ", ".join(sorted(MODELS)))
+        sub.add_argument("--model", required=True, help="One of: %s. Or a GGUF file with --sampler and --sampler-source, or a model JSON file." % ", ".join(sorted(MODELS)))
+        sub.add_argument("--sampler", metavar="SETTINGS", help="For a GGUF file: what its model card recommends, such as temperature=0.6,top_p=0.95,top_k=20.")
+        sub.add_argument("--sampler-source", metavar="URL", help="The model card that names those settings: https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md")
+        sub.add_argument("--label", help="A short name for a GGUF file in reports. Default: from its file name.")
         sub.add_argument("--tier", choices=sorted(TIERS), default="quick")
         sub.add_argument("--components", help="Comma-separated, to run only some: %s" % ", ".join(COMPONENTS))
         sub.add_argument("--slots", type=int, choices=range(1, 9), metavar="1-8", help="Questions asked at once. Default on NVIDIA cards: 4, or 2 for a file of 16 GB or more. Otherwise 1.")

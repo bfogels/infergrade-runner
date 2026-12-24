@@ -105,6 +105,23 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(model["url"].startswith("https://huggingface.co/") and "/resolve/" in model["url"], name)
             lane._check_sampler(model["sampler"])
 
+    def test_a_gguf_file_takes_its_sampler_from_the_command_line(self):
+        source = index.MODELS["spark-x2.6-4b"]["sampler"]["source"]
+        with tempfile.TemporaryDirectory() as temporary:
+            file = Path(temporary) / "My Model.Q4_K_M.gguf"
+            file.write_bytes(b"gguf")
+            model = index.load_model(str(file), "temperature=0.6, top_p=0.95,top_k=20", source)
+            self.assertEqual((model["label"], model["sampler"]["settings"], model["cards"]), ("my-model.q4_k_m", {"temperature": 0.6, "top_p": 0.95, "top_k": 20}, "0"))
+            lane._check_sampler(model["sampler"])
+            self.assertEqual(index.load_model(str(file), "temperature=1", source, "other-name")["label"], "other-name")
+            for sampler, link in ((None, None), ("temperature=0.6", None), ("warm", source)):
+                with self.assertRaises(index.IndexError_):
+                    index.load_model(str(file), sampler, link)
+            out = io.StringIO()
+            with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
+                self.assertEqual(index.main(["plan", "--model", str(file), "--sampler", "temperature=0.6", "--sampler-source", source]), 0)
+            self.assertIn("my-model.q4_k_m, tier quick", out.getvalue())
+
     def test_plan_prints_every_component_without_touching_anything(self):
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True):
