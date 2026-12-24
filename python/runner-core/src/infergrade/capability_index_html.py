@@ -84,6 +84,14 @@ def _state(one: Mapping[str, Any]) -> str:
     return "No score: %s (%s of %d answered)" % (one.get("outcome_in_words") or one.get("outcome"), one.get("answered", 0), one["questions"])
 
 
+def _budget(one: Mapping[str, Any], which: str) -> str:
+    """A count of replies with its share: "34 of 50 (68%)". `which` is reached_an_answer or ran_out_of_tokens."""
+    budget = one.get("reply_budget") or {}
+    if budget.get(which) is None:
+        return "-"
+    return "%d of %d (%.0f%%)" % (budget[which], budget["replies"], 100 * budget[which + "_share"])
+
+
 def _bar(one: Mapping[str, Any]) -> str:
     """One score from 0 to 100%: a thin bar from the baseline, its 95% interval as a line, and the floor as a dashed tick."""
     width, height, mid = 600.0, 30.0, 15.0
@@ -283,8 +291,11 @@ def page(summary: Mapping[str, Any]) -> str:
     # Scores.
     out.append('<section class="card"><h2>Component scores</h2><div class="rows">')
     for one in components:
+        budget = one.get("reply_budget") or {}  # beside the score: how many replies got as far as an answer, and how many the limit cut off
+        spent = "".join(" · %s %.0f%%" % (words, 100 * budget[key]) for key, words in (("reached_an_answer_share", "reached an answer"), ("ran_out_of_tokens_share", "ran out of tokens"))
+                        if budget.get(key) is not None)
         out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-            escape(one["name"]), escape(one["panel"]), _bar(one), _percent(one["score"]),
+            escape(one["name"]), escape(one["panel"] + spent), _bar(one), _percent(one["score"]),
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "no score"))
     out.append('<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
         '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100)))
@@ -308,14 +319,21 @@ def page(summary: Mapping[str, Any]) -> str:
                    "still rising at its last point means the limit used may be too small; a line that went flat early means a smaller one would do.</p></section>")
     # Every figure again, as a table.
     out.append('<section class="card"><h2>All figures</h2><div class="scroll"><table><thead><tr><th>Component</th><th>Score</th><th>95% interval</th><th>Questions</th>'
-               '<th>Cut off</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th><th class="words">State</th></tr></thead><tbody>')
+               '<th>Reached an answer</th><th>Ran out of tokens</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th><th class="words">State</th></tr></thead><tbody>')
     for one in components:
-        out.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
+        out.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
             escape(one["name"]), _percent(one["score"]),
             "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "-", one["questions"],
-            "-" if one.get("cut_off") is None else one["cut_off"], one.get("median_tokens") or "-", _time(one.get("wall_seconds")),
+            _budget(one, "reached_an_answer"), _budget(one, "ran_out_of_tokens") if one.get("reply_budget") else "-" if one.get("cut_off") is None else one["cut_off"],
+            one.get("median_tokens") or "-", _time(one.get("wall_seconds")),
             one.get("tokens_per_second") or "-", escape(_state(one))))
     out.append("</tbody></table></div>")
+    if any(one.get("reply_budget") for one in components):
+        without = ["%s: %s" % (one["name"], one["reply_budget"]["no_reached_an_answer_because"]) for one in components
+                   if one.get("reply_budget") and one["reply_budget"].get("no_reached_an_answer_because")]
+        out.append('<p class="note">Reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one. Ran out of tokens: '
+                   "the reply limit cut the reply off, or for conversations a reply of it. A reply cut off in its thinking has no answer at all.%s</p>" % escape(
+                       " No figure for %s." % "; ".join(without) if without else ""))
     if summary.get("projected_hours"):
         lacks = {name: names for name, names in (summary.get("projection_lacks") or {}).items() if name in summary["projected_hours"]}
         out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.%s</p>' % (escape(
@@ -335,11 +353,12 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
 
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
-                    no_shared: str = "", verified_note: Optional[str] = None) -> str:
+                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = ()) -> str:
     """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
     Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
-    `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others."""
+    `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
+    `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
@@ -347,7 +366,8 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
     out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
                       "<title>Capability index: %d models</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (len(summaries), STYLE),
                       "<h1>Capability index: %d models</h1>" % len(summaries),
-                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · the same questions, limits and mode for every model</p>' % escape(tier)]
+                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s</p>' % (
+                          escape(tier), "the same mode for every model; what else differs is said with the index" if said else "the same questions, limits and mode for every model")]
     if used:
         out.append('<section class="card"><h2>Index</h2><div class="rows">')
         for one in ranked:
@@ -361,9 +381,11 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p>%s</section>' % (
             " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
             " * " + ESTIMATED if any(one["index"].get("estimated") for one in ranked) else "",
-            '<p class="note">%s.</p>' % escape(verified_note.rstrip(".")) if verified_note else ""))
+            ('<p class="note">%s.</p>' % escape(verified_note.rstrip(".")) if verified_note else "")
+            + "".join('<p class="note flag">%s.</p>' % escape(line) for line in said)))
     else:
-        out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p></section>' % escape(no_shared))
+        out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p>%s</section>' % (
+            escape(no_shared), "".join('<p class="note flag">%s.</p>' % escape(line) for line in said)))
     shown = [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]]
     drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, _mark([results[one["component"]] for _, results in shown]))
                     for one in _by_category(summaries[0]["components"])], shown)
@@ -376,7 +398,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         for one in ranked:
             part = next(item for item in one["components"] if item["component"] == component)
             out.append('<div class="meta" style="color:var(--ink)" title="%s">%s</div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-                escape(one["setup"]["model"]["label"]), escape(one["setup"]["model"]["label"]), _row_bar(one["setup"]["model"]["label"], part["score"], part.get("interval"), floor), _percent(part["score"]),
+                escape(one["setup"]["model"]["label"]), escape(one["setup"]["model"]["label"]), _row_bar(one["setup"]["model"]["label"], part["score"], part.get("interval"), part.get("floor") or floor), _percent(part["score"]),
                 escape(_state(part)) if part["score"] is None or not part["counted"] else "%s to %s" % (_percent(part["interval"][0]), _percent(part["interval"][1]))))
         out.append("</div>")
     out.append('<div class="rows">%s</div></section>' % axis)

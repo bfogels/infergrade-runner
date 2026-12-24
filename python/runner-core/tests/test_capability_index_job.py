@@ -25,7 +25,7 @@ from test_experimental_jobs import EXAMPLES, FakeHub
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3] / "scripts")]
 import capability_index as index  # noqa: E402 - the real run, for the last classes
-from test_capability_index import report_of  # noqa: E402 - a report as the lane writes it, for any component of the index
+from test_capability_index import left_by_the_lane, regraded, report_of  # noqa: E402 - a report and its regrade as the lane writes them, for any component of the index
 
 REAL_RUN = index_job.index_run
 OFFER = json.loads((Path(__file__).parent / "experimental_offer_v1.examples.json").read_text())  # what a claim says of the index, and the jobs that fit it
@@ -529,7 +529,7 @@ def lane_stand_in(asked, during=lambda panel: None, ends=lambda panel: "finished
         report = report_of(component, request["panel"], 0.5, limit=request["limits"]["output_tokens_per_item"], state="complete" if ending == "finished" else "incomplete",
                            outcome=ending, where=request.get("model_code"))
         (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
-        (folder / "report.json").write_text(json.dumps(report))
+        left_by_the_lane(folder, report, regrade=None)  # with the digest of its settings, which every report of the lane carries
         return report
     return run
 
@@ -544,8 +544,7 @@ class RealRun(Worker):
         self.no_sandbox = None  # why this stand-in machine cannot test a model's programs, in the lane's words, or None if it can
 
         def rescore(folder, cache, model_code_on_this_machine=False):
-            (folder / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
-            return {"harness_regrade_identical": True, "authors_scorer_identical": None}
+            return regraded(folder)  # as the lane's: the regrade names the report that it graded
 
         def server_files(files, kind, binary, say):
             self.fetched.append(binary)
@@ -603,6 +602,9 @@ class RealRun(Worker):
         self.assertEqual((self.fetched, setup["runtime"], setup["seed"]), ([None], "the pinned server", 1))  # the server that the index pins, not the setup's
         # An index that lacks what this machine could not ask is an estimate and says so. The queue admits that word for this job alone.
         self.assertEqual((report["index"]["estimated"], bool(report["index"]["not_measured"]), report["index"]["value"] is None), (bool(setup["left_out"]) or bool(report["index"]["tier_leaves_out"]), True, False))
+        # Every score was regraded with the same grades, and the report that is sent says so: for each row and for the index.
+        self.assertEqual(({(row["measured"], row["verified"], row["regrade"]) for row in report["components"]}, report["index"]["verified"], report["index"]["not_verified"]),
+                         ({(True, True, "matches")}, True, []))
         for name in ("index-report.txt", "index-report.html", "index-run.json"):
             self.assertTrue((self.folder / "index" / name).is_file(), name)
         self.assertTrue((self.work / "state" / index_job.FILES).is_dir())

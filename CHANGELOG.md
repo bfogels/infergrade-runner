@@ -53,6 +53,20 @@ incremental changes only — see the git history.
   ask a counted benchmark. AutomationBench runs on request with `--automation-bench 12|30|102` and is shown with
   its pass rate and its partial credit, not counted. A counted score with more than a quarter of its replies cut
   off is named directly under the index. No model has run `candidate.5` yet.
+- Experimental: a capability index report says for each score whether it is verified, which is more than
+  measured: an offline regrade of exactly that report's answers gave the same grades, and no answer holds
+  thinking text. A score that is not verified is shown, counted and compared like any other, with the reason in
+  one line; only a regrade that gave other grades takes a score out of the index, and it says on how many
+  questions. `report` and `compare` now take a saved regrade only when it names the report, as `run` did.
+  Thinking text inside answers no longer takes a score out of the index at any share: the row gives the count
+  and the share. Reports carry the format name `infergrade.capability_index_run.candidate_4`.
+- Experimental: `capability_index.py compare` compares what two runs share and says what it could not, where it
+  used to refuse. A quick and a standard run are compared on the questions that both asked; a benchmark with
+  another reply limit, customer model or number of turns is left out of the differences and the rest is
+  compared; runs whose LiveCodeBench programs ran in other kinds of sandbox are compared with each side's
+  sandbox named. Only another mode is still refused. Each row of a report says what share of its replies reached
+  an answer and what share ran out of tokens, and the batch's line for each model says whether its index is
+  verified. Reports and comparisons carry the format name `infergrade.capability_index_run.candidate_5`.
 - Experimental, from a source checkout only: `scripts/benchmark_citations.py` counts which benchmarks the model
   cards of new open-weight text models cite, so that the capability index can follow what makers report.
   `collect` reads the public cards of a window from Hugging Face without a token; `tally` counts each benchmark

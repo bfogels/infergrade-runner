@@ -238,8 +238,9 @@ machine. Which sandbox is the [lane's choice](livecodebench.md#in-a-sandbox):
   LiveCodeBench out, and the report's index is an estimate that repeats the reason. Asked for by name with
   `--components`, LiveCodeBench is refused in a sentence. `plan` makes the same check.
 
-The report names the sandbox that tested the programs, and `compare` refuses two runs whose programs were tested
-in different kinds: another sandbox is another Python and another clock.
+The report names the sandbox that tested the programs. Another sandbox is another Python and another clock, so
+`compare` says so for two runs whose programs were tested in different kinds, and names beside their difference
+each side's sandbox and the programs that the tests' time limit stopped there. It compares them all the same.
 
 **SciCode needs Docker**, because the model's code is tested in a container without network. Only the full tier
 asks it, and it is not counted. Where Docker is not running, the command says so and leaves SciCode out, which the
@@ -354,8 +355,9 @@ model's, records it in the run's setup, and the report's Setup line names it. Al
 
 **What a score says, and what it does not.**
 
-- **It compares only between runs with the same customer.** `compare` refuses two runs whose customer file,
-  context or threads differ, and a folder is not continued with another customer.
+- **It compares only between runs with the same customer.** `compare` leaves tau2 retail out of the differences
+  of two runs whose customer file, context or threads differ, says so, and compares the rest. A folder is not
+  continued with another customer.
 - **It does not compare with published tau2 numbers.** Those use a strong API model as the customer, grade
   several tries of each task, and run the benchmark authors' own code.
 - **The grader makes mistakes.** An independent audit (arXiv 2607.02577) found it disagreeing with experts on 11
@@ -505,11 +507,15 @@ INDEX     50.0   (95% interval 45.2 to 54.8)   all counted components of this ti
             Tool use                    50.0   from tau2 retail
           Compare it only with an index from the same tier and the same components.
 
-component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
-GPQA Diamond     gpqa-diamond-100-v1          60.0%    50.2 to 69.1       100        3      4100   38 min    180.2  ok, verified
+component        panel                        score    95% interval questions answered ran out   med.tok     time    tok/s  state
+GPQA Diamond     gpqa-diamond-100-v1          60.0%    50.2 to 69.1       100      97%      3%      4100   38 min    180.2  ok, verified
 ...
-LiveCodeBench v6 livecodebench-v6-90-v1       40.0%    30.5 to 50.3        90       12      6200    1.2 h    130.4  ok, verified
-tau2 retail      tau2-retail-36-v1            50.0%    34.5 to 65.5        36        0        28    1.5 h      0.2  ok, verified
+LiveCodeBench v6 livecodebench-v6-90-v1       40.0%    30.5 to 50.3        90      84%     13%      6200    1.2 h    130.4  ok, verified
+tau2 retail      tau2-retail-36-v1            50.0%    34.5 to 65.5        36        -      0%        28    1.5 h      0.2  ok, verified
+
+answered: the share of replies that reached an answer: the reply ended on its own with text outside its thinking, or for programs the harness found one.
+ran out: the share that the reply limit cut off, or for conversations the share with such a reply. A reply cut off in its thinking has no answer at all.
+No share that reached an answer for tau2 retail: a conversation is many replies and has no single answer.
 
 Read before using a score:
   LiveCodeBench v6 the model's programs were tested in Linux's own sandbox. Compare this score only with runs whose programs were tested in the same kind of sandbox
@@ -588,6 +594,26 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   what was measured and carries `*`, and the line below it names what is missing and why. It stands in for the
   whole only if the model is about as good at what was not measured. So every index of the quick tier has an
   asterisk, and a standard or full run with all five counted benchmarks has none.
+- **Each row says how its replies used the reply limit:** `answered`, the share that reached an answer, and
+  `ran out`, the share that the limit cut off. Nothing is measured for it: both are read from the rows that the
+  score is read from, and no score changes. For a model that thinks before it answers the first is the more
+  telling number, because a reply that is cut off in its thinking has no answer at all, and the harness grades it
+  as wrong. A score of 62% with 68% answered says something else about a model than 62% with all answered. The
+  report does not turn the two into a third number: the share right among the replies that answered is not a
+  score, since the questions that a model answers in time are not a fair draw of all of them.
+  - **What "reached an answer" means** is in each row's `reply_budget`, as `reached_an_answer_means`. For a
+    benchmark of single replies (GPQA Diamond, IFBench, MRCR, MMLU-Pro, BBEH mini, BFCL single-turn): the reply
+    ended on its own, within the limit, and holds an answer outside its thinking, which is text or for a request
+    with tools a call. It does not say that the harness could read the answer; replies that it could not read are
+    counted under "Read before using a score". For LiveCodeBench: the harness found a program in the reply.
+  - **Where it has no clear meaning there is no figure,** and `no_reached_an_answer_because` says why. A
+    conversation of tau2 retail, AutomationBench or BFCL multi-turn is many replies and has no single answer; its
+    `ran out` is the share of conversations in which a reply was cut off. For SciCode the lane does not record
+    whether a step's reply holds a program. Terminal-Bench has neither figure.
+  - **In the JSON,** `reply_budget` holds the counts and the shares: `replies`, `reached_an_answer`,
+    `ran_out_of_tokens`, each with its `_share`, and `ran_out_before_an_answer`, the replies that were cut off
+    with no answer at all (still thinking, or for programs without one). The page shows both shares under each
+    benchmark's name and both counts in its table.
 - **A reply limit that may decide a counted score is said with the index.** Every row with more than a tenth of
   its replies cut off says so under "Read before using a score", with what the replies that ended scored. Where
   more than a quarter of a counted benchmark's replies were cut off, a line `REPLY LIMIT:` stands directly under
@@ -662,7 +688,7 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_4`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_5`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -677,8 +703,12 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   `all_verified`. A row's `regrade` now says `matches` or `differs` only for a regrade that names this report,
   can say `of another run`, and a regrade that differs has `regrade_differs_on`. And `counted` changed its
   meaning: thinking text inside answers takes no score out of the index any more, so an index of `candidate_4`
-  can hold a score that an index of `candidate_3` left out, and `thinking_much` names the large shares. `report`
-  and `compare` read the run folders again, so a folder reported under an older name is still read.
+  can hold a score that an index of `candidate_3` left out, and `thinking_much` names the large shares.
+  `candidate_5` came with a comparison that no longer refuses runs of other tiers, panels, limits, customers or
+  sandboxes: a pair's `index_difference` can now be over fewer questions than either run asked
+  (`shared_questions`), the file has `notes`, `components_left_out` and `tiers`, and its `tier` is null for runs
+  of several tiers. A row of a report has `reply_budget`. `report` and `compare` read the run folders again, so a
+  folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
   way a report leaves the machine is the experimental worker, when the run was a job from a Hub
@@ -713,13 +743,33 @@ models as rows on one scale, and `--json` the differences for programs.
   interval reaches further.
 - **A pair that rests on fewer than 100 shared questions says so:** with so few, a handful of answers decides
   it. On 30 questions, four answers that only one model got right make "is higher" at 95%.
-- **It refuses runs that are different measurements,** and says which: another tier or mode, or for a component
-  that two runs both have another panel, another reply limit, another customer, another kind of sandbox for
-  LiveCodeBench's programs or another most number of Terminal-Bench turns. Every run is checked against every
-  other, whatever the order they are named in.
-- **A quick and a standard run of one model are not set side by side.** The refusal says what the two tiers ask
-  differently: other panels of each benchmark, and MRCR only in the standard tier. Paired differences need the
-  same questions, so run both models in the same tier.
+- **It compares what can be compared, and says what it could not.** Two runs can differ in more than their
+  model. Each such difference is one sentence under the table and one entry of `notes` in the JSON (`component`,
+  `what`, the two `runs`, their `values`, and `done`), and the rest is compared. Every run is checked against
+  every other, whatever the order they are named in.
+  - **Another reply limit, another customer model for tau2 retail, another most number of Terminal-Bench turns:**
+    the component is another measurement. It is left out of the differences (`done` is `left_out`, and
+    `components_left_out` names it), and the index column is each run's index over the components that are
+    compared. With several runs it is left out for all of them.
+  - **Another panel of the same benchmark:** the difference is taken over the questions that both runs asked
+    (`compared_on_shared_questions`, with `shared_questions`). Panels that share no question leave the component
+    out.
+  - **Another kind of sandbox for LiveCodeBench's programs:** another Python and another clock for the tests' time
+    limit. The runs are compared (`done` is `compared`), and the line of that difference names each side's
+    sandbox and how many programs the time limit stopped there. Every pair carries both in the JSON, also when
+    the sandboxes are the same.
+  - **If nothing is left to compare,** the ending is that of runs that share no counted component, below.
+- **A quick and a standard run are compared on the questions that both asked.** The tiers' panels are parts of one
+  another for GPQA Diamond (50 of 100 of 198), LiveCodeBench (30 of 90 of 168), tau2 retail (12 of 36 of 114),
+  MRCR (48 of 98) and IFBench's 100 of 300. IFBench's 30 are not part of its 100: 16 questions are in both, and
+  all 30 are among the 300. MRCR is not in the quick tier, so a quick run has no MRCR to compare. Each pair says
+  how many questions its differences rest on, for each component. **The table and the differences are then two
+  things:** the index and the scores in the table are each run's own, over all the questions it asked, and a
+  difference is over the shared questions only, so it is not the difference of two numbers in the table. One
+  sentence says so before any difference, and the pair's line says "on the questions both asked". A quick run's
+  index stays an estimate with its asterisk.
+- **It still refuses** runs in another mode (thinking and sampler: no question was asked in the same way), a
+  report that does not hold the questions of the panel it names, and a folder that this version cannot read.
 - **Runs that are not verified are compared as any others.** Nothing is refused, no number is marked and no
   difference changes. One line under the table says which runs are not verified and why, for the scores that the
   comparison uses, or that every run is verified; the page has the same line. In the JSON every pair has
@@ -754,7 +804,7 @@ The command ends with 0 when the index is complete, with 2 when it is not or whe
 when it was stopped. Complete means that every counted benchmark this run asked has a counted score. An estimate
 can be complete: a quick run, and a run that left a benchmark out because the machine cannot ask it, end with 0.
 A diagnostic beside a complete index does not change that: if it did not finish, the last line says "complete; a
-diagnostic did not finish" and names it. A folder continued by a later version of the command names, for each
+diagnostic did not finish" and names it. Whether the index is verified changes no exit code. A folder continued by a later version of the command names, for each
 component, the version that asked it, in the text report and on the page.
 
 ## Several models in one go
@@ -770,6 +820,9 @@ model that needs both cards runs alone when both are free. `--one-at-a-time` nev
 keeps the times usable as timing evidence. Ctrl-C stops every run in order, and the same command continues them,
 each on the cards it began on. Only what this call's runs wrote is compared: a model that ends without an index,
 or whose run was refused and left an earlier call's report in its folder, is named with the reason and left out.
+As each model ends, one line says how: `complete, verified` when its index is verified, `complete, not verified:
+GPQA Diamond (see its report)` with the benchmarks that lack it, and as before when the run has no full index or
+was stopped.
 Start it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
