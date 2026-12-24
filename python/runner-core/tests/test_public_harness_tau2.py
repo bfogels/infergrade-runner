@@ -108,6 +108,21 @@ def talk(item="7", rounds=ROUNDS, last="Thank you. ###STOP###", score="C", why="
     return {**sample, **change}
 
 
+# Stands in for Inspect's own functions where no harness is prepared: it says what it was asked, and marks the conversations in
+# the log as Inspect does.
+MARK = r'''
+import json, sys, zipfile
+path, uuids = sys.argv[1], sys.argv[2:]
+open(%r, "w").write(json.dumps([path, uuids]))
+old = zipfile.ZipFile(path)
+kept = {name: json.loads(old.read(name)) for name in old.namelist()}
+old.close()
+with zipfile.ZipFile(path, "w") as new:
+    for name, sample in kept.items():
+        new.writestr(name, json.dumps({**sample, **({"invalidation": {"author": "infergrade"}} if sample.get("uuid") in uuids else {})}))
+'''
+
+
 def header(generation, **config):
     """What Inspect says it used, for a run with the lane's settings."""
     return {"status": "success", "eval": {
@@ -170,10 +185,12 @@ class ConversationTests(unittest.TestCase):
         for scores in ({}, {"retail_scorer": {"value": "N", "explanation": ""}}, {"retail_scorer": {"value": 1, "explanation": ""}}, {"other": {"value": "C"}},
                        {"retail_scorer": {"value": "C"}, "other": {"value": "C"}}):
             item = self.ingest(talk("7", scores=scores))[0]
-            self.assertEqual((item["status"], item["scores"], item["no_outcome"]), ("ungraded", None, "the_harness_gave_a_conversation_no_single_grade"), scores)
+            self.assertEqual((item["status"], item["scores"], item["counted_as_failed"], item["no_outcome"], item["harness_grade"]),
+                             ("graded", {"correct": 0.0}, "the_harness_gave_a_conversation_no_single_grade", None, None), scores)
             self.assertTrue(item["model_reply"], "the model did reply")
+        self.assertEqual([self.ingest(talk("7", score=value))[0]["harness_grade"] for value in ("C", "I")], [1.0, 0.0])
 
-    def test_every_ending_is_named_and_only_a_known_one_counts(self):
+    def test_every_ending_is_named_and_one_that_is_not_known_counts_as_not_passed(self):
         for last, wanted in (("Bye. ###STOP###", "stop"), ("###TRANSFER###", "transfer"), ("I do not know. ###OUT-OF-SCOPE###", "out_of_scope")):
             item = self.ingest(talk("7", last=last))[0]
             self.assertEqual((item["finish_reason"], item["status"], item["hit_token_cap"]), (wanted, "graded", False))
@@ -195,31 +212,54 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((items[1]["finish_reason"], items[1]["scores"], items[1]["hit_token_cap"], shown["scores"]["correct"]["passed"], shown["conversations"]["passed_on_a_limit"]),
                          ("turn_limit", {"correct": 1.0}, True, 2, 1))
         self.assertEqual(lane.summarize(self.ingest(*self.good), ("correct",))["conversations"]["passed_on_a_limit"], 0)
-        for change, wanted, why in (({"last": None}, "unfinished", unknown), ({"error": {"message": "boom"}}, "error", None), ({"limit": "time"}, "stop", unknown), ({"limit": "token"}, "stop", unknown)):
+        # The harness passed each of these. Without a known ending that pass is not counted, and the item says both.
+        for change, wanted in (({"last": None}, "unfinished"), ({"limit": "time"}, "stop"), ({"limit": "token"}, "stop")):
             item = self.ingest(talk("7", **change), self.good[1])[0]
-            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"], item["no_outcome"]), ("ungraded", None, False, wanted, why), change)
+            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"], item["counted_as_failed"], item["no_outcome"], item["harness_grade"]),
+                             ("graded", {"correct": 0.0}, True, wanted, unknown, None, 1.0), change)
+        # One that ended in an error, or that Inspect was asked to run again, counts nowhere: a continued run asks it again.
+        for change in ({"error": {"message": "boom"}}, {"invalidation": {"author": "infergrade", "reason": "a server failed"}}):
+            item = self.ingest(talk("7", **change), self.good[1])[0]
+            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"], item["counted_as_failed"], item["no_outcome"]), ("ungraded", None, False, "error", None, None), change)
         # A conversation that ended in an error is asked again by a retry, so a log that holds nothing else holds nothing finished.
         self.assertEqual([item["status"] for item in self.ingest(talk("7", error={"message": "boom"}))], ["missing", "missing"])
 
-    def test_a_request_that_a_server_refused_for_good_leaves_no_outcome_and_names_whose_it_was(self):
+    def test_a_request_that_was_too_long_counts_against_the_model_and_one_that_a_server_failed_on_leaves_no_grade(self):
         refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
-        for error, flag, reason in ((OVERFLOW, "did_not_fit", "a_conversation_did_not_fit_the_context"), ("Error code: 500 - busy", "gave_up", "the_server_kept_failing_on_one_reply")):
-            rounds = (refused[0][:2] + ({"error": error},), refused[1])
-            # The harness graded it as passed, with a turn that never happened.
-            item = self.ingest(talk("7", rounds=rounds), self.good[1])[0]
-            self.assertEqual((item["status"], item["scores"], item["model_reply"], item["gave_up"], item[flag]), ("ungraded", None, False, True, True))
-            self.assertEqual((item["replies"], item["replies_dropped"], item["failed_attempts"], item["finish_reason"]), (2, 1, 1, "stop"), "the call before the failure was made and then dropped")
-            items = lane.ingest(self.logs, "m", self.panel, [], CAP)
-            self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (reason,) * 4)
-            summary = lane.summarize(items, ("correct",))
-            self.assertEqual((summary["scores"], summary["conversations"]["with_a_request_that_failed_for_good"]), (None, {"agent": 1, "customer": 0}))
+        # The harness graded each as passed, with a turn that never happened.
+        # Longer than the context: the model did not finish within the context it was given. Not passed, and the run keeps its score.
+        item = self.ingest(talk("7", rounds=refused), self.good[1])[0]
+        self.assertEqual((item["status"], item["scores"], item["model_reply"], item["gave_up"], item["did_not_fit"]), ("graded", {"correct": 0.0}, True, True, True))
+        self.assertEqual((item["counted_as_failed"], item["no_outcome"], item["harness_grade"], item["grading_note"]), ("a_conversation_did_not_fit_the_context", None, 1.0, None))
+        self.assertEqual((item["replies"], item["replies_dropped"], item["failed_attempts"], item["finish_reason"]), (2, 1, 1, "stop"), "the call before the failure was made and then dropped")
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.no_outcome(items, True), tau2.log_problem(self.logs, items, False)), (None,) * 4)
+        summary = lane.summarize(items, ("correct",))
+        shown = summary["conversations"]
+        self.assertEqual((summary["scores"]["correct"]["passed"], summary["graded"], shown["with_a_request_that_failed_for_good"], shown["without_an_outcome"]), (1, 2, {"agent": 1, "customer": 0}, {}))
+        self.assertEqual(shown["counted_as_not_passed"], {
+            "outgrew_the_context": {"agent": 1, "customer": 0}, "came_to_nothing": {}, "conversations": 1, "passed_by_the_harness": 1, "passed_if_they_had_passed": 2, "rate_if_they_had_passed": 1.0,
+            "in_words": "Of 2 conversations, 1 grew longer than the model's context. They count as not passed. The score is 1 of 2; had all of them passed, it would be 2 of 2."})
+        # Any other failure of the server on that request is not the model's: no grade, no score, and the run ends under its name.
+        reason = "the_server_kept_failing_on_one_reply"
+        item = self.ingest(talk("7", rounds=(refused[0][:2] + ({"error": "Error code: 500 - busy"},), refused[1])), self.good[1])[0]
+        self.assertEqual((item["status"], item["scores"], item["model_reply"], item["gave_up"], item["did_not_fit"], item["no_outcome"], item["counted_as_failed"]), ("ungraded", None, False, True, False, reason, None))
+        items = lane.ingest(self.logs, "m", self.panel, [], CAP)
+        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (reason,) * 4)
+        summary = lane.summarize(items, ("correct",))
+        self.assertEqual((summary["scores"], summary["conversations"]["without_an_outcome"], summary["conversations"]["counted_as_not_passed"]["passed_if_they_had_passed"]), (None, {reason: 1}, None))
+        # Both in one conversation: the server's failure decides, and a continued run asks the conversation again.
+        both = (refused[0], ("Hello? Are you there?", [], {"error": "Error code: 500 - busy"}), ("Hello?", [], "Yes."))
+        item = self.ingest(talk("7", rounds=both), self.good[1])[0]
+        self.assertEqual((item["status"], item["no_outcome"], item["counted_as_failed"], item["did_not_fit"]), ("ungraded", reason, None, True))
         # The customer's server: its last request is refused, and the harness's 100 rounds go by.
         sample = talk("7", last=None)
         asked = [event for event in sample["events"] if event.get("role") == "user"][-1]
         sample["events"] += [{**copy.deepcopy(asked), "error": OVERFLOW, "output": {"choices": []}, "call": {**asked["call"], "call_refs": [[0, 3]], "response": None}}]
         item = self.ingest(sample)[0]
-        self.assertEqual((item["status"], item["customer"]["gave_up"], item["customer"]["did_not_fit"], item["gave_up"]), ("ungraded", True, True, False))
-        self.assertEqual(tau2.failure([item]), "a_conversation_did_not_fit_the_customers_context")
+        self.assertEqual((item["status"], item["customer"]["gave_up"], item["customer"]["did_not_fit"], item["gave_up"]), ("graded", True, True, False))
+        self.assertEqual((tau2.failure([item]), item["counted_as_failed"], item["scores"]), (None, "a_conversation_did_not_fit_the_customers_context", {"correct": 0.0}))
+        self.assertEqual(lane.summarize(self.ingest(sample), ("correct",))["conversations"]["counted_as_not_passed"]["outgrew_the_context"], {"agent": 0, "customer": 1})
         sample["events"][-1]["error"] = "Connection error."
         self.assertEqual(tau2.failure(self.ingest(sample)), "the_customers_server_kept_failing_on_one_reply")
 
@@ -271,15 +311,42 @@ class ConversationTests(unittest.TestCase):
         again = self.ingest(sample, self.good[1])[0]
         self.assertEqual((again["status"], again["customer"]["failed_attempts"], again["customer"]["gave_up"], again["failed_attempts"]), ("graded", 3, False, 0))
 
-    def test_the_most_telling_reason_names_a_run_without_a_score(self):
-        self.assertEqual(len(set(tau2.NO_OUTCOME)), 9)
-        names = list(tau2.NO_OUTCOME)
-        for place, name in enumerate(names):  # earlier names win, whatever the order of the conversations
-            items = [{"no_outcome": later} for later in reversed(names[place:])] + [{"no_outcome": None}, {"item_id": "x", "status": "missing", "scores": None}]
-            self.assertEqual((tau2.no_outcome(items), tau2.failure(items)), (name, name if place < 4 else None))
-        self.assertIsNone(tau2.no_outcome([{"no_outcome": None}]))
+    def test_a_run_has_no_score_after_a_servers_failure_or_when_too_many_conversations_came_to_nothing(self):
+        self.assertEqual((len(set(tau2.NO_OUTCOME)), tau2.OUTGREW + tau2.SERVER + tau2.OTHER), (9, tau2.NO_OUTCOME))
+        self.assertEqual((len(tau2.OUTGREW), len(tau2.SERVER), len(tau2.OTHER)), (2, 2, 5))
+        self.assertEqual((tau2.FINAL, set(tau2.FINAL) & set(tau2.NO_OUTCOME)), ((tau2.TOO_MANY,), set()), "only this ending cannot be continued, and it is no conversation's own name")
+        passed, missing = {"scores": {"correct": 1.0}, "counted_as_failed": None, "no_outcome": None}, {"item_id": "x", "status": "missing", "scores": None}
+
+        def counted(name):
+            return {"scores": {"correct": 0.0}, "counted_as_failed": name, "no_outcome": None}
+
+        # A server's failure names the run, the model's server before the customer's, whatever else happened and in whatever order.
+        for place, name in enumerate(tau2.SERVER):
+            items = [counted(tau2.OTHER[0]), passed, missing] + [{"scores": None, "no_outcome": later} for later in reversed(tau2.SERVER[place:])]
+            self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.no_outcome(items, True)), (name,) * 3)
+        # Conversations that came to nothing: one in twenty, and one on a smaller panel, and the run keeps its score. Every kind counts the same.
+        for name in tau2.OTHER:
+            for size, most in ((12, 1), (36, 1), (40, 2), (114, 5)):
+                self.assertEqual([tau2.no_outcome([counted(name)] * count + [passed] * (size - count)) for count in (most, most + 1)], [None, tau2.TOO_MANY], (name, size))
+            self.assertIsNone(tau2.failure([counted(name)] * 12))
+        # Of two conversations, one is fewer than the limit while the run is under way and more than the score can carry at its end.
+        self.assertEqual([tau2.no_outcome([counted(tau2.OTHER[0]), passed], finished) for finished in (False, True)], [None, tau2.TOO_MANY])
+        # While a run is under way the conversations that are still to come count as scheduled.
+        self.assertEqual([tau2.no_outcome([counted(tau2.OTHER[0])] * 5 + [passed] * 9 + [missing] * rest) for rest in (100, 85)], [None, tau2.TOO_MANY])
+        # Once it has ended, they must also be fewer than half the width of the score's 95% interval, which is 4.0% of 114 conversations
+        # at 109 passes and 9.0% at 60. Five are 4.4%.
+        many = [counted(tau2.OTHER[1])] * 5
+        self.assertEqual([tau2.no_outcome(many + [passed] * 109, finished) for finished in (False, True)], [None, tau2.TOO_MANY])
+        self.assertEqual([tau2.no_outcome(many + [passed] * 60 + [{**passed, "scores": {"correct": 0.0}}] * 49, finished) for finished in (False, True)], [None, None])
+        # A conversation that outgrew a context is the model's own result: no number of them takes the score away.
+        for name in tau2.OUTGREW:
+            self.assertEqual((tau2.no_outcome([counted(name)] * 50 + [passed] * 64, True), tau2.too_many([counted(name)] * 114, True)), (None, False))
+        self.assertIsNone(tau2.no_outcome([passed]))
         graded = self.ingest(*self.good)
-        self.assertEqual(([item["no_outcome"] for item in graded], lane.summarize(graded, ("correct",))["conversations"]["without_an_outcome"]), ([None, None], {}))
+        shown = lane.summarize(graded, ("correct",))["conversations"]
+        self.assertEqual(([item["no_outcome"] for item in graded], [item["counted_as_failed"] for item in graded], shown["without_an_outcome"]), ([None, None], [None, None], {}))
+        self.assertEqual(shown["counted_as_not_passed"], {"outgrew_the_context": {"agent": 0, "customer": 0}, "came_to_nothing": {}, "conversations": 0, "passed_by_the_harness": 0,
+                                                          "passed_if_they_had_passed": 2, "rate_if_they_had_passed": 1.0, "in_words": "Every conversation's result is the harness's own grade."})
 
     def test_a_failed_request_that_the_log_holds_no_request_for_is_counted_like_any_other(self):
         # Inspect logs such an event when a request fails before it is sent. It names nobody's instructions, so there is nothing to check it against.
@@ -305,7 +372,7 @@ class ConversationTests(unittest.TestCase):
         sample = talk("7", last=None)
         sample["events"].append(failed(True, OVERFLOW))
         item = self.ingest(sample, self.good[1])[0]
-        self.assertEqual((item["status"], item["customer"]["gave_up"], tau2.no_outcome([item])), ("ungraded", True, "a_conversation_did_not_fit_the_customers_context"))
+        self.assertEqual((item["status"], item["customer"]["gave_up"], item["counted_as_failed"], tau2.failure([item])), ("graded", True, "a_conversation_did_not_fit_the_customers_context", None))
 
     def test_a_turn_that_the_harness_dropped_without_a_server_failing_stays_the_models(self):
         # An error inside a tool ends the agent's turn. Its replies are thrown away, and what its calls changed stays changed.
@@ -315,13 +382,19 @@ class ConversationTests(unittest.TestCase):
         items = lane.ingest(self.logs, "m", self.panel, [], CAP)
         self.assertEqual((tau2.failure(items), lane.summarize(items, ("correct",))["conversations"]["replies_dropped"]), (None, 2))
 
-    def test_a_conversation_without_a_reply_of_the_model_never_scores(self):
+    def test_a_conversation_without_a_reply_of_the_model_never_passes(self):
         # A customer that says its closing word at once. The harness passes such a conversation when the task needs no change.
+        hasty = "the_customer_ended_a_conversation_before_the_agent_replied"
         item = self.ingest(talk("7", rounds=(), last="###STOP###"), self.good[1])[0]
-        self.assertEqual((item["status"], item["scores"], item["model_reply"], item["replies"], item["finish_reason"]), ("ungraded", None, False, 0, "stop"))
+        self.assertEqual((item["status"], item["scores"], item["model_reply"], item["replies"], item["finish_reason"], item["counted_as_failed"], item["harness_grade"]),
+                         ("graded", {"correct": 0.0}, True, 0, "stop", hasty, 1.0))
         items = lane.ingest(self.logs, "m", self.panel, [], CAP)
-        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True)), (None,) + ("the_customer_ended_a_conversation_before_the_agent_replied",) * 2)
-        self.assertIsNone(lane.summarize(items, ("correct",))["scores"])
+        shown = lane.summarize(items, ("correct",))
+        self.assertEqual((shown["scores"]["correct"]["passed"], shown["conversations"]["counted_as_not_passed"]["came_to_nothing"], shown["conversations"]["counted_as_not_passed"]["passed_by_the_harness"]), (1, {hasty: 1}, 1))
+        self.assertEqual(shown["conversations"]["counted_as_not_passed"]["in_words"],
+                         "Of 2 conversations, 1 came to nothing that can be trusted. They count as not passed. The score is 1 of 2; had all of them passed, it would be 2 of 2.")
+        # One of two is too many for a score at the end. One of twelve is not: see the test of the limit.
+        self.assertEqual((tau2.failure(items), tau2.no_outcome(items), tau2.log_problem(self.logs, items, True)), (None, None, tau2.TOO_MANY))
 
     def test_cut_off_empty_and_overlong_replies_are_seen_on_each_side(self):
         def change(sample, customer, place, **output):
@@ -339,10 +412,11 @@ class ConversationTests(unittest.TestCase):
                                  (True, {"output_tokens": tau2.REPLY_LIMIT + 1}), (True, {"output_tokens": 0}), (True, {"stop_reason": "tool_calls"}), (True, {"stop_reason": "unknown"})):
             items = self.ingest(change(talk("7"), customer, 0, **output), self.good[1])
             why = "a_reply_of_the_%s_has_no_known_ending_or_length" % ("customer" if customer else "agent")
-            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["no_outcome"]), ("ungraded", None, why), (customer, output))
-            # Each has a name that ends the run: the harness holds the conversation as finished and would never ask it again.
-            self.assertEqual((tau2.no_outcome(items), tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (why, None, why, why))
-            self.assertEqual(lane.summarize(items, ("correct",))["conversations"]["without_an_outcome"], {why: 1})
+            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["counted_as_failed"], items[0]["no_outcome"]), ("graded", {"correct": 0.0}, why, None), (customer, output))
+            # Each has a name and counts as not passed: the harness holds the conversation as finished and would never ask it again.
+            self.assertEqual((tau2.no_outcome(items), tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (None, None, tau2.TOO_MANY, None))
+            shown = lane.summarize(items, ("correct",))["conversations"]
+            self.assertEqual((shown["without_an_outcome"], shown["counted_as_not_passed"]["came_to_nothing"]), ({}, {why: 1}))
         rambling = self.ingest(change(talk("7"), True, 0, stop_reason="max_tokens", output_tokens=tau2.REPLY_LIMIT))[0]
         self.assertEqual((rambling["status"], rambling["customer"]["replies_cut_off"], rambling["replies_cut_off"], rambling["hit_token_cap"]), ("graded", 1, 0, False))
         unknown = self.ingest(change(talk("7"), False, 2, input_tokens=None))[0]
@@ -364,17 +438,19 @@ class ConversationTests(unittest.TestCase):
                                  (False, {"stop_reason": "model_length"}, agent), (True, {"stop_reason": "model_length"}, customer)):
             items = self.ingest(change(talk("7"), who, 1, **output), self.good[1])
             side = items[0]["customer"] if who else items[0]
-            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["model_reply"], items[0]["no_outcome"]), ("ungraded", None, False, why), (who, output))
+            self.assertEqual((items[0]["status"], items[0]["scores"], items[0]["model_reply"], items[0]["counted_as_failed"], items[0]["no_outcome"]), ("graded", {"correct": 0.0}, True, why, None), (who, output))
             self.assertEqual((side["did_not_fit"], side["replies_cut_by_the_context"], side["replies_cut_off"], side["gave_up"]), (True, 1, 0, False), "no request failed, and it is no cut-off of its own")
-            self.assertEqual((tau2.failure(items), tau2.log_problem(self.logs, items, True), tau2.log_problem(self.logs, items, False)), (why,) * 3)
-            self.assertEqual(lane.summarize(items, ("correct",))["scores"], None)
+            # The run keeps its score, and goes on: nothing here ends it.
+            self.assertEqual((tau2.failure(items), tau2.no_outcome(items, True), tau2.log_problem(self.logs, items, False)), (None,) * 3)
+            shown = lane.summarize(items, ("correct",))
+            self.assertEqual((shown["scores"]["correct"]["passed"], shown["conversations"]["counted_as_not_passed"]["outgrew_the_context"]), (1, {"agent": int(not who), "customer": int(who)}))
         self.assertTrue(self.ingest(change(talk("7"), False, 1, stop_reason="max_tokens", output_tokens=40))[0]["hit_token_cap"])
         # With the size of the context known, a request and its reply that fill it count too, however the reply ended. The agent's
         # longest request reads 80 tokens and its reply has 7, the customer's reads 60.
         for sizes, why in (({"agent": 87, "customer": 4096}, agent), ({"agent": 4096, "customer": 67}, customer), ({"agent": 88, "customer": 68}, None), ({}, None)):
             with mock.patch.dict(tau2._contexts, sizes, clear=True):
                 items = self.ingest(talk("7"), self.good[1])
-            self.assertEqual((items[0]["no_outcome"], items[0]["status"]), (why, "ungraded" if why else "graded"), sizes)
+            self.assertEqual((items[0]["counted_as_failed"], items[0]["status"], items[0]["scores"]), (why, "graded", {"correct": 0.0 if why else 1.0}), sizes)
         # A run and a regrade tell the reader the two sizes when they verify the harness, and no other run's sizes stay behind.
         with mock.patch.object(tau2, "_python", []), mock.patch.dict(tau2._contexts, {"agent": 1}, clear=True):
             tau2.verified(Path("/h"), {"server": {"context_tokens": 32768}, "customer": {"context_tokens": 16384}})
@@ -565,6 +641,38 @@ class ConversationTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 ask(base, refused, TOOLS)
             self.assertEqual(error.exception.code, 404)
+        # The same for a request that was longer than the context, in the server's own words and under its own name for it. A failure
+        # without a status, such as a lost connection, cannot be repeated: such a conversation has no grade to compare anyway.
+        for error_text, wanted in ((OVERFLOW, (400, {"code": 400, "message": OVERFLOW.split(" - ", 1)[1], "type": "exceed_context_size_error"})), ("Connection error.", (404, None))):
+            dropped = talk("7", rounds=(("Hello.", [["find_user", {"name": "Ann"}]], {"error": error_text}), ("Are you there?", [], "Yes.")))
+            with tau2.replay(write_log(self.logs, [dropped, two])) as base:
+                self.assertEqual(ask(base, begin("7")), "Hello.")
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    ask(base, refused, TOOLS)
+                self.assertEqual((error.exception.code, json.load(error.exception).get("error") if wanted[1] else None), wanted)
+
+    def test_before_a_run_is_continued_the_harness_is_asked_to_run_again_what_a_server_failed_in(self):
+        busy = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": "Error code: 500 - busy"}), ("Hello?", [], "Yes."))
+        long = (busy[0][:2] + ({"error": OVERFLOW},), busy[1])
+        samples = [talk("7", rounds=busy, uuid="u-busy"), talk("9", uuid="u-fine"), talk("8", rounds=long, uuid="u-long"), talk("6", rounds=busy, uuid="u-stopped", error={"message": "cancelled"})]
+        path, record = write_log(self.logs, samples), self.logs.parent / "asked.json"
+        with mock.patch.object(tau2, "_AGAIN", MARK % str(record)):
+            # Only the conversation in which a server failed for good. One that was too long counts as it is, and one that ended in an error is asked again anyway.
+            self.assertEqual((tau2.ask_again(Path(sys.executable), path), json.loads(record.read_text())), (["7"], [str(path), ["u-busy"]]))
+            # It now counts nowhere, like a conversation that ended in an error, and a second look finds nothing to mark.
+            panel = dict(self.panel, item_ids=["7", "9", "8", "6"], strata=["database_changes"] * 4, item_sha256=[tau2.facts(sample)["item_sha256"] for sample in samples])
+            items = lane.ingest(self.logs, "m", panel, [], CAP)
+            self.assertEqual([(item["status"], item.get("no_outcome"), item.get("counted_as_failed")) for item in items],
+                             [("ungraded", None, None), ("graded", None, None), ("graded", None, "a_conversation_did_not_fit_the_context"), ("ungraded", None, None)])
+            self.assertEqual((tau2.failure(items), tau2.latest_log(self.logs), lane.progress(self.logs, "m", panel)[0]), (None, path, 2))
+            record.unlink()
+            self.assertEqual((tau2.ask_again(Path(sys.executable), path), record.exists()), ([], False))
+        # The command of a continued run asks first, and says so when the harness cannot do it.
+        write_log(self.logs, samples)
+        with mock.patch.object(tau2, "ask_again", wraps=tau2.ask_again) as asked, mock.patch.object(tau2, "_AGAIN", "raise SystemExit('no such log')"):
+            with self.assertRaisesRegex(lane.HarnessError, "could not mark a conversation to be asked again: no such log"):
+                tau2.command(Path(sys.executable), self.panel, "m", {}, self.logs)
+        self.assertEqual(asked.call_args.args, (Path(sys.executable), path))
 
 
 class RequestTests(unittest.TestCase):
@@ -897,7 +1005,7 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane._load(self.out / "run.json")["attempts"][0]["outcome"], "refused: this panel needs a context of at least 32768 tokens")
 
     def test_what_the_log_says_of_a_finished_run_decides_whether_it_has_a_score(self):
-        unknown = "a_reply_of_the_agent_has_no_known_ending_or_length"
+        unknown = tau2.TOO_MANY  # one of two conversations has a reply without a known ending
         odd = talk("9", rounds=(("Where is my parcel?", [["find_user", {"name": "Bo"}]], "On its way."),))
         next(event for event in odd["events"] if event["event"] == "model" and event.get("role") != "user")["output"]["choices"][0]["stop_reason"] = "content_filter"
         for name, change, wanted in (("status", {"status": "error"}, "harness_failed"), ("settings", {"eval": {"model": "openai-api/local/another"}}, "harness_used_other_settings"),
@@ -918,14 +1026,52 @@ class LaneTests(unittest.TestCase):
         report = self.run_lane()
         self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("incomplete", "customers_server_log_does_not_account_for_every_reply"))
 
-    def test_a_saved_conversation_without_an_outcome_ends_the_run_while_the_harness_goes_on(self):
-        hasty = talk("7", rounds=(), last="###STOP###")
-        self.plan(samples=[hasty], head=False)
-        (self.bin / "plan.json").write_text(json.dumps([{"customer": 1, "log": "2026-01-01T00-00-00_tau2-retail_a.eval", "sleep": 60}]))
+    def test_a_conversation_that_outgrew_the_context_counts_as_not_passed_and_the_run_keeps_its_score(self):
+        # One reply of the agent ends where the context does: cut off below its limit. The harness went on and passed the conversation.
+        long = talk("9", rounds=(("Where is my parcel?", [["find_user", {"name": "Bo"}]], "On its way."),))
+        next(event for event in long["events"] if event["event"] == "model" and event.get("role") != "user")["output"]["choices"][0]["stop_reason"] = "max_tokens"
+        self.plan(samples=[self.good[0], long])
+        report = self.run_lane()
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"], report["summary"]["graded"]), ("complete", "finished", 1, 2))
+        item = report["items"][1]
+        self.assertEqual((item["status"], item["scores"], item["counted_as_failed"], item["harness_grade"], item["replies_cut_by_the_context"]),
+                         ("graded", {"correct": 0.0}, "a_conversation_did_not_fit_the_context", 1.0, 1))
+        counted = report["summary"]["conversations"]["counted_as_not_passed"]
+        self.assertEqual((counted["outgrew_the_context"], counted["conversations"], counted["passed_if_they_had_passed"], counted["rate_if_they_had_passed"]), ({"agent": 1, "customer": 0}, 1, 2, 1.0))
+        self.assertIn("1 grew longer than the model's context", counted["in_words"])
+        # The floor in the report still has to be the panel's own, and a regrade still has to agree: here it sees the same replies.
+        self.assertEqual(report["passes_when_nothing_is_done"], 1)
+        self.plan({}, samples=[self.good[0], long])
+        regraded = lane.rescore(self.out, self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["metrics"]["correct"]["run"]), (True, 1))
+
+    def test_a_run_that_a_servers_failure_ended_is_continued_from_that_conversation(self):
+        # The first start saves a conversation in which the model's server failed for good on one reply, and the run ends there.
+        busy = talk("7", rounds=(("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": "Error code: 500 - busy"}), ("Hello?", [], "It is cancelled.")), uuid="u-busy")
+        first = self.plan(samples=[busy], head=False)
+        (self.bin / "plan.json").write_text(json.dumps([{**first, "sleep": 60}]))
+        begun = self.run_lane()
+        self.assertEqual((begun["state"], begun["attempts"][0]["outcome"], begun["summary"]["scores"], [item["status"] for item in begun["items"]]),
+                         ("incomplete", "the_server_kept_failing_on_one_reply", None, ["ungraded", "missing"]))
+        # Continued: the harness is asked to run that conversation again, and its retry leaves both whole.
+        whole = self.plan({})
+        with mock.patch.object(tau2, "_AGAIN", MARK % str(self.work / "asked.json")):
+            done = self.run_lane(resume=True)
+        self.assertEqual(json.loads((self.work / "asked.json").read_text()), [str(self.out / "private/harness" / first["log"]), ["u-busy"]])
+        self.assertEqual((done["state"], done["attempts"][1]["outcome"]), ("complete", "finished"), done["summary"])
+        self.assertEqual(done["summary"]["scores"]["correct"]["passed"], 2)
+        self.assertEqual(self.starts()[1]["argv"][4:6], ["eval-retry", str(self.out / "private/harness" / first["log"])])
+        self.assertEqual(whole["agent"], 6)
+
+    def test_too_many_conversations_that_came_to_nothing_end_the_run_while_the_harness_goes_on(self):
+        hasty = [talk(item, rounds=(), last="###STOP###") for item in ("7", "9")]
+        self.plan(samples=hasty, head=False)
+        (self.bin / "plan.json").write_text(json.dumps([{"customer": 2, "log": "2026-01-01T00-00-00_tau2-retail_a.eval", "sleep": 60}]))
         started = time.monotonic()
         report = self.run_lane()
         self.assertLess(time.monotonic() - started, 30, "the run did not wait for the harness")
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["missing"]), ("incomplete", "the_customer_ended_a_conversation_before_the_agent_replied", 1))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", tau2.TOO_MANY, None))
+        self.assertEqual(report["summary"]["conversations"]["counted_as_not_passed"]["came_to_nothing"], {"the_customer_ended_a_conversation_before_the_agent_replied": 2})
         self.assertNotIn(str(self.work), subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout, "the harness and both servers are stopped")
         # The same when the customer's server goes away under the harness.
         Path(self.request["customer"]["path"]).write_text(json.dumps({"tokens": 7, "dies_on_answer": True}))
@@ -1197,30 +1343,60 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(sum(attempt["customer"]["server_logged"]["generations"] for attempt in second["attempts"]), second["summary"]["conversations"]["customer"]["replies"] + 1)
         self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
 
-    def test_a_request_that_a_server_refuses_ends_the_run_without_a_score_and_says_whose_it_was(self):
+    def test_a_conversation_that_outgrows_a_context_counts_as_not_passed_and_the_run_keeps_its_score(self):
+        def counted(report, who, name):
+            found = [item for item in report["items"] if item["counted_as_failed"]]
+            passed = sum(item["scores"]["correct"] == 1 for item in report["items"])
+            self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["graded"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 12, passed), who)
+            self.assertTrue(found and all(item["counted_as_failed"] == name and item["scores"] == {"correct": 0.0} and (item if who == "agent" else item["customer"])["did_not_fit"] for item in found), found)
+            shown = report["summary"]["conversations"]["counted_as_not_passed"]
+            self.assertEqual((shown["outgrew_the_context"][who], shown["conversations"], shown["passed_if_they_had_passed"], shown["came_to_nothing"]), (len(found), len(found), passed + len(found), {}))
+            return found
+
         # The stand-ins count the characters of a request's messages. The agent's grows with every call, the customer's with every message.
-        tight = self.request(behavior={"fits": 13000})
-        report = lane.run(tight, self.work / "agent", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "a_conversation_did_not_fit_the_context"))
-        refused = [item for item in report["items"] if item.get("did_not_fit")]
-        self.assertTrue(refused and all(item["status"] == "ungraded" and item["replies_dropped"] for item in refused), refused)
-        self.assertGreater(report["summary"]["missing"], 0, "the run ends after the conversation in which it happened")
-        # The harness itself said nothing: it graded the conversation, and its evaluation would have gone on.
+        report = lane.run(self.request(behavior={"fits": 13000}), self.work / "agent", self.cache, poll_seconds=0.1)
+        refused = counted(report, "agent", "a_conversation_did_not_fit_the_context")
+        self.assertTrue(all(item["replies_dropped"] and item["gave_up"] for item in refused) and len(refused) < 12, "the harness drops the turn; conversations that fit keep their grade")
+        # The harness itself said nothing: it graded the conversation, and its evaluation went on to the last one.
         self.assertIn("Error in user_simulator_agent loop", (self.work / "agent/private/harness.log").read_text())
+        # A regrade gets the same refusals again and comes to the same grades.
+        regraded = lane.rescore(self.work / "agent", self.cache)
+        self.assertTrue(regraded["harness_regrade_identical"] and regraded["metrics"]["correct"]["run"] == report["summary"]["scores"]["correct"]["passed"], regraded)
         long = {item: [opening(self.tasks[item]), "x" * 3000, "###STOP###"] for item in self.panel["item_ids"]}
         answers = {item: [solution(self.tasks[item]), [[None, "Is that all?"]]] for item in self.panel["item_ids"]}
         report = lane.run(self.request(agent=answers, customer=long, customer_behavior={"fits": 3500}), self.work / "customer", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "a_conversation_did_not_fit_the_customers_context"))
-        self.assertTrue(any(item.get("customer", {}).get("did_not_fit") for item in report["items"]))
+        counted(report, "customer", "a_conversation_did_not_fit_the_customers_context")
+        self.assertTrue(lane.rescore(self.work / "customer", self.cache)["harness_regrade_identical"])
         # A request that fits with too little room: the server answers, and the reply ends where the context does. The harness sees a
         # reply that reached its limit and goes on. Here every reply of one side ends like that, below its limit.
         for who, behavior, wanted in (("agent", {"behavior": {"finish": "length"}}, "a_conversation_did_not_fit_the_context"),
                                       ("customer", {"customer_behavior": {"finish": "length"}}, "a_conversation_did_not_fit_the_customers_context")):
             report = lane.run(self.request(**behavior), self.work / ("full-" + who), self.cache, poll_seconds=0.1)
-            self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, wanted))
-            cut = [item for item in report["items"] if item.get("no_outcome") == wanted]
-            self.assertTrue(cut and all((item["customer"] if who == "customer" else item)["replies_cut_by_the_context"] and not item["replies_cut_off"] for item in cut), cut)
-            self.assertGreater(report["summary"]["missing"], 0)
+            cut = counted(report, who, wanted)
+            self.assertTrue(len(cut) == 12 and all((item["customer"] if who == "customer" else item)["replies_cut_by_the_context"] and not item["replies_cut_off"] for item in cut), cut)
+            self.assertEqual((report["summary"]["scores"]["correct"]["passed"], report["summary"]["conversations"]["counted_as_not_passed"]["passed_by_the_harness"] > 0), (0, True))
+
+    def test_a_run_that_a_servers_failure_ended_goes_on_from_that_conversation_when_it_is_continued(self):
+        # The model's server fails on one request of one conversation, every time it is asked in the first start. The harness drops the
+        # turn, goes on and saves the conversation as finished.
+        broken = next(item for item in self.panel["item_ids"][2:] if len(solution(self.tasks[item])) > 2)
+        request, out = self.request(behavior={"breaks": {"question": opening(self.tasks[broken]), "messages": 4, "times": 9, "message": "busy"}}), self.work / "out"
+        first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((first["state"], first["summary"]["scores"], first["attempts"][0]["outcome"]), ("incomplete", None, "the_server_kept_failing_on_one_reply"))
+        item = next(item for item in first["items"] if item["item_id"] == broken)
+        self.assertEqual((item["status"], item["no_outcome"], item["gave_up"], item["did_not_fit"]), ("ungraded", "the_server_kept_failing_on_one_reply", True, False))
+        kept = [item for item in first["items"] if item["status"] == "graded"]
+        self.assertTrue(kept and first["summary"]["missing"] > 0, "the run ends after the conversation in which it happened")
+        asked_before = len(self.sent(request))
+        # Continued: Inspect is asked to run that conversation again, and its retry does. The server answers now.
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["attempts"][1]["outcome"], second["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 12))
+        items = {item["item_id"]: item for item in second["items"]}
+        self.assertEqual((items[broken]["status"], items[broken]["gave_up"], items[broken]["replies_dropped"], second["summary"]["conversations"]["without_an_outcome"]), ("graded", False, 0, {}))
+        for before in kept:
+            self.assertEqual(before, items[before["item_id"]], "a finished conversation must not be asked again")
+        self.assertEqual(len(self.sent(request)) - asked_before, sum(item["replies"] for item in second["items"] if item["item_id"] not in [one["item_id"] for one in kept]))
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
         # A server that answers every request with an error, also when it is asked again.
         report = lane.run(self.request(behavior={"fails_every": 1}), self.work / "broken", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_server_kept_failing_on_one_reply"))
@@ -1263,13 +1439,23 @@ class RealHarnessTests(unittest.TestCase):
                 report = lane.run(self.request(), self.work / name, self.cache, poll_seconds=0.1)
             self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, wanted), name)
 
-    def test_a_customer_that_is_no_customer_or_goes_away_gives_no_score(self):
-        hasty = self.panel["item_ids"][3]
+    def test_a_customer_that_is_no_customer_costs_a_conversation_and_one_that_goes_away_the_score(self):
+        hasty_name = "the_customer_ended_a_conversation_before_the_agent_replied"
+        # One conversation of twelve came to nothing: it counts as not passed, the run goes on and keeps its score, and the report
+        # says what the score could have been.
+        hasty, second = self.panel["item_ids"][3], self.panel["item_ids"][5]
         report = lane.run(self.request(customer={hasty: ["###STOP###"]}), self.work / "hasty", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "the_customer_ended_a_conversation_before_the_agent_replied"))
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]["correct"]["passed"]), ("complete", "finished", 11))
         item = next(item for item in report["items"] if item["item_id"] == hasty)
-        self.assertEqual((item["status"], item["replies"], item["finish_reason"]), ("ungraded", 0, "stop"))
-        self.assertGreater(report["summary"]["missing"], 0, "the run ends there: the harness would not ask that conversation again")
+        self.assertEqual((item["status"], item["scores"], item["replies"], item["finish_reason"], item["counted_as_failed"]), ("graded", {"correct": 0.0}, 0, "stop", hasty_name))
+        shown = report["summary"]["conversations"]["counted_as_not_passed"]
+        self.assertEqual((shown["came_to_nothing"], shown["conversations"], shown["passed_if_they_had_passed"], shown["outgrew_the_context"]), ({hasty_name: 1}, 1, 12, {"agent": 0, "customer": 0}))
+        self.assertTrue(lane.rescore(self.work / "hasty", self.cache)["harness_regrade_identical"])
+        # Two of twelve are more than a score can carry: the run ends after the second, without a score.
+        report = lane.run(self.request(customer={hasty: ["###STOP###"], second: ["###STOP###"]}), self.work / "two", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, tau2.TOO_MANY))
+        self.assertEqual(report["summary"]["conversations"]["counted_as_not_passed"]["came_to_nothing"], {hasty_name: 2})
+        self.assertGreater(report["summary"]["missing"], 0, "the run ends there: the harness would not ask those conversations again")
         report = lane.run(self.request(customer_behavior={"dies_on_answer": True}), self.work / "gone", self.cache, poll_seconds=0.1)
         self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, "customer_server_exited"))
         with self.assertRaisesRegex(lane.HarnessError, "the customer's server: the server exited while loading the model; see private/customer.log"):
