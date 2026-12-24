@@ -131,6 +131,8 @@ _SERVER_IDENTITY = ("build", "chat_template_sha256", "served_model_sha256", "con
 # whole process group ends. Terminal signals never reach the child directly.
 _LEASH = (
     "import os,signal,subprocess,sys,threading\n"
+    # A shutdown sends its signal to every process. The leash outlives it, or nobody could say how its command ended.
+    "signal.signal(signal.SIGTERM,lambda *a: None)\n"
     "c=subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL,start_new_session=True)\n"
     "def k(s):\n"
     "  try: os.killpg(c.pid,s)\n"
@@ -742,11 +744,14 @@ def _running_programs(commands: str, arguments: str) -> List[str]:
     return names
 
 
-def competing_benchmark(servers: bool = True) -> bool:
-    """With servers=False an idle model server is allowed: it may be the one being measured."""
+def competing_benchmark(servers: bool = True) -> Optional[bool]:
+    """With servers=False an idle model server is allowed: it may be the one being measured. None if nobody could look."""
     unwanted = _BENCHMARKS | _SERVERS if servers else _BENCHMARKS
-    running = _running_programs(_output("ps", "-axo", "comm"), _output("ps", "-axo", "args"))
-    return any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running)
+    listed = _output("ps", "-axo", "comm"), _output("ps", "-axo", "args")  # each names programs that the other hides
+    running = _running_programs(*listed)
+    if any(name in unwanted or (len(name) == 15 and any(full.startswith(name) for full in unwanted)) for name in running):
+        return True
+    return False if all(listed) else None  # even an empty list has a heading
 
 
 @contextlib.contextmanager
@@ -1225,11 +1230,14 @@ class _Stop:
 
     def __enter__(self) -> "_Stop":
         self.reason: Optional[str] = None
+        self.at: Optional[float] = None  # when the first SIGTERM came: a shutdown sends one to every process, and Ctrl-C reaches Runner alone
         self._old = {s: signal.signal(s, self._set) for s in (signal.SIGINT, signal.SIGTERM)}
         return self
 
-    def _set(self, *_args: Any) -> None:
+    def _set(self, number: int, _frame: Any) -> None:
         self.reason = "interrupted"
+        if number == signal.SIGTERM:
+            self.at = self.at or time.time()
 
     def __exit__(self, *_args: Any) -> None:
         for number, handler in self._old.items():

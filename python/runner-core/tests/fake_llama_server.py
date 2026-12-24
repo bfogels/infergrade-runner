@@ -26,6 +26,11 @@ if os.path.exists(BUILD):
 SLOTS = int(option("-np", "1"))
 CONTEXT = BEHAVIOR.get("context", int(option("-c", "4096")) // SLOTS)
 LAYERS = int(option("-ngl", "0"))
+# What a request gets that names no value of its own, as Pi's requests do.
+LAUNCHED = {name: json.loads(option(flag)) for name, flag in (
+    ("temperature", "--temp"), ("top_k", "--top-k"), ("top_p", "--top-p"), ("min_p", "--min-p"), ("repeat_penalty", "--repeat-penalty"), ("repeat_last_n", "--repeat-last-n"),
+    ("presence_penalty", "--presence-penalty"), ("frequency_penalty", "--frequency-penalty"), ("dry_multiplier", "--dry-multiplier"),
+    ("xtc_probability", "--xtc-probability"), ("mirostat", "--mirostat")) if flag in sys.argv}
 STARTED = time.monotonic()
 FREE_SLOTS = queue.Queue()
 for number in range(SLOTS):
@@ -136,28 +141,41 @@ def token_probabilities(text, drift):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    def log_generation(self, body, tokens, slot=0):
-        # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+    # Lines copied from llama-server b13368 at --verbosity 4, which logs no HTTP request lines.
+    def log_start(self, body, slot=0):
+        """The sampler and the start of a request, before its first token. A request that is refused later has them too."""
         sampler = dict({"repeat_penalty": 1.1, "frequency_penalty": 0, "presence_penalty": 0, "dry_multiplier": 0,
-                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
-        chain = "logits -> temp-ext -> greedy" if body.get("temperature") == 0 else \
+                        "xtc_probability": 0, "mirostat": 0, "repeat_last_n": 64, "top_k": 50, "top_p": 0.95, "min_p": 0.05, "temperature": 1, **LAUNCHED}, **{k: v for k, v in body.items() if not BEHAVIOR.get("own_sampler")})
+        chain = "logits -> temp-ext -> greedy" if sampler["temperature"] == 0 else \
             "logits -> penalties -> ?dry -> top-k -> top-p -> min-p -> temp-ext -> dist"
-        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=body.get("temperature", 1), **{k: sampler[k] for k in (
+        print(SAMPLER.format(clock=clock(), slot=slot, chain=BEHAVIOR.get("chain", chain), temperature=sampler["temperature"], **{k: sampler[k] for k in (
             "repeat_penalty", "frequency_penalty", "presence_penalty", "dry_multiplier", "xtc_probability", "mirostat",
-            "top_k", "top_p", "min_p", "repeat_last_n")}))
+            "top_k", "top_p", "min_p", "repeat_last_n")}), flush=True)
+
+    def log_end(self, tokens, slot=0):
         print("0.01.070.919 I slot print_timing: id  0 | task 0 | prompt eval time =      68.03 ms /    15 tokens (    4.54 ms per token)")
         if not BEHAVIOR.get("silent"):
             print("0.01.070.921 I slot print_timing: id  0 | task 0 |        eval time =     121.52 ms / %5d tokens (   11.05 ms per token)" % tokens)
         print("%s I slot      release: id %2d | task 0 | stop processing: n_tokens = 26, truncated = 0" % (clock(), slot), flush=True)
 
     def stream(self, body):
-        """Server-sent events on a fixed schedule: [seconds, field, text], then usage."""
+        """Server-sent events on a fixed schedule: [seconds, field, text], then usage.
+
+        "conversation" gives one reply after another instead, by the number of replies that the request already holds:
+        [tool, arguments] for a call in two parts, or [null, text]. The first "breaks_off" replies end in the middle.
+        """
         if BEHAVIOR.get("dies_after") is not None:
             BEHAVIOR["dies_after"] -= 1
             if BEHAVIOR["dies_after"] < 0:
                 os._exit(1)
         started, script = time.perf_counter(), BEHAVIOR.get("stream", [[0.02, "content", "Blue "], [0.04, "content", "sky."]])
-        self.log_generation(body, len(script))
+        if "conversation" in BEHAVIOR:
+            step = sum(message["role"] == "assistant" for message in body["messages"])
+            tool, given = BEHAVIOR["conversation"][min(step, len(BEHAVIOR["conversation"]) - 1)]
+            text = given if tool is None else json.dumps(given)
+            script = [[0, "content", text]] if tool is None else [
+                [0, "tool_calls", [{"index": 0, "id": "call-%d" % step, "type": "function", "function": {"name": tool, "arguments": text[:9]}}]],
+                [0, "tool_calls", [{"index": 0, "function": {"arguments": text[9:]}}]]]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -171,12 +189,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for seconds, field, text in script:
             time.sleep(max(0, seconds - (time.perf_counter() - started)))
             send([{"index": 0, "delta": {field: text}, "finish_reason": None}])
+        self.log_end(len(script))  # so a client that went away leaves a start without an end
         if BEHAVIOR.get("cut"):  # ends cleanly, but without saying it finished
+            return
+        if BEHAVIOR.get("breaks_off"):
+            BEHAVIOR["breaks_off"] -= 1
             return
         if BEHAVIOR.get("stalls"):
             time.sleep(BEHAVIOR["stalls"])
-        send([{"index": 0, "delta": {}, "finish_reason": "stop"}])
-        thinking = sum(field != "content" for _, field, _ in script)
+        send([{"index": 0, "delta": {}, "finish_reason": "tool_calls" if script and script[-1][1] == "tool_calls" else "stop"}])
+        thinking = sum(field not in ("content", "tool_calls") for _, field, _ in script)
         send([], usage={"prompt_tokens": 5, "completion_tokens": len(script), "total_tokens": 5 + len(script),
                         "completion_tokens_details": {"reasoning_tokens": thinking}})
         self.wfile.write(b"data: [DONE]\n\n")
@@ -239,6 +261,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if BEHAVIOR.get("rejects"):
             return self.answer({"error": {"code": 400, "type": "invalid_request_error", "message": BEHAVIOR["rejects"]}}, 400)
         if body.get("stream"):
+            self.log_start(body)
             time.sleep(BEHAVIOR.get("delay", 0))
             return self.stream(body)
         once = json.dumps(body, sort_keys=True)
@@ -247,7 +270,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer({"error": {"message": "busy"}}, 500)
         slot = FREE_SLOTS.get()  # a request waits for a free slot, as in llama-server
         try:
-            print("%s I slot launch_slot_: id %2d | task 0 | processing task, is_child = 0" % (clock(), slot), flush=True)
+            self.log_start(body, slot)
             time.sleep(BEHAVIOR.get("delay", 0))
             self.reply(body, slot)
         finally:
@@ -276,7 +299,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message["content"] = "<think>hidden</think>" + (message["content"] or "")
         elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
             message["reasoning_content"] = "hidden"
-        self.log_generation(body, tokens or 60, slot)
+        self.log_end(tokens or 60, slot)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
             {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message,
              **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
@@ -337,5 +360,7 @@ if "-ctk" in sys.argv or BEHAVIOR.get("logs_cache"):
 time.sleep(BEHAVIOR.get("load_seconds", 0))
 if BEHAVIOR.get("crash"):
     sys.exit("could not load model")
+for slot in range(SLOTS):  # the real server says so at every start, and a reader can tell from it that requests will be named too
+    print("0.00.362.968 I slot   load_model: id %2d | task -1 | new slot, n_ctx = %d" % (slot, CONTEXT), flush=True)
 http.server.ThreadingHTTPServer.request_queue_size = 128
 http.server.ThreadingHTTPServer(("127.0.0.1", int(option("--port"))), Handler).serve_forever()

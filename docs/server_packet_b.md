@@ -65,16 +65,18 @@ If you forget, the run stops within seconds and prints these two commands with y
   The same holds if a task's result files cannot be read when Harbor ends (a full or failing disk, changed
   permissions), or if a folder of a task the server answered is missing: nothing is recorded as "no result",
   the step stops, and nothing more runs in it until the files can be read.
-- Two losses are not caught: a task's `result.json` removed before the Runner ever saw it reads as Harbor
-  ending without a result, and its `ctrf.json` removed beside a reward of 0 before the Runner ever saw it reads
-  as test tools that were not installed. In both the task runs again and its first grade is replaced; the
-  files of every try are kept. The second is open to the task itself: Harbor (read from its source at v0.30.0,
-  not observed in a run) mounts the trial's `verifier/`, `agent/` and artifacts folders read-write into the
-  task's container, so a process the agent leaves running could delete its test listing and earn the one more
-  try, never more, or write the reward itself; that is Harbor's shared-verifier design, upstream of this
-  packet. The first is not open to the container: `result.json` is not mounted. Harbor's job-level result
-  would show that loss; the lane does not read it yet, which is the planned follow-up. Keep the packet's
+- A task that the model answered gets no second answer, whatever then took its grade: a deadline, a network that failed
+  under its tests, or a lost result file. The step then has no score in this folder. One case is different: a task
+  that was cut off while the agent still worked starts again from the beginning, as with Harbor's own resume. That is after
+  your Ctrl-C, when the packet's hours run out, when the server exits, or when disk space runs low. (Nothing stops a step
+  when memory runs low on Linux.) The report counts these in `cut_short_after_replies`. After a kill in the middle of a task the traffic is unknown, and after the
+  step's own limit (5 hours, tokens or traffic) nothing is left to spend. Then the step cannot go on in this folder.
+- The tests run in the agent's own container, and Harbor 0.30.0 (read from its source) copies their results out when they
+  are over. A program the agent leaves running could delete the test listing before that, which costs the grade, or write
+  the reward itself; that is Harbor's shared-verifier design, upstream of this packet. Keep the packet's
   folder private, and do not tidy it while it runs. `docs/agent_tasks.md` has the details.
+- The agent steps need `ps`, which lists the running programs. If it cannot, they do not start, because nothing would show
+  that no other model server ran beside them.
 - If Docker is slow to list its networks (two listings of about 0.4 s each, back to back), the traffic of that
   task counts as unknown and the step stops. It does not fail anything; it ends the step early.
 
@@ -144,7 +146,9 @@ after 10 hours in any case. I expect 5 to 9 hours. That is an estimate, not a me
   budget for three replies lost in broken attempts. When that is used up, its checkpoint is kept and it can
   only be measured again in a new folder. What has a grade is
   never asked again. A task container that fails to start before any network exists is an ordinary try
-  without a grade, and gets its one more try.
+  without a grade in which the model never answered, and gets its one more try.
+- **An agent step has to match its conditions.** The packet works out the record of the conditions (`protocol`) from its
+  own request and the recorded tries. A step whose report says anything else, or says nothing, is not measured.
 - **An agent step that was cut off still counts for cost,** also the usual stop by the 5-hour limit in the
   middle of a task. The interrupted try's time and tokens are charged, its finished tasks are reported, the
   others are named, and the forecast is marked "from a part".
@@ -286,7 +290,9 @@ also includes the allowance for unfinished replies, and it holds for the server 
 the tries' total: a step whose log shows more than the limit is not accepted, and a finished step whose log
 total is not known is not accepted either. Where the two totals differ within the limit, the step stands and
 its cost figures are withheld. An unknown duration withholds the time total and the
-forecast; only runs from an older Runner, which kept no record of interrupted tries, have one. A forecast from
+forecast. A try whose container or agent setup failed has one, and so have runs from an older Runner, which kept no
+record of interrupted tries. If an agent received more tokens than the log shows, the step stands too, and its token
+total and forecast are withheld. From a part of such a step only the token figures are withheld. A forecast from
 the graded part of a step is marked "from a part", charges the try that was cut off, and is rather too low,
 because long tasks are the likeliest to be cut off.
 

@@ -369,6 +369,13 @@ class ReadinessTests(unittest.TestCase):
             with self.subTest(line), mock.patch.object(lane, "_output", side_effect=lambda *c: program if c[-1] == "comm" else line):
                 self.assertEqual((lane.competing_benchmark(), lane.competing_benchmark(servers=False)), (managed, attached))
 
+    def test_a_process_list_that_cannot_be_read_is_not_an_idle_machine(self):
+        """It says so, and does not stop a run: a small container image may have no `ps`."""
+        for listed, found in ((["", ""], None), (["COMM", "ARGS"], False), (["", "ARGS"], None), (["COMM", ""], None), (["", "ARGS\nollama runner -m x"], True), (["COMM\n/x/llama-server", ""], True)):  # half a list can show one, and never that there is none
+            with self.subTest(listed=listed), mock.patch.object(lane, "_output", side_effect=listed):
+                self.assertIs(lane.competing_benchmark(), found)
+        self.assertIsNone(lane.readiness_problem({"system": "Linux", "pressure_level": 0}, None))
+
 
 @unittest.skipIf(os.name == "nt", "the lane supports macOS and Linux")
 class RunTests(unittest.TestCase):
