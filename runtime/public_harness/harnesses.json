@@ -187,7 +187,7 @@
         }
       ],
       "lock_file": "automation-bench-a321764.lock.txt",
-      "lock_sha256": "0ad1bb89df5bb119583bced8558c76055be32076e145b8b494653c43db581d3e",
+      "lock_sha256": "cafc987dab8ccc7f4785c3a16d89d81e634697bd66ef767eb3fe2ab68928aadf",
       "python_min": [
         3,
         13
@@ -203,7 +203,9 @@
         "packaging",
         "pathspec",
         "pluggy",
-        "trove-classifiers"
+        "trove-classifiers",
+        "pdm-backend",
+        "cython"
       ]
     }
   },
