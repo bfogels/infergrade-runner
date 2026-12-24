@@ -46,7 +46,7 @@ class PanelTests(unittest.TestCase):
         whole = {name: panel for name, panel in bins.items() if "first_of" not in panel}
         self.assertEqual({(panel["needles"], *panel["tokens"]) for panel in whole.values()},
                          {(needles, low, high) for needles in (2, 4, 8) for _, low, high, _ in upstream.BINS})
-        self.assertEqual((len(whole), sorted(set(bins) - set(whole))), (15, [SHORT]))
+        self.assertEqual((len(whole), sorted(set(bins) - set(whole))), (15, [SHORT, "mrcr-8needle-32k-48-v1"]))  # the second is the index run's standard tier
         seen = [item for panel in whole.values() for item in panel["item_ids"]]
         self.assertEqual(len(seen), len(set(seen)))
         for name, panel in whole.items():
@@ -167,7 +167,7 @@ class ComponentTests(unittest.TestCase):
         self.assertEqual((bundle["result"], bundle["plan"]["needles"], bundle["plan"]["tokens"], bundle["plan"]["screen"]), (None, 8, [16385, 32768], False))
         self.assertTrue(plans.component(asked(SHORT), None)["plan"]["screen"])
         listed = next(part for part in plans.component(asked(None), None)["components"] if part["id"] == "mrcr")
-        self.assertEqual((listed["available"], listed["target"], len(listed["options"])), (None, None, 16))
+        self.assertEqual((listed["available"], listed["target"], len(listed["options"])), (None, None, 17))
         for changed in (asked("mrcr-2needle-12-v1"), asked("mrcr-3needle-32k-v1"), asked("../panels/" + WHOLE + "x"), asked(WHOLE, advance=True), asked(WHOLE, setups=Path("s"))):
             with self.assertRaises(lane.HarnessError):
                 plans.component(changed, None)

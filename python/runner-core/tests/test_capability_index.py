@@ -42,17 +42,19 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(set(panels), set(index.COMPONENTS))
             for component, name in panels.items():
                 panel = lane.load_panel(name)
-                self.assertEqual(panel["benchmark"], component)
+                self.assertEqual(panel["benchmark"], {"mrcr": "openai_mrcr"}.get(component, component))
                 self.assertEqual(panel["harness"], index.COMPONENTS[component]["harness"])
-                self.assertIn(index.COMPONENTS[component]["metric"], lane.METRICS[component])
-                self.assertIn(component, documents.SEVERAL_AT_ONCE)
+                self.assertIn(index.COMPONENTS[component]["metric"], lane.METRICS[panel["benchmark"]])
+                self.assertEqual(index.COMPONENTS[component]["metric"] in lane._CONTINUOUS, bool(index.COMPONENTS[component].get("continuous")))
+                self.assertNotEqual(panel["benchmark"] in documents.SEVERAL_AT_ONCE, bool(index.COMPONENTS[component].get("one_at_a_time")))
                 sizes[tier, component] = len(panel["item_ids"])
         for component in index.COMPONENTS:
             self.assertLess(sizes["quick", component], sizes["standard", component])
             self.assertLess(sizes["standard", component], sizes["full", component])
 
     def test_the_mid_sized_panels_are_parts_of_the_complete_ones(self):
-        for part, whole in (("ifbench-100-v1", "ifbench-300-v1"), ("bbeh-mini-115-v1", "bbeh-mini-460-v1"), ("mmlu-pro-compare-200-v1", "mmlu-pro-compare-1000-v1")):
+        for part, whole in (("ifbench-100-v1", "ifbench-300-v1"), ("bbeh-mini-115-v1", "bbeh-mini-460-v1"), ("mmlu-pro-compare-200-v1", "mmlu-pro-compare-1000-v1"),
+                            ("mrcr-8needle-32k-24-v1", "mrcr-8needle-32k-48-v1"), ("mrcr-8needle-32k-48-v1", "mrcr-8needle-32k-v1")):
             small, large = lane.load_panel(part), lane.load_panel(whole)
             self.assertLessEqual(set(small["item_ids"]), set(large["item_ids"]))
             order = [large["item_ids"].index(item) for item in small["item_ids"]]
@@ -75,6 +77,13 @@ class PlanTests(unittest.TestCase):
         # llama-server rounds a slot's context up to a multiple of 256, and the lane refuses a server that reports another figure.
         self.assertEqual([index.context_for(reply) for reply in (64, 1024, 8192, 16384, 32768, 5000)], [9216, 9216, 16384, 24576, 40960, 13312])
         self.assertEqual(index.request_for("mmlu_pro", "mmlu-pro-28-v1", model, FOUND, "cpu", 1, 1, 8192, 1)["server"]["gpu_layers"], 0)
+        # A long conversation gets a context for its length, with room for a model's own tokenizer, and is asked alone.
+        long = index.request_for("mrcr", "mrcr-8needle-32k-24-v1", model, FOUND, "cuda", 4, 1, 8192, 12)
+        longest = max(lane.load_panel("mrcr-8needle-32k-24-v1")["prompt_tokens"])
+        self.assertNotIn("concurrency", long)
+        self.assertGreaterEqual(long["server"]["context_tokens"], int(1.2 * longest) + 8192)
+        self.assertEqual(long["server"]["context_tokens"] % 1024, 0)
+        lane.validate_request(long)
         # A sampler that draws nothing takes no seed.
         greedy = {**model, "sampler": {"settings": {"temperature": 0.0}, "source": model["sampler"]["source"]}}
         self.assertNotIn("seed", index.request_for("ifbench", "ifbench-30-v1", greedy, FOUND, "metal", 1, 1, 16384, 1))
@@ -96,7 +105,7 @@ class PlanTests(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tier", "standard", "--reply-limit", "ifbench=32768"]), 0)
         text = out.getvalue()
-        for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "32,768"):
+        for word in ("ifbench-100-v1", "mmlu-pro-compare-200-v1", "bbeh-mini-115-v1", "mrcr-8needle-32k-48-v1", "32,768"):
             self.assertIn(word, text)
         self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--reply-limit", "nothing=1"]), 2)
 
@@ -109,8 +118,8 @@ class ReportTests(unittest.TestCase):
         if regrade is not None and report["state"] == "complete":  # as the lane leaves it after `rescore`
             (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
 
-    def setup(self, tier="quick"):
-        return {"tier": tier, "panels": index.TIERS[tier], "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
+    def setup(self, tier="quick", components=("ifbench", "mmlu_pro", "bbeh_mini")):
+        return {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in components}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
                 "reply_limits": {}, "model": {"label": "m", "sha256": "2" * 64}, "machine": {"gpus": [{"name": "RTX 4090"}], "system": "Linux"}}
 
     def test_the_index_is_the_weighted_mean_of_the_scored_components_and_says_what_it_covers(self):
@@ -134,6 +143,20 @@ class ReportTests(unittest.TestCase):
             self.assertIn("INDEX     56.2", text)
             self.assertIn("Mean of 2 of the draft index's 4 categories", text)
             self.assertIn("not measured (Terminal-Bench, SciCode)", text)
+            # MRCR joins IFBench in its category. Its score is a mean of similarities, with an error from their spread.
+            similar = [1.0] * 6 + [0.5] * 12 + [0.0] * 6
+            report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(report["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            report["summary"]["scores"] = {"mrcr_score": {"mean": sum(similar) / 24}}
+            self.write(folder, "mrcr", report)
+            both = index.write_report(folder, self.setup(components=tuple(index.COMPONENTS)), {})
+            long = next(one for one in both["components"] if one["component"] == "mrcr")
+            self.assertEqual((long["score"], long["passed"], long["passed_within"]["1024"]), (0.5, None, 12.0))
+            self.assertAlmostEqual(long["error"], (sum((value - 0.5) ** 2 for value in similar) / 23 / 24) ** 0.5)
+            self.assertEqual(both["index"]["categories"]["context_and_instructions"], {"value": 50.0, "components": ["ifbench", "mrcr"]})
+            self.assertEqual(both["index"]["value"], 56.2)
+            self.assertNotIn("not in this run: MRCR", (folder / "index-report.txt").read_text())
             self.assertNotIn("Read before using a score", text)
 
     def test_a_component_without_a_score_is_named_and_never_counted_as_zero(self):
@@ -145,6 +168,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(summary["index"]["value"], 50.0)
             self.assertFalse(summary["index"]["complete"])
             self.assertEqual(summary["index"]["components_missing"], ["mmlu_pro", "bbeh_mini"])
+            self.assertNotIn("mrcr", [one["component"] for one in summary["components"]])  # not asked for in this run
             text = (folder / "index-report.txt").read_text()
             self.assertIn("PARTIAL: missing mmlu_pro, bbeh_mini", text)
             self.assertIn("10 of 28 answered", text)
@@ -203,13 +227,14 @@ class ReportTests(unittest.TestCase):
                 self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
                 self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
                 index.write_report(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}}, {})
-            found = index.difference(strong, weak, list(index.COMPONENTS))
+            three = ["ifbench", "mmlu_pro", "bbeh_mini"]
+            found = index.difference(strong, weak, three)
             # Instructions: 80 - 40. Reasoning: the mean of (24 - 12) / 28 and (30 - 12) / 46. The index is the mean of the two.
             self.assertEqual(found["index_difference"], round(100 * ((24 - 12) / 30 + ((24 - 12) / 28 + (30 - 12) / 46) / 2) / 2, 1))
             self.assertEqual(found["verdict"], "first is higher")
             self.assertEqual(found["components"]["ifbench"]["only_first_right"], 12)
-            self.assertEqual(index.difference(weak, strong, list(index.COMPONENTS))["verdict"], "second is higher")
-            self.assertEqual(index.difference(strong, strong, list(index.COMPONENTS))["verdict"], "no clear difference")
+            self.assertEqual(index.difference(weak, strong, three)["verdict"], "second is higher")
+            self.assertEqual(index.difference(strong, strong, three)["verdict"], "no clear difference")
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(weak), str(strong)]), 0)

@@ -13,8 +13,8 @@ python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/
 `plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
 `report` writes the report again from the saved runs.
 
-Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench,
-Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro and BBEH mini. The command starts the pinned llama-server,
+Questions, prompts, answer reading and grading are the pinned public harnesses' own: EvalScope 1.16.0 for IFBench
+and [MRCR](mrcr.md), Inspect 0.3.298 with inspect-evals 0.30.0 for MMLU-Pro and BBEH mini. The command starts the pinned llama-server,
 hands each panel to the [public benchmark lane](public_harness_lane.md), has every finished panel graded again
 offline, and adds up what the lane reports. It holds no prompt, parser or scorer.
 
@@ -33,7 +33,8 @@ the pinned server work there.
 )
 ```
 
-The first call fetches about 1.2 GB of benchmark tools, the pinned server (0.8 GB) and the model. Then it works
+The first call fetches about 1.2 GB of benchmark tools, 0.2 GB of MRCR conversations, the pinned server (0.8 GB)
+and the model. Then it works
 through the components and prints the report. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
 `index-report.txt` to read and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.
@@ -45,15 +46,17 @@ on this machine, from the time per question it just measured.
 
 A tier is a time budget. Every panel is fixed, and the smaller ones are parts of the complete ones.
 
-| Tier | IFBench | MMLU-Pro | BBEH mini | Interval of one score, about | What it is for |
-|---|---|---|---|---|---|
-| `quick` | 30 | 28 | 46 | ±15 to 18 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
-| `standard` | 100 | 200 | 115 | ±7 to 10 points | A usable first number |
-| `full` | 300 | 1,000 | 460 | ±3 to 6 points | The complete planned panels |
+| Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | Interval of one score, about | What it is for |
+|---|---|---|---|---|---|---|
+| `quick` | 30 | 28 | 46 | 24 | ±15 to 19 points | Does it run, how long are the replies, how fast is it. Not for comparing models |
+| `standard` | 100 | 200 | 115 | 48 | ±7 to 13 points | A usable first number |
+| `full` | 300 | 1,000 | 460 | 98 | ±3 to 9 points | The complete planned panels |
 
 The mid-sized panels `ifbench-100-v1` and `bbeh-mini-115-v1` are chosen from the complete ones by a hash of each
 item's id, BBEH with five questions in each of its 23 tasks (`scripts/capability_index_panels.py`).
-`mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`.
+`mmlu-pro-compare-200-v1` is the first 200 of the fixed order of `mmlu-pro-compare-1000-v1`. MRCR is OpenAI's
+set with 8 needles in conversations of 16,385 to 32,768 tokens, 98 in all, in a fixed hash order; the smaller
+tiers take its first 24 and 48. `--components ifbench,mmlu_pro` runs only some.
 
 How long a tier takes depends mostly on how much a model writes while it thinks, which differs fourfold between
 models of similar size. `plan` prints a rough guess, and the quick tier replaces it with a measurement.
@@ -63,9 +66,9 @@ models of similar size. `plan` prints a rough guess, and the quick tier replaces
 | | |
 |---|---|
 | Mode | `reference_v1`: thinking on, with the sampler that the model's card names. One seed (`--seed`, 1 by default) |
-| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384. See below. `--reply-limit ifbench=32768` changes one |
-| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress |
-| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes |
+| Reply limit | IFBench 16,384 tokens, MMLU-Pro 8,192, BBEH mini 16,384, MRCR 8,192. See below. `--reply-limit ifbench=32768` changes one |
+| Context | The reply limit plus 8,192 tokens for the question, rounded up to a multiple of 1,024, for each question in progress. MRCR: the reply limit plus 1.2 times its longest conversation, about 47,000 tokens |
+| At once | `--slots`: 4 questions at a time on NVIDIA cards (2 for a file of 16 GB or more), 1 elsewhere. The harness's own option, nothing else changes. MRCR's long conversations are always asked one at a time |
 | Cards | `--cards 0` or `--cards 0,1`. Each listed model has its own default: the 35B model takes both cards |
 | Time | `--hours`: at most 12 for one component. A run that reaches it has no score |
 
@@ -82,7 +85,8 @@ never end. On the earlier 16,384-token runs of three small models on this lane's
 | IFBench, 30 questions, 2 models | 6 of 39 | 6 of 60, none right |
 
 So MMLU-Pro gets 8,192 and IFBench 16,384. BBEH mini has no such measurement with thinking on yet, and its
-tasks are long chains of steps, so it gets 16,384 too. Every report prints the same table for its own run:
+tasks are long chains of steps, so it gets 16,384 too. MRCR's longest answer has 867 tokens, and 8,192 leaves the
+rest for thinking; no model has been measured on it yet. Every report prints the same table for its own run:
 how many replies passed and ended within 1,024, 2,048 … tokens. That shows whether a limit was too small (many
 replies cut off) or could be smaller (nothing gained in the last step) without a second run.
 
@@ -111,7 +115,7 @@ The layout, with made-up numbers:
 INDEX     56.2   (95% interval 46.9 to 65.5)   all components of this run
           Mean of 2 of the draft index's 4 categories, each the mean of its components:
             Reasoning and knowledge     62.5   from MMLU-Pro, BBEH mini
-            Context and instructions    50.0   from IFBench   (not in this run: MRCR)
+            Context and instructions    50.0   from IFBench, MRCR
             Coding                         -   not measured (Terminal-Bench, SciCode)
             Tool use                       -   not measured (no component yet)
           Compare it only with an index from the same tier and the same components.
@@ -128,8 +132,9 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
 
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
   category the mean of its components that have a score. The draft has four categories of equal weight. This run
-  measures two of them, and one of those only by IFBench. Terminal-Bench, SciCode, MRCR and a tool-use
-  component are not in it yet, so the number says nothing about coding or tool use. Compare two index numbers
+  measures two of them: reasoning and knowledge (MMLU-Pro, BBEH mini) and context and instructions (IFBench,
+  MRCR). Terminal-Bench, SciCode and a tool-use component are not in it yet, so the number says nothing about
+  coding or tool use. Compare two index numbers
   only when both come from the same tier and the same components.
 - **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
 - **The interval** covers the choice of questions only. With one seed it says nothing about the noise between two
@@ -140,7 +145,8 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
   - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
     component is shown but not counted in the index;
   - more than 10% of replies cut off at the reply limit;
-  - a score that is not clearly above guessing. Guessing scores 11.2% on MMLU-Pro and 8.4% on BBEH mini;
+  - a score that is not clearly above guessing. Guessing scores 11.2% on MMLU-Pro and 8.4% on BBEH mini, and
+    repeating any one of MRCR's eight answers scores about 19%;
   - replies in which the harness could not read an answer. Inspect's MMLU-Pro reader wants a last line of the
     form `ANSWER: B` and counts anything else as wrong, also a right answer in bold or in a box;
   - no thinking in any reply although it was switched on.
@@ -173,6 +179,8 @@ To change the setup (slots, limits, seed, cards or model file), choose another `
 
 ## Not here yet
 
-- Terminal-Bench, SciCode, MRCR and tool use as components.
+- Terminal-Bench, SciCode and tool use as components.
+- MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
+  component then has no score and the index is marked `PARTIAL`.
 - More than one seed.
 - Sending the report to the Hub.

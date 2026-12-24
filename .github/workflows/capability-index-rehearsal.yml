@@ -3,6 +3,7 @@ name: Capability Index Rehearsal
 # Runs the capability index command from a clean checkout on a Linux CPU: real downloads, the real
 # harnesses, a real small model with very short replies and two questions at once. Proves that the
 # command works on Linux from start to report. It proves nothing about GPUs, speed or scores.
+# MRCR is left out: its conversations of 16K to 32K tokens take hours to read on a CPU.
 on:
   workflow_dispatch:
   push:
@@ -38,6 +39,7 @@ jobs:
       - name: Stop the run in the middle of the first component
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --components ifbench,mmlu_pro,bbeh_mini \
             --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index" &
           run=$!
           for _ in $(seq 1500); do
@@ -53,6 +55,7 @@ jobs:
       - name: The same command finishes it
         run: |
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --slots 2 \
+            --components ifbench,mmlu_pro,bbeh_mini \
             --reply-limit ifbench=64 --reply-limit mmlu_pro=64 --reply-limit bbeh_mini=64 --output "$RUNNER_TEMP/index"
           jq -e '.index.complete == true and (.components | length) == 3 and all(.components[]; .state == "complete" and .regrade == "matches")' \
             "$RUNNER_TEMP/index/index-report.json"

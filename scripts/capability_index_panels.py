@@ -5,8 +5,8 @@
   python3 scripts/capability_index_panels.py --check    # exit 1 if the files differ from the rule
 
 A mid-sized panel is a part of a complete one, chosen by a hash of each item's id. No model's answers
-were looked at. IFBench needs the prepared EvalScope harness (`infergrade public-benchmark prepare`),
-because the digest of its rows is taken from the pinned data file.
+were looked at. IFBench and MRCR need the prepared EvalScope harness (`infergrade public-benchmark prepare`,
+and for MRCR `--panel mrcr-8needle-32k-v1`), because the digest of their rows is taken from the pinned data files.
 """
 
 from __future__ import annotations
@@ -63,8 +63,18 @@ def bbeh(per_task: int = 5) -> Dict[str, Any]:
                 "the complete panel's order. Fixed before any model was run on this panel." % (len(tasks), per_task, panel_id))
 
 
+def mrcr(count: int = 48) -> Dict[str, Any]:
+    """The first items of the bin, whose order is already a hash order. Needs that bin's data file: `prepare --panel mrcr-8needle-32k-v1`."""
+    whole = lane.load_panel("mrcr-8needle-32k-v1")
+    spec = lane.harness_pins(lane.load_pins(), "evalscope")
+    rows = lane.read_rows(lane.harness_home(spec, lane.default_cache()), whole)[:count]
+    return {"schema_version": "infergrade.public_panel.experimental_v1", "panel_id": "mrcr-8needle-32k-%d-v1" % count, "first_of": "mrcr-8needle-32k-v1",
+            "count": count, "selection_rule": "The first %d items of mrcr-8needle-32k-v1." % count,
+            "rows_sha256": hashlib.sha256("".join(map(lane._canonical_row, rows)).encode()).hexdigest()}
+
+
 def planned() -> Dict[str, Dict[str, Any]]:
-    return {"ifbench-100-v1": ifbench(), "bbeh-mini-115-v1": bbeh(),
+    return {"ifbench-100-v1": ifbench(), "bbeh-mini-115-v1": bbeh(), "mrcr-8needle-32k-48-v1": mrcr(),
             "mmlu-pro-compare-200-v1": {"schema_version": "infergrade.public_panel.experimental_v1",
                                         "panel_id": "mmlu-pro-compare-200-v1", "first_of": "mmlu-pro-compare-1000-v1", "count": 200}}
 

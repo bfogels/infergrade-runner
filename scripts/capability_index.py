@@ -53,21 +53,27 @@ COMPONENTS: Dict[str, Dict[str, Any]] = {
                  "harness": "inspect", "reply": 8192, "tokens_guess": 3000, "floor": 0.1125},
     "bbeh_mini": {"name": "BBEH mini", "category": "reasoning_and_knowledge", "metric": "correct",
                   "harness": "inspect", "reply": 16384, "tokens_guess": 8000, "floor": 0.084},
+    # OpenAI's MRCR with 8 needles, conversations of 16K to 32K tokens. The score is a similarity from 0 to 1, and a model
+    # that repeats a wrong one of the eight answers still scores about 0.19 (docs/mrcr.md). Long conversations are asked
+    # one at a time: reading them is most of the work, and several at once would need several times the memory.
+    "mrcr": {"name": "MRCR", "category": "context_and_instructions", "metric": "mrcr_score", "continuous": True, "one_at_a_time": True,
+             "harness": "evalscope", "reply": 8192, "tokens_guess": 2500, "floor": 0.19},
 }
 # The draft's four categories weigh the same, and so do the benchmarks within one.
 CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
               "coding": "Coding", "tool_use": "Tool use"}
-NOT_IN_THIS_RUN = {"context_and_instructions": ["MRCR"], "coding": ["Terminal-Bench", "SciCode"], "tool_use": ["no component yet"]}
+NOT_IN_THIS_RUN = {"coding": ["Terminal-Bench", "SciCode"], "tool_use": ["no component yet"]}
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 # A tier is a time budget. Each panel is fixed, and the smaller ones are parts of the complete ones.
 TIERS: Dict[str, Dict[str, str]] = {
-    "quick": {"ifbench": "ifbench-30-v1", "mmlu_pro": "mmlu-pro-28-v1", "bbeh_mini": "bbeh-mini-46-v1"},
-    "standard": {"ifbench": "ifbench-100-v1", "mmlu_pro": "mmlu-pro-compare-200-v1", "bbeh_mini": "bbeh-mini-115-v1"},
-    "full": {"ifbench": "ifbench-300-v1", "mmlu_pro": "mmlu-pro-compare-1000-v1", "bbeh_mini": "bbeh-mini-460-v1"},
+    "quick": {"ifbench": "ifbench-30-v1", "mmlu_pro": "mmlu-pro-28-v1", "bbeh_mini": "bbeh-mini-46-v1", "mrcr": "mrcr-8needle-32k-24-v1"},
+    "standard": {"ifbench": "ifbench-100-v1", "mmlu_pro": "mmlu-pro-compare-200-v1", "bbeh_mini": "bbeh-mini-115-v1", "mrcr": "mrcr-8needle-32k-48-v1"},
+    "full": {"ifbench": "ifbench-300-v1", "mmlu_pro": "mmlu-pro-compare-1000-v1", "bbeh_mini": "bbeh-mini-460-v1", "mrcr": "mrcr-8needle-32k-v1"},
 }
 PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
 PROMPT_ROOM = 8192  # context beside the reply, for the question and the chat template
+LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o200k_base; a model's own tokenizer may need more
 REQUEST_SECONDS = 3600  # the longest silence of one request
 LIMIT_STEPS = (1024, 2048, 4096, 8192, 16384, 32768)
 BREAKDOWNS = {"server_exited", "harness_failed", "interrupted", "killed", "failed"}  # continue from the saved replies
@@ -225,26 +231,28 @@ def commit() -> Optional[str]:
 
 # One component ----------------------------------------------------------------------------------------
 
-def context_for(reply: int) -> int:
+def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
     """Context for one question in progress: the reply and room for the question. llama-server rounds each slot's
     context up to a multiple of 256 and the lane wants the exact figure confirmed, so this is a multiple of 1,024."""
-    return -(-(reply + PROMPT_ROOM) // 1024) * 1024
+    room = int(LONG_PROMPT_MARGIN * max(panel["prompt_tokens"])) if panel and "prompt_tokens" in panel else PROMPT_ROOM
+    return -(-(reply + room) // 1024) * 1024
 
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
                 slots: int, seed: int, reply: int, hours: float) -> Dict[str, Any]:
-    count = len(lane.load_panel(panel)["item_ids"])
+    pinned = lane.load_panel(panel)
+    count = len(pinned["item_ids"])
     request: Dict[str, Any] = {
         "request_version": lane.REQUEST_VERSION, "panel": panel, "protocol": PROTOCOL,
         "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
         "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
-                   "context_tokens": context_for(reply), "gpu_layers": 0 if kind == "cpu" else 99},
+                   "context_tokens": context_for(reply, pinned), "gpu_layers": 0 if kind == "cpu" else 99},
         "limits": {"output_tokens_per_item": reply, "total_output_tokens": min(50_000_000, (count + 8) * reply),
                    "wall_seconds": int(hours * 3600), "request_timeout_seconds": REQUEST_SECONDS},
         "sampler": model["sampler"]}
     if model["sampler"]["settings"]["temperature"] > 0:
         request["seed"] = seed
-    if slots > 1:
+    if slots > 1 and not COMPONENTS[component].get("one_at_a_time"):
         request["concurrency"] = slots
     return request
 
@@ -326,18 +334,23 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         result["regraded_by"] = "the harness and the authors' scorer" if second.get("authors_scorer_identical") is not None else "the harness"
     summary, items = report["summary"], [item for item in report["items"] if "output_tokens" in item]
     limit = report["identity"]["limits"]["output_tokens_per_item"]
-    passed = [item for item in items if (item.get("scores") or {}).get(spec["metric"], 0) >= 1.0]
+    def earned(item: Mapping[str, Any]) -> float:
+        value = float((item.get("scores") or {}).get(spec["metric"], 0.0))
+        return value if spec.get("continuous") else float(value >= 1.0)
+
+    passed = [item for item in items if earned(item) > 0]
     tokens = sorted(item["output_tokens"] for item in items)
     wall = sum(attempt.get("wall_seconds") or 0 for attempt in report["attempts"])
     result.update(
         state=report["state"], answered=len(items), reply_limit=limit, thinking=(report.get("thinking") or {}).get("verdict"),
-        cut_off=summary.get("hit_token_cap"), cut_off_and_passed=sum(1 for item in passed if item.get("hit_token_cap")),
+        cut_off=summary.get("hit_token_cap"), cut_off_and_passed=round(sum(earned(item) for item in passed if item.get("hit_token_cap")), 1),
         output_tokens=summary.get("output_tokens"), median_tokens=tokens[len(tokens) // 2] if tokens else None,
         generation_seconds=summary.get("generation_seconds"), wall_seconds=round(wall, 1),
         slots=report["identity"].get("concurrency", 1),
         tokens_per_second=round(summary["output_tokens"] / wall, 1) if wall and summary.get("output_tokens") else None,
         # What the score would have been under a smaller reply limit: a reply counts only if it passed and ended within the limit.
-        passed_within={str(step): sum(1 for item in passed if item["output_tokens"] <= step and not item.get("hit_token_cap")) for step in LIMIT_STEPS if step <= limit})
+        passed_within={str(step): round(sum(earned(item) for item in passed if item["output_tokens"] <= step and not item.get("hit_token_cap")), 1)
+                       for step in LIMIT_STEPS if step <= limit})
     notes: Dict[str, int] = {}
     for item in items:
         if item.get("grading_note"):
@@ -346,8 +359,15 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
                   replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes)
     scores = summary.get("scores")
     if report["state"] == "complete" and scores:
-        score = scores[spec["metric"]]
-        result.update(score=score["rate"], passed=score["passed"], interval=score.get("wilson_95") or wilson(score["passed"], result["questions"]), counted=True)
+        score, total = scores[spec["metric"]], result["questions"]
+        if spec.get("continuous"):  # a mean of scores between 0 and 1: its error comes from their spread
+            mean = score["mean"]
+            error = math.sqrt(sum((earned(item) - mean) ** 2 for item in report["items"]) / max(1, total - 1) / total)
+            result.update(score=mean, passed=None, error=error, interval=[max(0.0, mean - 1.96 * error), min(1.0, mean + 1.96 * error)])
+        else:
+            result.update(score=score["rate"], passed=score["passed"], error=math.sqrt(score["rate"] * (1 - score["rate"]) / total),
+                          interval=score.get("wilson_95") or wilson(score["passed"], total))
+        result["counted"] = True
         result["remarks"] = remarks(result)
         if result["thinking_in_answers"] > THINKING_LEFT * result["questions"]:
             result["counted"] = False
@@ -366,7 +386,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions:
         said.append("%d of %d replies were cut off at %s tokens, so the reply limit may decide this score" % (one["cut_off"], questions, format(one["reply_limit"], ",")))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
-        said.append("not clearly above guessing, which scores %.1f%%" % (100 * one["floor"]))
+        said.append("not clearly above %s, which scores %.1f%%" % ("repeating any one of the eight answers" if one["component"] == "mrcr" else "guessing", 100 * one["floor"]))
     unread = sum(count for note, count in one["harness_notes"].items() if note in ("invalid_response_format", "no_response"))
     if unread:
         said.append("the harness could not read an answer in %d replies and counts them as wrong" % unread)
@@ -384,7 +404,7 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
         if ones:
             value = sum(one["score"] for one in ones) / len(ones)
             # Each component's questions are an independent sample. This covers the choice of questions, not the noise between two runs.
-            error = math.sqrt(sum(one["score"] * (1 - one["score"]) / one["questions"] for one in ones)) / len(ones)
+            error = math.sqrt(sum(one["error"] ** 2 for one in ones)) / len(ones)
             categories[name] = {"value": round(100 * value, 1), "error": error, "components": [one["component"] for one in ones]}
     index: Dict[str, Any] = {"index": INDEX, "value": None, "interval": None,
                              "components_counted": [one["component"] for one in counted],
@@ -466,12 +486,13 @@ def text_report(summary: Mapping[str, Any]) -> str:
     noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-10s %s" % pair for pair in noted]
-    lines += ["", "Would a smaller reply limit have changed the score? Replies that passed and ended within N tokens:"]
+    lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
+              "(right answers, or for MRCR the sum of its scores):"]
     for one in summary["components"]:
         if one.get("passed_within"):
-            lines.append("  %-10s %s   (limit used: %s, cut off there: %s, of which passed: %s)" % (
-                one["name"], "  ".join("%s: %d" % (step, count) for step, count in one["passed_within"].items()),
-                format(one["reply_limit"], ","), one.get("cut_off"), one.get("cut_off_and_passed")))
+            lines.append("  %-10s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
+                one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
+                format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, this model on this machine would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
@@ -553,7 +574,9 @@ def run(args: argparse.Namespace) -> int:
     say("capability index: %s, tier %s, %s, %d at once -> %s" % (model["label"], args.tier, kind, slots, output))
     for harness in sorted({COMPONENTS[name]["harness"] for name in panels}):
         say("preparing %s" % harness)
-        lane.prepare(lane.default_cache(), name=harness)
+        # A panel that pins its own data file has it fetched here: MRCR's is about 200 MB.
+        own_data = tuple(panel for name, panel in panels.items() if COMPONENTS[name]["harness"] == harness and "sha256" in lane.load_panel(panel).get("dataset", {}))
+        lane.prepare(lane.default_cache(), name=harness, panels=own_data)
     found = server_files(files, kind, args.server_binary, say)
     found["model"], found["model_sha256"] = model_file(model, files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
@@ -605,7 +628,11 @@ def report(args: argparse.Namespace) -> int:
 def _grades(folder: Path, component: str) -> Dict[str, float]:
     report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
     metric = COMPONENTS[component]["metric"]
-    return {str(item["item_id"]): float((item.get("scores") or {}).get(metric, 0.0) >= 1.0) for item in report["items"]}
+    def earned(item: Mapping[str, Any]) -> float:
+        value = float((item.get("scores") or {}).get(metric, 0.0))
+        return value if COMPONENTS[component].get("continuous") else float(value >= 1.0)
+
+    return {str(item["item_id"]): earned(item) for item in report["items"]}
 
 
 def difference(first: Path, second: Path, components: List[str]) -> Dict[str, Any]:
@@ -676,7 +703,7 @@ def compare(args: argparse.Namespace) -> int:
                 result[-1]["first"], result[-1]["second"], found["index_difference"], found["interval"][0], found["interval"][1],
                 found["verdict"].replace("first", result[-1]["first"]).replace("second", result[-1]["second"])))
             for name, part in found["components"].items():
-                print("      %-10s %+5.1f (%+.1f to %+.1f)   right only for the first: %d, only for the second: %d, of %d" % (
+                print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first: %d, for the second: %d, of %d questions" % (
                     COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["only_first_right"], part["only_second_right"], part["questions"]))
     print("\nOne seed each: a difference can also come from the noise between two runs of one model, which these intervals do not cover.")
     if args.json:
