@@ -282,13 +282,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         BEHAVIOR["asked"] = BEHAVIOR.get("asked", 0) + 1
         if "fails_every" in BEHAVIOR and BEHAVIOR["asked"] % BEHAVIOR["fails_every"] == 0:  # once; the retry works
             return self.answer({"error": {"code": 500, "message": "busy"}}, 500)
-        broken = BEHAVIOR.get("breaks")  # a reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart
+        # A reply that cannot be parsed: llama-server answers 500, also when asked again and after a restart. With a "message" of its
+        # own it is any other failure of the server on one request, which lasts for "times" tries and is then over.
+        broken = BEHAVIOR.get("breaks")
         if broken and named(body["messages"]) == broken["question"] and len(body["messages"]) >= broken["messages"]:
             with open(MODEL + ".broken", "a+", encoding="utf-8") as count:
                 count.seek(0)
                 if len(count.read()) < broken["times"]:
                     count.write("x")
-                    return self.answer({"error": {"code": 500, "message": "Failed to parse input at pos 12", "type": "server_error"}}, 500)
+                    return self.answer({"error": {"code": 500, "message": broken.get("message", "Failed to parse input at pos 12"), "type": "server_error"}}, 500)
         with open(MODEL + ".requests", "a", encoding="utf-8") as log:
             log.write(json.dumps(body, sort_keys=True) + "\n")
         size = len(json.dumps(body["messages"]))
