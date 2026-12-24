@@ -3,7 +3,8 @@
 
   python3 scripts/capability_index.py plan   --model spark-x2.6-4b --tier standard
   python3 scripts/capability_index.py run    --model spark-x2.6-4b --tier standard
-  python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-standard
+  python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-standard
+  python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard
 
 One command asks one model the index's components and writes `index-report.txt`. Questions, prompts,
 answer reading and grading are the pinned public harnesses' own (EvalScope and Inspect). This command
@@ -86,6 +87,12 @@ MODELS: Dict[str, Dict[str, Any]] = {
         "url": HF + "Xylolabs/Spark-X2.6-4B-GGUF/resolve/51c4cb98f8a6177c32de8b520625a9e566fa5cdd/Spark-X2.6-4B-Q4_K_M.gguf",
         "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "top_k": 0},
                     "source": HF + "XHToken/Spark-X2.6-4B/blob/12ccdad6047e5a42fc84915b73ec854b50b6cba5/README.md"}},
+    "minicpm5-15b-a2.5b": {
+        "label": "minicpm5-15b-a2.5b-q4_k_m", "file": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", "bytes": 9115883936,
+        "sha256": "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523", "cards": "0",
+        "url": HF + "openbmb/MiniCPM5-15B-A2.5B-GGUF/resolve/b88a7997e986940c7c55bb6f584ff73d2322ae66/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+        "sampler": {"settings": {"temperature": 1.0, "top_p": 0.95, "min_p": 0.0},
+                    "source": HF + "openbmb/MiniCPM5-15B-A2.5B/blob/060a32668a2363f99451509bac436c103e7c5268/README.md"}},
     "ornith-1.5-35b-a3b": {
         "label": "ornith-1.5-35b-a3b-q4_k_m", "file": "Ornith-1.5-35B-Q4_K_M.gguf", "bytes": 21713463040,
         "sha256": "42739874cc2ccfdb8523b23fbe52e29b2a7555c8176737ca9ca0b5d59859d41f", "cards": "0,1",
@@ -588,6 +595,90 @@ def report(args: argparse.Namespace) -> int:
     return 0
 
 
+# Comparing models ----------------------------------------------------------------------------------------
+
+def _grades(folder: Path, component: str) -> Dict[str, float]:
+    report = json.loads((folder / "runs" / component / "report.json").read_text(encoding="utf-8"))
+    metric = COMPONENTS[component]["metric"]
+    return {str(item["item_id"]): float((item.get("scores") or {}).get(metric, 0.0) >= 1.0) for item in report["items"]}
+
+
+def difference(first: Path, second: Path, components: List[str]) -> Dict[str, Any]:
+    """First minus second on the same questions, per component and for the index, with 95% intervals.
+
+    Questions are paired, so what both models got right or wrong cancels out. The interval covers the choice of
+    questions, not the noise between two runs of one model.
+    """
+    parts: Dict[str, Dict[str, Any]] = {}
+    for component in components:
+        a, b = _grades(first, component), _grades(second, component)
+        if set(a) != set(b):
+            raise IndexError_("the two runs did not ask the same %s questions" % COMPONENTS[component]["name"])
+        deltas = [a[item] - b[item] for item in a]
+        mean = sum(deltas) / len(deltas)
+        variance = sum((delta - mean) ** 2 for delta in deltas) / max(1, len(deltas) - 1) / len(deltas)
+        parts[component] = {"difference": mean, "error": math.sqrt(variance), "questions": len(deltas),
+                            "only_first_right": sum(delta > 0 for delta in deltas), "only_second_right": sum(delta < 0 for delta in deltas)}
+    categories: Dict[str, List[Dict[str, Any]]] = {}
+    for component, part in parts.items():
+        categories.setdefault(COMPONENTS[component]["category"], []).append(part)
+    value = sum(sum(part["difference"] for part in ones) / len(ones) for ones in categories.values()) / len(categories)
+    error = math.sqrt(sum(sum(part["error"] ** 2 for part in ones) / len(ones) ** 2 for ones in categories.values())) / len(categories)
+    low, high = 100 * (value - 1.96 * error), 100 * (value + 1.96 * error)
+    return {"index_difference": round(100 * value, 1), "interval": [round(low, 1), round(high, 1)],
+            "verdict": "first is higher" if low > 0 else "second is higher" if high < 0 else "no clear difference",
+            "components": {name: {**part, "difference": round(100 * part["difference"], 1),
+                                  "interval": [round(100 * (part["difference"] - 1.96 * part["error"]), 1), round(100 * (part["difference"] + 1.96 * part["error"]), 1)]}
+                           for name, part in parts.items()}}
+
+
+def compare(args: argparse.Namespace) -> int:
+    folders = [Path(name).resolve() for name in args.runs]
+    summaries = []
+    for folder in folders:
+        if not (folder / "index-report.json").is_file():
+            raise IndexError_("there is no index report in %s" % folder)
+        summaries.append(json.loads((folder / "index-report.json").read_text(encoding="utf-8")))
+    first = summaries[0]["setup"]
+    for summary in summaries[1:]:
+        for key, words in (("panels", "panels"), ("reply_limits", "reply limits"), ("protocol", "mode")):
+            if summary["setup"].get(key) != first.get(key):
+                raise IndexError_("these runs differ in their %s, so their scores cannot be set side by side" % words)
+    components = [one["component"] for one in summaries[0]["components"]]
+    usable = [name for name in components if all(next(one for one in summary["components"] if one["component"] == name)["counted"] for summary in summaries)]
+    print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
+    print("%-30s %-22s %s" % ("model", "index", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
+    for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
+        index = summary["index"]
+        cells = []
+        for name in components:
+            one = next(item for item in summary["components"] if item["component"] == name)
+            cells.append("%-22s" % ("%5.1f (%4.1f to %4.1f)%s" % (100 * one["score"], 100 * one["interval"][0], 100 * one["interval"][1], "" if one["counted"] else "*")
+                                    if one["score"] is not None else "no score"))
+        shown = "%5.1f (%4.1f to %4.1f)%s" % (index["value"], index["interval"][0], index["interval"][1], "" if index.get("complete") else " PARTIAL") if index["value"] is not None else "none"
+        print("%-30s %-22s %s" % (summary["setup"]["model"]["label"][:30], shown, "  ".join(cells)))
+    if len(usable) < len(components):
+        print("\n* or no score: not counted in that model's index. Differences below use only: %s" % (", ".join(usable) or "nothing"))
+    if not usable:
+        return 2
+    print("\nDifferences on the same questions (first minus second):")
+    result = []
+    for a in range(len(folders)):
+        for b in range(a + 1, len(folders)):
+            found = difference(folders[a], folders[b], usable)
+            result.append({"first": summaries[a]["setup"]["model"]["label"], "second": summaries[b]["setup"]["model"]["label"], **found})
+            print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s" % (
+                result[-1]["first"], result[-1]["second"], found["index_difference"], found["interval"][0], found["interval"][1],
+                found["verdict"].replace("first", result[-1]["first"]).replace("second", result[-1]["second"])))
+            for name, part in found["components"].items():
+                print("      %-10s %+5.1f (%+.1f to %+.1f)   right only for the first: %d, only for the second: %d, of %d" % (
+                    COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["only_first_right"], part["only_second_right"], part["questions"]))
+    print("\nOne seed each: a difference can also come from the noise between two runs of one model, which these intervals do not cover.")
+    if args.json:
+        write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs": result})
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -607,9 +698,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             sub.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
     shown = commands.add_parser("report")
     shown.add_argument("--output", required=True)
+    both = commands.add_parser("compare", help="Set the reports of several models side by side, with paired differences.")
+    both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
+    both.add_argument("--json", help="Also write the differences to this file.")
     args = parser.parse_args(argv)
     try:
-        return {"plan": plan, "run": run, "report": report}[args.command](args)
+        return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
         print("capability index: %s" % error, file=sys.stderr)
         return 2

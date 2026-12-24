@@ -191,6 +191,33 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(hours["quick"], round((300 + 280 + 460) / 3600, 2))
             self.assertEqual(hours["full"], round(10 * (300 + 1000 + 460) / 3600, 2))
 
+    def test_two_models_are_compared_on_the_same_questions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            strong, weak, other = Path(temporary) / "strong", Path(temporary) / "weak", Path(temporary) / "other"
+            for folder, passed in ((strong, (24, 24, 30)), (weak, (12, 12, 12))):
+                self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", passed[0], [500] * 30, 16384))
+                self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
+                self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
+                index.write_report(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}}, {})
+            found = index.difference(strong, weak, list(index.COMPONENTS))
+            # Instructions: 80 - 40. Reasoning: the mean of (24 - 12) / 28 and (30 - 12) / 46. The index is the mean of the two.
+            self.assertEqual(found["index_difference"], round(100 * ((24 - 12) / 30 + ((24 - 12) / 28 + (30 - 12) / 46) / 2) / 2, 1))
+            self.assertEqual(found["verdict"], "first is higher")
+            self.assertEqual(found["components"]["ifbench"]["only_first_right"], 12)
+            self.assertEqual(index.difference(weak, strong, list(index.COMPONENTS))["verdict"], "second is higher")
+            self.assertEqual(index.difference(strong, strong, list(index.COMPONENTS))["verdict"], "no clear difference")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(index.main(["compare", str(weak), str(strong)]), 0)
+            text = out.getvalue()
+            self.assertLess(text.index("strong"), text.index("weak"))  # the higher index first
+            self.assertIn("weak  vs  strong:  index -", text)
+            self.assertIn("->  strong is higher", text)
+            # Another reply limit is another measurement.
+            self.write(other, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 12, [500] * 30, 8192))
+            index.write_report(other, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}}, {})
+            self.assertEqual(index.main(["compare", str(strong), str(other)]), 2)
+
     def test_no_report_at_all_gives_no_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})

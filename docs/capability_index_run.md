@@ -7,6 +7,7 @@ writes one report with an index number. It works from a plain checkout: no insta
 python3 scripts/capability_index.py plan --model spark-x2.6-4b --tier standard
 python3 scripts/capability_index.py run --model spark-x2.6-4b --tier quick
 python3 scripts/capability_index.py report --output index-runs/spark-x2.6-4b-q4_k_m-quick
+python3 scripts/capability_index.py compare index-runs/model-a-quick index-runs/model-b-quick
 ```
 
 `plan` shows what would be asked and changes nothing. `run` begins, or continues a run that was stopped.
@@ -87,8 +88,8 @@ replies cut off) or could be smaller (nothing gained in the last step) without a
 
 ## Models
 
-Three files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b` and
-`ornith-1.5-35b-a3b`, all Q4_K_M. Any other GGUF file takes a small JSON file as `--model`:
+Four files are listed with their digest and the sampler from their card: `lfm3-1.7b`, `spark-x2.6-4b`,
+`minicpm5-15b-a2.5b` and `ornith-1.5-35b-a3b`, all Q4_K_M. Any other GGUF file takes a small JSON file as `--model`:
 
 ```json
 {"label": "my-model-q4_k_m",
@@ -147,6 +148,21 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
   published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro asks without worked examples
   and reads answers differently from the benchmark's authors.
 
+## Comparing models
+
+```bash
+python3 scripts/capability_index.py compare index-runs/model-a-standard index-runs/model-b-standard index-runs/model-c-standard
+```
+
+Prints the models in the order of their index, each score with its interval, and for every pair the difference
+on the same questions: for the index and for each component, with a 95% interval and how many questions only one
+of the two got right. A pair counts as different only when that interval excludes zero. Otherwise it says "no
+clear difference", which is the usual answer on the quick tier.
+
+It refuses runs that differ in panels, reply limits or mode, because those are different measurements. A component
+that one of the models has no counted score for is left out of all differences. With one seed each, a difference
+can also come from the noise between two runs of one model, which the intervals do not cover.
+
 ## Stopping and continuing
 
 Ctrl-C once stops in order within seconds. The same command continues: finished replies are kept. A run whose
@@ -158,5 +174,5 @@ To change the setup (slots, limits, seed, cards or model file), choose another `
 ## Not here yet
 
 - Terminal-Bench, SciCode, MRCR and tool use as components.
-- More than one seed, and comparisons between models with intervals of the difference.
+- More than one seed.
 - Sending the report to the Hub.
