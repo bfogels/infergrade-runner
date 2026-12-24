@@ -182,6 +182,16 @@ class ConversationTests(unittest.TestCase):
         endless = self.ingest(talk("7", rounds=(("And then?", [], "Then nothing."),) * tau2.ROUNDS, last=None, score="I", why="The retail database does not match"))[0]
         self.assertEqual((endless["finish_reason"], endless["status"], endless["rounds"], endless["hit_token_cap"]), ("message_limit", "graded", 100, True))
         unknown = "a_conversation_ended_without_a_closing_word_or_a_known_limit"
+        # A conversation that a limit stopped keeps the harness's grade, also when that is a pass: the task needed no change, and the
+        # agent that never stopped calling changed nothing. The summary says how many passes are of that kind.
+        looped = talk("9", rounds=(("Go on.", [["find_user", {"name": "Ann"}]] * 5, None),), last=None, limit="turn", score="C")
+        panel = dict(self.panel, item_sha256=[self.panel["item_sha256"][0], tau2.facts(looped)["item_sha256"]])
+        write_log(self.logs, [talk("7"), looped])
+        items = lane.ingest(self.logs, "m", panel, [], CAP)
+        shown = lane.summarize(items, ("correct",))
+        self.assertEqual((items[1]["finish_reason"], items[1]["scores"], items[1]["hit_token_cap"], shown["scores"]["correct"]["passed"], shown["conversations"]["passed_on_a_limit"]),
+                         ("turn_limit", {"correct": 1.0}, True, 2, 1))
+        self.assertEqual(lane.summarize(self.ingest(*self.good), ("correct",))["conversations"]["passed_on_a_limit"], 0)
         for change, wanted, why in (({"last": None}, "unfinished", unknown), ({"error": {"message": "boom"}}, "error", None), ({"limit": "time"}, "stop", unknown), ({"limit": "token"}, "stop", unknown)):
             item = self.ingest(talk("7", **change), self.good[1])[0]
             self.assertEqual((item["status"], item["scores"], item["model_reply"], item["finish_reason"], item["no_outcome"]), ("ungraded", None, False, wanted, why), change)

@@ -677,6 +677,9 @@ def summary(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
             "failed_because_of": dict(sorted(Counter(item["grading_note"] for item in done if item["grading_note"]).items())),
             # In this benchmark every task begins with looking the customer up, so a pass without any call was not earned by the agent.
             "passed_without_a_tool_call": sum(not item["tool_calls"] for item in passed),
+            # The harness grades a conversation that a limit stopped as it stands. On a task that needs no change, an agent that never
+            # stopped calling passes.
+            "passed_on_a_limit": sum(item["finish_reason"] in ("turn_limit", "message_limit") for item in passed),
             "customer": {**{name: total([item["customer"][name] for item in done]) for name in ("input_tokens", "output_tokens", "response_seconds")},
                          **{name: sum(item["customer"][name] for item in done) for name in ("replies", "replies_cut_off", "replies_cut_by_the_context", "failed_attempts")}},
             "by_category": {name: {"scheduled": sum(item["stratum"] == name for item in items),
