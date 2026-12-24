@@ -319,6 +319,11 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if not path.is_file():
         return result
     report = json.loads(path.read_text(encoding="utf-8"))
+    regraded = folder / "rescore.json"
+    if regraded.is_file() and not str(result.get("regrade") or "").startswith("failed"):  # what the lane left in the folder decides
+        second = json.loads(regraded.read_text(encoding="utf-8"))
+        result["regrade"] = "matches" if second.get("harness_regrade_identical") and second.get("authors_scorer_identical") is not False else "differs"
+        result["regraded_by"] = "the harness and the authors' scorer" if second.get("authors_scorer_identical") is not None else "the harness"
     summary, items = report["summary"], [item for item in report["items"] if "output_tokens" in item]
     limit = report["identity"]["limits"]["output_tokens_per_item"]
     passed = [item for item in items if (item.get("scores") or {}).get(spec["metric"], 0) >= 1.0]
@@ -356,8 +361,8 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, which the harness then grades as answer" % one["thinking_in_answers"])
     elif one["thinking_in_answers"]:
         said.append("%d replies hold thinking text inside the answer; the score can be off by that many questions" % one["thinking_in_answers"])
-    if one.get("regrade") not in (None, "matches"):
-        said.append("the offline regrade %s" % one["regrade"])
+    if one.get("regrade") != "matches":
+        said.append("the offline regrade %s" % (one.get("regrade") or "has not run"))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions:
         said.append("%d of %d replies were cut off at %s tokens, so the reply limit may decide this score" % (one["cut_off"], questions, format(one["reply_limit"], ",")))
     if one["interval"][0] <= one["floor"] and one["floor"] > 0:
@@ -447,7 +452,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines += ["", "%-10s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
-        state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, regrade %s" % one.get("regrade")
+        state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
         if one["state"] == "complete" and not one["counted"]:
             state = "NOT COUNTED, see below"
         if one.get("problem"):
@@ -478,8 +483,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
 
 
 def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
-    results = [component_result(component, panel, output / "runs" / component, notes.get(component, {}))
-               for component, panel in setup["panels"].items()]
+    results = [component_result(component, setup["panels"][component], output / "runs" / component, notes.get(component, {}))
+               for component in COMPONENTS if component in setup["panels"]]
     summary = {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
     write_json_atomic(str(output / "index-report.json"), summary)

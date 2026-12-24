@@ -102,10 +102,12 @@ class PlanTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    def write(self, folder, component, report):
+    def write(self, folder, component, report, regrade=True):
         target = folder / "runs" / component
         target.mkdir(parents=True)
         (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        if regrade is not None and report["state"] == "complete":  # as the lane leaves it after `rescore`
+            (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
 
     def setup(self, tier="quick"):
         return {"tier": tier, "panels": index.TIERS[tier], "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
@@ -117,7 +119,9 @@ class ReportTests(unittest.TestCase):
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192))
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
-            summary = index.write_report(folder, self.setup(), {name: {"regrade": "matches"} for name in index.COMPONENTS})
+            summary = index.write_report(folder, self.setup(), {})
+            self.assertEqual([(one["component"], one["regrade"]) for one in summary["components"]],
+                             [("ifbench", "matches"), ("mmlu_pro", "matches"), ("bbeh_mini", "matches")])  # in the index's order
             # Two categories of equal weight: instructions is IFBench alone, reasoning is the mean of the other two.
             self.assertEqual(summary["index"]["value"], round((50.0 + (75.0 + 50.0) / 2) / 2, 1))
             self.assertEqual(summary["index"]["categories_measured"], 2)
@@ -152,9 +156,9 @@ class ReportTests(unittest.TestCase):
             # IFBench: 3 of 30 replies with thinking text in the answer. MMLU-Pro: at the floor, 4 unread, a failed regrade.
             # BBEH mini: 8 of 46 cut off, and no reply shows thinking.
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
-            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 4, [300] * 28, 8192, unread=4))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 4, [300] * 28, 8192, unread=4), regrade=False)
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 38 + [16384] * 8, 16384, thought=0))
-            summary = index.write_report(folder, self.setup(), {"mmlu_pro": {"regrade": "differs"}, "ifbench": {"regrade": "matches"}, "bbeh_mini": {"regrade": "matches"}})
+            summary = index.write_report(folder, self.setup(), {})
             by_name = {one["component"]: one for one in summary["components"]}
             self.assertFalse(by_name["ifbench"]["counted"])
             self.assertEqual(summary["index"]["components_missing"], ["ifbench"])
