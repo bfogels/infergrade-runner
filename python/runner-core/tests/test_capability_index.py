@@ -1209,6 +1209,32 @@ class RunTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(index.main(["report", "--output", str(self.root / "run")]), 0)  # and the report written again says the same
         self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
+        self.assertIn("Runner def · IFBench asked by another version, abc", (self.root / "run/index-report.html").read_text())  # and the page says it too
+
+    def test_the_version_that_asked_a_component_survives_a_call_that_could_not_prepare_it(self):
+        self.assertEqual(self.call()[0], 0)  # all three asked by abc
+        self.unprepared = {"ifbench": "could not be prepared: no network"}
+        with mock.patch.object(index, "commit", lambda: "def"):
+            self.assertEqual(self.call()[0], 0)  # nothing is asked again; IFBench could not even be prepared
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual([(one["commit"], one["score"] is not None, one["problem"]) for one in summary["components"]], [("abc", True, None)] * 3)
+        self.assertIn("Runner    def\n          IFBench, MMLU-Pro, BBEH mini asked by another version, abc\n", (self.root / "run/index-report.txt").read_text())
+
+    def test_a_folder_from_before_versions_were_noted_names_the_version_of_its_last_call(self):
+        self.interrupt = "mmlu_pro"
+        self.assertEqual(self.call()[0], 3)
+        saved = self.root / "run/index-run.json"
+        record = json.loads(saved.read_text())
+        for note in record["notes"].values():  # as an older version of this command left the folder
+            note.pop("commit", None)
+        saved.write_text(json.dumps(record))
+        self.interrupt = None
+        with mock.patch.object(index, "commit", lambda: "def"):
+            self.assertEqual(self.call()[0], 0)
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        # IFBench was finished by the earlier call, whose version the folder had saved. The other two were asked now.
+        self.assertEqual([one["commit"] for one in summary["components"]], ["abc", "def", "def"])
+        self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
 
     def test_a_model_that_does_not_load_at_all_is_tried_down_to_one_and_named(self):
         self.room = 0

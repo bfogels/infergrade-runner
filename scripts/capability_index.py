@@ -811,6 +811,15 @@ def duration(seconds: Optional[float]) -> str:
     return "%d min" % round(seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
 
 
+def other_versions(summary: Mapping[str, Any]) -> List[str]:
+    """Components that another version of this command asked than the one named as the run's, a line for each version."""
+    others: Dict[str, List[str]] = {}
+    for one in summary["components"]:
+        if one.get("commit") and one["commit"] != summary["setup"]["commit"]:
+            others.setdefault(one["commit"], []).append(one["name"])
+    return ["%s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()]
+
+
 def text_report(summary: Mapping[str, Any]) -> str:
     index, setup = summary["index"], summary["setup"]
     lines = ["InferGrade capability index, experimental candidate (%s)" % index["index"], "",
@@ -819,11 +828,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
              "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s" % (
                  setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"]),
              "Runner    %s" % (setup["commit"] or "unknown")]
-    others: Dict[str, List[str]] = {}
-    for one in summary["components"]:
-        if one.get("commit") and one["commit"] != setup["commit"]:
-            others.setdefault(one["commit"], []).append(one["name"])
-    lines += ["          %s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()] + [""]
+    lines += ["          " + line for line in other_versions(summary)] + [""]
     if index["value"] is None:
         lines.append("INDEX     none: no component is counted (%s)" % "; ".join("%s: %s" % (one["name"], one["why_not_counted"]) for one in summary["components"]))
     else:
@@ -913,6 +918,7 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     for one in results:
         if not one["counted"]:
             one["why_not_counted"] = why_not_counted(one)
+    summary["other_versions"] = other_versions(summary)
     return summary
 
 
@@ -1060,9 +1066,10 @@ def run(args: argparse.Namespace) -> int:
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
              "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
-    saved = output / "index-run.json"
+    saved, earlier = output / "index-run.json", None
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
+        earlier = before.get("commit")  # the version of the last call in this folder
         same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns", "hours")
         # A folder from before `hours` was saved may continue. Every other key counts also when it is absent.
         changed = [key for key in same if before.get(key) != setup.get(key) and not (key == "hours" and key not in before)]
@@ -1073,16 +1080,21 @@ def run(args: argparse.Namespace) -> int:
         setup["panels"] = {**before["panels"], **panels}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
+    # A folder can be continued after an update. Then each component names the version that asked it last. A component that
+    # was asked before versions were noted for each one gets the version of the folder's last call: it was asked by that one or an earlier one.
+    for name in setup["panels"]:
+        if earlier and (output / "runs" / name / "run.json").is_file() and not notes.get(name, {}).get("commit"):
+            notes.setdefault(name, {})["commit"] = earlier
     write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
     started = time.monotonic()
     for number, (component, panel) in enumerate(panels.items(), 1):
         say("[%d of %d] %s, %s" % (number, len(panels), COMPONENTS[component]["name"], panel))
-        if component in unprepared:
-            notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
+        asked_by = notes.get(component, {}).get("commit")
+        if component in unprepared:  # what was asked earlier stays, and so does the version that asked it
+            notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component], **({"commit": asked_by} if asked_by else {})}
         else:
             folder, at_once = output / "runs" / component, slots
-            # A folder can be continued after an update. Then each component names the version that asked it last.
-            record, asked_by = folder / "run.json", notes.get(component, {}).get("commit")
+            record = folder / "run.json"
             before_call = record.read_bytes() if record.is_file() else None
             if settled_slots(folder):  # an earlier call found that the cards hold fewer at once
                 at_once = min(slots, settled_slots(folder))

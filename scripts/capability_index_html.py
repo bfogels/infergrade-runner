@@ -282,8 +282,9 @@ def page(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.</p>' % escape(
             ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())))
-    out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s</p></section>' % (
-        escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown")))
+    out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s%s</p></section>' % (
+        escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown"),
+        escape("".join(" · " + line for line in summary.get("other_versions") or []))))
     out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
                "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p></div></body></html>")
     return "\n".join(out)
