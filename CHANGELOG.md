@@ -7,6 +7,37 @@ incremental changes only — see the git history.
 
 ## Unreleased
 
+- Experimental, `public-benchmark` lane: **a score is held back only where the number itself is wrong.** What
+  used to cost a run or a comparison its result is now a caveat beside it, as a named field and in words.
+  - **A few items without a grade no longer cost a run its score.** Each counts as not right, as a reply cut off
+    before its answer does. At most one item in twenty, one on a panel of fewer than twenty, and never more than
+    half the width of the score's own 95% interval. `summary.without_a_grade` says how many, of which kind, and
+    what the scores would be if all had been right, and the report's `caveats` says it in a sentence. More than
+    that leaves no score, by name (`too_many_items_without_a_grade`, with `no_score` in words): a grader that
+    graded nothing is no 0%. An item recorded twice still leaves none. SciCode still needs every problem graded.
+  - **`rescore` says which kind of failure it was.** It raises `RescoreError` with `kind`
+    `report_contradicts_its_saved_files`, where the number is in doubt, or `could_not_run`, where nothing is known
+    against it: no prepared harness, out of time, a run of another Runner version. It leaves both in the run's
+    folder as `rescore-failed.json` for commands that ask no harness.
+  - **`compare` and `scripts/setup_effects.py`** take a run whose regrade is missing or could not run, and name
+    it in `caveats`. Over 10% of replies cut off withhold a result only if counting them as lost or as won
+    changes it, and then the report says what each way gives. Many empty replies, thinking that was switched off
+    and is there, and thinking that was switched on and is not, are caveats. Still refused: a regrade that gave
+    other grades, a server that Runner did not start, runs that differ in more than the setup. Code that calls
+    `public_harness_compare.compare` without `with_caveats` keeps the earlier rules.
+  - **AutomationBench:** a task that the context ended keeps the benchmark's own grade, with a caveat. Tasks
+    without a usable grade fall under the rule above. A server that kept failing still leaves no score, and the
+    same command now continues from that task. A run stops asking once it cannot have a score.
+  - **AutomationBench, fixed:** the server's log could give a generation to the wrong task and still pass its
+    own check, so it is now read by the lengths of the requests too, and says nothing where two readings fit.
+    `request_timeout_seconds` reaches the benchmark's client, which gave up after 600 seconds whatever the
+    request said. A reply of the model's that held words such as "context length" could pass for a server's
+    refusal. One saved state that cannot be loaded again no longer makes a whole run impossible to regrade.
+    A run that was stopped inside a task and continued is no longer refused by the reader of index components.
+  - **This changes `lane_sha256`,** the digest of the lane's code in every run's identity. Runs made before
+    cannot be continued or compared with runs made after. Finish and compare earlier runs with the Runner
+    version that made them.
+  See `docs/public_harness_lane.md`, `docs/setup_effects.md` and `docs/automation_bench.md`.
 - Experimental: LiveCodeBench in the `public-benchmark` lane, as three nested panels of 30, 90 and 168 of the
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say

@@ -135,35 +135,47 @@ class TaskTests(unittest.TestCase):
 
     def test_every_ending_is_named_and_a_servers_failure_leaves_no_outcome(self):
         endless = tuple(("api_search", {"query": "more"}) for _ in range(automation.TURNS))
-        for change, ended, status, why in (
-                ({}, "stop", "graded", None),
+        context = "a_task_did_not_fit_the_context"
+        for change, ended, status, why, caveat in (
+                ({}, "stop", "graded", None, None),
                 # The benchmark's own budget of 50 replies. It grades the task as it stands, and its closing reply is not in its count.
-                ({"calls": endless, "last": None, "endings": ["tool_calls"] * 49}, "turn_limit", "graded", None),
-                # llama-server's refusal of a request that is longer than its context, as the benchmark records it.
-                ({"last": None, "error": OVERFLOW}, "context", "ungraded", "a_task_did_not_fit_the_context"),
+                ({"calls": endless, "last": None, "endings": ["tool_calls"] * 49}, "turn_limit", "graded", None, None),
+                # llama-server's refusal of a request that is longer than its context, as the benchmark records it. The benchmark graded the
+                # state that the task had reached, and that grade stands with a caveat.
+                ({"last": None, "error": OVERFLOW}, "context", "graded", None, context),
                 # A harness that recognises the refusal stops the task without an error. Then the task holds fewer replies than its budget.
-                ({"last": None}, "context", "ungraded", "a_task_did_not_fit_the_context"),
-                ({"last": None, "error": "ModelError() -> APIConnectionError('Connection error.')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply"),
-                ({"last": None, "error": "ModelError() -> InternalServerError('Error code: 500 - busy')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply")):
+                ({"last": None}, "context", "graded", None, context),
+                ({"last": None, "error": "ModelError() -> APIConnectionError('Connection error.')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply", None),
+                ({"last": None, "error": "ModelError() -> InternalServerError('Error code: 500 - busy')"}, "error", "ungraded", "the_server_kept_failing_on_one_reply", None)):
             task = saved("sales.a", **change)
             item = self.ingest(task, saved("marketing.a"))[0]
-            self.assertEqual((item["finish_reason"], item["status"], item["no_outcome"], item["model_reply"]), (ended, status, why, why is None), change)
-            self.assertEqual(item["hit_token_cap"], ended == "turn_limit")
+            self.assertEqual((item["finish_reason"], item["status"], item["no_outcome"], item["model_reply"], item["caveat"]), (ended, status, why, why is None, caveat), change)
+            self.assertEqual(item["scores"], {"pass_rate": 0.0, "partial_credit": 0.5} if status == "graded" else None, "the benchmark's own grade of the state as it stood")
+            self.assertEqual(item["hit_token_cap"], ended in ("turn_limit", "context"), "more room could have let the task go on")
             items = lane.ingest(self.work, "m", self.panel, [], CAP)
+            # Only a server's failure ends the run by its own name. Every other task without a grade is left to the lane's rule for such items.
             self.assertEqual((automation.no_outcome(items), automation.log_problem(self.work, items, True), automation.log_problem(self.work, items, False)), (why,) * 3)
-            self.assertEqual(lane.summarize(items, automation.METRICS)["tasks"]["ended"], {ended: 1, "stop": 1} if ended != "stop" else {"stop": 2})
+            summary = lane.summarize(items, automation.METRICS)
+            self.assertEqual(summary["tasks"]["ended"], {ended: 1, "stop": 1} if ended != "stop" else {"stop": 2})
+            self.assertEqual(summary["tasks"].get("graded_where_the_context_ended"), 1 if caveat else None, "named only where there is one")
 
     def test_an_empty_or_unreadable_reply_is_the_models_failure_and_the_benchmarks_grade_stands(self):
         empty = "EmptyModelResponseError('Model returned no content, reasoning, and did not call any tools')"
         unread = "ModelError() -> InternalServerError('Error code: 500 - Failed to parse input at pos 12: <tool_call>')"
-        for error, ended, generations in ((empty, "empty_reply", 3), (unread, "unreadable_reply", 2)):
-            # The benchmark asked a third time. An empty reply was generated and then refused by the benchmark. An unreadable one never reached it.
+        for error, ended, generations, tries in ((empty, "empty_reply", 3, 0), (unread, "unreadable_reply", 2, 40)):
+            # The benchmark asked a third time. An empty reply was generated and then refused by the benchmark. An unreadable one never reached it:
+            # the server generated it at each of the benchmark's tries, and those generations belong to no reply.
             task = saved("sales.a", last=None, error=error, perf={"model_time_s": 1.0, "model_calls": generations, "tool_time_s": 0.5, "tool_calls": 2})
-            item = self.ingest(task, logged=[(100, 7)] * generations)[0]
-            self.assertEqual((item["status"], item["scores"], item["finish_reason"], item["no_outcome"], item["replies"]),
-                             ("graded", {"pass_rate": 0.0, "partial_credit": 0.5}, ended, None, generations), error)
+            item = self.ingest(task, logged=[(100 * (number + 1), 7) for number in range(generations)] + [(300, 50)] * tries)[0]
+            self.assertEqual((item["status"], item["scores"], item["finish_reason"], item["no_outcome"], item["replies"], item["generations_passed_over"]),
+                             ("graded", {"pass_rate": 0.0, "partial_credit": 0.5}, ended, None, generations, tries), error)
             self.assertEqual(item["empty_answer"], ended == "empty_reply")
             self.assertEqual(lane.summarize([item], automation.METRICS)["tasks"]["graded_after_an_error_of_the_model"], 1)
+        # What the model wrote decides nothing about whose failure it was: the server's error quotes the reply, and here the reply holds the
+        # words of a refusal for want of context.
+        quoted = "ModelError() -> InternalServerError('Error code: 500 - Failed to parse input at pos 12: <tool_call>{\"name\": \"api_search\", \"arguments\": {\"query\": \"zoom meeting context length')"
+        item = self.ingest(saved("sales.a", last=None, error=quoted, perf={"model_time_s": 1.0, "model_calls": 2, "tool_time_s": 0.5, "tool_calls": 2}))[0]
+        self.assertEqual((item["finish_reason"], item["status"], item["no_outcome"], item["caveat"]), ("unreadable_reply", "graded", None, None))
 
     def test_a_reply_that_was_cut_off_is_counted_whether_or_not_the_benchmark_kept_its_ending(self):
         # The second reply was cut off at the limit, and the server said so.
@@ -179,7 +191,8 @@ class TaskTests(unittest.TestCase):
         for change, logged in (({"endings": ["tool_calls", "length"], "usage": {"input_tokens": 20, "output_tokens": 47}}, [(100, 7), (200, 40), (300, 7)]),
                                ({}, [(100, 7), (200, 7), (32761, 7)])):
             item = self.ingest(saved("sales.a", **change), logged=logged)[0]
-            self.assertEqual((item["replies_cut_by_the_context"], item["status"], item["no_outcome"], item["hit_token_cap"]), (1, "ungraded", "a_task_did_not_fit_the_context", True))
+            self.assertEqual((item["replies_cut_by_the_context"], item["status"], item["no_outcome"], item["caveat"], item["hit_token_cap"]),
+                             (1, "graded", None, "a_task_did_not_fit_the_context", True), "the benchmark went on and graded the task: its grade stands, with the caveat")
         # A reply longer than its limit means that the limit was ignored.
         item = self.ingest(saved("sales.a"), logged=[(100, 7), (200, 7), (300, CAP + 1)])[0]
         self.assertEqual((item["status"], item["no_outcome"]), ("ungraded", "a_task_ended_in_no_known_way"))
@@ -193,7 +206,7 @@ class TaskTests(unittest.TestCase):
                          "the lane's own check goes on to the sampler: every length was found")
         for logged, accounted in ((whole[:4], [True, False]),        # a generation is missing at the end
                                   ([(100, 7), (200, 8), (300, 9), (100, 7), (200, 9)], [False, False]),  # a length is not what the benchmark counted
-                                  ([(100, 8)] + whole, [False, False]),  # one more than the task had replies, so every later task is in doubt too
+                                  ([(50, 8)] + whole, [False, False]),  # one more than the task had replies, so every later task is in doubt too
                                   (whole + [(100, 7), (200, 7)], [True, True])):  # what a task left behind that was under way when the run stopped
             items = self.ingest(*pair, logged=logged)
             self.assertEqual([item["no_outcome"] is None for item in items[:2]], accounted, logged)
@@ -212,6 +225,131 @@ class TaskTests(unittest.TestCase):
             (self.out / missing).unlink()
             self.assertEqual({item["no_outcome"] for item in lane.ingest(self.work, "m", self.panel, [], CAP)[:2]}, {"server_log_does_not_account_for_every_reply"})
 
+    def read(self, tasks, logged, **how):
+        """What the lane takes from the log for each saved task: (its replies' lengths, generations passed over, why it has no outcome)."""
+        return [(item.get("reply_tokens"), item.get("generations_passed_over"), item["no_outcome"]) for item in self.ingest(*tasks, logged=logged, **how)[:len(tasks)]]
+
+    def test_a_generation_that_no_reply_owns_is_never_given_to_a_task(self):
+        """A request that was asked again left a generation behind: the server made a reply that it could not hand over, or the client gave up
+        on it. The benchmark's own sums cannot show it, because a task's closing reply is in none of them."""
+        doubt = "server_log_does_not_account_for_every_reply"
+        one = [saved("%s.a" % domain, calls=()) for domain in automation.DOMAINS]  # six tasks of one reply in words: nothing that the benchmark counted
+        three = saved("sales.a")  # two replies with a call, counted by the benchmark, and closing words
+        # A try of 100 tokens before the closing reply of the first task, which was asked again with the same request.
+        stray = [(100, 7), (200, 7), (300, CAP), (300, 9), (100, 5)]
+        # Every task was asked, so nothing may be left over: the one reading that fits passes the try over.
+        self.assertEqual(self.read([three, *one[1:]], stray + [(110, 4), (120, 3), (130, 2), (140, 1)]), [([7, 7, 9], 1, None), ([5], 0, None), ([4], 0, None), ([3], 0, None), ([2], 0, None), ([1], 0, None)])
+        # The run was stopped after the second task. The try can be the closing reply and the closing reply the next task's only one, with
+        # what follows left by a task that was under way. Both readings fit, so nothing is said about either task: no reply is called cut off.
+        self.assertEqual(self.read([three, one[1]], stray), [([], 0, doubt), ([], 0, doubt)])
+        # A try before a reply that is not the task's last is passed over in any attempt: the task still has a longer request to come.
+        self.assertEqual(self.read([three, one[1]], [(100, 7), (200, 50), (200, 7), (300, 9), (100, 5)]), [([7, 7, 9], 1, None), ([5], 0, None)])
+        # After a reply that the server could not read, the tries of that request stay in the log: 40 here. The tasks after it take none of them.
+        unread = "ModelError() -> InternalServerError('Error code: 500 - Failed to parse input at pos 12: <tool_call>')"
+        bad = saved("sales.a", last=None, error=unread, perf={"model_time_s": 1.0, "model_calls": 2, "tool_time_s": 0.5, "tool_calls": 2})
+        tries = [(100, 7), (200, 7)] + [(300, 50)] * 40
+        self.assertEqual(self.read([bad, one[1], saved("operations.a")], tries + [(110, 5), (100, 7), (200, 7), (300, 7)]), [([7, 7], 40, None), ([5], 0, None), ([7, 7, 7], 0, None)])
+        self.assertEqual(self.read([bad, *one[1:]], tries + [(110, 5), (120, 6), (130, 4), (140, 3), (150, 2)]), [([7, 7], 40, None), ([5], 0, None), ([6], 0, None), ([4], 0, None), ([3], 0, None), ([2], 0, None)])
+        # A generation that is left over although every task was asked to its end lies somewhere unknown: nothing is said about any task.
+        self.assertEqual(self.read(one, [(100 + number, 5) for number in range(7)]), [([], 0, doubt)] * 6)
+        self.assertEqual(self.read(one, [(100 + number, 5) for number in range(6)]), [([5], 0, None)] * 6)
+        # The same in a run that was stopped is what the task under way left behind, as before.
+        self.assertEqual(self.read(one[:5], [(100 + number, 5) for number in range(7)]), [([5], 0, None)] * 5)
+        # A task's requests grow. A block that does not is not one task's.
+        self.assertEqual(self.read([three], [(300, 7), (200, 7), (100, 9)]), [([], 0, doubt)])
+
+    def test_two_tasks_whose_first_requests_have_one_length_are_not_taken_for_a_request_asked_again(self):
+        doubt = "server_log_does_not_account_for_every_reply"
+        one = [saved("%s.a" % domain, calls=()) for domain in automation.DOMAINS]
+        same = [(100, 5), (100, 6), (100, 4), (100, 3), (100, 2), (100, 1)]  # six prompts of one length, by chance
+        self.assertEqual(self.read(one, same), [([made], 0, None) for _request, made in same], "every task was asked and nothing is left over, so nothing was asked again")
+        # In a run that was stopped with a task under way, a longer task after them settles it: read as tries, its requests would not grow.
+        self.assertEqual(self.read([*one[:2], saved("operations.a")], same[:2] + [(100, 7), (200, 7), (300, 7), (100, 9)]), [([5], 0, None), ([6], 0, None), ([7, 7, 7], 0, None)])
+        # Without one, the last of them can be the first asked again, and what follows the task under way. Nothing is said from there on.
+        self.assertEqual(self.read(one[:3], same[:3] + [(100, 9)]), [([5], 0, None), ([6], 0, None), ([], 0, doubt)])
+        self.assertEqual(self.read(one[:3], same[:3]), [([5], 0, None), ([6], 0, None), ([4], 0, None)], "with nothing left over there is nothing to pass over")
+
+    def test_tasks_without_a_usable_grade_count_as_not_passed_while_they_are_few(self):
+        # A panel of 20 tasks can carry one. The hand-made panel has six, so its limit is one as well.
+        tasks = [saved(name) for name in self.names]
+        tasks[1] = saved(self.names[1], metrics={"partial_credit": 0.5})  # no single grade
+        items = self.ingest(*tasks)
+        summary = lane.summarize(items, automation.METRICS)
+        self.assertEqual((summary["graded"], summary["ungraded"], summary["scores"]["pass_rate"]["passed"], summary["scores"]["partial_credit"]), (5, 1, 0, {"mean": 2.5 / 6}))
+        lost = summary["without_a_grade"]
+        self.assertEqual((lost["kinds"], lost["counted_as_not_right"], lost["limit"]["items"]), ({"the_harness_gave_a_task_no_single_grade": 1}, True, 1))
+        self.assertEqual(lost["scores_if_all_were_right"], {"pass_rate": {"passed": 1, "rate": 1 / 6}, "partial_credit": {"mean": 3.5 / 6}})
+        self.assertEqual((summary["tasks"]["without_an_outcome"], automation.log_problem(self.work, items, True)), ({"the_harness_gave_a_task_no_single_grade": 1}, None))
+        (caveat,) = lane.caveats(summary)
+        self.assertIn("1 of 6 items have no grade and count as not right (1 that the benchmark's reader calls the_harness_gave_a_task_no_single_grade)", caveat["words"])
+        # Two are more than this panel can carry.
+        tasks[2] = saved(self.names[2], end_state=None, assertion_results=[])
+        summary = lane.summarize(self.ingest(*tasks), automation.METRICS)
+        self.assertEqual((summary["scores"], summary["without_a_grade"]["items"], summary["without_a_grade"]["counted_as_not_right"]), (None, 2, False))
+        # A task that the context ended is no such task: the benchmark graded it, and the summary and the caveats name it.
+        tasks = [saved(name) for name in self.names]
+        tasks[0], tasks[3] = saved(self.names[0], last=None, error=OVERFLOW), saved(self.names[3], last=None)
+        summary = lane.summarize(self.ingest(*tasks), automation.METRICS)
+        self.assertEqual((summary["graded"], "without_a_grade" in summary, summary["tasks"]["graded_where_the_context_ended"], summary["hit_token_cap"]), (6, False, 2, 2))
+        self.assertEqual(lane.caveats(summary), [{"caveat": "tasks_graded_where_the_context_ended", "items": 2, "of": 6, "words": automation.caveats(summary)[0]["words"]}])
+        self.assertIn("2 of 6 tasks outgrew the server's context", lane.caveats(summary)[0]["words"])
+        self.assertEqual(lane.caveats({**summary, "scores": None}), [], "a caveat stands beside a score")
+
+    def test_a_run_stops_asking_once_it_cannot_have_a_score_and_such_a_folder_is_not_continued(self):
+        failed = "ModelError() -> APIConnectionError('Connection error.')"
+        good = [saved(name) for name in self.names]
+        self.write(good[:3])
+        self.assertEqual((automation.stop_asking(self.work, self.panel, CAP), automation.resume_problem(self.work, self.panel, CAP)), (None, None))
+        # A server's failure: no score for this run, so nothing more is asked. The same command continues from that task.
+        self.write([good[0], saved(self.names[1], last=None, error=failed), good[2]])
+        self.assertEqual(automation.stop_asking(self.work, self.panel, CAP), "the_server_kept_failing_on_one_reply")
+        # One task without a single grade is within what a score can stand beside, so the run goes on. Two are not.
+        odd = [saved(name, metrics={"partial_credit": 0.5}) for name in self.names]
+        self.write([good[0], odd[1], good[2]])
+        self.assertEqual((automation.stop_asking(self.work, self.panel, CAP), automation.resume_problem(self.work, self.panel, CAP)), (None, None))
+        self.write([good[0], odd[1], odd[2]])
+        self.assertEqual(automation.stop_asking(self.work, self.panel, CAP), lane.TOO_MANY_WITHOUT_A_GRADE)
+        self.assertEqual(automation.resume_problem(self.work, self.panel, CAP),
+                         "this run cannot have a score any more: 2 of its saved tasks have no grade that can be used (2 the_harness_gave_a_task_no_single_grade), a score of this panel "
+                         "can stand beside at most 1, and the harness would not ask them again. Start again in a new folder")
+        # What the server's log says about a task can still change while the run goes on, so it stops no run. In a folder that is to be
+        # continued it has settled.
+        self.write(good[:3], logged=[(50, 8)] + [one for pair in good[:3] for one in lengths_of(pair[0])])
+        self.assertEqual([item["no_outcome"] for item in lane.ingest(self.work, "m", self.panel, [], CAP)[:3]], ["server_log_does_not_account_for_every_reply"] * 3)
+        self.assertIsNone(automation.stop_asking(self.work, self.panel, CAP))
+        self.assertIn("3 of its saved tasks have no grade that can be used (3 server_log_does_not_account_for_every_reply)", automation.resume_problem(self.work, self.panel, CAP))
+        # A task that the context ended is graded, and stops nothing.
+        self.write([saved(name, last=None, error=OVERFLOW) for name in self.names[:3]])
+        self.assertEqual((automation.stop_asking(self.work, self.panel, CAP), automation.resume_problem(self.work, self.panel, CAP)), (None, None))
+
+    def test_a_continued_run_asks_again_from_the_task_that_a_servers_failure_ended(self):
+        failed = "ModelError() -> InternalServerError('Error code: 500 - busy')"
+        # Asked in this order: sales, marketing, operations, support. The server kept failing in the second, and the run went on.
+        tasks = [saved(self.names[0]), saved(self.names[1], last=None, error=failed), saved(self.names[2]), saved(self.names[3])]
+        self.write(tasks)
+        before = (self.work / "predictions/m/automation_bench_sales.jsonl").read_bytes()
+        self.assertEqual(automation.ask_again(self.work, self.panel, CAP), 3, "the task that failed and the two that were asked after it")
+        left = {kind: {path.name: path.read_bytes() for path in sorted((self.work / kind / "m").glob("*.jsonl"))} for kind in ("predictions", "reviews")}
+        for kind in ("predictions", "reviews"):
+            self.assertEqual([name for name, data in left[kind].items() if data], ["automation_bench_sales.jsonl"], "the files of the other tasks are empty, and the harness asks them again")
+        self.assertEqual(left["predictions"]["automation_bench_sales.jsonl"], before, "what is kept is kept as the harness wrote it")
+        items = lane.ingest(self.work, "m", self.panel, [], CAP)
+        self.assertEqual([item["status"] for item in items], ["graded"] + ["missing"] * 5)
+        self.assertEqual(lane.progress(self.work, "m", self.panel)[0], 1)
+        self.assertEqual(automation.ask_again(self.work, self.panel, CAP), 0, "nothing more to forget")
+        # The continued run starts where one task is saved, and asks the others. What the first attempt generated for them is left over in its
+        # part of the log, and its one kept task is still read from there.
+        first = "".join(GENERATION % one for pair in tasks for one in lengths_of(pair[0]))
+        again = [saved(name) for name in self.names[1:]]
+        second = "".join(GENERATION % one for pair in again for one in lengths_of(pair[0]))
+        self.write([tasks[0], *again], attempts=({"server_log_start": 0, "items_already_answered": 0}, {"server_log_start": len(first), "items_already_answered": 1}))
+        (self.out / "private/server.log").write_text(first + second)
+        items = lane.ingest(self.work, "m", self.panel, [], CAP)
+        self.assertEqual([(item["status"], item["reply_tokens"]) for item in items], [("graded", [7, 7, 7])] * 6)
+        # A task without a grade for another reason is not asked again: it counts as not passed while there are few.
+        self.write([saved(self.names[0]), saved(self.names[1], metrics={"partial_credit": 0.5})])
+        self.assertEqual(automation.ask_again(self.work, self.panel, CAP), 0)
+
     def test_each_attempt_is_read_from_its_own_part_of_the_log(self):
         tasks = [saved("sales.a"), saved("marketing.a"), saved("operations.a")]
         first = "".join(GENERATION % one for one in lengths_of(tasks[0][0]) + [(100, 8)])  # the second task was under way when the run was stopped
@@ -220,11 +358,12 @@ class TaskTests(unittest.TestCase):
         (self.out / "private/server.log").write_text(first + second)
         items = lane.ingest(self.work, "m", self.panel, [], CAP)
         self.assertEqual([(item["status"], item["reply_tokens"]) for item in items[:3]], [("graded", [7, 7, 7])] * 3)
-        # Read as one attempt, the generation that was left behind would be taken for a reply of the second task.
+        # Read as one attempt, the generation that was left behind has the request of the second task's first reply, which was asked again:
+        # it is passed over as a try, and no task takes it for a reply.
         self.write(tasks)
         (self.out / "private/server.log").write_text(first + second)
-        self.assertEqual([item["no_outcome"] for item in lane.ingest(self.work, "m", self.panel, [], CAP)[:3]], [None] + ["server_log_does_not_account_for_every_reply"] * 2,
-                         "its length is not what the benchmark counted for the second task, and after that nothing is taken")
+        items = lane.ingest(self.work, "m", self.panel, [], CAP)[:3]
+        self.assertEqual([(item["no_outcome"], item["reply_tokens"], item["generations_passed_over"]) for item in items], [(None, [7, 7, 7], 0), (None, [7, 7, 7], 1), (None, [7, 7, 7], 0)])
 
     def test_a_saved_task_must_be_the_pinned_one_asked_and_graded_as_the_benchmark_does(self):
         other = saved("sales.a")
@@ -318,7 +457,10 @@ class LaneTests(unittest.TestCase):
         self.assertEqual(lane._python_target(command[1:4] + command[4:6]), ["evalscope"], "another run still sees this one as a benchmark")
         options = dict(zip(command[7::2], command[8::2]))
         self.assertEqual(set(options), {"--model", "--model-id", "--eval-type", "--api-url", "--api-key", "--datasets", "--dataset-args", "--limit", "--seed", "--eval-batch-size",
-                                        "--generation-config", "--work-dir"}, "only public options, and none that sets a prompt, a filter, a judge or a number of turns")
+                                        "--generation-config", "--model-args", "--work-dir"}, "only public options, and none that sets a prompt, a filter, a judge or a number of turns")
+        # The adapter does not pass on how long the server may be silent, and its client would wait 600 seconds whatever the request says.
+        # EvalScope hands its model arguments to that client as they are.
+        self.assertEqual(json.loads(options["--model-args"]), {"timeout": self.request["limits"]["request_timeout_seconds"]})
         self.assertEqual(command[-1], "--no-timestamp")
         self.assertEqual(json.loads(options["--dataset-args"]), {"automation_bench": {"subset_list": list(automation.DOMAINS), "shuffle": True, "extra_params": {"toolset": "api"}}})
         self.assertEqual((options["--datasets"], options["--limit"], options["--seed"], options["--eval-batch-size"], options["--model"], options["--api-key"]),
@@ -605,17 +747,119 @@ class RealHarnessTests(unittest.TestCase):
         self.assertEqual(len(self.sent(request)), 600 + left_over)
         self.assertEqual([attempt["server_logged"]["generations"] for attempt in second["attempts"]][1], 500)
         self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+        # What the stopped task left in the log is no sign that a question was asked twice: the reader of index components takes this run.
+        self.assertIsNone(lane.public_harness_evidence.generation_problem(second["attempts"], second["items"], many_replies=True))
 
-    def test_a_task_that_outgrows_the_context_ends_the_run_without_a_score(self):
+    def stopped_after_two_tasks(self, request, out):
+        """A run of tasks of 50 replies each that is stopped in its third task. Two tasks are saved, and neither has a grade yet."""
+        requests, stopped = Path(request["model"]["path"] + ".requests"), threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.02):
+                if requests.exists() and requests.read_bytes().count(b"\n") >= 120:
+                    return os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            return lane.run(request, out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+
+    def test_a_continued_run_asks_again_from_the_task_that_a_servers_failure_ended(self):
+        request, out = self.request(calls_without_end=True, tokens=5, delay=0.01), self.work / "out"
+        first = self.stopped_after_two_tasks(request, out)
+        self.assertEqual([item["status"] for item in first["items"] if item["status"] != "missing"], ["ungraded"] * 2)
+        # As the benchmark records a server that failed at every one of its tries: here on the second task. Waiting for 40 real tries would take half an hour.
+        path = out / "private/harness/predictions/stand-in/automation_bench_sales.jsonl"
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        failure = {"error": "ModelError", "error_chain_repr": "ModelError() -> APIConnectionError('Connection error.')"}
+        rows[1]["model_output"]["error"] = rows[1]["model_output"]["metadata"]["error"] = failure
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        items = lane.ingest(out / "private/harness", "stand-in", self.panel, [], 256)
+        self.assertEqual([item.get("no_outcome") for item in items if item["status"] != "missing"], [None, "the_server_kept_failing_on_one_reply"])
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        # The harness asked that task again, and the one after it, and kept the first.
+        self.assertEqual((second["state"], second["attempts"][1]["outcome"], second["attempts"][1]["items_already_answered"]), ("complete", "finished", 1))
+        self.assertEqual({(item["status"], item["replies"], item["finish_reason"], item["no_outcome"]) for item in second["items"]}, {("graded", 50, "turn_limit", None)})
+        self.assertEqual(second["attempts"][1]["server_logged"]["generations"], 550)
+        self.assertEqual(second["items"][0]["reply_sha256"], next(item for item in first["items"] if item["status"] != "missing")["reply_sha256"])
+        self.assertTrue(lane.rescore(out, self.cache)["harness_regrade_identical"])
+
+    def test_a_run_that_can_no_longer_have_a_score_asks_no_more_tasks_and_a_folder_with_too_many_tasks_without_a_grade_is_not_continued(self):
+        request, out = self.request(calls_without_end=True, tokens=5, delay=0.01), self.work / "out"
+        saved_tasks = lambda: lane.progress(out / "private/harness", "stand-in", self.panel)[0]  # noqa: E731
+        # The lane looks at what is saved each time a task is saved. Here it is told that the second saved task was ended by a server's failure.
+        with mock.patch.object(automation, "stop_asking", side_effect=lambda work, panel, cap: automation.SERVER_FAILED if saved_tasks() >= 2 else None):
+            report = lane.run(request, out, self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", "the_server_kept_failing_on_one_reply", None))
+        self.assertLess(saved_tasks(), 12, "the other tasks were not asked for a score that cannot be")
+        # A folder whose saved tasks cannot give a score any more is refused before a model is loaded.
+        with mock.patch.object(automation, "resume_problem", return_value="this run cannot have a score any more"), self.assertRaisesRegex(lane.HarnessError, "cannot have a score any more"):
+            lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+
+    def test_a_task_that_outgrows_the_context_keeps_the_benchmarks_grade_with_a_caveat(self):
         # The stand-in refuses a request whose messages are longer than this, in llama-server's own words.
         request = self.request(calls_without_end=True, tokens=5, fits=6000)
         report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
-        self.assertEqual((report["state"], report["attempts"][0]["outcome"], report["summary"]["scores"]), ("incomplete", "a_task_did_not_fit_the_context", None))
-        self.assertEqual(report["summary"]["tasks"]["without_an_outcome"], {"a_task_did_not_fit_the_context": 12})
-        self.assertEqual({(item["status"], item["finish_reason"], item["model_reply"]) for item in report["items"]}, {("ungraded", "context", False)})
+        self.assertEqual((report["state"], report["attempts"][0]["outcome"]), ("complete", "finished"))
+        self.assertEqual((report["summary"]["scores"]["pass_rate"]["passed"], report["summary"]["scores"]["partial_credit"]), (0, {"mean": 0.0}), "the benchmark's own grades of the states as they stood")
+        self.assertEqual((report["summary"]["tasks"]["without_an_outcome"], report["summary"]["tasks"]["graded_where_the_context_ended"], "without_a_grade" in report["summary"]), ({}, 12, False))
+        self.assertEqual({(item["status"], item["finish_reason"], item["model_reply"], item["caveat"], item["hit_token_cap"]) for item in report["items"]},
+                         {("graded", "context", True, "a_task_did_not_fit_the_context", True)})
         self.assertTrue(all(0 < item["replies"] < 50 for item in report["items"]))
-        with self.assertRaisesRegex(lane.HarnessError, "only a complete run"):
+        (caveat,) = report["caveats"]
+        self.assertEqual((caveat["caveat"], caveat["items"], caveat["of"]), ("tasks_graded_where_the_context_ended", 12, 12))
+        self.assertTrue(lane.rescore(self.work / "out", self.cache)["harness_regrade_identical"])
+
+    def test_the_time_a_server_may_be_silent_reaches_the_harnesss_own_client(self):
+        """EvalScope's adapter for this benchmark forwards a few settings and not this one, and its client would wait 600 seconds and ask
+        three times whatever the request says. The lane hands the time to EvalScope's public model arguments. Read from the client that
+        EvalScope builds from the lane's own command line."""
+        request = self.request()
+        request["limits"]["request_timeout_seconds"] = 1800
+        command = lane.harness_command(self.home, request, self.panel, "http://127.0.0.1:9/v1", self.work, self.work / "w")
+        code = ("import asyncio, json, sys\n"
+                "from evalscope.arguments import add_argument\n"
+                "from evalscope.config import TaskConfig\n"
+                "from evalscope.api.model.model import get_model_with_task_config\n"
+                "import argparse\n"
+                "parser = argparse.ArgumentParser(); add_argument(parser)\n"
+                "args = parser.parse_args(sys.argv[1:])\n"
+                "plain = TaskConfig(model=args.model, eval_type=args.eval_type, api_url=args.api_url, api_key=args.api_key, datasets=args.datasets)\n"
+                "given = TaskConfig(model=args.model, eval_type=args.eval_type, api_url=args.api_url, api_key=args.api_key, datasets=args.datasets, model_args=args.model_args)\n"
+                "async def read(config):\n"
+                "    client = get_model_with_task_config(config).api.async_client\n"
+                "    return [getattr(client.timeout, 'read', client.timeout), client.max_retries]\n"
+                "print(json.dumps([asyncio.run(read(plain)), asyncio.run(read(given))]))\n")
+        done = subprocess.run([str(self.home / "venv/bin/python"), *automation.ISOLATED, "-c", code, *command[command.index("eval") + 1:]],
+                              env=lane.harness_env(self.home, self.work), cwd=str(self.work), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1]), [[600, 2], [1800, 2]], "left to itself the client gives up after 600 seconds")
+
+    def test_one_end_state_that_the_benchmark_cannot_load_again_does_not_cost_the_others_their_regrade(self):
+        report = lane.run(self.request(), self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual(report["state"], "complete")
+        # A simulated app can keep a value of the model's that the benchmark's own model of that app refuses when it is loaded again.
+        path = self.work / "out/private/harness/predictions/stand-in/automation_bench_sales.jsonl"
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows[0]["model_output"]["metadata"]["end_state"]["slack"]["channels"] = "no list of channels"
+        scratch = self.work / "scratch"
+        scratch.mkdir()
+        private = self.work / "changed"
+        shutil.copytree(self.work / "out/private", private)
+        (private / "harness/predictions/stand-in/automation_bench_sales.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        grades = automation.regrade(self.home, private, scratch, self.panel)
+        self.assertEqual((list(grades[0]), grades[0][lane.NOT_REGRADABLE].split(":")[0]), ([lane.NOT_REGRADABLE], "ValidationError"))
+        self.assertEqual(grades[1:], [item["scores"] for item in report["items"][1:]], "every other task is graded again")
+        # The lane's regrade then says which task it was and that the others agree. No rescore.json says that the whole run matched.
+        with mock.patch.object(automation, "regrade", return_value=grades), self.assertRaises(lane.RescoreError) as refused:
             lane.rescore(self.work / "out", self.cache)
+        self.assertEqual((refused.exception.kind, (self.work / "out/rescore.json").exists()), (lane.REGRADE_NOT_RUN, False))
+        self.assertIn("1 of 12 items could not be graded again (sales.slack_channel_for_new_account: ValidationError", str(refused.exception))
+        left = lane.failed_regrade(self.work / "out", report)
+        self.assertEqual((left["kind"], left["partial"]["regraded"], list(left["partial"][lane.NOT_REGRADABLE])), (lane.REGRADE_NOT_RUN, 11, ["sales.slack_channel_for_new_account"]))
 
     def test_replies_at_the_limit_and_empty_replies_are_counted_and_the_benchmarks_grade_stands(self):
         # Every reply is as long as the limit, and the server says that it was cut off. The benchmark keeps no ending of a closing reply.

@@ -166,13 +166,24 @@ def read_setup(paths: Sequence[Any], what: str) -> Dict[str, Any]:
             raise EffectsError("%s holds no readable run of the public benchmark lane" % folder) from None
         if panel in runs:
             raise EffectsError("%s has two runs of %s (%s and %s). Give one" % (what, panel, runs[panel]["folder"].name, folder.name))
-        summary = record.get("summary") or {}
-        runs[panel] = {"folder": folder, "state": record.get("state"), "answered": summary.get("graded"), "scheduled": summary.get("scheduled")}
+        runs[panel] = {"folder": folder, "state": record.get("state"), "unfinished": unfinished(record)}
         seen[json.dumps(about, sort_keys=True)] = about
     if len(seen) > 1:
         raise EffectsError("%s holds runs of more than one setup (%s). Give the runs of one setup" % (
             what, ", ".join(sorted({"%s%s" % (about["label"], cache_words(about[kv_cache.FIELD], " with ")) for about in seen.values()}))))
     return {**next(iter(seen.values())), "runs": runs}
+
+
+def unfinished(record: Mapping[str, Any]) -> str:
+    """Why a run that is not complete has no score to compare, in the lane's own words where it has any."""
+    summary = record.get("summary") or {}
+    told = (record.get("no_score") or {}).get("words")
+    if told:
+        return "has no score: %s" % told
+    without = (summary.get("ungraded") or 0) + (summary.get("missing") or 0)
+    if without and ((record.get("attempts") or [{}])[-1]).get("outcome") == "finished":  # a report from before the lane named this ending
+        return "has no score: everything was asked, and %d of %s items have no grade" % (without, summary.get("scheduled"))
+    return "is not finished (%s of %s answered)" % (summary.get("graded"), summary.get("scheduled"))
 
 
 def cache_words(cache: Optional[Mapping[str, str]], before: str = "") -> str:
@@ -246,6 +257,15 @@ def in_words(answer: Mapping[str, Any], margin: float, depends: Sequence[str] = 
     return "not_enough", "not enough questions to tell: %s, which leaves a loss of up to %.1f points open" % (shown, max(0.0, -low))
 
 
+def each_way(found: Mapping[str, Any], margin: float, questions: int) -> str:
+    """What each of the lane's three ways of counting cut-off replies says, in the short words of a result."""
+    told = []
+    for way, before in zip(WAYS, ("as graded", "with every cut-off reply counted as lost", "with every one counted as won")):
+        kind, _words = in_words({**found[way], "items": questions}, margin)
+        told.append("%s, %s" % (before, SHORT[kind] % -(100 * found[way]["difference"]) if kind == "loss" else SHORT[kind]))
+    return "; ".join(told)
+
+
 def said(answer: Mapping[str, Any], margin: float, alpha: float, depends: Sequence[str] = (), weak: Sequence[str] = ()) -> Dict[str, Any]:
     """The result of one benchmark or of the pool: its kind, its words, and what the exact check took back."""
     check = exact_check(answer, margin, alpha) if "gains" in answer and answer["verdict"] != "withheld" and not depends else None
@@ -261,8 +281,9 @@ def one_benchmark(reference: Path, variant: Path, margin: float, alpha: float) -
     try:
         if reference == variant:
             raise lane.HarnessError("a run cannot be compared with itself")
-        before, after = pair.load(reference, vllm=True), pair.load(variant, vllm=True)
-        found = pair.compare([before], [after], margin, alpha, cache_types=True, vllm=True)  # the rules of `public-benchmark compare`
+        (before, first), (after, second) = pair.load_as_found(reference, vllm=True), pair.load_as_found(variant, vllm=True)
+        found = pair.compare([before], [after], margin, alpha, cache_types=True, vllm=True, with_caveats=True)  # the rules of `public-benchmark compare`
+        pair.with_regrade_caveats(found, {"comparator": [(before, first)], "candidate": [(after, second)]})
     except lane.HarnessError as error:
         return {"state": "refused", "reason": str(error).replace("these runs cannot be compared: ", "")}, None
     except (KeyError, TypeError, AttributeError, IndexError, ValueError):
@@ -270,8 +291,15 @@ def one_benchmark(reference: Path, variant: Path, margin: float, alpha: float) -
     benchmark = lane.load_panel(found["panel_id"])["benchmark"]
     name, metric = named(benchmark)
     answer = found["metrics"][metric]
-    weak = ["the %s: %s" % ({"comparator": "reference", "candidate": "variant"}[side], spot) for side, spots in found["weak_spots"].items() for spot in spots]
-    depends = ["the reply limit"] if answer["budget_specific"] else []  # the lane's own three ways of counting cut-off replies
+    sides = {"comparator": "reference", "candidate": "variant"}
+    weak = ["the %s: %s" % (sides[side], spot) for side, spots in found["weak_spots"].items() for spot in spots]
+    # Beside a result that stands: many replies cut off or empty, thinking that was not as asked, a regrade that is missing or could not run.
+    caveats = [{"side": sides[side], **caveat} for side, told in found["caveats"].items() for caveat in told]
+    much = [one for one in caveats if one["caveat"] == pair.CUT_OFF]
+    if answer["verdict"] == "withheld" and answer["budget_specific"]:  # so many replies were cut off that they decide, and the three ways do not agree
+        weak += ["the %s: %s" % (one["side"], one["words"]) for one in much]
+        weak.append("the answer changes with how they are counted: %s" % each_way(answer["cut_off_check"], margin, found["items"]))
+    depends = ["the reply limit"] if answer["budget_specific"] and answer["verdict"] != "withheld" else []  # the lane's own three ways of counting cut-off replies
     binary = answer.get("answers") is not None
     row: Dict[str, Any] = {
         "state": "withheld" if answer["verdict"] == "withheld" else "compared", "panel": found["panel_id"], "benchmark": benchmark, "name": name, "metric": metric,
@@ -282,10 +310,15 @@ def one_benchmark(reference: Path, variant: Path, margin: float, alpha: float) -
         "counts": {"both_right": answer["answers"]["both_right"], "both_wrong": answer["answers"]["both_wrong"],
                    "only_reference_right": answer["answers"]["lost"], "only_variant_right": answer["answers"]["gained"]} if binary else None,
         "cut_off": {side: found["observed"][key]["cut_off"] for side, key in (("reference", "comparator"), ("variant", "candidate"))},
-        "cut_off_in_either": answer["cut_off_check"]["cut_off_in_either"], "depends_on_reply_limit": bool(depends), "weak_spots": weak,
+        "cut_off_in_either": answer["cut_off_check"]["cut_off_in_either"], "depends_on_reply_limit": bool(depends), "weak_spots": weak, "caveats": caveats,
+        # What each of the three ways of counting cut-off replies gives, in points. They agree wherever a result stands beside many of them.
+        "cut_off_check": {way: {"difference_points": 100 * answer["cut_off_check"][way]["difference"],
+                                "interval_points": [100 * end for end in answer["cut_off_check"][way]["interval"]] if answer["cut_off_check"][way]["interval"] else None,
+                                "verdict": answer["cut_off_check"][way]["verdict"], "change_detected": answer["cut_off_check"][way]["change_detected"]} for way in WAYS},
         "result": said(answer, margin, alpha, depends, weak),
         "lane": {"compare_version": found["compare_version"], "verdict": answer["verdict"], "outcome": answer["outcome"], "change_detected": answer["change_detected"],
                  "budget_label": answer["budget_label"], "identity_sha256": found["identity_sha256"]}}
+    row["beside_the_result"] = caveat_lines(row)  # the caveats in words, for the text report and the page
     # Pooled: single replies graded right or wrong, with a verdict, and not a benchmark that nothing may combine with others.
     if not binary or "gains" not in answer or row["state"] != "compared" or row["diagnostic"] or benchmark in lane.MANY_REPLIES or benchmark == lane.documents.BENCHMARK:
         return row, None
@@ -365,18 +398,17 @@ def one_variant(reference: Mapping[str, Any], variant: Mapping[str, Any], margin
             continue
         row, ways = one_benchmark(sides[0]["folder"], sides[1]["folder"], margin, alpha)
         if row["state"] == "refused":
-            unfinished = ["the %s's run is not finished (%s of %s answered)" % (side, run["answered"], run["scheduled"])
-                          for side, run in zip(("reference", "variant"), sides) if run["state"] != "complete"]
-            found["not_compared"].append({"panel": panel, "reason": "; ".join(unfinished) or row["reason"]})
+            without = ["the %s's run %s" % (side, run["unfinished"]) for side, run in zip(("reference", "variant"), sides) if run["state"] != "complete"]
+            found["not_compared"].append({"panel": panel, "reason": "; ".join(without) or row["reason"]})
             continue
         found["benchmarks"].append(row)
         if ways is not None:
             kept.append((row, ways))
         for side, cut in row["cut_off"].items():  # the draft rules are stricter here than the comparison
-            if cut_off_share * row["questions"] < cut <= pair.MAX_CUT_OFF * row["questions"]:
+            if cut_off_share * row["questions"] < cut:
                 found["notes"].append("%s: %d of %d replies of the %s were cut off. Above %g%% the draft index rules ask for a second run with twice the reply limit before a "
-                                      "result counts; the comparison itself withholds a result only above %g%%." % (
-                                          row["name"], cut, row["questions"], side, 100 * cut_off_share, 100 * pair.MAX_CUT_OFF))
+                                      "result counts; the comparison itself withholds a result only if counting the cut-off replies as lost or as won changes it." % (
+                                          row["name"], cut, row["questions"], side, 100 * cut_off_share))
         if row["protocol"] != PROTOCOL:
             found["notes"].append("%s was not asked with thinking off and greedy decoding (%s). Replies are then drawn at random, so part of what differs is the "
                                   "luck of the draw and not the setup." % (row["name"], row["protocol"]))
@@ -498,6 +530,20 @@ def _numbers(found: Mapping[str, Any]) -> str:
     return " / ".join("more than 20,000" if count is None else format(count, ",") for count in found.values())
 
 
+def caveat_lines(row: Mapping[str, Any]) -> List[str]:
+    """What stands beside a benchmark's result without taking it away, one line for each side. Nothing for a benchmark without a result."""
+    if row["state"] != "compared":
+        return []
+    lines = []
+    for side in ("reference", "variant"):
+        told = [one["words"] for one in row.get("caveats") or [] if one["side"] == side]
+        if told:
+            lines.append("beside the result, the %s: %s" % (side, "; ".join(told)))
+    if any(one["caveat"] == pair.CUT_OFF for one in row.get("caveats") or []) and not row["depends_on_reply_limit"]:
+        lines.append("counted as graded, with every cut-off reply counted as lost, and with every one counted as won, the answer is the same")
+    return lines
+
+
 def text_report(result: Mapping[str, Any]) -> str:
     reference = result["reference"]
     lines = ["InferGrade setup effects (experimental)", "",
@@ -538,6 +584,7 @@ def text_report(result: Mapping[str, Any]) -> str:
         for row in variant["benchmarks"]:
             if row["state"] == "withheld" or row["depends_on_reply_limit"]:
                 lines.append("  %-16s %s" % (row["name"], row["result"]["words"]))
+            lines += ["  %-16s %s" % (row["name"], line) for line in row["beside_the_result"]]
         lines += ["  Read first       %s" % note for note in variant["notes"]] + [""]
     lines += ["Read first: %s" % note for note in result["notes"]]
     lines += ["Token-level record not used: %s (%s)" % (one["file"], one["reason"]) for one in result["token_level_not_used"]]
@@ -686,8 +733,12 @@ def run(args: argparse.Namespace) -> int:
                 say("   no finished run: %s" % (note.get("problem") or note.get("outcome")))
                 code = 2
             elif note.get("regrade") != "matches":
-                say("   the offline regrade %s, so this run cannot be compared" % (note.get("regrade") or "did not run"))
-                code = 2
+                failed = lane.failed_regrade(folder, json.loads((folder / "report.json").read_text(encoding="utf-8"))) or {}
+                if note.get("regrade") == "differs" or failed.get("kind") == lane.REGRADE_CONTRADICTED:  # the grades themselves are in doubt
+                    say("   the offline regrade %s, so this run cannot be compared" % note["regrade"])
+                    code = 2
+                else:
+                    say("   the offline regrade %s. The run is compared, and the report says so beside its result" % (note.get("regrade") or "did not run"))
     asked = [one for one in setups if (output / "runs" / one["name"]).is_dir() and any(_is_run(child) for child in (output / "runs" / one["name"]).iterdir())]
     if setups[0] not in asked or len(asked) < 2:
         raise EffectsError("there is no run to compare yet; see the lines above")

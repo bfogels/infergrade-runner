@@ -601,8 +601,10 @@ class CompareTests(Lane):
         with self.assertRaisesRegex(lane.HarnessError, "cannot be compared with itself"):
             self.compare("one", "one")
         (self.work / "two/rescore.json").unlink()
+        # A regrade that has not run is said beside the result. A caller that asks for a regraded run is refused as before.
+        self.assertEqual([one["caveat"] for one in self.compare("one", "two")["caveats"]["candidate"]], ["regrade_missing"])
         with self.assertRaisesRegex(lane.HarnessError, "run `rescore` first"):
-            self.compare("one", "two")
+            public_harness_compare.load(self.work / "two", vllm=True)
 
     def test_one_folder_that_vllm_loaded_in_another_way_is_no_repeat(self):
         """WD-258. The files and every setting are the same, so a difference here would pass as the noise of a repeat."""

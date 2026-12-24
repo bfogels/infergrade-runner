@@ -28,10 +28,17 @@ from . import statistical_bounds as bounds
 # what it ran, and nothing it runs has changed.
 # `items_for_equivalence`, which paired_difference adds to pass/fail metrics, `method_check`, and `beyond_these_questions`
 # in the curve check are likewise additions. No earlier field changed its value. `vllm` is there only for two runs on Runner's vLLM container.
+# Still version 2 with caveats: a comparison that is asked for them (`with_caveats`) adds `caveats`, and withholds a verdict for
+# fewer reasons. One that is not asked keeps its exact fields and rules.
 COMPARE_VERSION = "infergrade.public_harness_compare.experimental_v2"
 CURVE_CHECK_VERSION = "infergrade.public_harness_curve_check.experimental_v2"
 MAX_CUT_OFF = 0.10  # share of replies that ran into the length limit
 MAX_STRAY_THINKING = 0.02  # share of replies that hold thinking although it was switched off
+# What a run's own counts can show against it. With caveats, only the first withholds a verdict by itself: it says that the run's
+# model file and settings are unproven. The others are said beside a verdict that stands. Replies that were cut off withhold it
+# only if the verdict changes with how they are counted (`_three_ways`).
+UNMANAGED, EMPTY, CUT_OFF, STRAY_THINKING, NO_THINKING = "server_not_started_by_runner", "replies_empty", "replies_cut_off", "thinking_although_switched_off", "no_thinking_although_switched_on"
+CUT_OFF_DECIDES = "over %g%% of a side's replies were cut off, and the answer changes with how they are counted" % (100 * MAX_CUT_OFF)
 NOTES = ["The comparator is not the truth: it says nothing about how the full-precision model would answer.",
          "An improvement is not a claim until new questions confirm it and it holds at other limits."]
 _ITEM_FIELDS = {"scores", "model_reply", "hit_token_cap", "empty_answer", "output_tokens", "seconds", "reasoning_characters", "inline_think_tag", "reply_sha256"}
@@ -56,6 +63,33 @@ def load(folder: Path, vllm: bool = False) -> Dict[str, Any]:
     return load_with_parity(folder, vllm)[0]
 
 
+def load_as_found(folder: Path, vllm: bool = False) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """A complete run, and what its regrade lacks as caveats. None when a regrade of this very report is there: it then has to agree, as for `load`.
+
+    Refused as before: a regrade that gave other grades, and a run whose regrade found that the report contradicts its own saved
+    files (`public_harness.failed_regrade`). Then the grades themselves are in doubt. A regrade that has not run, that is of another
+    report, or that could not be done is a caveat: nothing shows the grades to be wrong, and the report is checked against itself.
+    """
+    try:
+        report = lane._load(folder / "report.json")
+    except (OSError, ValueError):
+        raise lane.HarnessError("each folder needs a finished run") from None
+    try:
+        again = lane._load(folder / "rescore.json")
+    except (OSError, ValueError):
+        again = None
+    failed = lane.failed_regrade(folder, report) if isinstance(report, dict) and "identity_sha256" in report else None
+    if failed and failed["kind"] == lane.REGRADE_CONTRADICTED:
+        raise lane.HarnessError("a run's regrade found that its report contradicts its saved files: %s" % failed["reason"])
+    if isinstance(again, dict) and again.get("report_sha256") == lane._digest(report):
+        check_parity(report, again, vllm)
+        return report, []
+    check_parity(report, None, vllm, regraded=False)
+    name, words = (("regrade_could_not_run", "the offline regrade could not run (%s)" % failed["reason"]) if failed else
+                   ("regrade_of_another_report", "the regrade in its folder is of another report") if again is not None else ("regrade_missing", "the offline regrade has not run"))
+    return report, [{"caveat": name, "words": words + ", so its grades rest on the run's own grading alone"}]
+
+
 def load_with_parity(folder: Path, vllm: bool = False) -> Tuple[Dict[str, Any], Optional[bool]]:
     """Return the report and authors' parity from the same verified regrade. A caller whose rules know llama.cpp only gets no other run."""
     try:
@@ -65,19 +99,23 @@ def load_with_parity(folder: Path, vllm: bool = False) -> Tuple[Dict[str, Any], 
     return report, check_parity(report, again, vllm)
 
 
-def check_parity(report: Report, again: Mapping[str, Any], vllm: bool = False) -> Optional[bool]:
-    """Validate a report and its offline regrade, also when read from a server packet."""
+def check_parity(report: Report, again: Optional[Mapping[str, Any]], vllm: bool = False, *, regraded: bool = True) -> Optional[bool]:
+    """Validate a report and its offline regrade, also when read from a server packet.
+
+    `regraded=False` checks the report against itself alone and ignores `again`. Only a caller that says beside its result that the
+    run was not regraded may ask for that (`load_as_found`).
+    """
     if report.get("report_version") != lane.REPORT_VERSION or report["state"] != "complete":
         raise lane.HarnessError("only complete runs can be compared")
-    if not isinstance(again, dict) or again.get("report_sha256") != lane._digest(report):
+    if regraded and (not isinstance(again, dict) or again.get("report_sha256") != lane._digest(report)):
         raise lane.HarnessError("the report is not the one that was regraded; run `rescore` again")
     # A matching digest binds the files but cannot resolve conflicting top-level labels.
-    for document, other_kind in ((report, "rescore_version"), (again, "report_version")):
+    for document, other_kind in ((report, "rescore_version"), *([(again, "report_version")] if regraded else [])):
         if (other_kind in document or "compare_version" in document or "curve_check_version" in document
                 or document.get("publishable", False) is not False or document.get("stopped_by") is not None
                 or document.get("server_failure")):
             raise lane.HarnessError("the run or regrade contains conflicting document or completion labels")
-    if provenance.nonmeasurement(report) or provenance.nonmeasurement(again):
+    if provenance.nonmeasurement(report) or (regraded and provenance.nonmeasurement(again)):
         raise lane.HarnessError("the run or regrade contains conflicting evidence labels")
     if _on_vllm(report) and not vllm:
         raise lane.HarnessError(_NOT_ON_VLLM)
@@ -110,6 +148,10 @@ def check_parity(report: Report, again: Mapping[str, Any], vllm: bool = False) -
     if any(item.get("status") == "graded" and not _ITEM_FIELDS <= item.keys() for item in items):
         raise lane.HarnessError("an older Runner made this report and left out what a comparison needs; run it again")
     cap = None if panel["benchmark"] in lane.MANY_REPLIES else report["identity"]["limits"]["output_tokens_per_item"]
+    lost = sum(item.get("status") in ("ungraded", "missing") for item in items)
+    if lost and [item["item_id"] for item in items] == panel["item_ids"]:  # such a run can have a score, and still not be paired
+        raise lane.HarnessError("a run has %d of %d questions without a grade. Its score counts them as not right, but a comparison pairs every question with itself "
+                                "and needs a grade on both sides" % (lost, len(items)))
     if [item["item_id"] for item in items] != panel["item_ids"] or not all(
             item["status"] == "graded" and _valid_reply(item, cap) and all(_valid(item["scores"].get(name), name) for name in metrics) for item in items):
         raise lane.HarnessError("a run does not hold one valid grade for every question, in the panel's order")
@@ -119,7 +161,7 @@ def check_parity(report: Report, again: Mapping[str, Any], vllm: bool = False) -
         problem = evidence.observed_problem(report, metrics, lane._NON_BINARY, multi_timing=lane.MULTI_TIMING.get(panel["benchmark"]))
         if problem:
             raise lane.HarnessError("a run cannot be compared: " + problem)
-    return _check_regrade(again, report, panel["benchmark"], metrics)
+    return _check_regrade(again, report, panel["benchmark"], metrics) if regraded else None
 
 
 def _check_server_counts(identity: Mapping[str, Any], seen: Any) -> None:
@@ -326,8 +368,8 @@ def unfair(first: Report, second: Report, free: Collection[str] = _OTHER_FILE) -
     return "the servers reported different values for: " + ", ".join(told) if told else None
 
 
-def weak_spots(report: Report) -> List[str]:
-    """Why this run cannot carry a verdict, whatever its scores are.
+def spots(report: Report) -> List[Dict[str, Any]]:
+    """What a run's own counts show against it, each with a name, the count where there is one, and a sentence.
 
     A run that sent no thinking switch asked for nothing, so no amount of thinking contradicts it:
     neither thinking rule applies. How many replies hold thinking is reported and never judged.
@@ -335,18 +377,27 @@ def weak_spots(report: Report) -> List[str]:
     summary, found = report["summary"], []
     benchmark = lane.load_panel(report["identity"]["panel_id"])["benchmark"]
     unit = {"scicode": "problems", lane.bfcl.BENCHMARK: "conversations", lane.tau2.BENCHMARK: "conversations"}.get(benchmark, "replies")
+
+    def add(name: str, count: Optional[int], words: str) -> None:
+        found.append({"caveat": name, **({} if count is None else {"items": count, "of": summary["scheduled"]}), "words": words})
+
     if report["evidence_tier"] != "managed_local_run":
-        found.append("the server was not started by Runner, so its model file and settings are unproven")
+        add(UNMANAGED, None, "the server was not started by Runner, so its model file and settings are unproven")
     if summary["empty_answers"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d %s %s" % (summary["empty_answers"], summary["scheduled"], unit,
-                                      "were empty" if unit == "replies" else "had an empty reply"))
+        add(EMPTY, summary["empty_answers"], "%d of %d %s %s" % (summary["empty_answers"], summary["scheduled"], unit,
+                                                                 "were empty" if unit == "replies" else "had an empty reply"))
     if summary["hit_token_cap"] > MAX_CUT_OFF * summary["scheduled"]:
-        found.append("%d of %d %s were cut off" % (summary["hit_token_cap"], summary["scheduled"], unit))
+        add(CUT_OFF, summary["hit_token_cap"], "%d of %d %s were cut off" % (summary["hit_token_cap"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "off" and summary["items_with_reasoning"] > MAX_STRAY_THINKING * summary["scheduled"]:
-        found.append("thinking was off, yet %d of %d %s hold some" % (summary["items_with_reasoning"], summary["scheduled"], unit))
+        add(STRAY_THINKING, summary["items_with_reasoning"], "thinking was off, yet %d of %d %s hold some" % (summary["items_with_reasoning"], summary["scheduled"], unit))
     if report["thinking"]["requested"] == "on" and not summary["items_with_reasoning"]:
-        found.append("thinking was on, yet no reply holds any")
+        add(NO_THINKING, 0, "thinking was on, yet no reply holds any")
     return found
+
+
+def weak_spots(report: Report) -> List[str]:
+    """Why this run cannot carry a verdict, whatever its scores are, by the rules of a comparison that was not asked for caveats."""
+    return [spot["words"] for spot in spots(report)]
 
 
 def _seed(report: Report) -> int:
@@ -491,10 +542,12 @@ def _judge(before: evidence.Items, after: evidence.Items, metric: str, margin: f
     return answer
 
 
-def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any, many_replies: bool = False) -> Dict[str, Any]:
+def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judged: Any, many_replies: bool = False, cut_off_much: bool = False) -> Dict[str, Any]:
     """As graded, then with every question that was cut off in either run counted as lost, and as won.
 
     Also where both were cut off, or both were wrong: more room could have changed either.
+    `cut_off_much`: a side has more cut-off replies than a verdict may depend on. Then the result stands as graded if all three
+    ways say the same, and is withheld if they do not. `cut_off_check` shows what each of the three says either way.
     """
     answer = _judge(before, after, *judged)
     cut = sum(a["hit_token_cap"] or b["hit_token_cap"] for a, b in zip(before, after))
@@ -502,6 +555,12 @@ def _three_ways(before: evidence.Items, after: evidence.Items, limit: int, *judg
                                     for name, counts in (("cut_off_counted_as_lost", -1), ("cut_off_counted_as_won", 1))}}
     depends = [name for name in _STATEMENTS if len({way[name] for way in ways.values()}) > 1]
     unit = "reply" if many_replies else "question"
+    if cut_off_much and depends and answer["verdict"] != "withheld":
+        answer = {**answer, "verdict": "withheld", "change_detected": None}  # a copy: `cut_off_check` keeps what was found as graded
+        answer["outcome"], answer["larger_than_margin"] = outcome(answer)
+        shown = ("difference", "interval", *_STATEMENTS)
+        return {**answer, "budget_specific": True, "budget_label": "withheld: %s (%s)" % (CUT_OFF_DECIDES, " and ".join(depends)),
+                "cut_off_check": {"cut_off_in_either": cut, **{name: {key: way[key] for key in shown} for name, way in ways.items()}}}
     if answer["verdict"] == "withheld":
         label = "withheld"
     elif depends:
@@ -621,11 +680,15 @@ def cache_records(sides: Mapping[str, Report]) -> Dict[str, Any]:
 
 
 def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: float, alpha: float = 0.05, repeat: Optional[Report] = None,
-            cache_types: bool = False, vllm: bool = False) -> Dict[str, Any]:
+            cache_types: bool = False, vllm: bool = False, with_caveats: bool = False) -> Dict[str, Any]:
     """Candidate minus comparator for every metric of the panel. Each side has one run per seed.
 
     Unless `cache_types` is set, anything but another model file is refused, as before: callers that judge model files or builds rely on that.
     Without `vllm`, so are runs on Runner's vLLM container.
+    `with_caveats` withholds a verdict only where the number itself is in doubt: a server that Runner did not start, two seeds with
+    the same replies, a document panel's own rules, and cut-off replies that decide the verdict. Many empty or cut-off replies whose
+    counting changes nothing, thinking that was switched off and is there, and thinking that was switched on and is not, are then
+    listed in `caveats` beside a verdict that stands. Without it every one of them withholds, as before.
     """
     if not vllm and any(map(_on_vllm, [*comparator, *candidate, *([repeat] if repeat else [])])):
         raise lane.HarnessError(_NOT_ON_VLLM)
@@ -637,8 +700,11 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     multi_timing = lane.MULTI_TIMING.get(benchmark)
     many_replies = multi_timing is not None
     metrics, limit = lane.METRICS[benchmark], identity["limits"]["output_tokens_per_item"]
-    weak = {name: ["seed %d: %s" % (_seed(report), spot) if len(pairs) > 1 else spot for report in reports for spot in weak_spots(report)]
-            for name, reports in sides.items()}
+    found = {name: [(report, spot) for report in reports for spot in spots(report)] for name, reports in sides.items()}
+    weak = {name: ["seed %d: %s" % (_seed(report), spot["words"]) if len(pairs) > 1 else spot["words"] for report, spot in told if not with_caveats or spot["caveat"] == UNMANAGED]
+            for name, told in found.items()}
+    noted = {name: [{**spot, **({"seed": _seed(report)} if len(pairs) > 1 else {})} for report, spot in told if spot["caveat"] != UNMANAGED] for name, told in found.items()}
+    cut_off_much = with_caveats and any(spot["caveat"] == CUT_OFF for told in noted.values() for spot in told)
     for name, reports in sides.items():
         if len({tuple(_drawn(report)) for report in reports}) < len(reports):
             weak[name].append(_IDLE_SEED)
@@ -655,7 +721,7 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
     results = {}
     for metric in metrics:
         totals = {name: math.fsum(item["scores"][metric] for item in items) for name, items in (("comparator", before), ("candidate", after))}
-        answer = _three_ways(*judged, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies)
+        answer = _three_ways(*judged, limit, metric, margin, alpha, any(weak.values()), many_replies=many_replies, cut_off_much=cut_off_much)
         results[metric] = {
             **answer, **_answers(before, after, metric),
             "method_check": method_check(answer, len(before) // len(pairs), alpha),
@@ -668,7 +734,8 @@ def compare(comparator: Sequence[Report], candidate: Sequence[Report], margin: f
             "same_model_file": any(models[0].get(proof) and models[0][proof] == models[1].get(proof) for proof in ("sha256", "files")),
             "identity_sha256": {name: [report["identity_sha256"] for report in reports] for name, reports in sides.items()},
             **({"scicode": lane.scicode.comparison({"comparator": before, "candidate": after})} if lane.scicode.STEPS in results else {}),
-            "margin": margin, "alpha": alpha, "weak_spots": weak, "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
+            "margin": margin, "alpha": alpha, "weak_spots": weak, **({"caveats": noted} if with_caveats else {}),
+            "items": len(before) // len(pairs), "seeds": [_seed(pair[0]) for pair in pairs],
             **_reply_counts(before, after, many_replies), "metrics": results,
             "observed": {name: evidence.observed(items, metrics, lane._NON_BINARY, limit, multi_timing=multi_timing)
                          for name, items in (("comparator", before), ("candidate", after))},
@@ -684,12 +751,26 @@ def _reports(*sides: Folders, vllm: bool = False) -> List[List[Report]]:
     return [[load(folder, vllm) for folder in side] for side in folders]
 
 
+def with_regrade_caveats(found: Dict[str, Any], lacking: Mapping[str, Sequence[Tuple[Report, Sequence[Mapping[str, Any]]]]]) -> Dict[str, Any]:
+    """Add what `load_as_found` said about each side's regrades to the caveats of a comparison that was asked for them."""
+    for name, loaded in lacking.items():
+        found["caveats"][name] += [{**caveat, **({"seed": _seed(report)} if len(loaded) > 1 else {})} for report, told in loaded for caveat in told]
+    return found
+
+
 def run(comparator: Folders, candidate: Folders, margin: float, alpha: float, repeat: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
-    """Each side is one finished folder, or one per seed."""
+    """Each side is one finished folder, or one per seed. A run whose regrade is missing or could not be done is compared, and `caveats` says so."""
     if not 0 < margin < 1 or not 0 < alpha < 1:
         raise lane.HarnessError("--margin and --alpha are fractions between 0 and 1")
-    one, two, again = _reports(comparator, candidate, [repeat] if repeat else [], vllm=True)
-    return compare(one, two, margin, alpha, again[0] if again else None, cache_types=True, vllm=True)
+    folders = [[Path(side)] if isinstance(side, (str, Path)) else list(map(Path, side)) for side in (comparator, candidate, [repeat] if repeat else [])]
+    every = [folder.resolve() for side in folders for folder in side]
+    if len(set(every)) < len(every):
+        raise lane.HarnessError("a run cannot be compared with itself; use a repeat")
+    one, two, again = ([load_as_found(folder, vllm=True) for folder in side] for side in folders)
+    found = compare([report for report, _ in one], [report for report, _ in two], margin, alpha, again[0][0] if again else None, cache_types=True, vllm=True, with_caveats=True)
+    if again:
+        found["repeat"]["caveats"] = list(again[0][1])
+    return with_regrade_caveats(found, {"comparator": one, "candidate": two})
 
 
 def check_curve(longer: Union[str, Path], shorter: Union[str, Path]) -> Dict[str, Any]:

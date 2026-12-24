@@ -111,6 +111,18 @@ _ROW_ID = {"ifbench": "key", "super_gpqa": "uuid", "openai_mrcr": "random_string
 _ROW_SUBSET = {"super_gpqa": "field", documents.BENCHMARK: "length"}
 _CONTINUOUS = {"mrcr_score", automation.PARTIAL}  # anything from 0 to 1, not only wrong or right
 _NON_BINARY = _CONTINUOUS | {scicode.STEPS}
+# The largest share of a panel's items that may have no grade while the run keeps its score, each counted as not right. One item
+# in twenty, and one item on a panel of fewer than twenty, and never more than half the width of the score's own 95% interval:
+# what is missing then moves the score by less than the choice of questions already leaves open. See `without_a_grade`.
+MOST_WITHOUT_A_GRADE = 0.05
+# Why a run that asked everything has no score. An attempt's outcome carries the name.
+TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE = "too_many_items_without_a_grade", "an_item_was_recorded_twice"
+_KINDS = {"no_reply_saved": "without a saved reply", "no_usable_reply": "whose saved reply is no finished reply of the model",
+          "reply_not_graded": "whose reply the harness gave no grade"}
+# The two kinds of a regrade that did not end with grades. Only the first says that a score is wrong.
+REGRADE_CONTRADICTED, REGRADE_NOT_RUN = "report_contradicts_its_saved_files", "could_not_run"
+REGRADE_FAILED = "rescore-failed.json"  # what `rescore` leaves in a run's folder when it ends with neither
+NOT_REGRADABLE = "not_regradable"  # in place of an item's grades in a regrade: why the harness could not grade this one again
 # Runs in the harness's own environment, which has a Parquet reader. Prints the row count, then the chosen rows.
 _PARQUET_ROWS = (
     "import json,sys,pyarrow.parquet as pq,pyarrow.compute as pc,pyarrow as pa\n"
@@ -158,6 +170,20 @@ _LEASH = (
 
 class HarnessError(RuntimeError):
     """A run was refused or could not continue. The message is safe to show."""
+
+
+class RescoreError(HarnessError):
+    """A regrade that ended without grades. `kind` says which of two things happened.
+
+    REGRADE_CONTRADICTED: the report is not what its own saved files say, so its score is in doubt.
+    REGRADE_NOT_RUN: the regrade could not be done here. The harness is not prepared or is another one, it ran out of time, or
+    another version of the lane made the run. That says nothing about the score.
+    """
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.partial: Optional[Dict[str, Any]] = None  # what was graded again all the same, where only some items could not be
 
 
 # Request -----------------------------------------------------------------------
@@ -1280,8 +1306,50 @@ def _ingest_evalscope(work: Path, label: str, panel: Mapping[str, Any], rows: Li
     return items
 
 
+def _kind_without_a_grade(item: Mapping[str, Any]) -> str:
+    """Why a scheduled item has no grade, by name. A benchmark's own reader may have named it already."""
+    if item["status"] == "missing":
+        return "no_reply_saved"
+    if item.get("no_outcome"):
+        return str(item["no_outcome"])
+    return "reply_not_graded" if item.get("model_reply") else "no_usable_reply"
+
+
+def _half_interval(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Optional[float]:
+    """Half the width of the narrowest 95% interval among the pass-or-fail scores, with every item without a grade counted as not right."""
+    graded = [item for item in items if item["status"] == "graded"]
+    halves = []
+    for name in metrics:
+        if name not in _NON_BINARY and graded:
+            low, high = wilson_score_interval(int(sum(item["scores"][name] for item in graded)), len(items), 0.95)
+            halves.append((high - low) / 2)
+    return min(halves) if halves else None
+
+
+def without_a_grade(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
+    """The scheduled items that have no grade, and whether a score can stand beside them. None if every item has one.
+
+    Such an item counts as not right, as a reply that was cut off before its answer does, and the run keeps its score, while there are
+    at most as many as `limit` says. More than that and the run has no score: nothing was measured, which is no 0%.
+    An item that was recorded twice is another matter and is not counted here: it leaves the run without a score, because a question
+    that is graded twice is a wrong count. SciCode's score is of steps inside problems, added up by its own module over whole
+    panels, so there every problem still needs its grade.
+    """
+    lost = [item for item in items if item["status"] in ("ungraded", "missing")]
+    if not lost:
+        return None
+    half = _half_interval(items, metrics)
+    most = 0 if scicode.STEPS in metrics else max(1, int(MOST_WITHOUT_A_GRADE * len(items)))
+    if half is not None:
+        most = min(most, int(half * len(items) + 1e-9))
+    stands = len(lost) <= most and len(lost) < len(items) and not any(item["status"] == "duplicated" for item in items)
+    return {"items": len(lost), "share": len(lost) / len(items), "kinds": dict(sorted(Counter(map(_kind_without_a_grade, lost)).items())),
+            "counted_as_not_right": stands, "limit": {"items": most, "share": MOST_WITHOUT_A_GRADE, "half_interval": half},
+            "scores_if_all_were_right": None}
+
+
 def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[str, Any]:
-    """Counts over every scheduled item. No score unless all of them were graded."""
+    """Counts over every scheduled item. A score needs a grade for every item, or for all but the few that `without_a_grade` allows."""
     counts = {status: sum(item["status"] == status for item in items)
               for status in ("graded", "ungraded", "missing", "duplicated")}
     answered = [item for item in items if "output_tokens" in item]
@@ -1303,21 +1371,60 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         result.update(automation.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
-    if counts["graded"] == len(items):
+    lost = without_a_grade(items, metrics)
+    if lost:  # only then, so that a report whose every item has a grade keeps its exact fields
+        result["without_a_grade"] = lost
+    if counts["graded"] == len(items) or (lost and lost["counted_as_not_right"]):
+        graded = [item for item in items if item["status"] == "graded"]
         result["scores"] = {}
         for name in metrics:
             if name == scicode.STEPS:
                 result["scores"][name] = scicode.rate(items)
                 continue
             if name in _CONTINUOUS:
-                result["scores"][name] = {"mean": math.fsum(item["scores"][name] for item in items) / len(items)}
+                result["scores"][name] = {"mean": math.fsum(item["scores"][name] for item in graded) / len(items)}
                 continue
-            passed = int(sum(item["scores"][name] for item in items))
+            passed = int(sum(item["scores"][name] for item in graded))
             low, high = wilson_score_interval(passed, len(items), 0.95)
             result["scores"][name] = {"passed": passed, "rate": passed / len(items), "wilson_95": [low, high]}
         if scicode.STEPS in metrics:
             scicode.check(result["scores"], items)
+        if lost:  # the upper bound: what the scores would be if every item without a grade had been right
+            more = lost["items"]
+            lost["scores_if_all_were_right"] = {
+                name: {"mean": score["mean"] + more / len(items)} if name in _CONTINUOUS else {"passed": score["passed"] + more, "rate": (score["passed"] + more) / len(items)}
+                for name, score in result["scores"].items()}
     return result
+
+
+def _kinds_in_words(kinds: Mapping[str, int]) -> str:
+    return ", ".join("%d %s" % (count, _KINDS.get(kind) or "that the benchmark's reader calls %s" % kind) for kind, count in kinds.items())
+
+
+def caveats(summary: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """What a reader has to know beside a score that stands: a name for programs, the count, and a sentence. From the summary alone.
+
+    A caveat never takes a score away. What does is said by `no_score`.
+    """
+    found, lost, scores = [], summary.get("without_a_grade"), summary.get("scores")
+    if lost and scores:
+        moved = "; ".join("%s would be %.1f%% in place of %.1f%%" % (
+            name, 100 * bound.get("rate", bound.get("mean")), 100 * scores[name].get("rate", scores[name].get("mean"))) for name, bound in lost["scores_if_all_were_right"].items())
+        found.append({"caveat": "items_without_a_grade", "items": lost["items"], "of": summary["scheduled"],
+                      "words": "%d of %d items have no grade and count as not right (%s). With all of them right, %s" % (
+                          lost["items"], summary["scheduled"], _kinds_in_words(lost["kinds"]), moved)})
+    return found + (automation.caveats(summary) if scores else [])
+
+
+def no_score(summary: Mapping[str, Any], reason: str) -> Dict[str, str]:
+    """Why a run that asked everything has no score, by name and in a sentence."""
+    lost = summary.get("without_a_grade") or {"items": 0, "kinds": {}, "limit": {"items": 0}}
+    if reason == RECORDED_TWICE:
+        return {"reason": reason, "words": "%d of %d items were recorded twice, and a question that is graded twice is a wrong count" % (summary["duplicated"], summary["scheduled"])}
+    most = lost["limit"]["items"]
+    return {"reason": reason, "words": "%d of %d items have no grade (%s), and %s. Nothing was scored: this is not a score of 0%%" % (
+        lost["items"], summary["scheduled"], _kinds_in_words(lost["kinds"]),
+        "a score can stand beside at most %d here" % most if most else "this score needs a grade for every item")}
 
 
 def reasoning_verdict(seen: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
@@ -1579,6 +1686,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     for kind in ("predictions", "reviews"):
         for path in _native_files(asking, kind, label, panel["benchmark"]):
             _trim_partial_line(path)
+    if previous and panel["benchmark"] == automation.BENCHMARK:  # a task that a server's failure ended is asked again, with those after it
+        automation.ask_again(asking, panel, request["limits"]["output_tokens_per_item"])
+        if automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]):
+            raise HarnessError(automation.resume_problem(asking, panel, request["limits"]["output_tokens_per_item"]))
     done_before = sum(item["status"] in ("graded", "ungraded") for item in
                       ingest(asking, label, panel, rows, request["limits"]["output_tokens_per_item"]))
     base = "http://127.0.0.1:%d/v1" % port if port else request["server"]["url"].rstrip("/")
@@ -1668,6 +1779,8 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     if own_check and reason is None:
                         early = ingest(work, label, panel, rows, reply)
                         reason = documents.run_problem(request, panel, early, None) if panel["benchmark"] == documents.BENCHMARK else mrcr.run_problem(reply, panel, early)
+                if answered != shown and reason is None and panel["benchmark"] == automation.BENCHMARK:  # no more tasks are asked for a score that cannot be
+                    reason = automation.stop_asking(asking, panel, reply)
                 if answered != shown:
                     shown = answered
                     say("%d of %d items answered" % (shown, len(panel["item_ids"])))
@@ -1749,10 +1862,14 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = _log_of(panel).settings_problem(_log_of(panel).latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
     if own and reason in ("finished", "harness_failed"):
         reason = own.log_problem(work, items, reason == "finished") or reason
+    if reason == "finished" and not summary["scores"]:  # everything was asked, and still there is no score: say why, by name
+        reason = RECORDED_TWICE if summary["duplicated"] else TOO_MANY_WITHOUT_A_GRADE
     attempt["outcome"] = reason
     record["state"] = "complete" if reason == "finished" and summary["scores"] else "incomplete"
     if record["state"] != "complete":
         summary["scores"] = None
+        if "without_a_grade" in summary:  # without a score nothing is counted as anything
+            summary["without_a_grade"].update(counted_as_not_right=False, scores_if_all_were_right=None)
     # Keep recovery offsets in run.json. Document loads use them for offline concurrency checks, and named
     # cache types to read each attempt's part of the server log again.
     cache = kv_cache.FIELD in request["server"]
@@ -1782,6 +1899,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         report.update(on_vllm.report_fields(request, seen, reason, process.stopped, vllm._text(server_log), items, attempt["server_logged"], on_vllm.origins(work, label, panel), cards))
     if cache:  # what was asked for, beside what the server said
         report[kv_cache.FIELD] = kv_cache.section(request["server"], seen)
+    if caveats(summary):  # beside a score that stands. A report without any keeps its exact fields
+        report["caveats"] = caveats(summary)
+    if reason in (TOO_MANY_WITHOUT_A_GRADE, RECORDED_TWICE):
+        report["no_score"] = no_score(summary, reason)
     write_json_atomic(str(output / "report.json"), report)
     write_json_atomic(str(record_path), record)
     return report
@@ -1847,57 +1968,114 @@ def _saved_log_problem(output: Path, identity: Mapping[str, Any], items: List[Ma
     return evidence_problem(_asked(identity), _server_evidence(log), items)
 
 
+@contextlib.contextmanager
+def _regrade_step(kind: str):
+    """Whatever this step of a regrade refuses is of this kind, unless it names its own."""
+    try:
+        yield
+    except RescoreError:
+        raise
+    except HarnessError as error:
+        raise RescoreError(str(error), kind) from None
+
+
+def _made_by_this_code(identity: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
+    """Whether the lane code that made a run is the code that reads it now. If it is not, a report that this code reads another way proves nothing."""
+    try:
+        return _identity(_asked(identity), panel, {}, None)["runner"]["lane_sha256"] == identity["runner"]["lane_sha256"]
+    except (HarnessError, LookupError, TypeError, AttributeError, OSError):
+        return False
+
+
+def failed_regrade(output: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """What `rescore` left when it last ended without grades for exactly this report, or None: `kind` and `reason`.
+
+    For commands that read run folders and ask no harness. A note about another report says nothing about this one.
+    """
+    try:
+        found = _load(output / REGRADE_FAILED)
+        same = found["identity_sha256"] == report["identity_sha256"] and found["report_sha256"] == _digest(report)
+        return found if same and found["kind"] in (REGRADE_CONTRADICTED, REGRADE_NOT_RUN) else None
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
 def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = False) -> Dict[str, Any]:
     """Regrade saved replies twice, with no model server: the harness, then the authors' scorer.
 
     This proves the scoring of the saved text. It says nothing about where the text came from.
+    A regrade that ends without grades raises RescoreError, whose `kind` tells a report that contradicts its own saved files from a
+    regrade that could not be done here, and leaves both in the run's folder for `failed_regrade`.
     """
     output = output.resolve()
+    try:
+        result = _regrade(output, cache, model_code_on_this_machine)
+    except RescoreError as error:
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError):  # a folder without a readable report gets no note
+            report = _load(output / "report.json")
+            write_json_atomic(str(output / REGRADE_FAILED), {"rescore_version": RESCORE_VERSION, "identity_sha256": report["identity_sha256"],
+                                                             "report_sha256": _digest(report), "kind": error.kind, "reason": str(error),
+                                                             **({"partial": error.partial} if getattr(error, "partial", None) else {})})
+        raise
+    with contextlib.suppress(OSError):
+        (output / REGRADE_FAILED).unlink()
+    return result
+
+
+def _regrade(output: Path, cache: Path, model_code_on_this_machine: bool) -> Dict[str, Any]:
     if not (output / "report.json").is_file():
-        raise HarnessError("there is no finished run in this folder")
+        raise RescoreError("there is no finished run in this folder", REGRADE_NOT_RUN)
     report = _load(output / "report.json")
     if report.get("report_version") != REPORT_VERSION or report["state"] != "complete":
-        raise HarnessError("only a complete run can be regraded")
+        raise RescoreError("only a complete run can be regraded", REGRADE_NOT_RUN)
     private, label, identity = output / "private", report["model_label"], report["identity"]
     for name, digest in report["native_logs"].items():
         if not (private / name).is_file() or _sha256_file(private / name) != digest:
-            raise HarnessError("saved log changed since the run: %s" % name)
+            raise RescoreError("saved log changed since the run: %s" % name, REGRADE_CONTRADICTED)
     panel = load_panel(identity["panel_id"])
     if _digest(panel) != identity["panel_sha256"]:
-        raise HarnessError("the panel changed since the run")
+        raise RescoreError("the panel changed since the run", REGRADE_NOT_RUN)
     problem = lcb.request_problem(identity, panel) or lcb.regrade_problem(identity, panel, model_code_on_this_machine)  # a regrade runs the saved programs again
     if problem:
-        raise HarnessError(problem)
+        raise RescoreError(problem, REGRADE_NOT_RUN)
     spec = harness_pins(load_pins(), panel["harness"])
     home = harness_home(spec, cache)
-    if _verified(home, spec, panel, cache, identity) != identity["harness"]:
-        raise HarnessError("the prepared harness is not the one that produced this run")
+    with _regrade_step(REGRADE_NOT_RUN):  # a harness that is not prepared, or damaged
+        if _verified(home, spec, panel, cache, identity) != identity["harness"]:
+            raise HarnessError("the prepared harness is not the one that produced this run")
+        rows = read_rows(home, panel) if panel["harness"] == "evalscope" else []
     benchmark, metrics = panel["benchmark"], METRICS[panel["benchmark"]]
+    # A report that this code reads another way contradicts its files only if this code also wrote it.
+    reads_as = REGRADE_CONTRADICTED if _made_by_this_code(identity, panel) else REGRADE_NOT_RUN
     # Lengths, times, endings and grades must be what the saved logs say, not only the grades that are worked out again below.
-    logged = _logged(private, label, panel, read_rows(home, panel) if panel["harness"] == "evalscope" else [], identity["limits"]["output_tokens_per_item"], identity)
+    with _regrade_step(reads_as):
+        logged = _logged(private, label, panel, rows, identity["limits"]["output_tokens_per_item"], identity)
     if _digest(logged) != _digest(report["items"]) or not public_harness_evidence.same(summarize(logged, metrics), report["summary"]) \
+            or _digest(report.get("caveats") or []) != _digest(caveats(report["summary"])) \
             or ("observed" in report and public_harness_evidence.observed_problem(report, metrics, _NON_BINARY, multi_timing=MULTI_TIMING.get(benchmark))) \
             or _digest(report.get("load")) != _digest(documents.load_seen(identity, panel, logged, private / "server.log" if identity["server"]["mode"] != "attach" else None, report["attempts"])
                                       if benchmark == documents.BENCHMARK else None):
-        raise HarnessError("the report does not say what its saved logs say, so it was edited or made by another Runner version")
+        if reads_as == REGRADE_NOT_RUN:
+            raise RescoreError("the report does not say what this version of Runner reads from its saved logs, and another version made the run, so this one cannot check it", reads_as)
+        raise RescoreError("the report does not say what its saved logs say, so it was edited", reads_as)
     if benchmark == documents.BENCHMARK:
         problem = documents.run_problem(identity, panel, logged, report["load"]["most_at_once"])
         if problem:
-            raise HarnessError("this run should have had no score: %s" % problem)
+            raise RescoreError("this run should have had no score: %s" % problem, REGRADE_CONTRADICTED)
     problem = mrcr.run_problem(identity["limits"]["output_tokens_per_item"], panel, logged) or lcb.run_problem(logged)
     if problem:
-        raise HarnessError("this run should have had no score: %s" % problem)
+        raise RescoreError("this run should have had no score: %s" % problem, REGRADE_CONTRADICTED)
     if kv_cache.FIELD in identity["server"]:
         problem = kv_cache.recorded_problem(report) or kv_cache.saved_log_problem(report, private / "server.log")
         if problem:
-            raise HarnessError(problem)
+            raise RescoreError(problem, REGRADE_CONTRADICTED)
     problem = _record_problem(output, report, panel)
     if not problem and identity["server"]["mode"] == "managed":
         problem = _saved_log_problem(output, identity, logged)
     if problem:
-        raise HarnessError("the report is not what this run left behind: %s" % problem)
+        raise RescoreError("the report is not what this run left behind: %s" % problem, REGRADE_CONTRADICTED)
     original = [item["scores"] for item in report["items"]]
-    with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary:
+    with tempfile.TemporaryDirectory(dir=str(private), prefix="rescore-") as temporary, _regrade_step(REGRADE_NOT_RUN):
         scratch = Path(temporary)
         if panel["benchmark"] == "scicode":
             again = scicode.regrade(home, private, scratch, panel, label, identity, cache)
@@ -1910,25 +2088,42 @@ def rescore(output: Path, cache: Path, *, model_code_on_this_machine: bool = Fal
         # SuperGPQA pins only a dataset here, not a separate scorer.
         has_scorer = "run_eval.py" in spec["scorers"].get(benchmark, {}).get("files", {})
         official = _authors_grades(home, private, scratch, panel, label) if has_scorer else None
+    # Items that the harness could not grade again are left out of the comparison, by name and with the reason.
+    unread = {str(item): grade[NOT_REGRADABLE] for item, grade in zip(panel["item_ids"], again) if NOT_REGRADABLE in grade}
     comparison = {}
     for metric in metrics:
-        first = [scores[metric] for scores in original]
-        comparison[metric] = {"run": math.fsum(first) / len(first) if metric in _CONTINUOUS else int(sum(first)), "harness_regrade_mismatches": _differences(panel, first, [g.get(metric) for g in again])}
+        first = [(scores or {}).get(metric) for scores in original]  # None: the run gave this item no grade, and counted it as not right
+        held = [value for value in first if value is not None]
+        compared = [None if NOT_REGRADABLE in g else value for value, g in zip(first, again)]
+        comparison[metric] = {"run": math.fsum(held) / len(first) if metric in _CONTINUOUS else int(sum(held)), "harness_regrade_mismatches": _differences(panel, compared, [g.get(metric) for g in again])}
         if official:
-            comparison[metric].update(authors_scorer=int(sum(official[metric])),
+            comparison[metric].update(authors_scorer=int(sum(value for value, own in zip(official[metric], first) if own is not None)),
                                       authors_scorer_mismatches=_differences(panel, first, official[metric]))
     result = {"rescore_version": RESCORE_VERSION, **diagnostic_mark(benchmark), "identity_sha256": report["identity_sha256"], "report_sha256": _digest(report), "items": len(original),
               "model_server_used": False, **({"test_container_used": True} if panel["benchmark"] == "scicode" else {}), **lcb.where(identity), "metrics": comparison,
+              # Items that the run gave no grade have none to compare. How many the regrade could grade is said, and changes nothing.
+              **({"without_a_grade": {"items": sum(scores is None for scores in original),
+                                      "graded_by_the_regrade": sum(scores is None and all(name in g for name in metrics) for scores, g in zip(original, again))}}
+                 if None in original else {}),
               "authors_scorer_commit": spec["scorers"][benchmark]["commit"] if official else None,
               "harness_regrade_identical": not any(v["harness_regrade_mismatches"] for v in comparison.values()),
               # None: no separate scorer is pinned for this benchmark, so nothing independent was checked.
               "authors_scorer_identical": not any(v["authors_scorer_mismatches"] for v in comparison.values()) if official else None}
+    if unread and result["harness_regrade_identical"]:
+        # Not a regrade of the whole run, so no rescore.json says that it matched. The rest is in the note that `rescore` leaves.
+        told = RescoreError("%d of %d items could not be graded again (%s). The other %d got the same grades as in the run" % (
+            len(unread), len(original), "; ".join("%s: %s" % one for one in sorted(unread.items())[:3]), len(original) - len(unread)), REGRADE_NOT_RUN)
+        told.partial = {"items": len(original), "regraded": len(original) - len(unread), NOT_REGRADABLE: unread, "metrics": comparison}
+        raise told
+    if unread:
+        result[NOT_REGRADABLE] = unread
     write_json_atomic(str(output / "rescore.json"), result)
     return result
 
 
 def _differences(panel: Mapping[str, Any], first: List[Any], second: List[Any]) -> List[Any]:
-    return [item for item, a, b in zip(panel["item_ids"], first, second) if a != b]
+    """The items whose grade in the run is not the regrade's. An item that the run gave no grade has none to differ from."""
+    return [item for item, a, b in zip(panel["item_ids"], first, second) if a is not None and a != b]
 
 
 def _offline(command: List[str], env: Mapping[str, str], cwd: Path, failure: str, timeout: float = 900) -> None:
@@ -2013,7 +2208,7 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
                  harness_env(home, scratch, _inspect_env(home, panel, base, scratch)), scratch, "the harness could not regrade the saved replies", allowed)
     items = ingest(logs, label, panel, [], cap)
     if [item.get("reply_sha256") for item in items] != [item.get("reply_sha256") for item in before]:
-        raise HarnessError("regrading did not see the saved replies")
+        raise RescoreError("regrading did not see the saved replies", REGRADE_CONTRADICTED)
     return [item["scores"] or {} for item in items]
 
 
@@ -2035,7 +2230,7 @@ def _regrade_evalscope(home: Path, private: Path, scratch: Path, panel: Mapping[
     replies = [{path.name: _sha256_file(path) for path in _native_files(folder, "predictions", label, panel["benchmark"])}
                for folder in (work, private / "harness")]
     if replies[0] != replies[1]:
-        raise HarnessError("regrading changed the saved replies")
+        raise RescoreError("regrading changed the saved replies", REGRADE_CONTRADICTED)
     if validate_reviews is not None:
         validate_reviews(work)
     return [item["scores"] or {} for item in ingest(work, label, panel, rows, identity["limits"]["output_tokens_per_item"])]
@@ -2082,8 +2277,15 @@ def _authors_grades(home: Path, private: Path, scratch: Path, panel: Mapping[str
     rows = read_rows(home, panel)
     saved = {row["index"]: row for path in _native_files(private / "harness", "predictions", label, panel["benchmark"]) for row in _jsonl(path)}
     (scratch / "input.jsonl").write_text("".join(map(_canonical_row, rows)), encoding="utf-8")
+    def answer(place: int) -> str:
+        """The saved answer, or none for an item without a usable reply. The run gave such an item no grade, so nothing is compared for it."""
+        try:
+            return _reply(saved[place])[0]
+        except (LookupError, TypeError, AttributeError):
+            return ""
+
     (scratch / "replies.jsonl").write_text("".join(
-        json.dumps({"prompt": row["prompt"], "response": _reply(saved[i])[0]}) + "\n" for i, row in enumerate(rows)), encoding="utf-8")
+        json.dumps({"prompt": row["prompt"], "response": answer(i)}) + "\n" for i, row in enumerate(rows)), encoding="utf-8")
     _offline([str(home / "venv/bin/python"), str(scorer / "run_eval.py"), "--input_data", str(scratch / "input.jsonl"),
               "--input_response_data", str(scratch / "replies.jsonl"), "--output_dir", str(scratch / "official")],
              harness_env(home, scratch), scratch, "the authors' scorer failed")
@@ -2236,5 +2438,5 @@ def command(args: argparse.Namespace) -> int:
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         print("error: a saved or harness file has an unexpected shape (%s)" % type(error).__name__, file=sys.stderr)
         return 2
-    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "thinking", kv_cache.FIELD, "summary", "load", "observed") if key in report}, indent=2, sort_keys=True))
+    print(json.dumps({key: report[key] for key in ("state", "evidence_tier", "diagnostic", lcb.FIELD, "thinking", kv_cache.FIELD, "summary", "caveats", "no_score", "load", "observed") if key in report}, indent=2, sort_keys=True))
     return EXIT_CODES[report["state"]]
