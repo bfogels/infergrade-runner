@@ -519,8 +519,9 @@ from the release notes, the changelog and the files of the tags `v1.0.0`, `v1.0.
 `v2.0.0`, and compared with the files in the pinned inspect-evals:
 
 - **A fourth domain, `banking_knowledge`:** 97 tasks and a knowledge base of 698 documents
-  that the agent has to search, with a choice of retrieval tools. The customer has tools in 49
-  of the tasks. 88 tasks are graded on the database and 9 on required actions, all by code.
+  that the agent has to search, with a choice of retrieval tools. In 49 tasks the solution has
+  the customer use a tool of its own. 88 tasks are graded on the database and 9 on required
+  actions, all by code.
 - **Voice** for every domain, with real-time providers. Text mode is unchanged and is what
   model cards report.
 - **Fixes to 27 airline and 26 retail tasks.** Telecom's 114 tasks, both telecom databases and
@@ -568,7 +569,7 @@ the judge.
 
 **And retail is not what the cards mean by tau3.** Of the 17 releases between 14 October and
 24 December 2026 that cite it (see `runtime/capability_index/citations/`), twelve report the
-banking domain by name, alone or beside others, two an average of all four domains or "Tau3"
+banking domain by name, alone or beside others, three an average of all four domains or "Tau3"
 without a domain, and one maker, in two releases, each domain apart. That is the only card
 with a tau3 retail score:
 
@@ -583,11 +584,13 @@ with a tau3 retail score:
 
 The card names neither its customer model nor its judge. Retail scores of 74 to 85 for models
 of 9 to 35 billion parameters leave no more room at the top than tau2 retail does. Banking
-does: the same card's models score 7 to 28, a 4-billion-parameter model 11.6
-(nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B), a 9-billion one 20.6 (internlm/Sage-NCP-Preview-9B),
-and the largest models on upstream's leaderboard were at 46 after the fixes of 1.0.1. Cards
+does: the same card's models score 7 to 28. Other cards give 11.6 for a 4-billion-parameter
+model and 5.0 for Qwen3.5-4B (nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B), and 20.6 for a
+9-billion one and 10.3 for Qwen3.5-9B (internlm/Sage-NCP-Preview-9B-Agent, 1.0.1, BM25 and
+grep). The best model on upstream's leaderboard was at 46 after the fixes of 1.0.1. Cards
 differ in the retrieval tools they give the agent (`terminal_use`, BM25 with grep, or not
-said), so banking scores of different cards are not one measure either.
+said): Qwen3.5-9B has 7.2 on two cards and 10.3 on a third. So banking scores of different
+cards are not one measure either.
 
 **What follows for the lane.** tau2 retail stays. The tau3 domain that cards report and that
 has room at the top is banking. It is graded by code and runs offline with the `bm25` or
