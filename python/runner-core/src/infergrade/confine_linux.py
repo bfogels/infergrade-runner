@@ -305,27 +305,29 @@ def _landlock(level, abi, read, write):
 # seccomp: a short list of refused calls, written directly as classic BPF.
 
 
-def seccomp_filter(level):
+def seccomp_filter(level, machine=None):
     """The filter for a level as (code, jump if true, jump if false, k) tuples."""
+    machine = machine or _MACHINE
+    arch = ("x86_64", "aarch64").index(machine)
     load, equal, at_least, give = 0x20, 0x15, 0x35, 0x06
     refuse = _SECCOMP_RET_ERRNO | errno.EPERM
     names = DENIED_ALWAYS + (DENIED_REDUCED if level == "reduced" else ())
     requests = IOCTLS_ALWAYS + (IOCTLS_REDUCED if level == "reduced" else ())
     program = [
         (load, 0, 0, 4),  # seccomp_data.arch
-        (equal, 1, 0, _AUDIT_ARCH[_ARCH]),
+        (equal, 1, 0, _AUDIT_ARCH[arch]),
         # A call made the 32-bit way has other numbers; nothing here needs one.
         (give, 0, 0, _SECCOMP_RET_KILL_PROCESS),
         (load, 0, 0, 0),  # seccomp_data.nr
     ]
-    if _MACHINE == "x86_64":
+    if machine == "x86_64":
         program += [(at_least, 0, 1, _X32_SYSCALL_BIT), (give, 0, 0, _SECCOMP_RET_KILL_PROCESS)]
     for name in names:
-        if _number(name) is not None:
-            program += [(equal, 0, 1, _number(name)), (give, 0, 0, refuse)]
+        if _SYSCALLS[name][arch] is not None:
+            program += [(equal, 0, 1, _SYSCALLS[name][arch]), (give, 0, 0, refuse)]
     # ioctl: look at the request, the low half of the second argument.
     count = len(requests)
-    program += [(equal, 0, count + 2, _number("ioctl")), (load, 0, 0, 16 + 8)]
+    program += [(equal, 0, count + 2, _SYSCALLS["ioctl"][arch]), (load, 0, 0, 16 + 8)]
     for index, request in enumerate(requests):
         last = index == count - 1
         program.append((equal, count - 1 - index, 1 if last else 0, request))
