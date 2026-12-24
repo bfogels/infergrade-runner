@@ -87,7 +87,8 @@ class StandInRun(Worker):
     def setUp(self):
         super().setUp()
         self.calls, self.ends, self.rows = [], "finished", [{"component": "ifbench", "answered": 30, "score": 0.5}]
-        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main)
+        self.run = SimpleNamespace(INDEX=JOB["index"], PROTOCOL="reference_v1", TIERS={"quick": {}, "standard": {}, "full": {}}, main=self.main,
+                                   VERSION="infergrade.capability_index_run.stand_in")
         patch = mock.patch.object(index_job, "index_run", side_effect=lambda: self.run)
         patch.start()
         self.addCleanup(patch.stop)
@@ -225,10 +226,16 @@ class StandInRun(Worker):
         self.once(hub)
         self.assertEqual(set(hub.offer), {"claim_id", "types", "setups", "ready", "capability_index"})
         self.assertEqual((hub.offer["setups"], hub.offer["ready"]), (["named", "plain", "small-q4"],) * 2)  # every setup by name, as before
-        self.assertEqual(hub.offer["capability_index"], {"indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
+        self.assertEqual(hub.offer["capability_index"], {"report_format": self.run.VERSION,  # the format of the report this Runner's run would write
+                                                         "indexes": {CURRENT: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},  # the definition's own order
                                                          "setups": {"named": {"sampler": quoted}, "small-q4": {}}})
         self.assertEqual(index_job.runnable(), {index.INDEX: {"protocol": index.PROTOCOL, "tiers": list(index.TIERS)}})  # the index the run asks, and no other
         self.assertNotIn(str(self.work), json.dumps(hub.offer))  # names, numbers and a link to a model card: no file and no folder
+        with mock.patch.object(index_job, "index_run", REAL_RUN):  # the real run names the format its reports carry
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"]["report_format"], index.VERSION)
+        # A run that cannot be loaded writes no report. The claim then names no index, so no job fits, and no format.
+        with mock.patch.object(index_job, "index_run", side_effect=lane.HarnessError("the capability index run could not be loaded: a file is being edited")):
+            self.assertEqual(index_job.offer(hub.offer["types"], self.setups)["capability_index"], {"indexes": {}, "setups": hub.offer["capability_index"]["setups"]})
         # Only what a worker started with --only-ready could use now.
         self.model.rename(self.model.with_suffix(".away"))
         gone = FakeHub(dict(JOB, setup="nobody"))
@@ -268,7 +275,8 @@ class StandInRun(Worker):
             return bool(index_named and job["tier"] in index_named["tiers"] and job["protocol"] == index_named["protocol"]
                         and allowed is not None and allowed.get("sampler", job["sampler"]) == job["sampler"])
 
-        self.setups, self.run.INDEX, self.run.TIERS = setups, named, dict.fromkeys(one["tiers"], {})
+        self.setups, self.run.INDEX, self.run.TIERS, self.run.VERSION = setups, named, dict.fromkeys(one["tiers"], {}), field["report_format"]
+        self.assertRegex(field["report_format"], r"^infergrade\.capability_index_run\.[a-z0-9_]+$")  # as the run names its formats
         with mock.patch.object(index_job.definition, "CURRENT", named):  # the example's index is the current one for as long as the test runs
             hub = FakeHub(dict(JOB, setup="nobody"))
             self.once(hub)

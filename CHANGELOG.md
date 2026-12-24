@@ -31,8 +31,8 @@ incremental changes only — see the git history.
   release with them has been built yet. A copy without the files says so and runs nothing. A report from an
   installed Runner names its version, such as `v0.3.75`, where a checkout names its commit. The experimental
   worker can therefore run a `capability-index` job without a checkout, and each time it asks the Hub for work it
-  says which index and tiers it runs and which setups allow the index, with the sampler a setup names, so that a
-  Hub can keep a job that would fail on that machine. See `docs/capability_index_run.md` and
+  says which index and tiers it runs, which setups allow the index, with the sampler a setup names, and the format
+  of the report it would send, so that a Hub can keep a job that would fail on that machine. See `docs/capability_index_run.md` and
   `docs/experimental_worker.md`.
 - Experimental: the capability index run's definition `candidate.4` counts tool use, with tau2-bench retail
   conversations in which a fixed small model on the processor plays the customer. Its quick tier asks 23 BBEH

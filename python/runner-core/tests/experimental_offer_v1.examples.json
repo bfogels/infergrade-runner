@@ -1,6 +1,6 @@
 {
  "offer_version": 1,
- "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. Runner owns this file.",
+ "about": "What a claim says about the capability index, and which capability-index jobs fit it. Runner and Hub must agree on every row: a job under `fits` runs on a Runner that made this claim, and a job under `does_not_fit` fails there before anything runs. `report_format` is the format of the report the Runner would send: a Hub that cannot read it keeps every job, whatever the rows say. Runner owns this file.",
  "claim": {
   "claim_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f",
   "types": [
@@ -19,6 +19,7 @@
    "one-sampler"
   ],
   "capability_index": {
+   "report_format": "infergrade.capability_index_run.candidate_5",
    "indexes": {
     "capability-index-v1.0-candidate.5": {
      "protocol": "reference_v1",

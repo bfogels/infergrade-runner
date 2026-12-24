@@ -5,8 +5,8 @@ The index run is `capability_index`, in this package, and what it reads beside t
 and hands back the report it wrote. It asks no question, reads no answer and adds nothing up. A job runs the
 benchmarks of its tier and nothing else: none that runs only on request, and no other reply limit.
 
-It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers and the setups that
-allow the index, so that the Hub does not hand out a job that would fail here.
+It also says what a worker can run, for the Hub: `offer` names the indexes with their tiers, the setups that allow
+the index and the format of the report, so that the Hub does not hand out a job that would fail here.
 
 Every refusal is a `HarnessError`. As with the lane's own, the words before the first ": " go to the Hub and the
 rest stays in this worker's output, because a sentence of another program can name a folder of this machine.
@@ -131,10 +131,18 @@ def offer(types: Iterable[str], setups: Mapping[str, Mapping[str, Any]]) -> Dict
     The Hub's queue knows a job by its type and its setup's name. With this it also knows which index and tiers this
     Runner runs, which of the offered setups allow the index, and the sampler a setup names as the only one, so it can
     keep a job that would fail here. A setup's entry is its `capability_index` from the setup file, as it is there.
+
+    `report_format` is the name of the format this Runner's run writes its report in. A Hub that cannot read that format
+    can keep the job, where otherwise the run would take its hours and the report be refused when it is sent. A run
+    that cannot be loaded writes no report: then no index is named, and no job fits.
     """
     if JOB_TYPE not in types:
         return {}
-    return {"capability_index": {"indexes": runnable(), "setups": {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}}}
+    allowed = {name: dict(setup[SETUP_KEY]) for name, setup in sorted(setups.items()) if SETUP_KEY in setup}
+    try:
+        return {"capability_index": {"report_format": str(index_run().VERSION), "indexes": runnable(), "setups": allowed}}
+    except lane.HarnessError:
+        return {"capability_index": {"indexes": {}, "setups": allowed}}
 
 
 # One job ------------------------------------------------------------------------------------------

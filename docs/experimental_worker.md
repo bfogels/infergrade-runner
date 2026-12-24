@@ -93,7 +93,8 @@ For a panel or a timed load the worker never installs anything. If a benchmark i
 says so. The capability index is the exception, and only for a setup that allows it: its run fetches and
 installs what it asks. Examples that both sides must accept and refuse:
 `python/runner-core/tests/experimental_jobs_v1.examples.json`. The Hub keeps a copy, and the two must be the same
-byte for byte.
+byte for byte. Its capability index jobs name an older index, `candidate.3`: they are valid jobs, and no current
+Runner says it runs that index.
 
 A panel can be queued under the `paired_v1` protocol only. `reference_v1` and `default_v1` need a sampler
 quoted from a model card. Only a capability index job carries one, and it runs under `reference_v1` alone.
@@ -226,12 +227,16 @@ asks for work and names `capability-index`, its request also carries `capability
  "setups": ["big-q8", "other-q4", "small-q4"],
  "ready": ["big-q8", "other-q4", "small-q4"],
  "capability_index": {
+   "report_format": "infergrade.capability_index_run.candidate_5",
    "indexes": {"capability-index-v1.0-candidate.5": {"protocol": "reference_v1", "tiers": ["quick", "standard", "full"]}},
    "setups": {"big-q8": {},
               "small-q4": {"sampler": {"settings": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                                        "source": "https://huggingface.co/ORG/MODEL/blob/<40-digit commit>/README.md"}}}}}
 ```
 
+- `report_format` is the name of the format this Runner's run writes its report in, the report's own `version`.
+  A Hub that cannot read that format can keep the job. Without this, the run would take its hours and the report
+  would be refused when it is sent.
 - `indexes` is what this Runner runs: its current index and no other, with the one protocol a job may name and the
   tiers in the definition's order.
 - `setups` holds the offered setups that allow the index, each with its `capability_index` entry as the setup file
@@ -245,6 +250,7 @@ it is handed out. `python/runner-core/tests/experimental_offer_v1.examples.json`
 that fit and jobs that do not, and Runner's tests run them: the first all run, and the others all fail before the
 run is called.
 
+If the run cannot be loaded, the request names no index and no format, and no job fits.
 The worker leaves `capability_index` out when it does not name the job type. With more than 64 setups in the file it
 offers no setup, as [above](#experimental-worker), and `setups` is then empty. A Hub that does not read
 `capability_index` is not affected by it: it pairs any job type a machine names with any of its setups, as before,

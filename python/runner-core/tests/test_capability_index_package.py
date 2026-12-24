@@ -315,7 +315,9 @@ class Installed(unittest.TestCase):
         self.assertEqual(said["sent"], json.loads((self.work / "state" / "job-00000001" / "index" / "index-report.json").read_text()))
         self.assertEqual((said["sent"]["setup"]["commit"], said["sent"]["setup"]["model"]["sampler"], said["sent"]["index"]["index"]), ("v" + __version__, JOB["sampler"], JOB["index"]))
         self.assertIn(index_job.JOB_TYPE, said["types"])
-        self.assertEqual(said["claim"]["capability_index"], {"indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}}, "setups": {"small-q4": {}}})
+        self.assertEqual(said["claim"]["capability_index"], {"report_format": index.VERSION, "indexes": {index.INDEX: {"protocol": "reference_v1", "tiers": list(index.TIERS)}},
+                                                             "setups": {"small-q4": {}}})
+        self.assertEqual(said["sent"]["version"], said["claim"]["capability_index"]["report_format"])  # the report is in the format the claim named
         self.assertEqual(said["offer"], {"capability_index": said["claim"]["capability_index"]})
         self.assertNotIn(str(self.resources), json.dumps(said["sent"]))  # no folder of the installed Runner in what is sent
 
