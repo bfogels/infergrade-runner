@@ -1,0 +1,254 @@
+"""MRCR one bin at a time: the pinned panels, what cannot be measured at a length, and the component workflow.
+
+RealTests run the real, pinned EvalScope against a stand-in model server. No model runs, so no score here says anything
+about a model. They are opt-in and need 192 MB of data:
+  infergrade public-benchmark prepare --harness evalscope --panel mrcr-8needle-32k-24-v1
+  INFERGRADE_TEST_PUBLIC_HARNESS=1 INFERGRADE_MRCR_CARD=<README.md of the pinned dataset> python3 -m unittest test_mrcr
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from infergrade import mrcr_component as component
+from infergrade import public_benchmark_plans as plans
+from infergrade import public_harness as lane
+from infergrade import public_harness_mrcr as mrcr
+import test_public_harness_compare as fixtures
+from test_public_harness import make_request
+from test_public_harness_real import completed_requests
+
+SPEC = importlib.util.spec_from_file_location("mrcr_upstream", str(lane.runner_root() / "scripts/mrcr_upstream.py"))
+upstream = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(upstream)
+WHOLE, SHORT = "mrcr-8needle-32k-v1", "mrcr-8needle-32k-24-v1"
+SAMPLER = {"settings": {"temperature": 1.0, "top_p": 0.95}, "source": "https://huggingface.co/org/model/blob/" + "a" * 40 + "/README.md"}
+
+
+def asked(panel, output=None, **more):
+    return argparse.Namespace(**{"panel": panel, "output": output, "advance": False, "setups": None, "packet_a": None, **more})
+
+
+class PanelTests(unittest.TestCase):
+    def test_every_bin_up_to_128k_is_pinned_once_per_needle_count(self):
+        bins = {name: lane.load_panel(name) for name in component.panels()}
+        whole = {name: panel for name, panel in bins.items() if "first_of" not in panel}
+        self.assertEqual({(panel["needles"], *panel["tokens"]) for panel in whole.values()},
+                         {(needles, low, high) for needles in (2, 4, 8) for _, low, high, _ in upstream.BINS})
+        self.assertEqual((len(whole), sorted(set(bins) - set(whole))), (15, [SHORT]))
+        seen = [item for panel in whole.values() for item in panel["item_ids"]]
+        self.assertEqual(len(seen), len(set(seen)))
+        for name, panel in whole.items():
+            with self.subTest(name):
+                low, high = panel["tokens"]
+                self.assertEqual(len(panel["prompt_tokens"]), len(panel["item_ids"]))
+                self.assertTrue(all(low - 900 < tokens < high for tokens in panel["prompt_tokens"]), "answers have at most 867 tokens")
+                self.assertTrue(94 <= len(panel["item_ids"]) <= panel["bin_items"] <= 106)
+                self.assertEqual(panel["item_ids"], sorted(panel["item_ids"], key=lambda item: hashlib.sha256(("mrcr-v1:" + item).encode()).hexdigest()))
+                self.assertEqual((panel["dataset"]["sha256"], panel["dataset"]["size_bytes"]), upstream.FILES[panel["dataset"]["file"]])
+                self.assertEqual((lane._resources() / "panels" / (name + ".json")).read_text(encoding="utf-8"), upstream.text_of(panel))
+
+    def test_the_short_panel_is_the_start_of_its_bin(self):
+        short, whole = lane.load_panel(SHORT), lane.load_panel(WHOLE)
+        for key in ("item_ids", "prompt_tokens"):
+            self.assertEqual(short[key], whole[key][:24])
+        self.assertNotEqual(short["rows_sha256"], whole["rows_sha256"])
+
+    def test_the_first_mrcr_panel_and_the_prepared_harness_keep_their_identity(self):
+        """Saved runs, Hub and the prepared folder of every EvalScope panel depend on these."""
+        self.assertEqual(lane._digest(lane.load_panel("mrcr-2needle-12-v1")), "fe1664889768c8b42c7ad93ebf4a7152a2549a7913bccc9011bdfb8cb3ba1bc5")
+        self.assertEqual(lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), Path("/c")).name, "evalscope-1.16.0-0ae48af86427")
+
+
+class LengthTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+
+    def test_a_setup_that_cannot_hold_the_longest_conversation_and_a_reply_is_refused(self):
+        panel = lane.load_panel(WHOLE)
+        need = max(panel["prompt_tokens"]) + 2048
+        self.assertIsNone(mrcr.room_problem(panel, 2048, need))
+        self.assertIn("must be at least %d and is %d" % (need, need - 1), mrcr.room_problem(panel, 2048, need - 1))
+        self.assertIn("by this model's own tokenizer", mrcr.room_problem(panel, 2048, need, longest=need))
+        self.assertIsNone(mrcr.room_problem(panel, 2048, None), "an attached server may not say how much it has")
+        for other in ("mrcr-2needle-12-v1", "ifbench-30-v1"):
+            self.assertIsNone(mrcr.room_problem(lane.load_panel(other), 2048, 512))
+
+    def test_the_refusal_comes_before_anything_is_loaded_and_leaves_no_run(self):
+        request = dict(make_request(self.work), panel=WHOLE)
+        with mock.patch.object(lane, "_verified") as verified, self.assertRaisesRegex(lane.HarnessError, WHOLE + " does not fit"):
+            lane.run(request, self.work / "out", self.work / "cache")
+        verified.assert_not_called()
+        self.assertEqual([path.name for path in (self.work / "out").iterdir()], [".lock"])
+
+    def test_replies_to_a_shortened_conversation_or_in_a_full_context_get_no_score(self):
+        panel = dict(lane.load_panel(WHOLE), prompt_tokens=[20000, 30000])
+        good = {"model_reply": True, "finish_reason": "stop", "output_tokens": 300, "input_tokens": 33000}
+
+        def problem(**change):
+            return mrcr.run_problem(2048, panel, [good, {**good, **change}])
+
+        self.assertIsNone(problem())
+        self.assertIsNone(problem(finish_reason="max_tokens", output_tokens=2048), "a reply at its own limit is upstream's to grade")
+        self.assertEqual(problem(finish_reason="max_tokens"), "context_was_full_before_a_reply_ended")
+        for tokens in (None, 22499):
+            self.assertEqual(problem(input_tokens=tokens), "server_did_not_show_that_it_read_a_whole_conversation")
+        self.assertIsNone(problem(input_tokens=None, model_reply=False), "no reply is already no score")
+
+
+class ComponentTests(unittest.TestCase):
+    def setUp(self):
+        self.case = fixtures.CompareTests()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        spec = lane.harness_pins(lane.load_pins(), "evalscope")
+        self.harness = {"name": spec["name"], "lock_sha256": spec["lock_sha256"], "packages": spec["packages"]}
+
+    def made(self, name, scores, panel=SHORT, identity=(), **more):
+        return self.case.made(name, panel=panel, scores=scores, temperature=1.0,
+                              identity={"protocol": "reference_v1", "harness": self.harness, **dict(identity)}, **more)
+
+    def test_plans_name_the_bin_and_leave_the_open_decision_open(self):
+        bundle = plans.component(asked(WHOLE), None)
+        self.assertEqual((bundle["result"], bundle["plan"]["needles"], bundle["plan"]["tokens"], bundle["plan"]["screen"]), (None, 8, [16385, 32768], False))
+        self.assertTrue(plans.component(asked(SHORT), None)["plan"]["screen"])
+        listed = next(part for part in plans.component(asked(None), None)["components"] if part["id"] == "mrcr")
+        self.assertEqual((listed["available"], listed["target"], len(listed["options"])), (None, None, 16))
+        for changed in (asked("mrcr-2needle-12-v1"), asked("mrcr-3needle-32k-v1"), asked("../panels/" + WHOLE + "x"), asked(WHOLE, advance=True), asked(WHOLE, setups=Path("s"))):
+            with self.assertRaises(lane.HarnessError):
+                plans.component(changed, None)
+
+    def test_plans_that_hub_pins_are_unchanged(self):
+        self.assertEqual([lane._digest(plans.component_plan(panel)) for panel in ("mmlu-pro-compare-1000-v1", "bbeh-mini-46-v1", plans.IFBENCH)],
+                         ["7fb557529cd20eb38225d0224703fa6f4a36f3d68bb75976d731ad3861b2a091", "1d7aa52b28de25bbaf9ef007292a609eb45997f991a9fa9338bd0566d10e0e29",
+                          "0e2654193ff371343d4b624a6eab21dd89a31c4a233f0c67c069073a3d6a48f0"])
+
+    def test_a_result_is_a_mean_with_the_context_it_was_measured_in(self):
+        folder = self.made("one", [1.0, 0.25] * 12, identity={"server": {"context_tokens": 8192}}, items=[{"hit_token_cap": True, "finish_reason": "max_tokens", "output_tokens": 4096}])
+        found = plans.component(asked(SHORT, folder), None)
+        self.assertEqual({key: found["result"][key] for key in ("state", "answered", "mean_score", "cut_off", "regrade", "context_tokens", "reply_limit", "seed")},
+                         {"state": "complete", "answered": 24, "mean_score": 0.625, "cut_off": 1, "regrade": "harness_only", "context_tokens": 8192, "reply_limit": 4096, "seed": 1})
+        self.assertEqual(found["result"]["plan_sha256"], lane._digest(found["plan"]))
+        self.assertNotIn("correct", found["result"], "a similarity is not a count of right answers")
+
+    def test_only_a_complete_regraded_reference_run_of_this_panel_has_a_result(self):
+        half = [0.5] * 24
+        cases = {"thinking off": self.case.made("off", panel=SHORT, scores=half, identity={"harness": self.harness}),
+                 "another harness": self.made("other", half, identity={"harness": {**self.harness, "lock_sha256": "0" * 64}}),
+                 "attached server": self.made("attached", half, evidence_tier="community_observation", identity={"server": {"mode": "attach"}}),
+                 "stopped": self.made("stopped", half, state="incomplete")}
+        cases["not regraded"] = self.made("fresh", half)
+        (cases["not regraded"] / "rescore.json").unlink()
+        cases["another bin"] = self.made("bin", [0.5] * 98, panel=WHOLE)
+        for name, folder in cases.items():
+            with self.subTest(name), self.assertRaises(lane.HarnessError):
+                plans.component(asked(SHORT, folder), None)
+
+
+@unittest.skipUnless(os.environ.get("INFERGRADE_TEST_PUBLIC_HARNESS") == "1", "needs the prepared public harness")
+class RealTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work, self.cache, self.panel = Path(temporary.name), lane.default_cache(), lane.load_panel(SHORT)
+        self.home = lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache)
+        if not (self.home / "scorers/openai_mrcr" / self.panel["dataset"]["file"]).is_file():
+            self.skipTest("needs `prepare --panel %s`" % SHORT)
+        for name, value in (("readiness_problem", None), ("competing_benchmark", False)):
+            patcher = mock.patch.object(lane, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def request(self, **behavior):
+        """The stand-in counts every message, about 10% more tokens than o200k_base, as real tokenizers do."""
+        request = dict(make_request(self.work, **{"renders": "whole", "reads": "all", "characters_per_token": 4, **behavior}), panel=SHORT, protocol="reference_v1", sampler=SAMPLER)
+        request["server"] = dict(request["server"], context_tokens=40960)
+        return request
+
+    def sent(self, request):
+        path = Path(request["model"]["path"] + ".requests")
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_upstream_asks_and_grades_and_the_result_reaches_the_component(self):
+        rows, replies, kinds = lane.read_rows(self.home, self.panel), [], ("right", "other needle", "no code", "blank space", "half", "empty")
+        for number, row in enumerate(rows):
+            chat, code = json.loads(row["prompt"]), row["random_string_to_prepend"]
+            text = row["answer"][len(code):]
+            question = next(chat[place - 1]["content"] for place, message in enumerate(chat) if message["role"] == "assistant" and message["content"] == text)
+            other = next(chat[place + 1]["content"] for place, message in enumerate(chat[:-1]) if message["content"] == question and chat[place + 1]["content"] != text)
+            replies.append(["Prepend %s " % code, dict(zip(kinds, (code + text, code + other, text, "\n" + code + text, code + text[:len(text) // 2], "")))[kinds[number % 6]]])
+        request = self.request(replies=replies)
+        report = lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((report["state"], report["summary"]["graded"]), ("complete", 24), report["attempts"])
+        by_kind = {kind: [item["scores"]["mrcr_score"] for item in report["items"][number::6]] for number, kind in enumerate(kinds)}
+        self.assertEqual([by_kind[kind] for kind in ("no code", "empty")], [[0.0] * 4, [0.0] * 4])
+        # EvalScope drops the blank space that one published answer in five ends with, so an exact copy can miss 1 by a hair.
+        self.assertTrue(all(0.99 < score <= 1 for kind in ("right", "blank space") for score in by_kind[kind]), by_kind)
+        self.assertTrue(all(0 < score < 0.6 for score in by_kind["other needle"]) and all(0.6 < score < 0.72 for score in by_kind["half"]), by_kind)
+        # The conversation goes out exactly as published, message by message, and nothing is added.
+        self.assertEqual(sorted(json.dumps([[message["role"], lane._split(message["content"])[0]] for message in body["messages"]]) for body in self.sent(request)),
+                         sorted(json.dumps([[message["role"], message["content"]] for message in json.loads(row["prompt"])]) for row in rows))
+        regraded = lane.rescore(self.work / "out", self.cache)
+        self.assertEqual((regraded["harness_regrade_identical"], regraded["authors_scorer_identical"]), (True, None))
+        result = plans.component(asked(SHORT, self.work / "out"), None)["result"]
+        self.assertEqual((result["mean_score"], result["context_tokens"], result["answered"]), (report["summary"]["scores"]["mrcr_score"]["mean"], 40960, 24))
+        card = os.environ.get("INFERGRADE_MRCR_CARD")
+        if card:  # OpenAI's own function agrees on everything except blank space
+            second = upstream.second_grading(upstream.upstream_grade(Path(card)), self.work / "out")
+            self.assertEqual(second["differ_otherwise"], [])
+            self.assertLessEqual(set(self.panel["item_ids"][3::6]), set(second["differ_only_by_blank_space"]))
+            self.assertLess(abs(second["mean_of_the_run"] - second["mean_by_openai"] - 4 / 24), 0.001, "four replies start with a line break, which OpenAI gives 0")
+
+    def test_a_model_whose_tokenizer_needs_more_room_is_refused_before_the_first_question(self):
+        request = self.request(characters_per_token=3)  # fits by the count with o200k_base
+        with self.assertRaisesRegex(lane.HarnessError, "counted by this model's own tokenizer"):
+            lane.run(request, self.work / "out", self.cache, poll_seconds=0.1)
+        self.assertEqual((self.sent(request), (self.work / "out/report.json").exists()), ([], False))
+        with self.assertRaises(lane.HarnessError):
+            plans.component(asked(SHORT, self.work / "out"), None)
+
+    def test_shortened_conversations_and_a_full_context_end_the_run_without_a_score(self):
+        for name, behavior, reason in (("shortened", {"reads_up_to": 8000}, "server_did_not_show_that_it_read_a_whole_conversation"),
+                                       ("full", {"finish": "length", "tokens": 100}, "context_was_full_before_a_reply_ended")):
+            with self.subTest(name):
+                report = lane.run(self.request(answers="mrcr", **behavior), self.work / name, self.cache, poll_seconds=0.1)
+                self.assertEqual((report["state"], report["summary"]["scores"], report["attempts"][0]["outcome"]), ("incomplete", None, reason))
+                with self.assertRaises(lane.HarnessError):
+                    lane.rescore(self.work / name, self.cache)
+
+    def test_an_interrupted_run_has_no_result_until_it_is_finished(self):
+        request, out, stopped = self.request(answers="mrcr", delay=0.3), self.work / "out", threading.Event()
+
+        def interrupt():
+            while not stopped.wait(0.05):
+                if completed_requests(Path(request["model"]["path"] + ".requests")) >= 6:
+                    return os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=interrupt, daemon=True)
+        watcher.start()
+        try:
+            first = lane.run(request, out, self.cache, poll_seconds=0.1)
+        finally:
+            stopped.set()
+            watcher.join()
+        self.assertEqual((first["state"], first["summary"]["scores"], first["attempts"][0]["outcome"]), ("incomplete", None, "interrupted"))
+        with self.assertRaises(lane.HarnessError):
+            plans.component(asked(SHORT, out), None)
+        second = lane.run(request, out, self.cache, resume=True, poll_seconds=0.1)
+        self.assertEqual((second["state"], second["summary"]["graded"]), ("complete", 24), second["attempts"])
+        self.assertLessEqual(len(self.sent(request)), 25)
+        lane.rescore(out, self.cache)
+        self.assertEqual(plans.component(asked(SHORT, out), None)["result"]["answered"], 24)
+
+
+if __name__ == "__main__":
+    unittest.main()
