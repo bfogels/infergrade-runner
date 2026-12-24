@@ -327,8 +327,9 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
                 "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
                 "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                            "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
+                # The agent asks more often than it takes turns: it also summarizes, and asks again after a reply it cannot read.
                 "limits": {"turns_per_task": turns or spec["turns"], "output_tokens_per_reply": reply,
-                           "total_output_tokens": min(50_000_000, tasks * (turns or spec["turns"]) * reply),
+                           "total_output_tokens": min(50_000_000, tasks * (2 * (turns or spec["turns"]) + 8) * reply),
                            "wall_seconds": int(hours * 3600), "time_multiplier": 1, "free_disk_gb": free_disk},
                 "sampler": model["sampler"]}
     pinned = lane.load_panel(panel)
@@ -660,7 +661,7 @@ def projections(results: List[Mapping[str, Any]], tier: str) -> Dict[str, Any]:
                 total = float("nan")
                 break
             total += one["wall_seconds"] / one["answered"] * size_of(one["component"], panels[one["component"]])
-        if not math.isnan(total) and results:
+        if not math.isnan(total) and total > 0:
             hours[other] = round(total / 3600, 2)
     return hours
 
@@ -708,7 +709,7 @@ def text_report(summary: Mapping[str, Any]) -> str:
                     + NOT_IN_THIS_RUN.get(name, [])
                 lines.append("            %-26s     -   not measured (%s)" % (label, ", ".join(missing)))
         lines.append("          Compare it only with an index from the same tier and the same components.")
-    lines += ["", "%-10s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
+    lines += ["", "%-15s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
         state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
@@ -720,18 +721,18 @@ def text_report(summary: Mapping[str, Any]) -> str:
             state = "refused: %s" % one["problem"]
         elif one["state"] == "incomplete":
             state = "no score: %s (%s of %d answered)" % (one.get("outcome"), one.get("answered", 0), one["questions"])
-        lines.append("%-10s %-26s %7s %15s %9d %8s %9s %8s %8s  %s" % (
+        lines.append("%-15s %-26s %7s %15s %9d %8s %9s %8s %8s  %s" % (
             one["name"], one["panel"], percent(one["score"]), interval, one["questions"],
             "-" if one.get("cut_off") is None else "%d" % one["cut_off"], one.get("median_tokens") or "-",
             duration(one.get("wall_seconds")), one.get("tokens_per_second") or "-", state))
     noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
-        lines += ["", "Read before using a score:"] + ["  %-10s %s" % pair for pair in noted]
+        lines += ["", "Read before using a score:"] + ["  %-15s %s" % pair for pair in noted]
     lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
               "(right answers, or for MRCR the sum of its scores):"]
     for one in summary["components"]:
         if one.get("passed_within"):
-            lines.append("  %-10s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
+            lines.append("  %-15s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
                 format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
     if summary.get("projected_hours"):
@@ -811,13 +812,13 @@ def plan(args: argparse.Namespace) -> int:
     model, limits, kind = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator()
     slots = args.slots or default_slots(kind, model)
     print("%s, tier %s, on %s, %d question%s at once" % (model["label"], args.tier, kind, slots, "" if slots == 1 else "s"))
-    print("%-10s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
+    print("%-15s %-26s %9s %11s %s" % ("component", "panel", "questions", "reply limit", "tokens, rough guess"))
     total = 0
     for component, panel in chosen(args, print).items():
         count = size_of(component, panel)
         guess = count * (COMPONENTS[component]["tokens_guess"] if COMPONENTS[component].get("agent") else min(COMPONENTS[component]["tokens_guess"], limits[component]))
         total += guess
-        print("%-10s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
+        print("%-15s %-26s %9d %11s %s" % (COMPONENTS[component]["name"], panel, count, format(limits[component], ","), format(guess, ",")))
     print("\nAbout %s tokens in all, if this model writes as much as the small models measured so far. At 500 tokens a second" % format(total, ","))
     print("that is %.1f hours. The quick tier measures the real figure and its report projects the other tiers." % (total / 500 / 3600))
     if "bfcl" in chosen(args):

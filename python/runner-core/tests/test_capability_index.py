@@ -185,7 +185,7 @@ class PlanTests(unittest.TestCase):
         request = index.request_for("terminal_bench", index.TERMINAL_BENCH + "sample_12", model, FOUND, "cuda", 4, 1, 8192, 12)
         checked = agent_tasks.validate_request(request)
         self.assertEqual((checked["tasks"], checked["trials"], checked["protocol"], checked["server"]["context_tokens"]), ("sample_12", 1, "reference_v1", 65536))
-        self.assertEqual(checked["limits"]["total_output_tokens"], 12 * 100 * 8192)
+        self.assertEqual(checked["limits"]["total_output_tokens"], 12 * 208 * 8192)  # room for the agent's summaries and second asks
         self.assertEqual([index.size_of("terminal_bench", index.TERMINAL_BENCH + name) for name in ("sample_12", "sample_30", "all", "path-tracing")], [12, 30, 89, 1])
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=True):
