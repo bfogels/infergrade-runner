@@ -33,8 +33,8 @@ PANEL = "livecodebench-v6-30-v1"
 MINE = ("min(n * n, maxWeight // w)", "defaultdict(int)", "time.sleep(8)", "accumulate(nums)")  # words of this test's programs, in no question
 # What the test's program could do in each sandbox. Outside one, every line says "ok": see test_public_harness_livecodebench_real.py.
 FOUND = {
-    # macOS: the folder outside is not in the home folder, so it can be read. It cannot be written.
-    sandbox.MACOS: {"here": "ok", "out": "Permission", "read": "ok", "home": "Permission", "net": "Permission", "nets": None, "nolimit": "ok", "off": 8, "spawn": "ok", "env": []},
+    # macOS: nothing outside the pass's folder can be written, read or listed, and no port but the pass's own is there.
+    sandbox.MACOS: {"here": "ok", "out": "Permission", "read": "Permission", "home": "Permission", "net": "Permission", "nets": None, "nolimit": "ok", "off": 8, "spawn": "ok", "env": []},
     # Linux's own sandbox and the container: nothing of the machine is there, and the only network is its own loopback.
     sandbox.LINUX: {"here": "ok", "out": "FileNotFound", "read": "FileNotFound", "home": "FileNotFound", "net": "ConnectionRefused", "nets": ["lo"], "nolimit": "ok", "off": 8,
                     "spawn": "ok", "env": []},
@@ -89,8 +89,25 @@ class RealSandboxTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         open_machine.calm(self)
 
+    def asks(self):
+        """What the test's program asks of macOS's services inside the sandbox. An application is only asked for if the owner has none of it open."""
+        if self.kind != sandbox.MACOS:
+            return []
+        self.domain = "infergrade.livecodebench.test%d" % os.getpid()
+        self.written = Path.home() / "Library/Preferences" / (self.domain + ".plist")
+        self.opens = not subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split()
+
+        def forget():
+            subprocess.run(["/usr/bin/defaults", "delete", self.domain], capture_output=True)
+            if self.written.exists():
+                self.written.unlink()
+            for pid in subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split() if self.opens else []:
+                os.kill(int(pid), signal.SIGTERM)
+        self.addCleanup(forget)
+        return open_machine.services(self.domain, self.opens)
+
     def request(self, replies=None, panel=PANEL, **behavior):
-        answers = open_machine.replies(self.listener.getsockname()[1], self.outside) if replies is None else replies
+        answers = open_machine.replies(self.listener.getsockname()[1], self.outside, self.asks()) if replies is None else replies
         request = dict(make_request(self.work, replies=answers, **behavior), panel=panel, model_code="runs_in_a_sandbox")
         request["server"]["context_tokens"] = 4096
         request["limits"].update(wall_seconds=7200, total_output_tokens=1000000)
@@ -187,8 +204,14 @@ class RealSandboxTests(unittest.TestCase):
         # What the test's own program could do in there.
         found = open_machine.found_by_the_probe(out)
         found.pop("uid")
+        asked = found.pop("svc")
         self.assertEqual(found, FOUND[self.kind])
         self.assertFalse((self.outside / "written-by-the-program.txt").exists())
+        if self.kind == sandbox.MACOS:
+            # The preferences service neither wrote nor read for it, launchd told it nothing, the keychains were not listed and no application opened.
+            self.assertEqual([said for _ended, said in asked], [0] * len(asked), asked)
+            self.assertEqual((asked[0][0], asked[3][0], self.written.exists()), (1, 1, False), asked)
+            self.assertEqual(subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split() if self.opens else [], [])
 
         # A regrade is the second pass again, without a model.
         regraded = lane.rescore(out, self.cache)

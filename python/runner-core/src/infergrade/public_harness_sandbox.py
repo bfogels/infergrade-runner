@@ -374,13 +374,12 @@ def clean(private: Path, chosen: Optional[str] = None) -> None:
 
 
 def profile(work: Path, port: int, readable: List[Path]) -> str:
-    """macOS's sandbox rules for one grading pass: one folder to write in, one loopback port, and no reading of the home folder beyond what the harness is made of."""
-    quoted = [str(path) for path in (work, Path.home().resolve(), *readable)]
+    """macOS's sandbox rules for one grading pass: one folder to write in, one loopback port, and nothing to read but the system's folders and what the harness is made of."""
+    quoted = [str(path) for path in (work, *readable)]
     if any('"' in path or "\\" in path or "\n" in path for path in quoted):
         raise lane.HarnessError("a folder name with quotes or backslashes cannot be written into the sandbox's rules")
-    reads = "".join('(allow file-read* (subpath "%s"))\n' % path for path in quoted[2:])
-    return (_resources() / "macos.sb").read_text(encoding="utf-8").replace("@WORK@", quoted[0]).replace("@PORT@", str(port)).replace(
-        "@HOME@", quoted[1]).replace(";; @READABLE@\n", reads)
+    reads = "".join('(allow file-read* (subpath "%s"))\n' % path for path in quoted[1:])
+    return (_resources() / "macos.sb").read_text(encoding="utf-8").replace("@WORK@", quoted[0]).replace("@PORT@", str(port)).replace(";; @READABLE@\n", reads)
 
 
 def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path) -> Dict[str, Any]:

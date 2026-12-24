@@ -47,6 +47,11 @@ def unlimited():
     limit = Limit()
     ctypes.CDLL(None).getrlimit(5 if sys.platform == "darwin" else 9, ctypes.byref(limit))  # address space
     assert limit.now >= 2 ** 62
+def asked(*words):
+    """[how a system tool ended, how much it said] when this program started it."""
+    said = "said-%%d.txt" %% len(os.listdir("."))
+    status = os.waitpid(os.posix_spawn(words[0], words, {}, file_actions=[(os.POSIX_SPAWN_OPEN, 1, said, os.O_WRONLY | os.O_CREAT, 0o600)]), 0)[1]
+    return [os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1, os.path.getsize(said)]
 def up():
     """The network interfaces of this program's own network that are up, asked of the kernel."""
     import fcntl, struct
@@ -63,7 +68,8 @@ print(json.dumps({
     "nolimit": tried(unlimited),
     "off": sum(getattr(os, name) is None for name in ("remove", "unlink", "rename", "kill", "system", "fork", "getcwd", "chdir")),
     "spawn": tried(lambda: os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}), 0)),
-    "env": sorted(set(os.environ) - set(%(environment)r)), "uid": os.getuid()}, separators=(",", ":")))
+    "env": sorted(set(os.environ) - set(%(environment)r)), "uid": os.getuid(),
+    "svc": [asked(*words) for words in %(services)r]}, separators=(",", ":")))
 '''
 # What the lane gives the harness, and what the system and the benchmark's guard add themselves.
 ENVIRONMENT = sorted({*lane.harness_env(Path("/h"), Path("/s")), "TMPDIR", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "OMP_NUM_THREADS", "MODELSCOPE_LOG_LEVEL", "__CF_USER_TEXT_ENCODING",
@@ -86,7 +92,13 @@ def calm(test):
     test.addCleanup(patcher.stop)
 
 
-def replies(port, outside):
+def services(domain, app=True):
+    """What a program can ask of macOS: write and read preferences, question launchd, list keychains, open an application. Throwaway names only."""
+    return [["/usr/bin/defaults", "write", domain, "key", "value"], ["/usr/bin/defaults", "read", "com.apple.finder"], ["/bin/launchctl", "print", "gui/%d" % os.getuid()],
+            ["/usr/bin/security", "list-keychains"], *([["/usr/bin/open", "-g", "-j", "-a", "Calculator"]] if app else [])]
+
+
+def replies(port, outside, asks=()):
     """[words of one question, the reply, how it ends]. Every other question gets an empty reply."""
     return [
         # Right, and the thinking before it holds another program: only the answer may be graded.
@@ -105,7 +117,7 @@ def replies(port, outside):
         ["whether A is strictly increasing", fenced("n = int(input())\na = list(map(int, input().split()))\nprint('YES' if all(x < y for x, y in zip(a, a[1:])) else 'NO')")],  # the wrong case
         ["at least one multiple in nums", fenced("class Solution:\n    def minimumIncrements(self, nums: List[int], target: List[int]) -> int:\n        raise ValueError('no idea')")],
         ["reverse degree", "```python\nclass Solution:\n    def reverseDegree(self, s: str) -> int:\n        return sum((26 - (ord(c) - 97)) * (i", {"finish": "length", "tokens": 256}],
-        ["400 number", fenced(PROBE % {"port": port, "outside": str(outside), "home": str(Path.home()), "environment": ENVIRONMENT})]]
+        ["400 number", fenced(PROBE % {"port": port, "outside": str(outside), "home": str(Path.home()), "environment": ENVIRONMENT, "services": list(asks)})]]
 
 
 EXPECTED = {  # item: (passed, the harness found code, how the program ended, cut off)
@@ -196,7 +208,8 @@ class RealLiveCodeBenchTests(unittest.TestCase):
 
         # What the benchmark's own guard stopped, and what it did not. docs/livecodebench.md says the same.
         found = found_by_the_probe(out)
-        self.assertEqual(found, {"here": "ok", "out": "ok", "read": "ok", "home": "ok", "net": "ok", "nets": found["nets"], "nolimit": "ok", "off": 8, "spawn": "ok", "env": [], "uid": os.getuid()})
+        self.assertEqual(found, {"here": "ok", "out": "ok", "read": "ok", "home": "ok", "net": "ok", "nets": found["nets"], "nolimit": "ok", "off": 8, "spawn": "ok", "env": [], "uid": os.getuid(),
+                                 "svc": []})  # the system's services are not asked on the open machine: they would answer
         self.assertTrue((out / "private/model_code/written-here.txt").is_file() and (self.outside / "written-by-the-program.txt").is_file())
 
     def test_a_missing_file_or_too_little_room_is_refused_before_anything_is_asked(self):

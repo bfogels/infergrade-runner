@@ -8,10 +8,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -262,14 +265,18 @@ class PlaceTests(unittest.TestCase):
 
     def test_the_macos_rules_allow_one_folder_one_port_and_what_the_harness_is_made_of(self):
         rules = sandbox.profile(self.work / "w", 4567, [Path("/cache/harness"), Path("/opt/python")])
-        wanted = ['(deny network*)', '(allow network* (local ip "localhost:4567"))', '(allow network-outbound (remote ip "localhost:4567"))', '(deny file-write*)',
-                  '(allow file-write* (subpath "%s"))' % (self.work / "w"), '(deny file-read* (subpath "%s"))' % Path.home().resolve(),
-                  '(allow file-read* (subpath "/cache/harness"))', '(allow file-read* (subpath "/opt/python"))', '(deny signal)', '(deny appleevent-send)']
+        wanted = ['(deny default)', '(deny mach-lookup)', '(deny user-preference-write)', '(deny job-creation)', '(deny lsopen)', '(deny process-info*)',
+                  '(allow process-info* (target same-sandbox))', '(allow signal (target same-sandbox))',
+                  '(allow file-read* (subpath "/cache/harness"))', '(allow file-read* (subpath "/opt/python"))', '(allow file-write* (subpath "%s"))' % (self.work / "w"),
+                  '(allow network* (local ip "localhost:4567"))', '(allow network-outbound (remote ip "localhost:4567"))']
         places = [rules.index(line) for line in wanted]
         self.assertEqual(places, sorted(places))  # a later rule wins, so every exception comes after its rule
         self.assertNotIn("@", rules)
-        self.assertEqual(rules.count("(allow file-write*"), 2)
-        self.assertEqual(rules.count("localhost:"), 2)
+        # Nothing is allowed that is not named: no rule opens everything, the home folder is not named at all, and one folder and one port are.
+        self.assertNotIn("(allow default)", rules)
+        self.assertNotIn("(allow file-read*)", rules)
+        self.assertNotIn(str(Path.home()), rules)
+        self.assertEqual((rules.count("(allow file-write*"), rules.count("localhost:"), rules.count("(allow mach")), (1, 2, 0))
         for name in ('a"b', "a\\b", "a\nb"):
             with self.subTest(name), self.assertRaisesRegex(lane.HarnessError, "quotes or backslashes"):
                 sandbox.profile(self.work / name, 1, [])
@@ -382,6 +389,90 @@ class PlaceTests(unittest.TestCase):
             sandbox.clean(private, "docker")
         self.assertEqual(docker.call_args_list[0].args[:4], ("ps", "-aq", "--filter", "label=infergrade.livecodebench=" + hashlib.sha256(str(private).encode()).hexdigest()[:16]))
         self.assertEqual(docker.call_args_list[1].args, ("rm", "-f", "-v", "c1", "c2"))
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.access(sandbox.SANDBOX_EXEC, os.X_OK), "needs macOS's own sandbox")
+class MacosRulesTests(unittest.TestCase):
+    """What a program can do under the rules of one pass, tried with the system's own tools. No harness, and nothing a model wrote."""
+
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp(prefix="ig-lcb-test-", dir="/private/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, str(self.scratch), True)
+        self.work, self.port = self.scratch / "work", lane._free_port()
+        self.work.mkdir()
+        (self.scratch / "note.txt").write_text("part of the pass")
+        python = Path(os.path.realpath(sys.executable))
+        (self.scratch / "rules.sb").write_text(sandbox.profile(self.work, self.port, [python.parents[1], self.scratch]))
+
+    def inside(self, *words, timeout=120):
+        return subprocess.run([sandbox.SANDBOX_EXEC, "-f", str(self.scratch / "rules.sb"), *words], cwd=str(self.work), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout, env={"PATH": "/usr/bin:/bin", "HOME": str(self.work), "TMPDIR": str(self.work)})
+
+    def python(self, code):
+        return self.inside(sys.executable, "-I", "-c", code)
+
+    def test_the_runners_way_of_starting_a_process_works(self):
+        done = self.python(sandbox._CANARY)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+
+    def test_one_folder_to_write_in_and_nothing_of_the_owner_to_read(self):
+        outside = Path(tempfile.mkdtemp())  # the user's own temporary folder, like any private file outside the home folder
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "private.txt").write_text("private")
+        tried = {"in the folder": "open('ok.txt', 'w').write('x')", "beside the folder": "open(%r, 'w').write('x')" % str(self.scratch / "beside.txt"),
+                 "in /private/tmp": "open('/private/tmp/ig-lcb-test-outside-%d', 'w').write('x')" % os.getpid(), "in the home folder": "open(%r, 'w').write('x')" % str(Path.home() / "ig-lcb-test-outside"),
+                 "read the pass's own file": "open(%r).read()" % str(self.scratch / "note.txt"), "read a system file": "open('/usr/share/dict/words').read(10)",
+                 "read a private file": "open(%r).read()" % str(outside / "private.txt"), "list the home folder": "__import__('os').listdir(%r)" % str(Path.home()),
+                 "list other volumes": "__import__('os').listdir('/Volumes')", "list temporary files": "__import__('os').listdir('/private/tmp')"}
+        code = "import json\nfound = {}\nfor name, action in %r.items():\n    try:\n        exec(action); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\nprint(json.dumps(found))" % tried
+        done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), {"in the folder": "ok", "beside the folder": "PermissionError", "in /private/tmp": "PermissionError", "in the home folder": "PermissionError",
+                                                   "read the pass's own file": "ok", "read a system file": "ok", "read a private file": "PermissionError",
+                                                   "list the home folder": "PermissionError", "list other volumes": "PermissionError", "list temporary files": "PermissionError"})
+        self.assertFalse(any(path.exists() for path in (self.scratch / "beside.txt", Path("/private/tmp/ig-lcb-test-outside-%d" % os.getpid()), Path.home() / "ig-lcb-test-outside")))
+
+    def test_no_network_but_the_one_loopback_port_and_no_signal_to_a_program_outside(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            code = ("import json, os, socket\nfound = {}\n"
+                    "def tried(name, action):\n    try:\n        action(); found[name] = 'ok'\n    except OSError as error:\n        found[name] = type(error).__name__\n"
+                    "tried('another port', lambda: socket.create_connection(('127.0.0.1', %d), 3))\n"
+                    "tried('listen elsewhere', lambda: socket.create_server(('127.0.0.1', 0)))\n"
+                    "def own():\n    with socket.create_server(('127.0.0.1', %d)):\n        socket.create_connection(('127.0.0.1', %d), 3).close()\n"
+                    "tried('its own port', own)\n"
+                    "tried('signal outside', lambda: os.kill(%d, 0))\nprint(json.dumps(found))" % (listener.getsockname()[1], self.port, self.port, os.getpid()))
+            done = self.python(code)
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertEqual(json.loads(done.stdout), {"another port": "PermissionError", "listen elsewhere": "PermissionError", "its own port": "ok", "signal outside": "PermissionError"})
+
+    def test_the_systems_services_do_nothing_for_a_program(self):
+        """With rules that allow everything not named, the preferences service wrote and read outside the folder on a program's behalf."""
+        domain, label, marker = "infergrade.livecodebench.test%d" % os.getpid(), "infergrade.livecodebench.test%d" % os.getpid(), self.scratch / "a-job-ran"
+        written = Path.home() / "Library/Preferences" / (domain + ".plist")
+
+        def forget():
+            subprocess.run(["/usr/bin/defaults", "delete", domain], capture_output=True)
+            subprocess.run(["/bin/launchctl", "remove", label], capture_output=True)
+            if written.exists():
+                written.unlink()
+        self.addCleanup(forget)
+        self.inside("/usr/bin/defaults", "write", domain, "key", "value")
+        self.assertFalse(written.exists(), "the preferences service wrote for the program")
+        self.assertEqual(subprocess.run(["/usr/bin/defaults", "read", domain], capture_output=True).returncode, 1)
+        self.assertEqual(self.inside("/usr/bin/defaults", "read", "com.apple.finder").stdout, "")
+        self.assertEqual(self.inside("/bin/launchctl", "print", "gui/%d" % os.getuid()).stdout, "")
+        self.inside("/bin/launchctl", "submit", "-l", label, "--", "/usr/bin/touch", str(marker))
+        time.sleep(1.5)
+        self.assertNotIn(label, subprocess.run(["/bin/launchctl", "list"], capture_output=True, text=True).stdout)
+        self.assertFalse(marker.exists(), "launchd ran a job for the program")
+        self.assertNotIn("keychain", self.inside("/usr/bin/security", "list-keychains").stdout)
+        if not subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split():  # never touch one the owner has open
+            self.inside("/usr/bin/open", "-g", "-j", "-a", "Calculator")
+            time.sleep(1.5)
+            started = subprocess.run(["/usr/bin/pgrep", "-x", "Calculator"], capture_output=True, text=True).stdout.split()
+            for pid in started:
+                os.kill(int(pid), 15)
+            self.assertEqual(started, [], "an application was opened for the program")
 
 
 class RepeatingServerTests(unittest.TestCase):
