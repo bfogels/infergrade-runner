@@ -11,7 +11,8 @@ incremental changes only — see the git history.
   175 contest problems that release 6 added, asked and graded by the pinned EvalScope with its port of the
   benchmark's own test runner. That runner executes the programs a model writes, so a request has to say
   where: `"model_code": "runs_in_a_sandbox"` tests them without network and with one folder to write in, in
-  macOS's own sandbox or, on Linux, in a container that `prepare --livecodebench` builds with Docker.
+  macOS's own sandbox, in Linux's own where the machine allows it (Ubuntu 22.04 as shipped does), and otherwise
+  in a container that `prepare --livecodebench` builds with Docker.
   `"model_code": "runs_on_this_machine"` tests them as your user, behind the benchmark's own guard only, which
   is no sandbox. Without the field the panels are refused. See `docs/livecodebench.md`. Finish and compare
   earlier runs of any panel with the Runner version that made them, because a run's identity covers the

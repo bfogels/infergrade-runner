@@ -13,7 +13,7 @@ code may run, in the field `model_code`:
 
 | `model_code` | The programs run |
 |---|---|
-| `runs_in_a_sandbox` | Without network and with one folder to write in: in macOS's own sandbox, or in a container on Linux. See [in a sandbox](#in-a-sandbox) |
+| `runs_in_a_sandbox` | Without network and with one folder to write in: in macOS's own sandbox, in Linux's own where the machine allows it, or in a container. See [in a sandbox](#in-a-sandbox) |
 | `runs_on_this_machine` | As your user, behind the benchmark's own guard only, which is no sandbox. See [on this machine](#on-this-machine) |
 
 Without the field these panels are refused, and no other panel takes it.
@@ -22,7 +22,7 @@ Without the field these panels are refused, and no other panel takes it.
 
 ```bash
 infergrade public-benchmark prepare --harness evalscope --panel livecodebench-v6-30-v1
-infergrade public-benchmark prepare --harness evalscope --livecodebench   # Linux only: builds the container, needs Docker
+infergrade public-benchmark prepare --harness evalscope --livecodebench   # only where Linux refuses its own sandbox: builds the container, needs Docker
 infergrade public-benchmark run --request-file request.json --output runs/one
 infergrade public-benchmark rescore --output runs/one
 ```
@@ -35,10 +35,20 @@ infergrade public-benchmark rescore --output runs/one
 ```
 
 - **macOS needs nothing more.** Its sandbox comes with the system.
-- **Linux needs Docker,** for the run and for `rescore`. `prepare --livecodebench` builds a
-  container of 1.5 GB on your machine, from a base image pinned by digest and the EvalScope
-  lock, with every package checked against its digest. Nothing is uploaded. Without Docker
-  the panels are refused with `runs_in_a_sandbox`.
+- **Linux needs nothing more where the kernel's own means are allowed:** namespaces for
+  ordinary users and Landlock, as on Ubuntu 22.04 as shipped. Runner tries it once and uses
+  it if it works. See [confining a command on Linux](confine_linux.md).
+- **Other Linux machines need Docker,** for the run and for `rescore`. Ubuntu 23.10 and
+  later refuse their own sandbox as shipped, and so does the inside of an ordinary
+  container. There `prepare --livecodebench` builds a container of 1.5 GB on your machine,
+  from a base image pinned by digest and the EvalScope lock, with every package checked
+  against its digest. Nothing is uploaded. Without either, the panels are refused with
+  `runs_in_a_sandbox`, and the refusal names both ways. On Ubuntu the machine's owner can
+  allow its own sandbox with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+  That is the owner's decision. Runner never changes it.
+- **Which sandbox graded a run** is in its report, `identity.harness.sandbox.kind`:
+  `macos_sandbox_exec`, `linux_confine` or `docker`. `INFERGRADE_LIVECODEBENCH_SANDBOX=docker`
+  uses the container where another sandbox would be used.
 - **Context.** The questions have 233 to 1,457 tokens, 530 in the middle, counted with
   `o200k_base` over the two messages of a request, which is another tokenizer than your
   model's. Runner refuses a managed server whose context is smaller than the panel's longest
@@ -152,18 +162,18 @@ without a model server, compared with the first.
 
 ### What each sandbox does
 
-| | macOS: `sandbox-exec` with rules written for the run | Linux: a container built by `prepare` |
-|---|---|---|
-| **Network** | None, except one loopback port, where the repeating server listens | None at all. The only interface is the container's own loopback |
-| **Writing** | One folder, made for the pass and removed after it. Everything else is refused | The same folder. The rest of the container is read-only, and nothing else of your machine is in it |
-| **Reading** | Nothing in your home folder, except what the harness is made of. Names there can be looked up, not listed or opened | The panel's rows, the kept answers, and the container's own files |
-| **User** | You | You, without any capability, or `nobody` if Runner runs as root |
-| **Limits** | None on memory, processors or processes | 4 GB, 2 processors, 512 processes, 1 GB of temporary files |
-| **Other programs** | No signals to programs outside, no Apple events | None are there |
-| **Python** | The one the harness was installed with, 3.11 to 3.13 | 3.11.18 |
+| | macOS: `sandbox-exec` with rules written for the run | Linux's own: namespaces, Landlock and a seccomp filter | A container built by `prepare` |
+|---|---|---|---|
+| **Network** | None, except one loopback port, where the repeating server listens | None. A network of its own with only loopback | None. The only interface is the container's own loopback |
+| **Writing** | One folder, made for the pass and removed after it. Everything else is refused | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
+| **Reading** | Nothing in your home folder, except what the harness is made of. Names there can be looked up, not listed or opened | System folders, what the harness is made of, the panel's rows and the kept answers. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
+| **User** | You | You, without any capability | You, without any capability, or `nobody` if Runner runs as root |
+| **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB, 2 processors, 512 processes, 1 GB of temporary files |
+| **Other programs** | No signals to programs outside, no Apple events | Cannot be seen or signalled | None are there |
+| **Python** | The one the harness was installed with, 3.11 to 3.13 | The same | 3.11.18 |
 
-A test's own program tried each of these in both sandboxes: it could write in its folder,
-and could not write outside it, list the home folder or open a connection.
+A test's own program tried each of these in all three: it could write in its folder, and
+could not write outside it, list the home folder or reach a listener on the machine.
 
 ### What a sandbox does not do
 
@@ -174,7 +184,10 @@ and could not write outside it, list the home folder or open a connection.
   processes are not limited. It stops what a program does by mistake or by habit:
   deleting, overwriting, uploading, downloading. Apple calls `sandbox-exec` deprecated. It
   still ships with macOS 27, and the system and other tools still use it.
-- **Linux: Docker is the wall.** The container shares your kernel. Keep Docker up to date.
+- **Linux: the kernel is the wall,** in its own sandbox and in a container alike. The
+  programs run on your kernel. Keep it and Docker up to date. What Linux's own sandbox
+  leaves open is listed in [its own page](confine_linux.md#what-it-does-not-stop): reading
+  system folders, using up processors and memory, and kernel bugs.
 - **All programs of a run share one sandbox.** A program can write in the folder where the
   harness keeps that pass's logs and temporary files. So a program could change what a
   later program finds there, or even a grade. Nothing here would notice. The repeating
@@ -182,7 +195,7 @@ and could not write outside it, list the home folder or open a connection.
 - **Time limits depend on the machine,** in a sandbox as outside. The container has two
   processors.
 - **Different Pythons.** The same program can pass under one version and fail under another.
-  A run's identity names the sandbox, so runs from the two kinds are never compared.
+  A run's identity names the sandbox, so runs from two kinds are never compared.
 
 If Runner is killed during the second pass, a container or the pass's folder can stay
 behind. The next start for that run, or its next `rescore`, removes it, or use
@@ -258,21 +271,25 @@ No model ran in any of this, and no program here was written by one.
   right programs of both kinds pass, also one that uses `defaultdict` and one that uses
   `accumulate` and `inf` without imports, and one whose thinking holds another program. A
   wrong one, a slow one, one that raises and one cut off before its closing fence fail, each
-  with the harness's own note. The grades are the same in macOS's sandbox, in the container
-  and on the open machine. A run is stopped in each pass and continued, and regraded with
-  the same grades. The requests are those of plain EvalScope reading the pinned file itself.
+  with the harness's own note. The grades are the same in macOS's sandbox, in Linux's own,
+  in the container and on the open machine. A run is stopped in each pass and continued,
+  and regraded with the same grades. The requests are those of plain EvalScope reading the
+  pinned file itself.
 - **In a sandbox, the harness on the open machine never held a word of a program.** The test
   looks for its own programs' words in the first pass's logs and finds none.
 - **The container** was built and run on an Apple Silicon Mac under Docker Desktop. For
   x86-64 it was built there once, emulated, and its files have a pinned digest, but no
   program was tested in it.
-- **Not verified:** any model. The container on a Linux machine. The guard on Linux.
+- **Linux's own sandbox** ran the same test inside a Linux container on that Mac (kernel
+  7.0, arm64), started without Docker's system call filter, because an ordinary container
+  refuses namespaces. No Linux machine itself has run it with this harness.
+- **Not verified:** any model. Any of this on a Linux machine or on x86-64. The guard on Linux.
 
 ## Not here yet
 
-- **A sandbox on Linux that needs no Docker.** Linux has what it takes: Landlock for files,
-  and a network namespace or seccomp against connections. Runner's sandbox has one place
-  where a kind is chosen and one where a command is wrapped, so a third kind fits there.
+- **Linux's own sandbox on Ubuntu 23.10 and later as shipped.** Its lighter level, which
+  those systems allow, has no connections even between its own programs, so the harness
+  could not ask the repeating server. Grading there needs Docker or the owner's setting.
 - **Windows.** Nothing here runs on it.
 - **More at once.** Asking several questions at once would need the tests kept apart from
   the model's load, which the second pass already is. Nobody has measured it.
