@@ -165,11 +165,11 @@ class Customer:
         self.process, self.environment, self._logs, self._panel, self._cap = process, environment(base), logs, panel, token_cap
 
     def problem(self) -> Optional[str]:
-        """Why the run has to end now: the customer's server is gone, or a server kept failing in a conversation that is saved."""
+        """Why the run has to end now: the customer's server is gone, or a saved conversation has no outcome and never will."""
         if self.process.poll() is not None:
             return "customer_server_exited"
         try:
-            return failure(ingest(self._logs, self._panel, self._cap))
+            return no_outcome(ingest(self._logs, self._panel, self._cap))
         except ValueError as error:
             raise lane.HarnessError(str(error)) from None
 
@@ -545,8 +545,9 @@ def failure(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
     happened, and the conversation is graded all the same. The line is drawn at the request: if a request to either model failed for good,
     the conversation has no outcome. A reply that the server could not parse counts as the server's, as it does for BFCL. Everything else the
     harness swallows, such as an error inside a tool, stays the model's: the dropped replies are counted and the grade stands.
+    A conversation that itself ended in an error says nothing here: a stopped run leaves one behind, and a retry asks it again.
     """
-    done = [item for item in items if "replies" in item]
+    done = [item for item in items if "replies" in item and item["finish_reason"] != "error"]
     if any(item["did_not_fit"] for item in done):
         return "a_conversation_did_not_fit_the_context"
     if any(item["customer"]["did_not_fit"] for item in done):
@@ -558,13 +559,22 @@ def failure(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
     return None
 
 
+def no_outcome(items: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Why these conversations can never give a score. The harness holds each as finished and would not ask it again, so the run ends there.
+
+    Beside a server's failure: a customer that said its closing word before the agent was asked at all. Nothing of the model
+    was measured, and the harness would pass such a conversation whenever the task needs no change.
+    """
+    if any(item.get("finish_reason") in _ENDED and not item["replies"] and not item["customer"]["gave_up"] for item in items):
+        return failure(items) or "the_customer_ended_a_conversation_before_the_agent_replied"
+    return failure(items)
+
+
 def log_problem(logs: Path, items: List[Mapping[str, Any]], finished: bool) -> Optional[str]:
     """Why a run that ended has no score: a server's failure, a customer that was no customer, or other settings than the declared ones."""
-    reason = failure(items)
+    reason = no_outcome(items)
     if reason or not finished:
         return reason
-    if any("replies" in item and not item["replies"] for item in items):
-        return "the_customer_ended_a_conversation_before_the_agent_replied"
     # The customer's replies need their own generations in its server's log, made greedily with every other sampler off.
     spoken = [{"model_reply": True, "output_tokens": 0, "reply_tokens": item["customer"]["reply_tokens"]} for item in items if item.get("model_reply")]
     reason = lane.evidence_problem({"protocol": "paired_v1"}, lane._server_evidence(logs.parent / "customer.log"), spoken)
