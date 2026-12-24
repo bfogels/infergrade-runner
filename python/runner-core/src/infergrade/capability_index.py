@@ -66,7 +66,12 @@ from infergrade.process_locks import file_lock  # noqa: E402
 # `tier_leaves_out`), where until then only the tier's own components were looked for. A row says what scores its floor
 # (`floor_is`), a row of programs carries where they were tested and how they ended, a row can carry a second number of its
 # benchmark (`also_reported`), the projected hours name what they lack, and `cut_off_much` names counted scores that the reply limit may decide.
-VERSION = "infergrade.capability_index_run.candidate_3"
+# candidate_4: a score is measured, and beyond that verified or not (`measured`, `verified`, `not_verified` on a row, `verified` and
+# `not_verified` on the index and on a pair of a comparison). A row's `regrade` says "matches" or "differs" only for a regrade that
+# names this very report, and can say "of another run"; a regrade that differs says on how many (`regrade_differs_on`). Thinking
+# text inside answers no longer takes a score out of the index at any share, so `counted` and the index mean something else for
+# such a run: the row says the count and share, and `thinking_much` names the counted scores where the share is large.
+VERSION = "infergrade.capability_index_run.candidate_4"
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
@@ -80,7 +85,8 @@ INDEX = DEFINITION["index"]
 COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(DEFINITION)
 CUSTOMER = DEFINITION.get("customer") or {}  # the fixed small model that plays the customer in tau2 conversations
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
-THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
+THINKING_MUCH = 0.10  # above this share of answers with thinking text inside, the report says so beside the index itself. The score stays counted at any share
+ANOTHER_RUN = "of another run"  # what a row's `regrade` says when the regrade in its folder does not name this report
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
 CUT_OFF_MOST = 0.25  # above this share in a counted component, the report says so beside the index itself, not only among the remarks
 PROTOCOL = DEFINITION["protocol"]  # reference_v1: thinking on, the sampler from the model's card
@@ -98,6 +104,8 @@ FEW_SHARED = 100  # below this many shared questions a pair's verdict rests on a
 BUSY_MINUTES, BUSY_POLL = 30, 15  # how long to wait for another benchmark or model server to end, and how often to look
 CUT_OFF_WORDS = ("Such a score may say how often the model stops in time and not what its benchmark measures, and it is part of this index. "
                  "A larger --reply-limit is another measurement.")
+THINKING_WORDS = ("The harness grades that text as part of the answer, so such a score can be off by that share, and it is part of this index. "
+                  "It most often means that the server did not keep the model's thinking apart from its reply.")
 SANDBOXES = {sandbox.MACOS: "macOS's own sandbox", sandbox.LINUX: "Linux's own sandbox", sandbox.DOCKER: "a container without network"}
 
 
@@ -599,6 +607,10 @@ def ended_for_good(folder: Path) -> Optional[str]:
 def regraded_before(folder: Path, report: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """The regrade that an earlier call left for exactly this report, or None.
 
+    A regrade belongs to a report when it names the report's settings and the digest of the whole report, which holds every
+    reply's digest and grade. `run` asks this before it takes a saved regrade for its own, and `component_result` asks it
+    for every row, so `run`, `report` and `compare` read a regrade by one rule.
+
     A finished component is regraded once. A continued run would otherwise grade every finished component again on
     each call, which for SciCode means running its tests in the container again, and a regrade that then failed for
     want of a network would hide the one that had matched.
@@ -770,6 +782,8 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
     passed = sum(row.get("passed") is True for row in rows)
     mean, error = mean_and_error({row["task"]: (float(row.get("passed") is True), 1) for row in rows})
     result.update(state="complete", score=mean, error=error, passed=passed, groups=len(rows), interval=wilson(passed, len(rows)), counted=error is not None)
+    result.update(measured=True, not_verified=unverified(result))
+    result["verified"] = not result["not_verified"]
     result["remarks"] = remarks(result)
     return result
 
@@ -781,6 +795,8 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": floor_of(component, panel),
                               "floor_is": spec.get("without_the_skill", definition.GUESSING),  # what scores the floor, in words
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
+                              # Measured: the harness graded it and there is a score. Verified is more, see `unverified`.
+                              "measured": False, "verified": False, "not_verified": [],
                               "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
     if result["diagnostic"]:
         result["why_diagnostic"] = spec.get("why_diagnostic") or "the public benchmark lane holds it back: %s" % held
@@ -805,11 +821,19 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
     if spec.get("model_code") and identity.get(lcb.FIELD) != lcb.IN_A_SANDBOX:
         result["problem"] = "its saved run did not test the model's programs in a sandbox, and the index counts no other"
         return result
-    regraded = folder / "rescore.json"
-    if regraded.is_file() and not str(result.get("regrade") or "").startswith("failed"):  # what the lane left in the folder decides
-        second = json.loads(regraded.read_text(encoding="utf-8"))
+    # What the lane left in the folder decides, if it is the regrade of this very report: `run` takes a saved regrade for its own
+    # by the same check. A regrade of another run, or of answers that changed since, says nothing about this score, and neither does
+    # an earlier call's note that a regrade matched. A note that it failed or gave other grades stands until such a regrade is there.
+    second = regraded_before(folder, report)
+    if second:
         result["regrade"] = "matches" if second.get("harness_regrade_identical") and second.get("authors_scorer_identical") is not False else "differs"
         result["regraded_by"] = "the harness and the authors' scorer" if second.get("authors_scorer_identical") is not None else "the harness"
+        if result["regrade"] == "differs" and second.get("metrics"):  # on how many questions, by each of the two that graded again
+            other = {key: sorted({str(item) for metric in second["metrics"].values() for item in metric.get(key + "_mismatches") or []}) for key in ("harness_regrade", "authors_scorer")}
+            result["regrade_differs_on"] = {"harness": len(other["harness_regrade"]), "of": second.get("items"),
+                                            "authors_scorer": len(other["authors_scorer"]) if second.get("authors_scorer_identical") is not None else None}
+    elif result.get("regrade") != "differs" and not str(result.get("regrade") or "").startswith("failed"):
+        result["regrade"] = ANOTHER_RUN if (folder / "rescore.json").is_file() else None
     summary, rows = report["summary"], replies_of(report, spec)
     limit = report["identity"]["limits"]["output_tokens_per_item"]
     tokens = sorted(row["tokens"] for row in rows)
@@ -879,11 +903,63 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         else:
             result["interval"] = list(score.get("wilson_95") or wilson(score["passed"], len(rows)))
         result["counted"] = error is not None
+        result.update(measured=True, not_verified=unverified(result))
+        result["verified"] = not result["not_verified"]
         result["remarks"] = remarks(result)
-        # Not counted: thinking graded as answer, a regrade that gave other grades, a diagnostic.
-        if result["thinking_in_answers"] > THINKING_LEFT * result["questions"] or result["diagnostic"] or result.get("regrade") == "differs":
+        # Not counted: a regrade that gave other grades, because then the number itself is in doubt, and a diagnostic. Everything else
+        # is said beside a score that stays counted: a regrade that failed, is missing or is of another run, thinking text in answers.
+        if result["diagnostic"] or result.get("regrade") == "differs":
             result["counted"] = False
     return result
+
+
+def thinking_words(one: Mapping[str, Any]) -> str:
+    """How many answers hold thinking text, with their share: "3 of 300 replies hold thinking text inside the answer (1.0%)"."""
+    count, talks = one["thinking_in_answers"], COMPONENTS[one["component"]].get("conversations")
+    return "%d of %d %s %s thinking text inside %s (%.1f%%)" % (
+        count, one["questions"], unit_of(one["component"]) + "s" if talks else "replies", "holds" if count == 1 else "hold",
+        "a reply" if talks else "the answer", 100 * count / one["questions"])
+
+
+def differs_words(one: Mapping[str, Any]) -> str:
+    """A regrade that gave other grades, and on how many questions where the regrade says so."""
+    found, unit = one.get("regrade_differs_on") or {}, unit_of(one["component"])
+    if not found.get("of"):
+        return "the offline regrade gave other grades than the run"
+    by = (["the harness's own regrade on %d" % found["harness"]] if found.get("harness") else []) + (["the authors' scorer on %d" % found["authors_scorer"]] if found.get("authors_scorer") else [])
+    return "the offline regrade gave other grades than the run: %s of %d %ss" % (" and ".join(by) or "on some", found["of"], unit)
+
+
+def unverified(one: Mapping[str, Any]) -> List[Dict[str, str]]:
+    """Why a measured score is not verified: each reason as a word for a program and a sentence for a reader. Empty: it is verified.
+
+    Measured means that the harness graded the replies and the lane reported a score. Verified is more: an offline regrade
+    of exactly this report's saved answers gave the same grades (`component_result` reads it), and no answer is known to
+    hold thinking text, which the harness grades as part of the answer. A benchmark without an offline regrade is measured
+    and never verified. Whether a score is counted in the index is another question, answered in `component_result`.
+    """
+    regrade, found = one.get("regrade"), []
+    if regrade == "graded once":
+        found.append(("regrade_not_supported", "this benchmark has no offline regrade: it was graded once, by each task's own tests in its container"))
+    elif regrade == "differs":
+        found.append(("regrade_differs", differs_words(one)))
+    elif regrade == ANOTHER_RUN:
+        found.append(("regrade_of_another_run", "the regrade in its folder is of another run, or of other answers than this report's"))
+    elif str(regrade or "").startswith("failed"):
+        found.append(("regrade_failed", "the offline regrade %s" % regrade))
+    elif regrade != "matches":
+        found.append(("regrade_missing", "the offline regrade has not run"))
+    if one.get("thinking_in_answers"):
+        found.append(("thinking_in_answers", thinking_words(one)))
+    return [{"reason": reason, "words": words} for reason, words in found]
+
+
+def not_verified_words(entries: Iterable[Mapping[str, Any]]) -> str:
+    """The reasons of several rows in one line, each row named once: "IFBench: the offline regrade has not run; MRCR: ..."."""
+    by_name: Dict[str, List[str]] = {}
+    for entry in entries:
+        by_name.setdefault(entry["name"], []).append(entry["words"])
+    return "; ".join("%s: %s" % (name, ", and ".join(words)) for name, words in by_name.items())
 
 
 def remarks(one: Mapping[str, Any]) -> List[str]:
@@ -891,13 +967,10 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     said, questions = [], one["questions"]
     if one.get("diagnostic"):
         said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
-    holding = "%ss hold thinking text inside a reply" % unit_of(one["component"]) if COMPONENTS[one["component"]].get("conversations") else "replies hold thinking text inside the answer"
-    if one["thinking_in_answers"] > THINKING_LEFT * questions:
-        said.append("NOT COUNTED: %d %s, %s" % (
-            one["thinking_in_answers"], holding, "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
-            else "which the harness then grades as answer"))
-    elif one["thinking_in_answers"]:
-        said.append("%d %s; the score can be off by that many %ss" % (one["thinking_in_answers"], holding, unit_of(one["component"])))
+    if one["thinking_in_answers"]:  # a caveat at any share: the score is shown and counted, and can be off by that many
+        said.append("%s, %s. The score can be off by that many %ss" % (
+            thinking_words(one), "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
+            else "which the harness then grades as answer", unit_of(one["component"])))
     if one.get("regrade") == "graded once":
         said.append("graded once, by each task's own tests in its container. There is no offline regrade for agent tasks")
         if one.get("without_tests"):
@@ -905,9 +978,9 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         if one.get("out_of_time"):
             said.append("%d tasks ran out of their time, which depends on this machine's speed" % one["out_of_time"])
     elif one.get("regrade") == "differs":
-        said.append("NOT COUNTED: the offline regrade gave other grades than the run")
+        said.append("NOT COUNTED: %s" % differs_words(one))
     elif one.get("regrade") != "matches":
-        said.append("the offline regrade %s, so the score rests on the run's own grading alone" % (one.get("regrade") or "has not run"))
+        said.append("%s, so the score rests on the run's own grading alone" % next(why["words"] for why in unverified(one) if why["reason"].startswith("regrade")))
     if one.get("error") is None:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
@@ -1002,14 +1075,18 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
                              "components_counted": [one["component"] for one in counted],
                              "components_missing": [one["component"] for one in results if not one["counted"] and not one["diagnostic"]],
                              "diagnostics": [one["component"] for one in results if one["diagnostic"]],
-                             "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN}
+                             "categories_measured": len(categories), "categories": {}, "not_in_this_run": NOT_IN_THIS_RUN,
+                             # An index is verified only when every score counted in it is. Without a number there is nothing to verify.
+                             "verified": None, "not_verified": []}
     if not categories:
         return index
     value, low, high = together([(100 / len(categories) / len(category["ones"]), one["score"], one["interval"])
                                  for category in categories.values() for one in category["ones"]])  # rounded only where it is shown
     index.update(value=round(value, 1), interval=[round(max(0.0, low), 1), round(min(100.0, high), 1)],
                  complete=all(one["counted"] for one in results if not one["diagnostic"]),
-                 categories={name: {"value": round(one["exact"], 1), "components": one["components"]} for name, one in categories.items()})
+                 categories={name: {"value": round(one["exact"], 1), "components": one["components"]} for name, one in categories.items()},
+                 verified=all(one.get("verified") for one in counted),
+                 not_verified=[{"component": one["component"], "name": one["name"], **why} for one in counted for why in one.get("not_verified") or []])
     return index
 
 
@@ -1054,8 +1131,6 @@ def why_not_counted(one: Mapping[str, Any]) -> str:
         return "not run" if one["state"] == "not_run" else "no score: %s" % in_words(one.get("outcome"))
     if one["diagnostic"]:
         return "a diagnostic"
-    if one.get("thinking_in_answers", 0) > THINKING_LEFT * one["questions"]:
-        return "thinking text inside %d %s" % (one["thinking_in_answers"], unit_of(one["component"]) + "s" if COMPONENTS[one["component"]].get("conversations") else "answers")
     if one.get("regrade") == "differs":
         return "the offline regrade gave other grades"
     if one.get("error") is None:
@@ -1150,6 +1225,14 @@ def text_report(summary: Mapping[str, Any]) -> str:
             lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
         if index.get("cut_off_much"):
             lines.append("          REPLY LIMIT: %s. %s" % ("; ".join(index["cut_off_much"]), CUT_OFF_WORDS))
+        if index.get("thinking_much"):
+            lines.append("          THINKING TEXT: %s. %s" % ("; ".join(index["thinking_much"]), THINKING_WORDS))
+        # Verified is more than measured, and said when it holds. An index that is not is shown as it is, with one line of what lacks it:
+        # no mark on the number, which is the asterisk's place and means that the number stands for less than the index.
+        if index.get("verified"):
+            lines.append("          %s" % capability_index_html.VERIFIED)
+        elif index.get("verified") is False:
+            lines.append("          Not verified: %s" % not_verified_words(index["not_verified"]))
         lines += ["          " + line for line in index["beside"]]
         lines.append("          Mean of %d of the draft index's %d categories, each the mean of its components:" % (index["categories_measured"], len(CATEGORIES)))
         for name, label in CATEGORIES.items():
@@ -1173,7 +1256,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines += ["", "%-16s %-26s %7s %15s %9s %8s %9s %8s %8s  %s" % ("component", "panel", "score", "95% interval", "questions", "cut off", "med.tok", "time", "tok/s", "state")]
     for one in summary["components"]:
         interval = "%4.1f to %4.1f" % (100 * one["interval"][0], 100 * one["interval"][1]) if one.get("interval") else "-"
-        state = one["state"] if one["state"] != "complete" else "ok" if one.get("regrade") == "matches" else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
+        state = one["state"] if one["state"] != "complete" else "ok, verified" if one.get("verified") else "ok" if one.get("regrade") == "matches" \
+            else "ok, not regraded" if not one.get("regrade") else "ok, regrade %s" % one["regrade"]
         if one.get("regrade") == "graded once" and one["state"] == "complete":
             state = "ok, graded once"
         if one["state"] == "complete" and not one["counted"]:
@@ -1255,6 +1339,10 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     summary["index"]["cut_off_much"] = ["%d of %d %s cut off at %s tokens" % (
         one["cut_off"], one["questions"], "%s %ss had a reply" % (one["name"], unit_of(one["component"])) if COMPONENTS[one["component"]].get("conversations") else "%s replies were" % one["name"],
         format(one["reply_limit"], ",")) for one in results if one["counted"] and one.get("reply_limit") and (one.get("cut_off") or 0) > CUT_OFF_MOST * one["questions"]]
+    # The same for thinking text inside answers, which no longer takes a score out of the index: where it is in more than a tenth of
+    # a counted benchmark's answers, a reader of the index alone is told.
+    summary["index"]["thinking_much"] = ["%s: %s" % (one["name"], thinking_words(one)) for one in results
+                                         if one["counted"] and (one.get("thinking_in_answers") or 0) > THINKING_MUCH * one["questions"]]
     summary["index"]["not_measured"] = not_measured(summary["index"], results, setup)
     summary["index"]["estimated"] = bool(summary["index"]["not_measured"]) and summary["index"]["value"] is not None
     for one in results:
@@ -1777,6 +1865,9 @@ def compare(args: argparse.Namespace) -> int:
     print("Capability index, tier %s. Scores in percent with 95%% intervals over the choice of questions.\n" % first["tier"])
     print("%-30s %s%s" % ("model", "%-22s " % "index" if usable else "", "  ".join("%-22s" % COMPONENTS[name]["name"] for name in components)))
     daggers = False
+    # A run is verified here when every score that the comparison uses of it is: the ones that all runs count.
+    unsure = [[{"name": one["name"], **why} for one in (part(summary, name) for name in usable) for why in one.get("not_verified") or
+               ([] if one.get("verified") else [{"reason": "unknown", "words": "its report does not say that it is verified"}])] for summary in summaries]
     for summary in sorted(summaries, key=lambda one: -(one["index"]["value"] or -1)):
         index = summary["index"]
         cells = []
@@ -1790,6 +1881,11 @@ def compare(args: argparse.Namespace) -> int:
         print("%-30s %s%s" % (summary["setup"]["model"]["label"][:30], "%-22s " % shown if usable else "", "  ".join(cells)))
     if daggers:
         print("\n† shown, and not counted in that model's index.")
+    # Runs that are not verified are compared as any others, and it is said once, here.
+    verified_note = None if not usable else capability_index_html.ALL_VERIFIED if not any(unsure) else "Not verified, and compared all the same: %s" % ". ".join(
+        "%s: %s" % (summary["setup"]["model"]["label"], not_verified_words(found)) for summary, found in zip(summaries, unsure) if found)
+    if verified_note:
+        print("\n%s" % verified_note)
     if not usable:
         print("\n%s" % NO_SHARED)
     elif unlike:
@@ -1814,6 +1910,9 @@ def compare(args: argparse.Namespace) -> int:
             pair["sentence"] = "%s is higher" % pair[found["higher"]] if found["higher"] else "no clear difference"
             if found["questions"] < FEW_SHARED:
                 pair["caution"] = "this pair rests on %d shared questions. With so few, a handful of answers decides it" % found["questions"]
+            # For a program: whether both sides are verified, and what is not. The difference is the same either way.
+            pair["verified"] = {"first": not unsure[a], "second": not unsure[b], "both": not unsure[a] and not unsure[b]}
+            pair["not_verified"] = {"first": ["%s: %s" % (why["name"], why["words"]) for why in unsure[a]], "second": ["%s: %s" % (why["name"], why["words"]) for why in unsure[b]]}
             result.append(pair)
             print("  %s  vs  %s:  index %+.1f (%+.1f to %+.1f)  ->  %s%s" % (
                 pair["first"], pair["second"], found["index_difference"], found["interval"][0], found["interval"][1], pair["sentence"],
@@ -1826,9 +1925,10 @@ def compare(args: argparse.Namespace) -> int:
     print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
         write_json_atomic(args.json, {"version": VERSION, "experimental": True, "publishable": False, "tier": first["tier"], "components_used": usable, "pairs_tested": pairs,
-                                      "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA, "pairs": result})
+                                      "level_of_each_interval": 1 - alpha, "all_hold_together_at": 1 - FAMILY_ALPHA,
+                                      "all_verified": not any(unsure) if usable else None, "pairs": result})
     if args.html:
-        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened, NO_SHARED), encoding="utf-8")
+        Path(args.html).write_text(capability_index_html.comparison_page(first["tier"], summaries, result, usable, widened, NO_SHARED, verified_note), encoding="utf-8")
         print("\n%s" % Path(args.html).resolve())
     return 0 if usable else 2
 

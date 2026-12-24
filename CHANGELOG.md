@@ -53,6 +53,13 @@ incremental changes only — see the git history.
   ask a counted benchmark. AutomationBench runs on request with `--automation-bench 12|30|102` and is shown with
   its pass rate and its partial credit, not counted. A counted score with more than a quarter of its replies cut
   off is named directly under the index. No model has run `candidate.5` yet.
+- Experimental, from a source checkout only: `scripts/benchmark_citations.py` counts which benchmarks the model
+  cards of new open-weight text models cite, so that the capability index can follow what makers report.
+  `collect` reads the public cards of a window from Hugging Face without a token; `tally` counts each benchmark
+  as an evaluation and, apart, as training data, overall and for small, medium and large models, and holds the
+  count against an index definition's admission and retirement rules. It decides nothing and changes no
+  definition. The makers and the benchmark spellings are data files, and a count of 14 October to 24 December
+  2026 is kept in `runtime/capability_index/citations/`. See `docs/benchmark_citations.md`.
 - The desktop app says what it is doing while it connects, waits for your approval, starts,
   listens, loses contact with the Hub and stops, and offers the step that helps. Reconnect
   works from Home. The app removes or replaces a saved connection only after you say yes,

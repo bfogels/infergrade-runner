@@ -72,6 +72,24 @@ def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1,
                         "scores": {metric: {"passed": passed, "rate": passed / total, "wilson_95": index.wilson(passed, total)}} if state == "complete" else None}}
 
 
+def regraded(folder, identical=True, authors=None):
+    """What the lane's `rescore` leaves beside a finished run: a regrade that names the run's settings and its report as it is now."""
+    report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+    found = {"identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "harness_regrade_identical": identical, "authors_scorer_identical": authors}
+    (folder / "rescore.json").write_text(json.dumps(found))
+    return found
+
+
+def left_by_the_lane(target, report, regrade=True, authors=None):
+    """One component's folder as the lane leaves it: the report with the digest of its settings, which every report of the lane
+    carries, and a regrade of that report. `regrade` says whether it gave the same grades; None leaves the folder without one."""
+    target.mkdir(parents=True, exist_ok=True)
+    report.setdefault("identity_sha256", lane._digest(report.get("identity")))
+    (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    if regrade is not None and report["state"] == "complete":
+        regraded(target, regrade, authors)
+
+
 class DefinitionTests(unittest.TestCase):
     """The index is one data file. What the run works with comes from it, and a file that does not hang together is refused."""
 
@@ -636,11 +654,8 @@ class PlanTests(WithTheEarlierDefinition, unittest.TestCase):
 
 class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
     def write(self, folder, component, report, regrade=True):
-        target = folder / "runs" / component
-        target.mkdir(parents=True)
-        (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
-        if regrade is not None and report["state"] == "complete":  # as the lane leaves it after `rescore`
-            (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
+        (folder / "runs" / component).mkdir(parents=True)  # a folder is written once
+        left_by_the_lane(folder / "runs" / component, report, regrade, True if component == "ifbench" else None)  # as the lane leaves it after `rescore`
 
     def save(self, folder, setup, notes=None):
         """A run folder as `run` leaves it: the saved run, and the report written from it."""
@@ -761,6 +776,11 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {})
             self.assertEqual(summary["index"]["categories"], {"coding": {"value": 25.0, "components": ["terminal_bench"]}})
             self.assertIn("ok, graded once", (folder / "index-report.txt").read_text())
+            # A benchmark without an offline regrade is measured and counted, and never verified: the index says which and why, in one line.
+            self.assertEqual((one["measured"], one["verified"], one["not_verified"]), (True, False, [
+                {"reason": "regrade_not_supported", "words": "this benchmark has no offline regrade: it was graded once, by each task's own tests in its container"}]))
+            self.assertEqual((summary["index"]["verified"], [why["component"] for why in summary["index"]["not_verified"]]), (False, ["terminal_bench"]))
+            self.assertIn("          Not verified: Terminal-Bench: this benchmark has no offline regrade: it was graded once", (folder / "index-report.txt").read_text())
             # A stopped run, and one with tasks left, have no score.
             for report in (agent_report(rows, stopped_by="wall_time_limit"), agent_report(rows[:8])):
                 self.write(folder / "x", "terminal_bench", report, regrade=None)
@@ -885,43 +905,52 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
         self.assertIn("bfcl-multi-turn-40-v1", out.getvalue())
         self.assertIn("never counted", out.getvalue())
 
-    def test_what_makes_a_score_doubtful_is_said_and_thinking_inside_answers_takes_it_out_of_the_index(self):
+    def test_what_makes_a_score_doubtful_is_said_and_only_a_regrade_that_differs_takes_it_out_of_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            # IFBench: 3 of 30 replies with thinking text in the answer. MMLU-Pro: at the floor, 4 unread, a failed regrade.
+            # IFBench: 3 of 30 replies with thinking text in the answer. MMLU-Pro: at the floor, 4 unread, a regrade that gave other grades.
             # BBEH mini: 8 of 46 cut off, and no reply shows thinking.
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 4, [300] * 28, 8192, unread=4), regrade=False)
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 38 + [16384] * 8, 16384, thought=0))
             summary = index.write_report(folder, self.setup(asked=BBEH_46), {})
             by_name = {one["component"]: one for one in summary["components"]}
-            self.assertFalse(by_name["ifbench"]["counted"])
-            # A regrade that gave other grades takes MMLU-Pro out too: the index is BBEH mini alone.
-            self.assertEqual(summary["index"]["components_missing"], ["ifbench", "mmlu_pro"])
-            self.assertEqual(summary["index"]["value"], 50.0)
+            # Thinking text is a caveat: IFBench stays in the index. A regrade that gave other grades takes MMLU-Pro out.
+            self.assertTrue(by_name["ifbench"]["counted"])
+            self.assertEqual(summary["index"]["components_missing"], ["mmlu_pro"])
+            self.assertEqual(summary["index"]["value"], 50.0)  # IFBench 50 for instructions, BBEH mini 50 for reasoning
             text = (folder / "index-report.txt").read_text()
-            for words in ("NOT COUNTED: 3 replies hold thinking text inside the answer", "NOT COUNTED: the offline regrade gave other grades than the run",
+            for words in ("3 of 30 replies hold thinking text inside the answer (10.0%), which the harness then grades as answer. The score can be off by that many questions",
+                          "NOT COUNTED: the offline regrade gave other grades than the run",
                           "not clearly above guessing, which scores 12.9%", "could not read an answer in 4 replies",
                           "8 of 46 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 38 that ended on their own, 23 passed", "no reply shows any thinking"):
                 self.assertIn(words, text)
-            # One such reply among 300 questions leaves the score in, with a remark.
-            self.write(folder / "one", "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=1))
-            one = index.component_result("ifbench", "ifbench-300-v1", folder / "one" / "runs" / "ifbench", {})
-            self.assertTrue(one["counted"])
-            self.assertIn("can be off by that many questions", one["remarks"][0])
+            self.assertNotIn("NOT COUNTED: 3", text)
 
-    def test_thinking_text_in_more_than_one_answer_in_a_hundred_takes_a_score_out(self):
+    def test_thinking_text_in_answers_never_takes_a_score_out_and_much_of_it_is_said_beside_the_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            # 300 questions: three such answers are one in a hundred and stay in with a remark, four are more and take the score out.
-            for leaked, counted in ((0, True), (3, True), (4, False)):
+            # 300 questions. At every share the score is shown and counted, the row says the count and the share, and the score is not
+            # verified. Until candidate_3 more than one answer in a hundred took the score out: 4 of 300, or 1 of the quick tier's 30.
+            for leaked, share, beside in ((0, None, False), (1, "0.3%", False), (3, "1.0%", False), (4, "1.3%", False), (30, "10.0%", False), (31, "10.3%", True), (300, "100.0%", True)):
                 self.write(folder / str(leaked), "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=leaked))
-                one = index.component_result("ifbench", "ifbench-300-v1", folder / str(leaked) / "runs" / "ifbench", {})
-                self.assertEqual((one["counted"], any("NOT COUNTED" in line for line in one["remarks"])), (counted, not counted), leaked)
-            # On the 30 questions of the quick tier a single one is already more than one in a hundred.
+                summary = index.write_report(folder / str(leaked), self.setup(tier="full", components=("ifbench",)), {})
+                one = summary["components"][0]
+                self.assertEqual((one["counted"], one["measured"], one["score"], summary["index"]["value"]), (True, True, 0.5, 50.0), leaked)
+                self.assertFalse(any("NOT COUNTED" in line for line in one["remarks"]), leaked)
+                self.assertEqual((one["verified"], [why["reason"] for why in one["not_verified"]]), (not leaked, ["thinking_in_answers"] if leaked else []), leaked)
+                text = (folder / str(leaked) / "index-report.txt").read_text()
+                if leaked:
+                    said = "%d of 300 replies %s thinking text inside the answer (%s)" % (leaked, "holds" if leaked == 1 else "hold", share)
+                    self.assertEqual((one["not_verified"][0]["words"], one["remarks"][0]), (said, said + ", which the harness then grades as answer. The score can be off by that many questions"))
+                    self.assertIn("Not verified: IFBench: " + said, text)
+                # Above a tenth of the answers the index itself says so, as it does for replies cut off.
+                self.assertEqual((summary["index"]["thinking_much"], "THINKING TEXT: IFBench: " in text, "<strong>Thinking text.</strong> IFBench: " in (
+                    folder / str(leaked) / "index-report.html").read_text()), (["IFBench: " + said] if beside else [], beside, beside), leaked)
+            # On the 30 questions of the quick tier a single such answer is counted too.
             self.write(folder / "quick", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=1))
             one = index.component_result("ifbench", "ifbench-30-v1", folder / "quick" / "runs" / "ifbench", {})
-            self.assertEqual((one["counted"], one["remarks"][0][:59]), (False, "NOT COUNTED: 1 replies hold thinking text inside the answer"))
+            self.assertEqual((one["counted"], one["verified"], one["remarks"][0].split(",")[0]), (True, False, "1 of 30 replies holds thinking text inside the answer (3.3%)"))
 
     def test_a_floor_can_differ_by_panel(self):
         # MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix. Since candidate.4 the definition names each panel's floor.
@@ -996,14 +1025,15 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.write(folder / "few", "tau2_retail", lane_report("tau2-retail-36-v1", "correct", 4, [900] * 36, 8192))
             few = index.component_result("tau2_retail", "tau2-retail-36-v1", folder / "few" / "runs" / "tau2_retail", {})
             self.assertEqual((few["floor"], few["remarks"][-1]), (3 / 36, "not clearly above doing nothing at all, which scores 8.3%"))
-            # More than one conversation in a hundred with thinking text in a reply takes the score out, in the words for tool use.
+            # A conversation with thinking text in a reply stays counted and is said with its count and share, in the words for tool use.
             leaked = twelve_conversations()
             leaked[0] = conversations.talk("0", rounds=(("Is my order on its way?", [["find_user", {"name": "Ann"}]], "<think>Let me see.</think> Yes."),))
             self.write(folder / "leak", "tau2_retail", tau2_report(leaked))
             leak = index.component_result("tau2_retail", "tau2-retail-12-v1", folder / "leak" / "runs" / "tau2_retail", {})
             self.assertEqual((leak["thinking_in_answers"], leak["counted"], leak["score"], leak["remarks"][0]),
-                             (1, False, 0.75, "NOT COUNTED: 1 conversations hold thinking text inside a reply, so the server did not keep thinking apart from the reply"))
-            self.assertEqual(index.why_not_counted(leak), "thinking text inside 1 conversations")
+                             (1, True, 0.75, "1 of 12 conversations holds thinking text inside a reply (8.3%), so the server did not keep thinking apart from the reply. "
+                                             "The score can be off by that many conversations"))
+            self.assertEqual((leak["measured"], leak["verified"], [why["reason"] for why in leak["not_verified"]]), (True, False, ["thinking_in_answers"]))
 
     def test_an_index_over_all_four_categories_is_no_estimate(self):
         import re
@@ -1042,7 +1072,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertIn("INDEX     %.1f   (95%% interval" % found["value"], text)
             self.assertNotIn("* Estimated", text)
             self.assertIn("Mean of 4 of the draft index's 4 categories", text)
-            self.assertIn('<div class="label">Index</div><div class="value">%.1f</div>' % found["value"], page)
+            self.assertIn('<div class="label">Index, verified</div><div class="value">%.1f</div>' % found["value"], page)
             self.assertNotIn("Estimated.", page)
             # On the spider chart tau2 retail is a spoke like the others, after coding as the index orders its categories.
             chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
@@ -1260,7 +1290,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
         import re
         with tempfile.TemporaryDirectory() as temporary:
             folder, tools = Path(temporary), index.TIERS["quick"]["bfcl_single"]
-            # IFBench with thinking text in its answers and MMLU-Pro with a regrade that differs are not counted; BBEH mini is.
+            # MMLU-Pro with a regrade that differs is not counted. IFBench with thinking text in its answers is, and so is BBEH mini.
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192), regrade=False)
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
@@ -1275,7 +1305,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             page = (folder / "index-report.html").read_text()
             chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
             under = dict(re.findall(r'font-weight:600">([^<]+)</text><text [^>]*>([^<]+)</text>', chart))
-            self.assertEqual(under, {"MMLU-Pro": "25.0% · not counted", "BBEH mini": "50.0%", "IFBench": "50.0% · not counted", "MRCR": "34.5%",
+            self.assertEqual(under, {"MMLU-Pro": "25.0% · not counted", "BBEH mini": "50.0%", "IFBench": "50.0%", "MRCR": "34.5%",
                                      "BFCL single-turn": "75.0% · not counted"})
             # Every benchmark has a score, so the outline is closed. A floor is a tick on its own spoke, never an outline through the others.
             self.assertEqual((chart.count("<polygon") - 4, chart.count("<polyline")), (1, 0))  # four rings and the model
@@ -1309,8 +1339,8 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             # The first run named has no MMLU-Pro. Its spoke still stands with the other reasoning benchmark, before IFBench.
             first = self.quick_run(root / "first", "<b>short</b>", {"ifbench": 15, "bbeh_mini": 23}, components=("ifbench", "bbeh_mini"))
             second = self.quick_run(root / "second", long_name, {"ifbench": 20, "mmlu_pro": 14, "bbeh_mini": 23})
-            # In the second run IFBench is not counted, for thinking text in its answers.
-            (root / "second/runs/ifbench/report.json").write_text(json.dumps(lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 8192, thinking_left=3)))
+            # In the second run IFBench is not counted: its regrade gave other grades.
+            regraded(root / "second/runs/ifbench", identical=False)
             code, said = self.compared(first, second, "--html", root / "page.html")
             self.assertEqual(code, 0)
             page = (root / "page.html").read_text()
@@ -1921,9 +1951,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
 
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):
         # The format's name changes when a number's meaning or the report's shape does: candidate_2 since the index's interval is put
-        # together from the rows' intervals, candidate_3 since an index is an estimate also when its tier does not ask a counted
+        # together from the rows' intervals, candidate_4 since a score is measured and beyond that verified or not, and thinking text in answers takes no score out. Before that, candidate_3 since an index is an estimate also when its tier does not ask a counted
         # component. A new index definition alone does not change it.
-        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_3")
+        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_4")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14}, components=("ifbench", "mmlu_pro")) for name, right in (("a", 20), ("b", 10))]
@@ -1940,7 +1970,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.main(["report", "--output", str(runs[0])]), 0)
             again = json.loads((runs[0] / "index-report.json").read_text())
             self.assertEqual((again["version"], again["experimental"], again["index"]["index"], again["index"]["value"]),
-                             ("infergrade.capability_index_run.candidate_3", True, EARLIER, 58.3))
+                             ("infergrade.capability_index_run.candidate_4", True, EARLIER, 58.3))
             # The saved run keeps the name of the version that made it: `report` writes reports, not runs.
             self.assertEqual(json.loads((runs[0] / "index-run.json").read_text())["version"], "infergrade.capability_index_run.candidate_1")
 
@@ -1954,15 +1984,15 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_without_an_index_the_report_says_why_each_component_is_not_counted(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
-            # Every component has a score and none is counted: thinking text in answers, a regrade that differs, a diagnostic, a run that broke off.
-            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            # Every component was asked and none is counted: a regrade that differs, twice, a diagnostic, a run that broke off.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384), regrade=False)
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [300] * 28, 8192), regrade=False)
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 3, [900] * 10, 16384, state="incomplete"))
             self.write(folder, "bfcl_single", lane_report(index.TIERS["quick"]["bfcl_single"], "correct", 30, [700] * 40, 8192))
             notes = {"bbeh_mini": {"outcome": "wall_time_limit", "regrade": None, "problem": None}}
             summary = index.write_report(folder, self.setup(asked=BBEH_46, components=("ifbench", "mmlu_pro", "bbeh_mini", "bfcl_single")), notes)
             self.assertIsNone(summary["index"]["value"])
-            why = "IFBench: thinking text inside 3 answers; MMLU-Pro: the offline regrade gave other grades; BBEH mini: no score: wall_time_limit; BFCL single-turn: a diagnostic"
+            why = "IFBench: the offline regrade gave other grades; MMLU-Pro: the offline regrade gave other grades; BBEH mini: no score: wall_time_limit; BFCL single-turn: a diagnostic"
             self.assertIn("INDEX     none: no component is counted (%s)" % why, (folder / "index-report.txt").read_text())
             self.assertIn("None: no component is counted. %s." % why, (folder / "index-report.html").read_text())
             for words in ("has a score yet", "diagnostics only"):
@@ -2008,12 +2038,11 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
                                  request["limits"]["output_tokens_per_item"], state="incomplete" if stopped else "complete", slots=at_once)
             report["attempts"] = [{"outcome": "interrupted" if stopped else "finished", "wall_seconds": 60.0}]
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": identity, "attempts": [{"asked": True}]}))
-            (folder / "report.json").write_text(json.dumps(report))
+            left_by_the_lane(folder, report, regrade=None)
             return report
 
         def lane_rescore(folder, cache, model_code_on_this_machine=False):
-            (folder / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
-            return {"harness_regrade_identical": True, "authors_scorer_identical": None}
+            return regraded(folder)  # as the lane's: it names the report that it graded
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "docker_ready", lambda: False), (index, "commit", lambda: "abc"),
@@ -2152,6 +2181,54 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(self.call()[0], 0)
             self.assertEqual(graded[4:], ["ifbench"])
 
+    def test_run_and_report_take_a_regrade_only_when_it_is_of_this_report(self):
+        graded, real = [], lane.rescore
+
+        def rescore(folder, cache, model_code_on_this_machine=False):
+            graded.append(folder.name)
+            return real(folder, cache, model_code_on_this_machine=model_code_on_this_machine)
+
+        def reported():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(index.main(["report", "--output", str(self.root / "run")]), 0)
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            return {one["component"]: (one["regrade"], one["counted"], one["verified"]) for one in summary["components"]}, summary["index"], out.getvalue()
+
+        with mock.patch.object(lane, "rescore", rescore):
+            self.assertEqual(self.call()[0], 0)
+            rows, found, _ = reported()
+            self.assertEqual((rows, found["verified"], found["not_verified"]), ({name: ("matches", True, True) for name in ("ifbench", "mmlu_pro", "bbeh_mini")}, True, []))
+            value = found["value"]
+            # The regrade of another run in MMLU-Pro's folder: it says that its grades matched, and names other settings.
+            saved = self.root / "run/runs/mmlu_pro/rescore.json"
+            saved.write_text(json.dumps({**json.loads(saved.read_text()), "identity_sha256": "0" * 64}))
+            # `report` does not take it. The score is still shown and counted, the index is the same number, and it is not verified.
+            rows, found, said = reported()
+            self.assertEqual((rows["mmlu_pro"], rows["ifbench"], found["value"], found["verified"]), (("of another run", True, False), ("matches", True, True), value, False))
+            self.assertEqual(found["not_verified"], [{"component": "mmlu_pro", "name": "MMLU-Pro", "reason": "regrade_of_another_run",
+                                                      "words": "the regrade in its folder is of another run, or of other answers than this report's"}])
+            self.assertIn("          Not verified: MMLU-Pro: the regrade in its folder is of another run, or of other answers than this report's", said)
+            self.assertIn("ok, regrade of another run", said)
+            # A `run` that asks only IFBench writes the same about MMLU-Pro, which an earlier call asked: one rule for both commands.
+            graded.clear()
+            self.assertEqual(self.call("--components", "ifbench")[0], 0)
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual(({one["component"]: one["regrade"] for one in summary["components"]}["mmlu_pro"], summary["index"]["verified"], graded), ("of another run", False, []))
+            # A `run` that asks MMLU-Pro does not take the other run's regrade for its own either: it grades again, and then the score is verified.
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded, ["mmlu_pro"])
+            rows, found, said = reported()
+            self.assertEqual((rows["mmlu_pro"], found["verified"], "Not verified" in said), (("matches", True, True), True, False))
+            # Answers that changed since their regrade: the same, in `report` and in a `run` that does not ask the component.
+            report = json.loads((self.root / "run/runs/bbeh_mini/report.json").read_text())
+            for item in (report["items"][0], report["items"][-1]):  # one right answer fewer and one more: the score stays what the summary says
+                item["scores"]["correct"] = 1.0 - item["scores"]["correct"]
+            (self.root / "run/runs/bbeh_mini/report.json").write_text(json.dumps(report))
+            self.assertEqual(reported()[0]["bbeh_mini"], ("of another run", True, False))
+            self.assertEqual(self.call("--components", "ifbench")[0], 0)
+            self.assertEqual(reported()[0]["bbeh_mini"], ("of another run", True, False))
+
     def test_a_regrade_that_ran_out_of_time_or_found_other_grades_reads_as_that(self):
         ran_out = "the harness could not regrade the saved replies: it was not done within 1020 seconds, and was stopped"  # the lane's own words since it names the time-out
 
@@ -2159,7 +2236,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             if folder.name == "tau2_retail":
                 raise lane.HarnessError(ran_out)
             # A regrade that gives other grades returns them; it does not raise. (The lane's own command then ends with code 4.)
-            found = {"harness_regrade_identical": folder.name != "mmlu_pro", "authors_scorer_identical": None,
+            found = {**regraded(folder, identical=folder.name != "mmlu_pro"), "items": len(json.loads((folder / "report.json").read_text())["items"]),
                      "metrics": {"correct": {"harness_regrade_mismatches": ["12"] if folder.name == "mmlu_pro" else []}}}
             (folder / "rescore.json").write_text(json.dumps(found))
             return found
@@ -2170,11 +2247,18 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         by_name = {one["component"]: one for one in summary["components"]}
         # Out of time: the score stays counted on the run's own grading, and the report says in the lane's words what happened.
         self.assertEqual((by_name["tau2_retail"]["regrade"], by_name["tau2_retail"]["counted"]), ("failed: " + ran_out, True))
+        self.assertEqual((by_name["tau2_retail"]["measured"], by_name["tau2_retail"]["verified"], by_name["tau2_retail"]["not_verified"]),
+                         (True, False, [{"reason": "regrade_failed", "words": "the offline regrade failed: " + ran_out}]))
+        self.assertEqual((by_name["ifbench"]["verified"], summary["index"]["verified"]), (True, False))
+        self.assertIn("          Not verified: tau2 retail: the offline regrade failed: " + ran_out, said)
         self.assertIn("tau2 retail      the offline regrade failed: %s, so the score rests on the run's own grading alone" % ran_out, said)
         self.assertIn("ok, regrade failed: " + ran_out, said)
         # Other grades: shown and not counted, so the index is not complete and the run ends with 2.
         self.assertEqual((by_name["mmlu_pro"]["regrade"], by_name["mmlu_pro"]["counted"], by_name["ifbench"]["regrade"], code), ("differs", False, "matches", 2))
-        self.assertIn("MMLU-Pro         NOT COUNTED: the offline regrade gave other grades than the run", said)
+        self.assertIn("MMLU-Pro         NOT COUNTED: the offline regrade gave other grades than the run: the harness's own regrade on 1 of 28 questions", said)
+        self.assertEqual((by_name["mmlu_pro"]["regrade_differs_on"], by_name["mmlu_pro"]["verified"], [why["reason"] for why in by_name["mmlu_pro"]["not_verified"]]),
+                         ({"harness": 1, "authors_scorer": None, "of": 28}, False, ["regrade_differs"]))
+        self.assertNotIn("MMLU-Pro", [why["name"] for why in summary["index"]["not_verified"]])  # the index names only what it counts
         self.assertNotIn("Traceback", said)
 
     def test_sigterm_between_panels_stops_the_run_as_ctrl_c_does(self):
@@ -2479,9 +2563,7 @@ class MadeUpRuns(unittest.TestCase):
         for component, panel in setup["panels"].items():
             report = (reports or {}).get(component) or report_of(component, panel, {**self.SHARES, **(shares or {})}.get(component, 0.5))
             (folder / "runs" / component).mkdir(parents=True)
-            (folder / "runs" / component / "report.json").write_text(json.dumps(report))
-            if report["state"] == "complete":
-                (folder / "runs" / component / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
+            left_by_the_lane(folder / "runs" / component, report)
         (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": notes or {}}))
         return folder, index.write_report(folder, setup, notes or {})
 
@@ -2588,7 +2670,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         self.assertIn("            Context and instructions    50.0   from IFBench   (not in this run: MRCR)\n", text)
         self.assertIn("            Coding                      40.0   from LiveCodeBench v6   (not in this run: Terminal-Bench)\n", text)
         self.assertNotIn("PARTIAL", text)
-        self.assertIn('<div class="label">Index, estimated</div><div class="value">50.0*</div>', page)
+        self.assertIn('<div class="label">Index, estimated, verified</div><div class="value">50.0*</div>', page)
         self.assertIn("* Estimated. The mean of what was measured stands in for the whole. Not measured: MRCR (not part of the quick tier).", page)
         self.assertIn("It holds all counted components of this tier.", page)
         self.assertNotIn("partial", page)
@@ -2600,7 +2682,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
-                         ("infergrade.capability_index_run.candidate_3", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
+                         ("infergrade.capability_index_run.candidate_4", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
         self.assertEqual({one["component"]: one["floor_is"] for one in saved["components"]},
                          {"gpqa_diamond": "guessing", "ifbench": "guessing", "livecodebench": "guessing", "tau2_retail": "doing nothing at all"})
         # A quick run that also lost a benchmark to its machine names both, each with its own reason.
@@ -2625,7 +2707,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             self.assertIn("INDEX     50.0   (95% interval", text)
             self.assertNotIn("Estimated", text + page)
             self.assertIn("            Context and instructions    50.0   from IFBench, MRCR\n", text)
-            self.assertIn('<div class="label">Index</div><div class="value">50.0</div>', page)
+            self.assertIn('<div class="label">Index, verified</div><div class="value">50.0</div>', page)
         # Only the full tier asks what is shown and never counted. Its index is the same number from the same counted five.
         self.assertEqual(found["diagnostics"], ["mmlu_pro", "bbeh_mini", "scicode"])
         shown = {one["component"]: one for one in summary["components"] if one["diagnostic"]}
@@ -2662,7 +2744,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             self.assertNotIn(words, text)
         # A shown benchmark whose regrade gave other grades, or with thinking text in its answers, changes nothing either.
         other = self.made("regrade", "full")[0]
-        (other / "runs/bbeh_mini/rescore.json").write_text(json.dumps({"harness_regrade_identical": False, "authors_scorer_identical": None}))
+        regraded(other / "runs/bbeh_mini", identical=False)
         again = index.write_report(other, json.loads((other / "index-run.json").read_text())["setup"], {})["index"]
         self.assertEqual((again["value"], again["complete"], again["estimated"]), (whole["value"], True, False))
 
@@ -2819,8 +2901,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
             for component, panel in earlier.items():
                 (folder / "runs" / component).mkdir(parents=True)
                 share = right if component == "ifbench" else 0.5
-                (folder / "runs" / component / "report.json").write_text(json.dumps(scicode_report(panel) if component == "scicode" else report_of(component, panel, share)))
-                (folder / "runs" / component / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
+                left_by_the_lane(folder / "runs" / component, scicode_report(panel) if component == "scicode" else report_of(component, panel, share))
             (folder / "index-run.json").write_text(json.dumps({"version": "infergrade.capability_index_run.candidate_2", "setup": setup, "notes": {}}))
             folders.append(folder)
         code, said = self.said("report", "--output", folders[0])
@@ -2934,6 +3015,140 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
                       (both[0] / "index-report.txt").read_text())
 
 
+class VerifiedTests(WithCandidateFive, MadeUpRuns):
+    """Measured, and beyond that verified or not: a statement about a score that never hides it and never takes it out of the index."""
+
+    def reported(self, folder):
+        code, said = self.said("report", "--output", folder)
+        self.assertEqual(code, 0)
+        summary = json.loads((folder / "index-report.json").read_text())
+        return summary, {one["component"]: one for one in summary["components"]}, said, (folder / "index-report.html").read_text()
+
+    def test_an_index_whose_every_counted_score_was_regraded_with_the_same_grades_is_verified_and_says_so(self):
+        folder, _ = self.made("m", "standard")
+        summary, rows, said, page = self.reported(folder)
+        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_4", True, []))
+        self.assertEqual({(one["measured"], one["verified"], tuple(one["not_verified"]), one["regrade"]) for one in rows.values()}, {(True, True, (), "matches")})
+        self.assertIn("          " + index.capability_index_html.VERIFIED, said)
+        self.assertEqual((said.count("ok, verified"), "Not verified" in said + page), (5, False))
+        self.assertIn('<div class="label">Index, verified</div><div class="value">50.0</div>', page)
+        self.assertIn(index.capability_index_html.VERIFIED, page)
+        # A component that was not measured is neither: no score, nothing to verify.
+        partly, _ = self.made("partly", "standard", reports={"mrcr": report_of("mrcr", "mrcr-8needle-32k-48-v1", state="incomplete", outcome="wall_time_limit")})
+        summary, rows, _, _ = self.reported(partly)
+        self.assertEqual((rows["mrcr"]["measured"], rows["mrcr"]["verified"], rows["mrcr"]["not_verified"], summary["index"]["verified"]), (False, False, [], True))
+        # Without any counted score there is no index, and nothing that could be verified.
+        none, _ = self.made("none", "standard", components=("mrcr",), reports={"mrcr": report_of("mrcr", "mrcr-8needle-32k-48-v1", state="incomplete", outcome="wall_time_limit")})
+        summary = self.reported(none)[0]
+        self.assertEqual((summary["index"]["value"], summary["index"]["verified"], summary["index"]["not_verified"]), (None, None, []))
+
+    def test_one_counted_score_that_is_not_verified_leaves_the_index_shown_counted_and_not_verified(self):
+        verified = self.reported(self.made("verified", "standard")[0])[0]["index"]
+        gone = "the harness could not be reached"
+
+        def no_regrade(folder):
+            (folder / "runs/gpqa_diamond/rescore.json").unlink()
+
+        def another_run(folder):
+            saved = folder / "runs/gpqa_diamond/rescore.json"
+            saved.write_text(json.dumps({**json.loads(saved.read_text()), "identity_sha256": "0" * 64}))
+
+        def other_answers(folder):  # the report says other replies than the ones that were regraded
+            path = folder / "runs/gpqa_diamond/report.json"
+            report = json.loads(path.read_text())
+            report["items"][0]["reply_sha256"] = "5" * 64
+            path.write_text(json.dumps(report))
+
+        def not_json(folder):
+            (folder / "runs/gpqa_diamond/rescore.json").write_text("{")
+
+        other = "the regrade in its folder is of another run, or of other answers than this report's"
+        cases = (("failed", no_regrade, {"gpqa_diamond": {"outcome": "finished", "regrade": "failed: " + gone, "problem": None}}, "regrade_failed", "the offline regrade failed: " + gone, "failed: " + gone),
+                 ("missing", no_regrade, {}, "regrade_missing", "the offline regrade has not run", None),
+                 # An earlier call's note that the regrade matched is no regrade: the folder has to hold it.
+                 ("noted", no_regrade, {"gpqa_diamond": {"outcome": "finished", "regrade": "matches", "problem": None}}, "regrade_missing", "the offline regrade has not run", None),
+                 ("another", another_run, {}, "regrade_of_another_run", other, "of another run"),
+                 ("changed", other_answers, {}, "regrade_of_another_run", other, "of another run"),
+                 ("broken", not_json, {}, "regrade_of_another_run", other, "of another run"))
+        for name, change, notes, reason, words, regrade in cases:
+            folder, _ = self.made(name, "standard", notes=notes)
+            change(folder)
+            summary, rows, said, page = self.reported(folder)
+            one, found = rows["gpqa_diamond"], summary["index"]
+            # The score is there, counted, and the index is the number it would be if the regrade had matched.
+            self.assertEqual((one["score"], one["counted"], one["measured"], one["verified"], one["regrade"]), (0.6, True, True, False, regrade), name)
+            self.assertEqual(one["not_verified"], [{"reason": reason, "words": words}], name)
+            self.assertEqual((found["value"], found["interval"], found["complete"], found["estimated"], found["components_counted"]),
+                             (verified["value"], verified["interval"], True, False, verified["components_counted"]), name)
+            self.assertEqual((found["verified"], found["not_verified"]), (False, [{"component": "gpqa_diamond", "name": "GPQA Diamond", "reason": reason, "words": words}]), name)
+            self.assertEqual([one["verified"] for one in rows.values()], [False, True, True, True, True], name)
+            # One short line under the number, which itself carries no mark: the asterisk is for an estimate, and this is none.
+            self.assertIn("INDEX     50.0   (95% interval", said, name)
+            self.assertIn("          Not verified: GPQA Diamond: %s\n" % words, said, name)
+            self.assertIn("GPQA Diamond     %s, so the score rests on the run's own grading alone" % words, said, name)
+            self.assertNotIn(index.capability_index_html.VERIFIED, said + page, name)
+            self.assertIn('<div class="label">Index</div><div class="value">50.0</div>', page, name)
+            self.assertIn('<p class="note">Not verified: GPQA Diamond: %s.</p>' % __import__("html").escape(words), page, name)
+            for mark in ("‡", "NOT VERIFIED", "unverified", "50.0*"):
+                self.assertNotIn(mark, said + page, (name, mark))
+            # `run` would end such a run as done: the index is complete.
+            self.assertEqual(batch.how_it_ended(0, folder), "complete", name)
+
+    def test_a_regrade_that_gave_other_grades_takes_the_score_out_and_says_on_how_many_questions(self):
+        folder, _ = self.made("m", "standard")
+        saved = folder / "runs/ifbench/rescore.json"
+        saved.write_text(json.dumps({**json.loads(saved.read_text()), "harness_regrade_identical": False, "authors_scorer_identical": False, "items": 100, "metrics": {
+            "prompt_level_loose": {"run": 50, "harness_regrade_mismatches": ["3", "7"], "authors_scorer": 49, "authors_scorer_mismatches": ["3", "7", "9"]}}}))
+        summary, rows, said, _ = self.reported(folder)
+        one, words = rows["ifbench"], "the offline regrade gave other grades than the run: the harness's own regrade on 2 and the authors' scorer on 3 of 100 questions"
+        self.assertEqual((one["score"], one["counted"], one["measured"], one["verified"], one["regrade"], one["regrade_differs_on"]),
+                         (0.5, False, True, False, "differs", {"harness": 2, "authors_scorer": 3, "of": 100}))
+        self.assertEqual((one["not_verified"], one["why_not_counted"]), ([{"reason": "regrade_differs", "words": words}], "the offline regrade gave other grades"))
+        self.assertIn("IFBench          NOT COUNTED: " + words, said)
+        # The index lacks IFBench, so it is an estimate. What it still counts is verified: a score that is out is not held against it.
+        self.assertEqual((summary["index"]["components_missing"], summary["index"]["estimated"], summary["index"]["verified"]), (["ifbench"], True, True))
+        # The same from the note of a call whose regrade file is gone: the grades differed, and no number is known.
+        saved.unlink()
+        record = json.loads((folder / "index-run.json").read_text())
+        record["notes"] = {"ifbench": {"outcome": "finished", "regrade": "differs", "problem": None}}
+        (folder / "index-run.json").write_text(json.dumps(record))
+        one = self.reported(folder)[1]["ifbench"]
+        self.assertEqual((one["counted"], one["regrade"], one.get("regrade_differs_on"), one["not_verified"][0]["words"]),
+                         (False, "differs", None, "the offline regrade gave other grades than the run"))
+
+    def test_runs_that_are_not_verified_are_compared_as_any_others_and_it_is_said_once(self):
+        strong, weak = self.made("strong", "standard", shares={"gpqa_diamond": 0.9})[0], self.made("weak", "standard", shares={"gpqa_diamond": 0.3})[0]
+        code, said = self.said("compare", strong, weak, "--json", self.root / "both.json", "--html", self.root / "both.html")
+        both, page = json.loads((self.root / "both.json").read_text()), (self.root / "both.html").read_text()
+        self.assertEqual((code, both["version"], both["all_verified"], both["pairs"][0]["verified"], both["pairs"][0]["not_verified"]),
+                         (0, "infergrade.capability_index_run.candidate_4", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
+        self.assertEqual((said.count(index.capability_index_html.ALL_VERIFIED), page.count(index.capability_index_html.ALL_VERIFIED), "Not verified" in said + page), (1, 1, False))
+        # The weak run's GPQA Diamond loses its regrade, and its MRCR has thinking text in two answers.
+        (weak / "runs/gpqa_diamond/rescore.json").unlink()
+        leaky = report_of("mrcr", "mrcr-8needle-32k-48-v1", 0.5)
+        for item in leaky["items"][:2]:
+            item["inline_think_tag"] = True
+        left_by_the_lane(weak / "runs/mrcr", leaky)
+        code, said = self.said("compare", weak, strong, "--json", self.root / "marked.json", "--html", self.root / "marked.html")
+        marked, page = json.loads((self.root / "marked.json").read_text()), (self.root / "marked.html").read_text()
+        why = ["GPQA Diamond: the offline regrade has not run", "MRCR: 2 of 48 replies hold thinking text inside the answer (4.2%)"]
+        # Nothing is refused and no number moves: the same difference as before, with the sides the other way round.
+        self.assertEqual((code, marked["components_used"], marked["pairs"][0]["index_difference"], marked["pairs"][0]["sentence"]),
+                         (0, both["components_used"], -both["pairs"][0]["index_difference"], "strong is higher"))
+        self.assertEqual((marked["all_verified"], marked["pairs"][0]["verified"], marked["pairs"][0]["not_verified"]),
+                         (False, {"first": False, "second": True, "both": False}, {"first": why, "second": []}))
+        # Said once, in words, with the reasons. No mark on any number and no dagger: every score is counted.
+        note = "Not verified, and compared all the same: weak: %s" % "; ".join(why)
+        self.assertEqual((said.count("Not verified"), said.count(note), page.count("Not verified"), page.count(__import__("html").escape(note))), (1, 1, 1, 1))
+        for mark in ("‡", "†", "NOT VERIFIED", "unverified", index.capability_index_html.ALL_VERIFIED):
+            self.assertNotIn(mark, said + page, mark)
+        # Three runs: every pair says for a program which of its sides is verified.
+        third = self.made("third", "standard")[0]
+        code, said = self.said("compare", strong, weak, third, "--json", self.root / "three.json")
+        self.assertEqual((code, [(pair["first"], pair["second"], pair["verified"]["both"]) for pair in json.loads((self.root / "three.json").read_text())["pairs"]], said.count("Not verified")),
+                         (0, [("strong", "weak", False), ("strong", "third", True), ("weak", "third", False)], 1))
+
+
 class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
     """The `run` command for candidate.5 from start to report, with the lane, the downloads and the machine replaced."""
 
@@ -2955,13 +3170,12 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
             report = report_of(component, request["panel"], self.SHARES.get(component, 0.5), limit=request["limits"]["output_tokens_per_item"],
                                state="complete" if ending == "finished" else "incomplete", outcome=ending, where=request.get("model_code"))
             (folder / "run.json").write_text(json.dumps({"state": report["state"], "identity": {}, "attempts": [{"asked": True}]}))
-            (folder / "report.json").write_text(json.dumps(report))
+            left_by_the_lane(folder, report, regrade=None)
             return report
 
         def lane_rescore(folder, cache, model_code_on_this_machine=None):
             self.regraded.append((folder.name, model_code_on_this_machine))
-            (folder / "rescore.json").write_text(json.dumps({"harness_regrade_identical": True, "authors_scorer_identical": None}))
-            return {"harness_regrade_identical": True, "authors_scorer_identical": None}
+            return regraded(folder)
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "commit", lambda: "abc"), (index, "MOST_BREAKDOWNS", 1),
