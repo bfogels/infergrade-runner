@@ -17,6 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
+import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
@@ -522,7 +523,10 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
-            self.assertIn("1 of the tier's 6 components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode, BFCL single-turn", text)
+            # The headline counts what is counted: one of the tier's five. Diagnostics are named apart.
+            self.assertIn("1 of the tier's 5 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode\n", text)
+            self.assertIn("          Shown beside the index and never counted: BFCL multi-turn 75.0%\n", text)
+            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
@@ -1082,6 +1086,58 @@ class ReportTests(unittest.TestCase):
             self.assertIn("its saved run asked terminal-bench-2.1:path-tracing, and this run asks terminal-bench-2.1:sample_12",
                           index.component_result("terminal_bench", index.TERMINAL_BENCH + "sample_12", folder / "runs" / "terminal_bench", {})["problem"])
 
+    def test_the_headline_counts_counted_components_and_names_diagnostics_apart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), index.TIERS["quick"]["bfcl_single"]
+            passed = {"ifbench": 15, "mmlu_pro": 14, "bbeh_mini": 23}
+
+            def reported(name, components, tools):
+                for component in components:
+                    if component == "mrcr":
+                        report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+                        for number, item in enumerate(report["items"]):
+                            item["scores"] = {"mrcr_score": 0.2 + 0.02 * number}
+                        report["summary"]["scores"] = {"mrcr_score": {"mean": sum(0.2 + 0.02 * number for number in range(24)) / 24}}
+                    else:
+                        report = lane_report(index.TIERS["quick"][component], index.COMPONENTS[component]["metric"], passed[component],
+                                             [500] * len(lane.load_panel(index.TIERS["quick"][component])["item_ids"]), 8192)
+                    self.write(folder / name, component, report)
+                if tools is not None:
+                    self.write(folder / name, "bfcl_single", lane_report(panel, "correct", 30, [700] * (40 if tools else 10), 8192, state="complete" if tools else "incomplete"))
+                notes = {} if tools is not False else {"bfcl_single": {"outcome": "harness_failed", "regrade": None, "problem": None}}
+                summary = index.write_report(folder / name, self.setup(components=(*components, *(["bfcl_single"] if tools is not None else []))), notes)
+                return summary["index"], (folder / name / "index-report.txt").read_text(), (folder / name / "index-report.html").read_text()
+
+            # A machine without Docker: four of the tier's five counted components, and the diagnostic. Not "5 of 6".
+            found, text, page = reported("no-docker", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), True)
+            self.assertEqual((found["holds"], found["complete"]), ("4 of the tier's 5 counted components. Not in this run: SciCode", True))
+            self.assertIn("   4 of the tier's 5 counted components. Not in this run: SciCode\n", text)
+            self.assertIn("          Shown beside the index and never counted: BFCL single-turn 75.0%\n", text)
+            words = "It holds 4 of the tier's 5 counted components. Not in this run: SciCode. Shown beside the index and never counted: BFCL single-turn 75.0%."
+            self.assertTrue(words in __import__("html").unescape(page), words)
+            for words in ("of the tier's 6", "all components of this run"):
+                self.assertNotIn(words, text + page)
+            # The diagnostic did not finish: the index is complete all the same, and the report says what did not finish.
+            found, text, page = reported("broke", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), False)
+            self.assertEqual((found["complete"], found["diagnostics_unfinished"]), (True, ["BFCL single-turn (harness_failed)"]))
+            self.assertIn("          A diagnostic did not finish: BFCL single-turn (harness_failed)\n", text)
+            self.assertIn("A diagnostic did not finish: BFCL single-turn (harness_failed).", page)
+            # Without the diagnostic in the run at all, that is said too, apart from what the index holds.
+            found, text, page = reported("counted-only", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), None)
+            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
+            # Terminal-Bench is counted and belongs to no tier.
+            self.write(folder / "agent", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
+                __import__("infergrade.agent_tasks", fromlist=["x"]).load_tasks(), "sample_12")]
+            self.write(folder / "agent", "terminal_bench", {
+                "state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                "trials": [{"task": task, "trial": 0, "status": "graded", "passed": number < 3, "output_tokens": 10} for number, task in enumerate(names)],
+                "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+            setup = self.setup(components=("ifbench",))
+            setup["panels"]["terminal_bench"] = index.TERMINAL_BENCH + "sample_12"
+            self.assertEqual(index.write_report(folder / "agent", setup, {})["index"]["holds"],
+                             "1 of the tier's 5 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode. Also counted, on request: Terminal-Bench")
+
     def test_no_report_at_all_gives_no_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})
@@ -1180,6 +1236,49 @@ class RunTests(unittest.TestCase):
         self.assertIn("INDEX", said)
         code, _ = self.call()
         self.assertEqual((code, len(self.asked)), (0, 3))
+
+    def test_a_run_is_done_when_its_index_is_complete_and_says_when_a_diagnostic_did_not_finish(self):
+        panel, real = index.TIERS["quick"]["bfcl_single"], lane.run
+        self.METRIC = {**self.METRIC, "bfcl_single_turn": "correct"}
+
+        def breaks(request, folder, cache, resume=False, say=None, beside_others=False):
+            if request["panel"] != panel:
+                return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+            folder.mkdir(parents=True, exist_ok=True)
+            report = lane_report(panel, "correct", 3, [500] * 10, 8192, state="incomplete")
+            report["attempts"] = [{"outcome": "harness_failed", "wall_seconds": 60.0}]
+            (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        def call(components):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--components", components, "--output", str(self.root / components.replace(",", "-")), "--files", str(self.root / "files")])
+            return code, out.getvalue()
+
+        # A run of the diagnostic alone has no index and is not a failed run.
+        code, said = call("bfcl_single")
+        self.assertEqual(code, 0)
+        self.assertIn("INDEX     none: no component is counted (BFCL single-turn: a diagnostic)", said)
+        self.assertNotIn("did not finish", said)
+        with mock.patch.object(lane, "run", breaks), mock.patch.object(index, "MOST_BREAKDOWNS", 1):
+            # Beside a complete index a diagnostic that broke off does not fail the run, and the last line says so.
+            code, said = call("ifbench,bfcl_single")
+            self.assertEqual((code, said.strip().splitlines()[-1]), (0, "complete; a diagnostic did not finish: BFCL single-turn (harness_failed)"))
+            self.assertEqual(batch.how_it_ended(0, self.root / "ifbench-bfcl_single"), "complete; a diagnostic did not finish: BFCL single-turn (harness_failed)")
+            # Alone, it is all the run was for, and the run is not done.
+            self.assertEqual(call("bfcl_single")[0], 0)  # the folder above is finished and is not asked again
+            (self.root / "other").mkdir()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--components", "bfcl_single", "--output", str(self.root / "other"), "--files", str(self.root / "files")])
+            self.assertEqual(code, 2)
+        self.assertEqual(batch.how_it_ended(0, self.root / "bfcl_single"), "complete")
+        self.assertEqual((batch.how_it_ended(2, self.root), batch.how_it_ended(3, self.root), batch.how_it_ended(-15, self.root)),
+                         ("without a full index, see its report", "stopped", "exit -15"))
 
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)

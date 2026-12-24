@@ -239,7 +239,8 @@ def page(summary: Mapping[str, Any]) -> str:
                "from the same tier and the same components.%s</p></section>" % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
                        ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
-                   + (" This run leaves out part of its tier: %s." % escape(", ".join(index["tier_also_has"])) if index.get("tier_also_has") else "")))
+                   + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else "")
+                   + "".join(" %s." % escape(line) for line in index.get("beside") or [])))
     # The shape across the benchmarks.
     drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, not one.get("diagnostic")) for one in _by_category(components)],
                    [(setup["model"]["label"], {one["component"]: one for one in components})])

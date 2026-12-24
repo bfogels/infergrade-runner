@@ -840,13 +840,10 @@ def text_report(summary: Mapping[str, Any]) -> str:
     else:
         lines.append("INDEX     %.1f%s  (95%% interval %.1f to %.1f)   %s" % (
             index["value"], "*" if index.get("estimated") else " ", index["interval"][0], index["interval"][1],
-            "PARTIAL: missing " + ", ".join(index["components_missing"]) if not index.get("complete")
-            else "over the components that every run counts" if index.get("shared_only")
-            else "%d of the tier's %d components. Not in this run: %s" % (
-                len(TIERS[setup["tier"]]) - len(index["tier_also_has"]), len(TIERS[setup["tier"]]), ", ".join(index["tier_also_has"])) if index.get("tier_also_has")
-            else "all components of this run"))
+            index["holds"]))
         if index.get("estimated"):
             lines.append("          * Estimated: the mean of what was measured stands in for the whole. Not measured: %s" % ", ".join(index["not_measured"]))
+        lines += ["          " + line for line in index["beside"]]
         lines.append("          Mean of %d of the draft index's 4 categories, each the mean of its components:" % index["categories_measured"])
         for name, label in CATEGORIES.items():
             if name in index["categories"]:
@@ -918,7 +915,23 @@ def build_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
     summary = {"version": VERSION, "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "setup": setup,
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
     # A run can leave out some of its tier: by --components, without Docker, or because it was made before a component existed.
-    summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in TIERS.get(setup["tier"], {}) if name not in setup["panels"]]
+    # Only counted components are parts of the index. Diagnostics are named apart, so that no count of the index holds one.
+    tier = TIERS.get(setup["tier"], {})
+    counted_in_tier = [name for name in tier if not COMPONENTS[name].get("diagnostic")]
+    summary["index"]["tier_also_has"] = [COMPONENTS[name]["name"] for name in counted_in_tier if name not in setup["panels"]]
+    here = [name for name in summary["index"]["components_counted"] if name in counted_in_tier]
+    beyond = [COMPONENTS[name]["name"] for name in summary["index"]["components_counted"] if name not in counted_in_tier]
+    summary["index"]["holds"] = "PARTIAL: missing " + ", ".join(summary["index"]["components_missing"]) if not summary["index"].get("complete") else (
+        ("all counted components of this tier" if len(here) == len(counted_in_tier) else "%d of the tier's %d counted components. Not in this run: %s" % (
+            len(here), len(counted_in_tier), ", ".join(summary["index"]["tier_also_has"])))
+        + (". Also counted, on request: %s" % ", ".join(beyond) if beyond else ""))
+    summary["index"]["diagnostics_unfinished"] = ["%s (%s)" % (one["name"], one.get("problem") or ("not run" if one["state"] == "not_run" else one.get("outcome")))
+                                                  for one in results if one["diagnostic"] and (one["state"] != "complete" or one["score"] is None)]
+    shown = ["%s %s" % (one["name"], percent(one["score"]).strip()) for one in results if one["diagnostic"] and one["score"] is not None]
+    absent = [COMPONENTS[name]["name"] for name in tier if COMPONENTS[name].get("diagnostic") and name not in setup["panels"]]
+    summary["index"]["beside"] = (["Shown beside the index and never counted: %s" % ", ".join(shown)] if shown else []) \
+        + (["A diagnostic did not finish: %s" % ", ".join(summary["index"]["diagnostics_unfinished"])] if summary["index"]["diagnostics_unfinished"] else []) \
+        + (["A diagnostic of this tier is not in this run: %s" % ", ".join(absent)] if absent else [])
     summary["index"]["not_measured"] = not_measured(summary["index"], results, setup)
     summary["index"]["estimated"] = bool(summary["index"]["not_measured"]) and summary["index"]["value"] is not None
     for one in results:
@@ -1134,7 +1147,11 @@ def run(args: argparse.Namespace) -> int:
     say("%s  (%s in this call)" % (output / "index-report.txt", duration(time.monotonic() - started)))
     # Done when the index is complete. A run of diagnostics alone has no index, and is done when each ran to its end.
     only_diagnostics = summary["components"] and all(one["diagnostic"] and one["state"] == "complete" for one in summary["components"])
-    return 0 if summary["index"].get("complete") or only_diagnostics else 2
+    if not (summary["index"].get("complete") or only_diagnostics):
+        return 2
+    if summary["index"]["diagnostics_unfinished"]:  # the index does not need it, so the run is done; it is still said
+        say("complete; a diagnostic did not finish: %s" % ", ".join(summary["index"]["diagnostics_unfinished"]))
+    return 0
 
 
 def report(args: argparse.Namespace) -> int:

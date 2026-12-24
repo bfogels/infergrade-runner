@@ -66,6 +66,15 @@ def next_to_start(queue: List[Dict[str, Any]], free: List[str], cards: List[str]
     return 0 if cards_for(queue[0], free, cards) is not None else None
 
 
+def how_it_ended(code: int, output: Path) -> str:
+    """One run's end in words. A run whose index is complete is done also when a diagnostic beside it did not finish, and says so."""
+    if code == 0:
+        path = output / "index-report.json"
+        unfinished = (json.loads(path.read_text(encoding="utf-8")).get("index") or {}).get("diagnostics_unfinished") if path.is_file() else None
+        return "complete; a diagnostic did not finish: %s" % ", ".join(unfinished) if unfinished else "complete"
+    return {2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)
+
+
 def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
     words = RUN + ["run", "--model", model["given"], "--tier", args.tier, "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
     if cards is not None:
@@ -161,8 +170,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             free.extend(one["cards"])
             done.append({**one, "code": code})
             minutes = (time.monotonic() - one["started"]) / 60
-            print("%s ended after %.0f min: %s" % (one["model"]["label"], minutes, {0: "complete", 2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)),
-                  flush=True)
+            print("%s ended after %.0f min: %s" % (one["model"]["label"], minutes, how_it_ended(code, one["output"])), flush=True)
     if stopping:
         print("stopped. The same command continues.", flush=True)
         return 3
