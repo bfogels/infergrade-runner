@@ -391,6 +391,10 @@ class CompareTests(unittest.TestCase):
         self.assertIn("different prompt lengths", found["notes"][1])
         self.assertIn("different cards", found["notes"][2])
 
+    def test_a_run_beside_another_load_says_so(self):
+        self.assertEqual(pair.weak_spots(self.llama), [])
+        self.assertIn("no timing evidence", " ".join(pair.weak_spots(report(rows(), beside_others=True))))
+
     def test_reuse_and_rounds_must_agree_with_each_document_workload(self):
         for workload in perf.CHATS:
             with self.subTest(workload=workload):

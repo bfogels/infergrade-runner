@@ -52,6 +52,26 @@ class ValidationTests(unittest.TestCase):
                 with self.subTest(path=path, value=value), self.assertRaises(lane.HarnessError):
                     perf.validate_request(request)
 
+    def test_a_run_starts_beside_another_model_server_only_when_told(self):
+        """On a shared machine every run was refused, though the benchmark lane it builds on can start beside others."""
+        class Reached(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            request = performance_request(work, requests=2, levels=(1,))
+            sample = {"system": "Linux", "pressure_level": None}
+            with mock.patch.object(lane, "verify_prepared", return_value={}), mock.patch.object(lane, "machine_sample", return_value=sample), \
+                    mock.patch.object(lane, "competing_benchmark", return_value=True), mock.patch.object(lane, "read_rows", side_effect=Reached):
+                with self.assertRaisesRegex(lane.HarnessError, "not started: another local model server or benchmark is running"):
+                    perf.run(request, work / "alone", work / "cache")
+                with self.assertRaises(Reached):  # past the check, at the first thing that needs the prepared harness
+                    perf.run(request, work / "beside", work / "cache", beside_others=True)
+                # Memory pressure is no other run: it still refuses.
+                with mock.patch.object(lane, "machine_sample", return_value={"system": "Darwin", "pressure_level": 2}), \
+                        self.assertRaisesRegex(lane.HarnessError, "memory pressure"):
+                    perf.run(request, work / "pressed", work / "cache", beside_others=True)
+
     def test_document_requests_come_in_threes(self):
         with tempfile.TemporaryDirectory() as temporary:
             good = document_request(Path(temporary), requests=12, levels=(1, 4))
@@ -560,6 +580,9 @@ class RealClientTests(unittest.TestCase):
                          [(1, 6, 6), (2, 6, 6)])
         self.assertEqual([level["summary"]["peak_in_flight"] for level in report["levels"]], [1, 2])
         self.assertTrue(report["sampler_confirmed_by_server_log"])
+        self.assertNotIn("beside_others", report)
+        beside = perf.run(performance_request(self.work, requests=2, levels=(1,)), self.work / "beside", lane.default_cache(), beside_others=True)
+        self.assertEqual((beside["state"], beside["beside_others"]), ("complete", True))
         text = (self.work / "out/report.json").read_text()
         self.assertNotIn(str(self.work), text)
         self.assertNotIn("Blue", text)
