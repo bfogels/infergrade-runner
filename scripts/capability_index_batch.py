@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Run the capability index for several models, one after another or one on each NVIDIA card, then compare them.
+
+  python3 scripts/capability_index_batch.py --models spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b --tier standard
+
+Each model is one ordinary `capability_index.py run` in its own process, with its own log beside its run
+folder. On a machine with two NVIDIA cards, two models that each fit one card run side by side, and a model
+that needs both runs alone. When all are done, the models are compared on one page. Ctrl-C stops every run in
+order, and the same command continues them. See docs/capability_index_run.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
+import capability_index as index  # noqa: E402
+
+RUN = [sys.executable, str(ROOT / "scripts/capability_index.py")]
+POLL = 5.0
+
+
+def cards_here(kind: str) -> List[str]:
+    if kind != "cuda":
+        return []
+    listed = index.packet.command_output("nvidia-smi", "--query-gpu=index", "--format=csv,noheader")
+    return [line.strip() for line in listed.splitlines() if line.strip()]
+
+
+def needs(model: Dict[str, Any], cards: List[str]) -> int:
+    """How many cards a model takes: what it names, but never more than there are."""
+    return max(1, min(len(cards), len(str(model.get("cards") or "0").split(","))))
+
+
+def next_to_start(queue: List[Dict[str, Any]], free: List[str], cards: List[str]) -> Optional[int]:
+    """The place in the queue of the model to start now, if any.
+
+    Models start in the order given. A model that needs every card waits for all of them, and nothing behind it
+    starts in the meantime, so it cannot be kept waiting for ever by a row of small ones.
+    """
+    if not queue:
+        return None
+    if not cards:  # no NVIDIA cards: one model at a time
+        return 0 if free == ["-"] else None
+    return 0 if needs(queue[0], cards) <= len(free) else None
+
+
+def command(model: Dict[str, Any], args: argparse.Namespace, cards: Optional[str], shared: bool, output: Path) -> List[str]:
+    words = RUN + ["run", "--model", model["given"], "--tier", args.tier, "--output", str(output), "--files", str(Path(args.folder).resolve() / "files")]
+    if cards is not None:
+        words += ["--cards", cards]
+    if shared:
+        words += ["--share-machine"]
+    for name in ("components", "slots", "terminal_bench"):
+        if getattr(args, name):
+            words += ["--" + name.replace("_", "-"), str(getattr(args, name))]
+    if args.tool_use_diagnostic:
+        words += ["--tool-use-diagnostic"]
+    for entry in args.reply_limit or []:
+        words += ["--reply-limit", entry]
+    return words
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--models", required=True, help="Comma-separated: listed models or model JSON files. In the order to run them.")
+    parser.add_argument("--tier", choices=sorted(index.TIERS), default="quick")
+    parser.add_argument("--folder", default="index-runs", help="Where the run folders, logs and the comparison go. Default: index-runs")
+    parser.add_argument("--components", help="As for `capability_index.py run`.")
+    parser.add_argument("--slots", type=int, help="As for `capability_index.py run`.")
+    parser.add_argument("--reply-limit", action="append", metavar="COMPONENT=TOKENS")
+    parser.add_argument("--terminal-bench", metavar="TASKS", help="As for `capability_index.py run`. Such a run never shares the machine.")
+    parser.add_argument("--tool-use-diagnostic", action="store_true")
+    parser.add_argument("--one-at-a-time", action="store_true", help="Never run two models side by side, so that times are timing evidence.")
+    args = parser.parse_args(argv)
+    try:
+        kind = index.accelerator()
+        queue = [{**index.load_model(name.strip()), "given": name.strip()} for name in args.models.split(",") if name.strip()]
+    except index.IndexError_ as error:
+        print("capability index: %s" % error, file=sys.stderr)
+        return 2
+    if len({model["label"] for model in queue}) != len(queue):
+        print("capability index: two of these models have the same label", file=sys.stderr)
+        return 2
+    folder = Path(args.folder).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    cards = cards_here(kind)
+    alone = args.one_at_a_time or bool(args.terminal_bench) or len(cards) < 2
+    if alone:
+        cards = []
+    free: List[str] = list(cards) or ["-"]
+    running: List[Dict[str, Any]] = []
+    done: List[Dict[str, Any]] = []
+    stopping = False
+
+    def stop(*_args: Any) -> None:
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    print("%d models, tier %s, %s" % (len(queue), args.tier, "one at a time" if not cards else "one on each of cards %s where they fit" % ", ".join(cards)), flush=True)
+    while queue or running:
+        if stopping:
+            for one in running:
+                if one["process"].poll() is None:
+                    one["process"].send_signal(signal.SIGTERM)  # an orderly stop: finished replies are kept
+            queue = []
+        place = None if stopping else next_to_start(queue, free, cards)
+        if place is not None:
+            model = queue.pop(place)
+            take = free[:needs(model, cards)] if cards else ["-"]
+            for card in take:
+                free.remove(card)
+            output, log = folder / ("%s-%s" % (model["label"], args.tier)), folder / ("%s-%s.log" % (model["label"], args.tier))
+            given = ",".join(take) if cards else (model.get("cards") if kind == "cuda" else None)
+            handle = log.open("ab")
+            # Only a run that leaves a card to another one shares the machine, and then keeps its harnesses in a folder of its own.
+            process = subprocess.Popen(command(model, args, given, bool(cards) and len(take) < len(cards), output), stdout=handle, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, start_new_session=True)
+            running.append({"model": model, "process": process, "cards": take, "output": output, "log": log, "handle": handle, "started": time.monotonic()})
+            print("started %s%s -> %s" % (model["label"], " on card %s" % ",".join(take) if cards else "", log), flush=True)
+            continue
+        time.sleep(POLL)
+        for one in list(running):
+            code = one["process"].poll()
+            if code is None:
+                continue
+            running.remove(one)
+            one["handle"].close()
+            free.extend(one["cards"])
+            done.append({**one, "code": code})
+            minutes = (time.monotonic() - one["started"]) / 60
+            print("%s ended after %.0f min: %s" % (one["model"]["label"], minutes, {0: "complete", 2: "without a full index, see its report", 3: "stopped"}.get(code, "exit %d" % code)),
+                  flush=True)
+    if stopping:
+        print("stopped. The same command continues.", flush=True)
+        return 3
+    reports = [str(one["output"]) for one in done if (one["output"] / "index-report.json").is_file()]
+    if len(reports) > 1:
+        page = folder / ("compare-%s.html" % args.tier)
+        code = subprocess.run(RUN + ["compare", *reports, "--html", str(page), "--json", str(folder / ("compare-%s.json" % args.tier))]).returncode
+        return code if code else (0 if all(one["code"] == 0 for one in done) else 2)
+    for one in done:
+        print((one["output"] / "index-report.txt").read_text(encoding="utf-8") if (one["output"] / "index-report.txt").is_file() else "%s left no report, see %s" % (one["model"]["label"], one["log"]))
+    return 0 if done and all(one["code"] == 0 for one in done) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

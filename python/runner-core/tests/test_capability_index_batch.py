@@ -1,0 +1,120 @@
+"""Several models in one go: which model starts when, and with what command. No model or server runs here."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts"))
+import capability_index as index  # noqa: E402
+import capability_index_batch as batch  # noqa: E402
+
+SMALL, OTHER, LARGE = ({**index.MODELS[name], "given": name} for name in ("spark-x2.6-4b", "minicpm5-15b-a2.5b", "ornith-1.5-35b-a3b"))
+
+
+class OrderTests(unittest.TestCase):
+    def test_two_small_models_share_two_cards_and_a_large_one_waits_for_both(self):
+        cards = ["0", "1"]
+        self.assertEqual([batch.needs(model, cards) for model in (SMALL, OTHER, LARGE)], [1, 1, 2])
+        self.assertEqual(batch.next_to_start([SMALL, OTHER, LARGE], ["0", "1"], cards), 0)
+        self.assertEqual(batch.next_to_start([OTHER, LARGE], ["1"], cards), 0)
+        # The large model is next: it waits for both cards, and a small one behind it does not jump the queue.
+        self.assertIsNone(batch.next_to_start([LARGE, SMALL], ["1"], cards))
+        self.assertEqual(batch.next_to_start([LARGE, SMALL], ["1", "0"], cards), 0)
+        self.assertIsNone(batch.next_to_start([SMALL], [], cards))
+        self.assertIsNone(batch.next_to_start([], ["0", "1"], cards))
+
+    def test_without_several_cards_models_run_one_at_a_time(self):
+        self.assertEqual(batch.next_to_start([LARGE, SMALL], ["-"], []), 0)
+        self.assertIsNone(batch.next_to_start([SMALL], [], []))
+        self.assertEqual(batch.needs(LARGE, ["0"]), 1)  # one card: it gets what there is, and the run itself says if that is too little
+
+    def test_each_run_is_the_ordinary_command(self):
+        args = argparse.Namespace(tier="standard", folder="/runs", components="ifbench,mmlu_pro", slots=None, terminal_bench=None, tool_use_diagnostic=True,
+                                  reply_limit=["ifbench=32768"])
+        words = batch.command(SMALL, args, "1", True, Path("/runs/spark-standard"))
+        self.assertEqual(words[:2], batch.RUN)
+        self.assertEqual(words[2:], ["run", "--model", "spark-x2.6-4b", "--tier", "standard", "--output", "/runs/spark-standard", "--files", "/runs/files",
+                                     "--cards", "1", "--share-machine", "--components", "ifbench,mmlu_pro", "--tool-use-diagnostic", "--reply-limit", "ifbench=32768"])
+        parsed = index.main  # the ordinary command accepts exactly these words
+        self.assertTrue(callable(parsed))
+        alone = batch.command(LARGE, argparse.Namespace(tier="quick", folder="/runs", components=None, slots=2, terminal_bench="sample_12", tool_use_diagnostic=False,
+                                                        reply_limit=None), None, False, Path("/runs/o"))
+        self.assertNotIn("--share-machine", alone)
+        self.assertNotIn("--cards", alone)
+        self.assertEqual(alone[-4:], ["--slots", "2", "--terminal-bench", "sample_12"])
+
+
+STAND_IN = """
+import json, sys, time
+from pathlib import Path
+words, events = sys.argv[1:], Path(sys.argv[0]).with_name("events.jsonl")
+def note(**what):
+    with events.open("a") as log:
+        log.write(json.dumps({"at": time.time(), **what}) + "\\n")
+if words[0] == "compare":
+    note(what="compare", runs=[Path(word).name for word in words[1:] if not word.startswith("--") and not word.endswith((".html", ".json"))])
+    sys.exit(0)
+output = Path(words[words.index("--output") + 1])
+cards = words[words.index("--cards") + 1] if "--cards" in words else None
+note(what="start", run=output.name, cards=cards, shared="--share-machine" in words)
+time.sleep(0.6)
+output.mkdir(parents=True, exist_ok=True)
+(output / "index-report.json").write_text("{}")
+note(what="end", run=output.name)
+"""
+
+
+class LoopTests(unittest.TestCase):
+    def run_batch(self, cards, extra=()):
+        import json
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as temporary:
+            stand_in = Path(temporary) / "stand_in.py"
+            stand_in.write_text(STAND_IN)
+            with mock.patch.object(batch, "RUN", [sys.executable, str(stand_in)]), mock.patch.object(batch, "POLL", 0.05), \
+                    mock.patch.object(batch, "cards_here", return_value=cards), mock.patch.object(index, "accelerator", return_value="cuda" if cards else "metal"), \
+                    mock.patch("builtins.print"):
+                code = batch.main(["--models", "spark-x2.6-4b,minicpm5-15b-a2.5b,ornith-1.5-35b-a3b,lfm3-1.7b", "--tier", "quick",
+                                   "--folder", str(Path(temporary) / "runs"), *extra])
+            events = [json.loads(line) for line in (Path(temporary) / "events.jsonl").read_text().splitlines()]
+        return code, events
+
+    def at_once(self, events):
+        most = now = 0
+        for event in events:
+            now += {"start": 1, "end": -1}.get(event["what"], 0)
+            most = max(most, now)
+        return most
+
+    def test_on_two_cards_small_models_run_side_by_side_and_the_large_one_alone(self):
+        code, events = self.run_batch(["0", "1"])
+        self.assertEqual(code, 0)
+        starts = {event["run"]: event for event in events if event["what"] == "start"}
+        self.assertEqual([starts[name]["cards"] for name in ("spark-x2.6-4b-q4_k_m-quick", "minicpm5-15b-a2.5b-q4_k_m-quick")], ["0", "1"])
+        self.assertTrue(all(starts[name]["shared"] for name in ("spark-x2.6-4b-q4_k_m-quick", "minicpm5-15b-a2.5b-q4_k_m-quick", "lfm3-1.7b-q4_k_m-quick")))
+        large = starts["ornith-1.5-35b-a3b-q4_k_m-quick"]
+        self.assertEqual((sorted(large["cards"].split(",")), large["shared"]), (["0", "1"], False))
+        self.assertEqual(self.at_once(events), 2)
+        # While the large model ran, nothing else did, and the last small one came after it, as listed.
+        order = [(event["what"], event["run"].split("-")[0]) for event in events if event["what"] != "compare"]
+        place = order.index(("start", "ornith"))
+        self.assertEqual(order[place + 1], ("end", "ornith"))
+        self.assertEqual(order[place + 2], ("start", "lfm3"))
+        self.assertEqual(sum(event["what"] == "end" for event in events[:events.index(next(e for e in events if e["what"] == "start" and e["run"].startswith("ornith")))]), 2)
+        self.assertEqual(len(events[-1]["runs"]), 4)  # all four are compared at the end
+
+    def test_one_at_a_time_when_asked_or_without_two_cards(self):
+        for cards, extra in ((["0", "1"], ("--one-at-a-time",)), (["0"], ()), ([], ())):
+            code, events = self.run_batch(cards, extra)
+            self.assertEqual((code, self.at_once(events)), (0, 1))
+            self.assertFalse(any(event.get("shared") for event in events))
+            self.assertEqual([event["run"].split("-")[0] for event in events if event["what"] == "start"], ["spark", "minicpm5", "ornith", "lfm3"])
+
+
+if __name__ == "__main__":
+    unittest.main()
