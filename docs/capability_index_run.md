@@ -359,7 +359,7 @@ database ends as the task's own solution leaves it, and the agent said what it h
 The tiers ask the first 12, 36 or all 114 tasks of one hash order. Conversations are asked one at a time, each
 reply of the model may have 8,192 tokens, the model's context is 49,152 tokens, and the lane ends a conversation
 after 200 replies of both sides together. The panels need 32,768, which was the context until `candidate.4`; the
-room above it is there because one conversation that outgrows the context costs the whole component its score.
+room above it is there because a conversation that outgrows the context counts as not passed.
 
 **The customer is a second model.** tau2-bench needs one, and a score depends on it, so the index names one
 customer for every model under test: `spark-x2.6-4b` at Q4_K_M (2.6 GB, Apache-2.0), with thinking off, answering
@@ -401,18 +401,26 @@ whatever the model's size, and 14 GB when two runs share it. Where memory is too
 leaves tau2 retail out, and the report shows tool use as not measured with that reason, as it does for coding
 without a sandbox. Asked for by name with `--components`, it is refused in a sentence. `plan` makes the same check.
 
-**One conversation without an outcome ends the run without a score.** The lane names nine ways: a conversation
-that grew longer than the model's or the customer's context, which includes a reply that ended where the context
-did; a server of either model that failed on one reply every time it was asked; a customer that ended a
-conversation before the model was asked anything; a conversation that ended in no known way; a reply of either
-model without a known ending or length; and a conversation that the harness gave no single grade. The harness
-holds such a conversation as finished, so the lane cannot continue the run. The report says in a sentence which
-of these it was, and the command does not load both models again for it: remove `runs/tau2_retail` in the run's
-folder to ask it again from the start. So one conversation that outgrows the model's 49,152 tokens costs the
-whole component its score; the report says when a run came near that, by the context that run had.
+**What happens to a conversation without an ordinary ending** is [the lane's rule](tau2.md), and only the last two
+leave the component without a score:
 
-A run that was stopped, and one whose customer's server went away, are different: the same command continues
-them, and the conversation that was under way is asked again from its first message. For that the customer's
+- **It grew longer than the model's or the customer's context:** it counts as not passed, whatever the harness made
+  of it, and the run goes on. No number of them takes the score away.
+- **It came to nothing that can be trusted:** the customer ended it before the model was asked anything, it ended in
+  no known way, a reply has no known ending or length, or the harness gave it no single grade. It counts as not
+  passed too, while there are few: at most one in twenty, one on a panel of fewer than twenty, and at the end no
+  more than half the width of the score's 95% interval.
+- **More than that,** and the component ends without a score. The harness holds those conversations as finished, so
+  the lane cannot continue the run, and the command does not load both models again for it: remove
+  `runs/tau2_retail` in the run's folder to ask it again from the start.
+- **A server of either model failed on one reply every time it was asked:** that says nothing about the model. The
+  run ends there without a score, and the same command continues it and asks that conversation again.
+
+The row says beside its score how many conversations count that way and what the score would be had all of them
+passed ([caveats](#the-report)). It also says when a run came near its context.
+
+A run that was stopped, and one whose customer's server went away, continue with the same command as well, and
+the conversation that was under way is asked again from its first message. For that the customer's
 server has to come back on the port of the first start. If another program holds the port, the command says so
 and starts nothing.
 
@@ -438,12 +446,15 @@ model has run it**, here or in the lane.
   is rare. The share of checks that hold (`partial_credit`) is reported beside it, in the row's remarks and as
   `also_reported` in the JSON. The index run counts one number for a benchmark, the one its definition names.
 - One task at a time, each reply limited to 8,192 tokens, with a context of 65,536 where the panels need 32,768.
-  A task that outgrows the context ends the component without a score, and the lane cannot continue such a run:
-  remove `runs/automation_bench` to ask it again.
+- **A task that outgrows the context** keeps the benchmark's own grade of the state it had reached, and the row says
+  how many did. A task without a usable grade counts as not passed while there are few
+  ([a few questions without a grade](#the-report)). With more of them the component ends without a score
+  and is not asked again: remove `runs/automation_bench` for that. After a server that kept failing on one reply
+  there is no score either, and the same command continues from that task.
 - No second model, no Docker, and no code of the model's is run.
 - **Its tools are an environment of their own,** about 0.8 GB, and need Python 3.13. Where there is none, the
-  command says so before it fetches anything, as for the other tools. On the day of this definition the
-  environment did not install on Linux yet.
+  command says so before it fetches anything, as for the other tools. One of its packages needs a compiler, and
+  its install was tried on Linux in containers only: see [the lane's guide](automation_bench.md).
 - A score from these public tasks is not a published AutomationBench score: those are made on held-out private
   tasks.
 
@@ -587,12 +598,17 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
     the regrade failed (`regrade_failed`, with the lane's own words, for example that it ran out of time), the
     regrade has not run (`regrade_missing`), the regrade in the folder is of another run or of other answers
     (`regrade_of_another_run`), the benchmark has no offline regrade (`regrade_not_supported`), answers hold
-    thinking text (`thinking_in_answers`, with the count and the share), or the regrade gave other grades
-    (`regrade_differs`).
-  - **Only a regrade that gave other grades for the same answers takes a score out of the index.** Then the
-    number itself is in doubt. The row says `NOT COUNTED` and on how many questions the grades differed, for the
-    harness's own regrade and for the authors' scorer, and the score is still shown. Every other reason leaves the
-    score counted.
+    thinking text (`thinking_in_answers`, with the count and the share), the regrade gave other grades
+    (`regrade_differs`), or it found that the report is not what its own saved files say (`regrade_contradicted`).
+  - **Only the last two take a score out of the index,** because then the number itself is in doubt. The row says
+    `NOT COUNTED`, and the score is still shown. For other grades it says on how many questions they differed, for
+    the harness's own regrade and for the authors' scorer. Every other reason leaves the score counted.
+  - **A regrade can end without grades, and the lane says which of two things that was.** Either the report
+    contradicts its saved files, for example because a saved log changed since the run: the row's `regrade` is
+    `contradicted`, with the lane's reason in `regrade_problem`, for every benchmark. Or the regrade could not be
+    done here: `failed: ...`, and the score stays counted, not verified. The lane leaves the kind in the run's
+    folder (`rescore-failed.json`), so `report` and `compare` know it too. The next `run` tries again. A
+    contradiction stands until a regrade ends with grades.
   - **A regrade of programs is another matter.** For LiveCodeBench, and for SciCode's steps, a regrade runs the
     model's programs again under their time limits, and a program near a limit can come out either way. So a
     regrade of programs that differs does not take the score out: the run's own grade stays counted and is not
@@ -683,8 +699,25 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   and no answer holds thinking text. It is `ok` when the regrade matched and answers hold thinking text, and
   `ok, regrade failed: ...`, `ok, not regraded`, `ok, regrade of another run` or `ok, graded once` otherwise:
   measured and counted, not verified. A regrade that gave other grades takes the component out of the index
-  (`NOT COUNTED`), with its score still shown. A run that did not finish has no score, and `state` says why. A
+  (`NOT COUNTED`), with its score still shown, except where the grading ran the model's programs, and so does one
+  that found the report to contradict its saved files. A run that did not finish has no score, and `state` says why. A
   finished component is regraded once, not again on every continued call.
+- **A few questions without a grade do not cost a score.** The harness may have saved no reply for a question, or
+  given it no grade. While there are few ([the lane's rule](public_harness_lane.md#items-without-a-grade)) they
+  count as not right and the score stands. In tau2 retail the conversations that outgrew a context or came to
+  nothing count as not passed ([above](#tool-use)).
+  - The row has `caveats`, a list of what the lane says beside the score, each with a name (`caveat`), a count
+    (`items` of `of`) and a sentence (`words`): `items_without_a_grade`, `conversations_counted_as_not_passed` and
+    `tasks_graded_where_the_context_ended`. The sentences are also among the row's remarks.
+  - `score_if_all_right` is the upper bound: the score had every question counted that way been right.
+  - **The bound is shown and not folded into the interval.** The score, its interval and the index are the
+    harness's, with those questions as not right. The interval is about the choice of questions, and what is missing
+    is no matter of chance. For tau2 conversations that outgrew a context the bound can lie above the interval.
+  - Such a score can be verified: the regrade confirms the grades there are, and a question without one has none to
+    compare.
+  - `compare` pairs such a question as not right too, and says so under the table.
+  - With too many of them there is no score. That is not 0%: the row's `no_score` and `state` say how many and why.
+    Except where it says otherwise, the same command has the harness grade the saved replies again.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
   - thinking text left inside answers, with the count and the share: "3 of 300 replies hold thinking text inside
     the answer (1.0%)". The harness grades that text as part of the answer, so the score can be off by that many
@@ -713,7 +746,7 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
 - **The hours for the other tiers** are for the components that this run asked, at the time per question it
   measured. The line below them names what each tier asks beyond that, which is in no figure.
 - **The report's format has a name,** `version` in `index-report.json`: now
-  `infergrade.capability_index_run.candidate_5`. Any change to what a number in the report means, or to the
+  `infergrade.capability_index_run.candidate_6`. Any change to what a number in the report means, or to the
   report's shape, gets a new name, so that a reader made for the old rule can say "newer format". A new index
   definition alone does not: the report names its definition and that file's sha256. `candidate_2` came with the
   index's interval being put together from the rows' intervals, Student's t for MRCR and SciCode, the new shape
@@ -732,7 +765,13 @@ INDEX     53.3*  (95% interval 47.7 to 58.9)   4 of the tier's 5 counted compone
   `candidate_5` came with a comparison that no longer refuses runs of other tiers, panels, limits, customers or
   sandboxes: a pair's `index_difference` can now be over fewer questions than either run asked
   (`shared_questions`), the file has `notes`, `components_left_out` and `tiers`, and its `tier` is null for runs
-  of several tiers. A row of a report has `reply_budget`. `report` and `compare` read the run folders again, so a
+  of several tiers. A row of a report has `reply_budget`. `candidate_6` came with three changes to what a number
+  means. A regrade of programs that differs takes no score out of the index; that began under the name
+  `candidate_5`, so there `counted` can mean either. A tau2 score holds conversations counted as not passed, where
+  one of them used to leave no score. And a score can stand with a few questions without a grade. A row with a score
+  has `caveats`, and where they apply `score_if_all_right`, `without_a_grade`, `no_score` and
+  `conversations.counted_as_not_passed`; `regrade` can be `contradicted`, with `regrade_problem`; and a pair of a
+  comparison has `caveats` for each side. `report` and `compare` read the run folders again, so a
   folder reported under an older name is still read.
 - **A report is experimental, and the run uploads nothing.** `index-report.json` says so at its top
   (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. The one
@@ -841,7 +880,7 @@ To change the setup (model file, label, sampler, seed, slots, cards, tier, serve
 most turns of a Terminal-Bench task), choose another `--output`: one folder holds one setup, and the command
 refuses to mix two. It also refuses a folder whose tier now names another panel for a component or whose
 customer model is another one, and a saved run that asked another panel than the run does is shown as a problem
-of that component, with no score. A tau2 retail run that a server ended [cannot be continued](#tool-use).
+of that component, with no score. A tau2 retail run with too many conversations that came to nothing [cannot be continued](#tool-use).
 
 The command ends with 0 when the index is complete, with 2 when it is not or when the command refuses, and with 3
 when it was stopped. Complete means that every counted benchmark this run asked has a counted score. An estimate
@@ -878,8 +917,7 @@ Start it inside tmux: a lost terminal stops the runs in order too.
 - LiveCodeBench in a container on x86-64, and in Linux's own sandbox on a Linux machine itself: see
   [what the lane verified](livecodebench.md#what-was-verified-and-what-was-not).
 - AutomationBench as the counted benchmark for tool use. More current model cards cite it than tau2-bench (17
-  against 2 of the 31 counted), and it runs on request today. No model has run it, and its tools do not install
-  on Linux yet. Counting it in tau2 retail's place is a new definition file and no change to this command.
+  against 2 of the 31 counted), and it runs on request today. No model has run it. Counting it in tau2 retail's place is a new definition file and no change to this command.
 - A run of tau2 retail with the context of 49,152 tokens, and on its larger panels. How the customer holds up over
   a whole panel is not known yet.
 - A second tool-use domain. tau2-bench's telecom tasks are graded by code too, but their customer has tools of

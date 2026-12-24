@@ -355,12 +355,13 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
 
 
 def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
-                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = ()) -> str:
+                    no_shared: str = "", verified_note: Optional[str] = None, said: Sequence[str] = (), told: Sequence[str] = ()) -> str:
     """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
     `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
     Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so.
     `verified_note` is the one sentence about which runs are verified; runs that are not are drawn and compared as any others.
-    `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each."""
+    `said` are the sentences about what the runs differ in beyond their model, and what the comparison did about each.
+    `told` are the caveats beside the scores that are compared: what counts as not right without a grade that says so."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
@@ -384,7 +385,7 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
             " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
             " * " + ESTIMATED if any(one["index"].get("estimated") for one in ranked) else "",
             ('<p class="note">%s.</p>' % escape(verified_note.rstrip(".")) if verified_note else "")
-            + "".join('<p class="note flag">%s.</p>' % escape(line) for line in said)))
+            + "".join('<p class="note flag">%s.</p>' % escape(line) for line in (*said, *told))))
     else:
         out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p>%s</section>' % (
             escape(no_shared), "".join('<p class="note flag">%s.</p>' % escape(line) for line in said)))

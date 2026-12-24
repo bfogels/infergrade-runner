@@ -106,6 +106,15 @@ incremental changes only — see the git history.
   sandbox named. Only another mode is still refused. Each row of a report says what share of its replies reached
   an answer and what share ran out of tokens, and the batch's line for each model says whether its index is
   verified. Reports and comparisons carry the format name `infergrade.capability_index_run.candidate_5`.
+- Experimental: the capability index run follows the lane's caveats. A few questions without a grade, and tau2
+  conversations that outgrew a context or came to nothing, count as not right and the score stays in the index.
+  Each row says so in `caveats` and in words, with the score it would have if all of them had been right
+  (`score_if_all_right`), which is not folded into the interval. A regrade that found a report to contradict its
+  own saved files takes the score out of the index (`regrade` is `contradicted`); one that could not be done does
+  not. After a server that kept failing on one reply the same command now continues tau2 retail,
+  AutomationBench and BFCL. Reports and comparisons carry the format name
+  `infergrade.capability_index_run.candidate_6`, which also covers a change made under the earlier name: a regrade
+  of a model's programs that differs takes no score out of the index.
 - Experimental, from a source checkout only: `scripts/benchmark_citations.py` counts which benchmarks the model
   cards of new open-weight text models cite, so that the capability index can follow what makers report.
   `collect` reads the public cards of a window from Hugging Face without a token; `tally` counts each benchmark

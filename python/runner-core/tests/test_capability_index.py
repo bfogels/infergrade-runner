@@ -314,7 +314,7 @@ def tau2_report(samples, outcome="finished", limit=8192, wall=1200.0, panel="tau
         summary["scores"] = None
     return {"state": state, "model_label": "lfm3-1.7b-q4_k_m", "thinking": {"verdict": "thinking_observed"}, "attempts": [{"outcome": outcome, "wall_seconds": wall}],
             "identity": {"panel_id": panel, "limits": request["limits"], "customer": tau2.identity(request, 4321)}, "items": items, "summary": summary,
-            **tau2.report_fields(pinned)}  # the floor under the score, as the lane writes it beside it
+            **({"caveats": lane.caveats(summary)} if lane.caveats(summary) else {}), **tau2.report_fields(pinned)}  # the floor under the score, as the lane writes it beside it
 
 
 def twelve_conversations():
@@ -1089,30 +1089,68 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
             self.assertEqual(re.findall(r'font-weight:600">([^<]+)</text><text [^>]*>([^<]+)</text>', chart),
                              [("MMLU-Pro", "75.0%"), ("BBEH mini", "100.0%"), ("IFBench", "50.0%"), ("MRCR", "50.0%"), ("SciCode", "43.5%"), ("tau2 retail", "75.0%")])
 
-    def test_a_tau2_run_that_a_server_ended_has_no_score_and_says_so_in_plain_words(self):
+    REFUSED = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": conversations.OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
+
+    def test_conversations_that_outgrew_a_context_count_as_not_passed_and_the_report_says_what_that_may_have_cost(self):
         talk = conversations.talk
-        refused = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": conversations.OVERFLOW}), ("Hello? Are you there?", [], "Yes."))
-        cases = (
-            ([talk("0"), talk("1"), talk("2", rounds=refused)], "a_conversation_did_not_fit_the_context",
-             "a conversation grew longer than the model's context: a request was refused as too long, or a reply ended where the context did. "
-             "The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 3),
-            # A reply that ended where the context did, below its own limit: since the adapter's fixes this ends the run under the same name.
-            ([talk("0"), with_reply(talk("1"), False, 1, stop_reason="max_tokens", output_tokens=40)], "a_conversation_did_not_fit_the_context", None, 2),
-            ([talk("0"), talk("1", rounds=(), last="###STOP###")], "the_customer_ended_a_conversation_before_the_agent_replied",
-             "the customer model ended a conversation before the model was asked anything. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 2),
-            ([talk("0"), talk("1"), talk("2"), talk("3")], "customer_server_exited", "the customer model's server went away. The same command continues", 4))
+        # Three of twelve outgrew the model's context, in each of which the harness had seen a pass, and one came to nothing. Nothing limits the
+        # three. The one is all that a panel of twelve can carry.
+        samples = [talk(str(number)) for number in range(8)] + [talk(str(number), rounds=self.REFUSED) for number in (8, 9, 10)] + [talk("11", rounds=(), last="###STOP###")]
+        report = tau2_report(samples)
+        self.assertEqual((report["state"], report["summary"]["scores"]["correct"]["passed"]), ("complete", 8))
         with tempfile.TemporaryDirectory() as temporary:
-            for number, (samples, outcome, words, answered) in enumerate(cases):
+            folder = Path(temporary) / "some"
+            self.write(folder, "tau2_retail", report)
+            summary = index.write_report(folder, self.setup(components=("tau2_retail",)), {})
+            one = summary["components"][0]
+            # The score and its interval are the harness's with the four as not passed. The most it could have been stands beside them.
+            self.assertEqual((one["score"], one["passed"], one["counted"], one["score_if_all_right"], one["interval"]), (8 / 12, 8, True, 1.0, report["summary"]["scores"]["correct"]["wilson_95"]))
+            words = ("Of 12 conversations, 3 grew longer than the model's context and 1 came to nothing that can be trusted. They count as not passed. "
+                     "The score is 8 of 12; had all of them passed, it would be 12 of 12")
+            self.assertEqual(one["caveats"], [{"caveat": "conversations_counted_as_not_passed", "items": 4, "of": 12, "words": words}])
+            self.assertIn(words, one["remarks"])
+            held = one["conversations"]["counted_as_not_passed"]
+            self.assertEqual((held["outgrew_the_context"], held["came_to_nothing"]), ({"agent": 3, "customer": 0}, {"the_customer_ended_a_conversation_before_the_agent_replied": 1}))
+            self.assertNotIn("without_a_grade", one)
+            self.assertIn("tau2 retail      " + words, (folder / "index-report.txt").read_text())
+            self.assertIn(words, __import__("html").unescape((folder / "index-report.html").read_text()))
+            # Beside one that was never saved, whose grade is missing by the lane's own rule: two caveats, and one bound that holds both.
+            folder = Path(temporary) / "both"
+            self.write(folder, "tau2_retail", tau2_report([talk(str(number)) for number in range(7)] + [talk("7", rounds=self.REFUSED)] + [talk(str(number), score="I") for number in (8, 9, 10)]))
+            one = index.write_report(folder, self.setup(components=("tau2_retail",)), {})["components"][0]
+            self.assertEqual((one["score"], [(said["caveat"], said["items"]) for said in one["caveats"]]), (7 / 12, [("items_without_a_grade", 1), ("conversations_counted_as_not_passed", 1)]))
+            self.assertEqual(one["caveats"][1]["words"], "1 of 12 conversations outgrew a context or came to nothing that can be trusted, and count as not passed")
+            self.assertAlmostEqual(one["score_if_all_right"], 9 / 12)
+            # Without such a conversation there is no caveat and no bound.
+            folder = Path(temporary) / "none"
+            self.write(folder, "tau2_retail", tau2_report(twelve_conversations()))
+            one = index.write_report(folder, self.setup(components=("tau2_retail",)), {})["components"][0]
+            self.assertEqual((one["score"], one["caveats"], "score_if_all_right" in one), (9 / 12, [], False))
+
+    def test_a_tau2_run_without_a_score_says_why_in_plain_words_and_whether_it_can_be_continued(self):
+        talk = conversations.talk
+        failing = (("I want to cancel my order.", [["find_user", {"name": "Ann"}]], {"error": "Connection error."}), ("Hello? Are you there?", [], "Yes."))
+        nothing = [talk(str(number), rounds=(), last="###STOP###") for number in (10, 11)]
+        cases = (
+            ([talk("0"), talk("1"), talk("2", rounds=failing)], tau2.SERVER[0], "the model's server failed on one reply every time it was asked: no connection, a time-out or another "
+             "error of the server. The same command continues and asks that one again", 3, False),
+            ([talk(str(number)) for number in range(10)] + nothing, tau2.TOO_MANY, "more conversations came to nothing that can be trusted than a score can stand beside, so nothing was scored: "
+             "this is not a score of 0%. The lane cannot continue such a run: to ask this benchmark again, remove its folder under runs/", 12, True),
+            ([talk("0"), talk("1"), talk("2"), talk("3")], "customer_server_exited", "the customer model's server went away. The same command continues", 4, False))
+        with tempfile.TemporaryDirectory() as temporary:
+            for number, (samples, outcome, words, answered, final) in enumerate(cases):
                 folder, report = Path(temporary) / str(number), tau2_report(samples, outcome=outcome)
                 self.assertEqual((report["state"], report["summary"]["scores"]), ("incomplete", None))
-                words = words or index.ENDINGS[outcome]
                 if outcome != "customer_server_exited":  # the lane's own word for such conversations is the outcome that this report carries
-                    self.assertEqual((tau2.no_outcome(report["items"]), report["summary"]["conversations"]["without_an_outcome"]), (outcome, {outcome: 1}))
+                    self.assertEqual(tau2.no_outcome(report["items"], True), outcome)
                 self.write(folder, "tau2_retail", report)
                 self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
                 summary = index.write_report(folder, self.setup(components=("ifbench", "tau2_retail")), {"tau2_retail": {"outcome": outcome, "regrade": None, "problem": None}})
                 one = summary["components"][1]
                 self.assertEqual((one["score"], one["counted"], one["state"], one["outcome"], one["answered"], one.get("outcome_in_words")), (None, False, "incomplete", outcome, answered, words))
+                # What came to nothing is still counted by name. No sentence and no bound speaks of a score that there is not.
+                held = one["conversations"]["counted_as_not_passed"]
+                self.assertEqual((held["conversations"], held["in_words"], held["rate_if_they_had_passed"], one.get("caveats"), one.get("score_if_all_right")), (2 if final else 0, None, None, None, None))
                 self.assertEqual((summary["index"]["value"], summary["index"]["components_counted"], summary["index"]["complete"]), (50.0, ["ifbench"], False))
                 self.assertIn("Tool use (tau2 retail, no score: %s)" % words, summary["index"]["not_measured"])
                 text = (folder / "index-report.txt").read_text()
@@ -1120,32 +1158,47 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertIn("Tool use                       -   not measured (no counted score: tau2 retail)", text)
                 self.assertIn("No score: %s (%d of 12 answered)" % (words, answered), __import__("html").unescape((folder / "index-report.html").read_text()))
                 self.assertNotIn(outcome, text)  # the lane's word stays in the saved figures and is not what a reader gets
-                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), outcome if outcome != "customer_server_exited" else None)
+                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), outcome if final else None)
             # An ending that needs no explaining is passed on as it is.
-            self.assertEqual((index.in_words("wall_time_limit"), index.in_words(None)), ("wall_time_limit", None))
+            self.assertEqual((index.in_words({"outcome": "wall_time_limit"}), index.in_words({"outcome": None})), ("wall_time_limit", None))
 
-    def test_every_ending_that_the_adapter_can_name_has_a_sentence_and_is_not_asked_again(self):
-        # The adapter's own list of why a conversation has no outcome. A name added there without a sentence here fails this test.
-        self.assertEqual(set(index.ENDINGS), set(tau2.NO_OUTCOME) | set(automation.NO_OUTCOME) | {"customer_server_exited"})
-        for name in automation.NO_OUTCOME:  # AutomationBench's tasks, in the same words
-            self.assertTrue(index.ENDINGS[name].endswith(index.CANNOT_CONTINUE) and "_" not in index.ENDINGS[name], name)
+    def test_every_ending_that_the_adapters_can_name_has_a_sentence_and_only_a_final_one_is_not_asked_again(self):
+        # The adapters' own lists. A name added there without a sentence here fails this test.
+        self.assertEqual(set(index.ENDINGS), {*tau2.NO_OUTCOME, *tau2.FINAL, *automation.NO_OUTCOME, lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE, "customer_server_exited"})
+        self.assertFalse([name for name, words in index.ENDINGS.items() if "_" in words])
+        # One name is both benchmarks', and after it both can be continued. The names of folders from before are final, as they were then.
+        self.assertEqual(automation.SERVER_FAILED, tau2.SERVER[0])
+        continued = {*tau2.SERVER, automation.SERVER_FAILED, "customer_server_exited", "interrupted", "wall_time_limit", "server_exited", lane.TOO_MANY_WITHOUT_A_GRADE, lane.RECORDED_TWICE}
+        final = {*tau2.FINAL, *tau2.NO_OUTCOME, *automation.NO_OUTCOME} - continued
         with tempfile.TemporaryDirectory() as temporary:
-            for name in tau2.NO_OUTCOME:
-                words = index.ENDINGS[name]
-                self.assertTrue(words.endswith(index.CANNOT_CONTINUE) and len(words) > len(index.CANNOT_CONTINUE) + 30 and "_" not in words, name)
-                # The harness holds such a conversation as finished, so the run is not started again; a stopped run is.
-                folder = Path(temporary) / name
+            for name in sorted(final | continued):
                 report = lane_report("tau2-retail-12-v1", "correct", 1, [500] * 3, 8192, state="incomplete")
                 report["attempts"] = [{"outcome": name, "wall_seconds": 60.0}]
-                self.write(folder, "tau2_retail", report)
-                self.assertEqual(index.ended_for_good(folder / "runs" / "tau2_retail"), name)
-            self.assertEqual(index.ENDINGS["customer_server_exited"], "the customer model's server went away. The same command continues")
-            for continued in ("customer_server_exited", "interrupted", "wall_time_limit", "server_exited"):
-                report = lane_report("tau2-retail-12-v1", "correct", 1, [500] * 3, 8192, state="incomplete")
-                report["attempts"] = [{"outcome": continued, "wall_seconds": 60.0}]
-                self.write(Path(temporary) / continued, "tau2_retail", report)
-                self.assertIsNone(index.ended_for_good(Path(temporary) / continued / "runs" / "tau2_retail"), continued)
+                self.write(Path(temporary) / name, "tau2_retail", report)
+                self.assertEqual(index.ended_for_good(Path(temporary) / name / "runs" / "tau2_retail"), name if name in final else None, name)
+                self.assertEqual((index.ending_in_words(report) or "").endswith(index.CANNOT_CONTINUE), name in final, name)
             self.assertIsNone(index.ended_for_good(Path(temporary) / "no-such-run"))
+
+    def test_automation_bench_is_not_asked_again_once_its_tasks_without_a_grade_are_too_many(self):
+        ids = lane.load_panel("automation-bench-12-v1")["item_ids"]
+
+        def ended(lost, missing=0, limit=1, outcome=lane.TOO_MANY_WITHOUT_A_GRADE):
+            items = [{"item_id": name, "stratum": name.split(".")[0], "status": "ungraded" if place < lost else "missing" if place >= len(ids) - missing else "graded",
+                      "no_outcome": automation.NO_OUTCOME[-1] if place < lost else None} for place, name in enumerate(ids)]
+            return {"state": "incomplete", "attempts": [{"outcome": outcome}], "items": items, "summary": {"without_a_grade": {"limit": {"items": limit}}},
+                    "no_score": {"reason": outcome, "words": "%d of 12 items have no grade" % (lost + missing)}}
+
+        self.assertTrue(automation.owns(ended(2)["items"]))
+        self.assertTrue(index.cannot_continue(ended(2)))
+        self.assertTrue(index.cannot_continue(ended(2, missing=6)))  # the lane stopped asking, because no score could come of it
+        self.assertTrue(index.cannot_continue(ended(1, limit=0)))  # a narrow interval allows fewer than one in twenty
+        self.assertFalse(index.cannot_continue(ended(1, missing=1)))  # what was not saved is asked again
+        self.assertFalse(index.cannot_continue(ended(2, outcome=automation.SERVER_FAILED)))
+        self.assertEqual(index.ending_in_words(ended(2)), "2 of 12 items have no grade. " + index.CANNOT_CONTINUE)
+        # The same name for a benchmark of single questions, such as a grader that could not work: the saved replies are graded again.
+        other = {**ended(2), "items": [{"item_id": str(number), "status": "ungraded"} for number in range(12)]}
+        self.assertFalse(index.cannot_continue(other))
+        self.assertEqual(index.ending_in_words(other), "2 of 12 items have no grade. The same command asks what has no reply and has the saved replies graded again")
 
     def test_the_floor_in_a_tau2_report_is_the_panels_and_the_two_have_to_agree(self):
         for tier in index.TIERS:
@@ -2013,8 +2066,9 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
     def test_a_folder_reported_under_the_older_format_name_is_still_reported_and_compared(self):
         # The format's name changes when a number's meaning or the report's shape does: candidate_2 since the index's interval is put
         # together from the rows' intervals, candidate_5 since a comparison pairs the questions that two runs both asked where it used to refuse them, and a row has its reply budget. candidate_4 since a score is measured and beyond that verified or not, and thinking text in answers takes no score out. Before that, candidate_3 since an index is an estimate also when its tier does not ask a counted
-        # component. A new index definition alone does not change it.
-        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_5")
+        # component. candidate_6 since a tau2 score holds conversations counted as not passed and a score can stand with a few questions without a grade.
+        # A new index definition alone does not change it.
+        self.assertEqual(index.VERSION, "infergrade.capability_index_run.candidate_6")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14}, components=("ifbench", "mmlu_pro")) for name, right in (("a", 20), ("b", 10))]
@@ -2031,7 +2085,7 @@ class ReportTests(WithTheEarlierDefinition, unittest.TestCase):
                 self.assertEqual(index.main(["report", "--output", str(runs[0])]), 0)
             again = json.loads((runs[0] / "index-report.json").read_text())
             self.assertEqual((again["version"], again["experimental"], again["index"]["index"], again["index"]["value"]),
-                             ("infergrade.capability_index_run.candidate_5", True, EARLIER, 58.3))
+                             ("infergrade.capability_index_run.candidate_6", True, EARLIER, 58.3))
             # The saved run keeps the name of the version that made it: `report` writes reports, not runs.
             self.assertEqual(json.loads((runs[0] / "index-run.json").read_text())["version"], "infergrade.capability_index_run.candidate_1")
 
@@ -2420,7 +2474,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
             starts.append(resume)
             folder.mkdir(parents=True, exist_ok=True)
             report = lane_report(request["panel"], "correct", 1, [500] * 3, 8192, state="incomplete")
-            report["attempts"] = [{"outcome": "a_conversation_did_not_fit_the_context", "wall_seconds": 60.0}]
+            report["attempts"] = [{"outcome": tau2.TOO_MANY, "wall_seconds": 60.0}]
             (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
             (folder / "report.json").write_text(json.dumps(report))
             return report
@@ -2428,7 +2482,7 @@ class RunTests(WithTheEarlierDefinition, unittest.TestCase):
         with mock.patch.object(lane, "run", refuses):
             code, said = self.call("--components", "ifbench,tau2_retail")
             self.assertEqual((code, starts), (2, [False]))
-            words = index.ENDINGS["a_conversation_did_not_fit_the_context"]
+            words = index.ENDINGS[tau2.TOO_MANY]
             self.assertIn("tau2 retail: no score (%s)" % words, said)
             # The same command again: both models would be loaded only for the run to end the same way, so it is not started.
             code, said = self.call("--components", "ifbench,tau2_retail")
@@ -2850,7 +2904,7 @@ class CandidateFiveReportTests(WithCandidateFive, MadeUpRuns):
         # The file for programs says the same, under the format's new name.
         saved = json.loads((folder / "index-report.json").read_text())
         self.assertEqual((saved["version"], saved["index"]["index"], saved["index"]["estimated"], saved["index"]["not_measured"], saved["index"]["tier_leaves_out"]),
-                         ("infergrade.capability_index_run.candidate_5", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
+                         ("infergrade.capability_index_run.candidate_6", CANDIDATE_5, True, ["MRCR (not part of the quick tier)"], ["MRCR"]))
         self.assertEqual({one["component"]: one["floor_is"] for one in saved["components"]},
                          {"gpqa_diamond": "guessing", "ifbench": "guessing", "livecodebench": "guessing", "tau2_retail": "doing nothing at all"})
         # A quick run that also lost a benchmark to its machine names both, each with its own reason.
@@ -3236,7 +3290,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
     def test_an_index_whose_every_counted_score_was_regraded_with_the_same_grades_is_verified_and_says_so(self):
         folder, _ = self.made("m", "standard")
         summary, rows, said, page = self.reported(folder)
-        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_5", True, []))
+        self.assertEqual((summary["version"], summary["index"]["verified"], summary["index"]["not_verified"]), ("infergrade.capability_index_run.candidate_6", True, []))
         self.assertEqual({(one["measured"], one["verified"], tuple(one["not_verified"]), one["regrade"]) for one in rows.values()}, {(True, True, (), "matches")})
         self.assertIn("          " + index.capability_index_html.VERIFIED, said)
         self.assertEqual((said.count("ok, verified"), "Not verified" in said + page), (5, False))
@@ -3383,7 +3437,7 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         code, said = self.said("compare", strong, weak, "--json", self.root / "both.json", "--html", self.root / "both.html")
         both, page = json.loads((self.root / "both.json").read_text()), (self.root / "both.html").read_text()
         self.assertEqual((code, both["version"], both["all_verified"], both["pairs"][0]["verified"], both["pairs"][0]["not_verified"]),
-                         (0, "infergrade.capability_index_run.candidate_5", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
+                         (0, "infergrade.capability_index_run.candidate_6", True, {"first": True, "second": True, "both": True}, {"first": [], "second": []}))
         self.assertEqual((said.count(index.capability_index_html.ALL_VERIFIED), page.count(index.capability_index_html.ALL_VERIFIED), "Not verified" in said + page), (1, 1, False))
         # The weak run's GPQA Diamond loses its regrade, and its MRCR has thinking text in two answers.
         (weak / "runs/gpqa_diamond/rescore.json").unlink()
@@ -3409,6 +3463,141 @@ class VerifiedTests(WithCandidateFive, MadeUpRuns):
         code, said = self.said("compare", strong, weak, third, "--json", self.root / "three.json")
         self.assertEqual((code, [(pair["first"], pair["second"], pair["verified"]["both"]) for pair in json.loads((self.root / "three.json").read_text())["pairs"]], said.count("Not verified")),
                          (0, [("strong", "weak", False), ("strong", "third", True), ("weak", "third", False)], 1))
+
+
+def without_grades(component, panel, share=0.5, silent=(), unusable=(), ungraded=()):
+    """A finished run in which some questions have no grade, added up by the lane's own code: no reply was saved (`silent`), what was
+    saved is no reply at all (`unusable`), or the harness gave a reply no grade (`ungraded`). All are places in the panel."""
+    report, metric = report_of(component, panel, share), index.COMPONENTS[component]["metric"]
+    for place, item in enumerate(report["items"]):
+        item.update(input_tokens=100, seconds=1.0, reasoning_characters=9, model_reply=True)
+        if place in silent or place in unusable:
+            report["items"][place] = {"item_id": item["item_id"], "status": "missing" if place in silent else "ungraded", "scores": None}
+        elif place in ungraded:
+            item.update(status="ungraded", scores=None)
+    report["summary"] = lane.summarize(report["items"], (metric,))
+    if report["summary"]["scores"]:
+        report["caveats"] = lane.caveats(report["summary"])
+    else:
+        report.update(state="incomplete", attempts=[{"outcome": lane.TOO_MANY_WITHOUT_A_GRADE, "wall_seconds": 100.0}],
+                      no_score=lane.no_score(report["summary"], lane.TOO_MANY_WITHOUT_A_GRADE))
+        report["summary"]["without_a_grade"].update(counted_as_not_right=False, scores_if_all_were_right=None)
+    return report
+
+
+class CaveatTests(WithCandidateFive, MadeUpRuns):
+    """What the lane says beside a score is said beside the row, and only a number that is itself in doubt leaves the index."""
+
+    def row(self, folder, component):
+        code, said = self.said("report", "--output", folder)
+        self.assertEqual(code, 0)
+        summary = json.loads((folder / "index-report.json").read_text())
+        return next(one for one in summary["components"] if one["component"] == component), summary["index"], said
+
+    def test_a_few_questions_without_a_grade_leave_the_score_counted_with_its_bound_beside_it(self):
+        # Of 100 questions, the first 50 right. One right one has no saved reply, one no usable one, and one wrong one no grade.
+        report = without_grades("ifbench", "ifbench-100-v1", silent=(0,), unusable=(1,), ungraded=(99,))
+        folder, _ = self.made("m", "standard", reports={"ifbench": report})
+        one, found, said = self.row(folder, "ifbench")
+        self.assertEqual((one["score"], one["counted"], one["measured"], one["verified"], one["passed"], one["questions"]), (0.48, True, True, True, 48, 100))
+        self.assertEqual((one["interval"], one["score_if_all_right"]), (report["summary"]["scores"]["prompt_level_loose"]["wilson_95"], 0.51))
+        self.assertEqual((one["without_a_grade"]["items"], one["without_a_grade"]["kinds"]), (3, {"no_reply_saved": 1, "no_usable_reply": 1, "reply_not_graded": 1}))
+        words = report["caveats"][0]["words"]
+        self.assertEqual(one["caveats"], [{"caveat": "items_without_a_grade", "items": 3, "of": 100, "words": words}])
+        self.assertIn("With all of them right, prompt_level_loose would be 51.0% in place of 48.0%", words)
+        self.assertIn("IFBench          " + words, said)
+        # What was not answered is in no figure about replies, and the last step of the reply limits is still the score itself.
+        self.assertEqual((one["answered"], one["reply_budget"]["replies"], one["passed_within"]["16384"]), (98, 98, 48.0))
+        self.assertEqual((found["complete"], found["components_missing"]), (True, []))
+        # A run in which every question has a grade says none of it.
+        one, _, _ = self.row(self.made("whole", "standard")[0], "ifbench")
+        self.assertEqual((one["caveats"], "score_if_all_right" in one, "without_a_grade" in one), ([], False, False))
+
+    def test_a_score_from_0_to_1_counts_a_question_without_a_reply_as_nothing(self):
+        report = without_grades("mrcr", "mrcr-8needle-32k-48-v1", silent=(0,), ungraded=(3,))
+        one, _, _ = self.row(self.made("m", "standard", reports={"mrcr": report})[0], "mrcr")
+        self.assertAlmostEqual(one["score"], (24 - 0.75 - 0.25) / 48)
+        self.assertAlmostEqual(one["score_if_all_right"], one["score"] + 2 / 48)
+        self.assertEqual((one["counted"], one["groups"], one.get("problem")), (True, 48, None))
+
+    def test_too_many_without_a_grade_is_no_score_and_a_question_that_nothing_explains_is_still_refused(self):
+        report = without_grades("ifbench", "ifbench-100-v1", ungraded=range(6))
+        folder, _ = self.made("m", "standard", reports={"ifbench": report}, notes={"ifbench": {"outcome": lane.TOO_MANY_WITHOUT_A_GRADE, "regrade": None, "problem": None}})
+        one, found, said = self.row(folder, "ifbench")
+        self.assertEqual((one["score"], one["counted"], one["state"], one["no_score"], one["without_a_grade"]["counted_as_not_right"]), (None, False, "incomplete", report["no_score"], False))
+        self.assertTrue(one["outcome_in_words"].startswith("6 of 100 items have no grade (6 whose reply the harness gave no grade), and a score can stand beside at most 5 here."), one["outcome_in_words"])
+        self.assertIn("no score: " + one["outcome_in_words"], said)
+        self.assertEqual((found["components_missing"], index.ended_for_good(folder / "runs/ifbench")), (["ifbench"], None))
+        # A run that was only stopped has questions without a grade too: the ones it has not asked yet. Nothing is said of them.
+        stopped = without_grades("ifbench", "ifbench-100-v1", silent=range(50, 100))
+        stopped.pop("no_score")
+        stopped["attempts"][-1]["outcome"] = "wall_time_limit"
+        one, _, _ = self.row(self.made("stopped", "standard", reports={"ifbench": stopped})[0], "ifbench")
+        self.assertEqual((one["score"], one["answered"], "without_a_grade" in one), (None, 50, False))
+        # A report whose questions are not all there is no score, whatever it says.
+        short = report_of("ifbench", "ifbench-100-v1")
+        short["items"].pop()
+        one, _, _ = self.row(self.made("short", "standard", reports={"ifbench": short})[0], "ifbench")
+        self.assertEqual((one["score"], one["problem"]), (None, "the report's replies do not add up to its score"))
+
+    def test_what_automation_bench_says_beside_its_grades_is_said_beside_the_row(self):
+        report = report_of("automation_bench", "automation-bench-12-v1", 0.25)
+        beside = {"caveat": "tasks_graded_where_the_context_ended", "items": 2, "of": 12, "words": "2 of 12 tasks outgrew the server's context"}
+        report["caveats"] = [beside]
+        folder = self.root / "row"
+        left_by_the_lane(folder, report)
+        one = index.component_result("automation_bench", "automation-bench-12-v1", folder, {})
+        self.assertEqual((one["score"], one["caveats"], beside["words"] in one["remarks"], "score_if_all_right" in one), (0.25, [beside], True, False))  # those tasks have a grade
+
+    def refuses(self, folder, kind, reason="saved log changed since the run: x", report=None):
+        """What the lane leaves when a regrade ends without grades."""
+        report = report or json.loads((folder / "report.json").read_text())
+        (folder / lane.REGRADE_FAILED).write_text(json.dumps({"identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "kind": kind, "reason": reason}))
+
+    def test_report_reads_of_a_regrade_without_grades_which_kind_it_was(self):
+        folder, _ = self.made("m", "standard")
+        inside = folder / "runs/ifbench"
+        kept = (inside / "rescore.json").read_text()
+        (inside / "rescore.json").unlink()
+        # It could not be done: nothing is known against the number.
+        self.refuses(inside, lane.REGRADE_NOT_RUN, "the harness is not prepared")
+        one, found, _ = self.row(folder, "ifbench")
+        self.assertEqual((one["regrade"], one["counted"], one["verified"], one["not_verified"]),
+                         ("failed: the harness is not prepared", True, False, [{"reason": "regrade_failed", "words": "the offline regrade failed: the harness is not prepared"}]))
+        # The report is not what its files say: the number is in doubt, so it is shown and not counted.
+        self.refuses(inside, lane.REGRADE_CONTRADICTED)
+        one, found, said = self.row(folder, "ifbench")
+        words = "the offline regrade found that the report is not what its own saved files say: saved log changed since the run: x"
+        self.assertEqual((one["regrade"], one["regrade_problem"], one["score"], one["counted"], one["verified"], one["not_verified"], one["why_not_counted"]),
+                         ("contradicted", "saved log changed since the run: x", 0.5, False, False, [{"reason": "regrade_contradicted", "words": words}], "its report is not what its own saved files say"))
+        self.assertIn("IFBench          NOT COUNTED: " + words, said)
+        self.assertEqual(found["components_missing"], ["ifbench"])
+        # Beside a regrade that matched, that note is the later one: the lane removes it when a regrade ends with grades.
+        (inside / "rescore.json").write_text(kept)
+        self.assertEqual(self.row(folder, "ifbench")[0]["regrade"], "contradicted")
+        self.refuses(inside, lane.REGRADE_NOT_RUN)  # a later try that could not be done does not undo a match
+        self.assertEqual(self.row(folder, "ifbench")[0]["regrade"], "matches")
+        # A note about another report says nothing about this one.
+        self.refuses(inside, lane.REGRADE_CONTRADICTED, report={"identity_sha256": "0"})
+        self.assertEqual(self.row(folder, "ifbench")[0]["regrade"], "matches")
+        # Programs may come out otherwise when they run again. A report that contradicts its own files is another matter for them too.
+        self.refuses(folder / "runs/livecodebench", lane.REGRADE_CONTRADICTED)
+        one, _, _ = self.row(folder, "livecodebench")
+        self.assertEqual((one["regrade"], one["counted"]), ("contradicted", False))
+
+    def test_a_comparison_pairs_a_question_without_a_grade_as_not_right_and_says_so(self):
+        first, _ = self.made("a", "standard", reports={"ifbench": without_grades("ifbench", "ifbench-100-v1", silent=(0, 1))})
+        second, _ = self.made("b", "standard")
+        code, said = self.said("compare", first, second, "--json", self.root / "pairs.json", "--html", self.root / "pairs.html")
+        found = json.loads((self.root / "pairs.json").read_text())
+        pair = found["pairs"][0]
+        self.assertEqual((code, pair["components"]["ifbench"]["difference"], pair["components"]["ifbench"]["better_for_second"], pair["components"]["ifbench"]["questions"]), (0, -2.0, 2, 100))
+        self.assertEqual(([(one["component"], one["caveat"], one["items"]) for one in pair["caveats"]["first"]], pair["caveats"]["second"]), ([("ifbench", "items_without_a_grade", 2)], []))
+        self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", said)
+        self.assertIn("a, IFBench: 2 of 100 items have no grade and count as not right", (self.root / "pairs.html").read_text())
+        # Without any, nothing is said.
+        code, said = self.said("compare", second, self.made("c", "standard")[0])
+        self.assertEqual((code, "no grade" in said), (0, False))
 
 
 class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
@@ -3570,10 +3759,10 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         again = index.component_result("automation_bench", "automation-bench-12-v1", self.root / "run/runs/automation_bench", {})
         self.assertIn("4 of 12 tasks had a reply cut off at 8,192 tokens, so the reply limit may decide this score", again["remarks"])
         self.assertEqual(index.write_report(self.root / "run", summary["setup"], {})["index"]["cut_off_much"], [])  # it is not counted, so the index does not warn of it
-        for ending in automation.NO_OUTCOME:
+        for ending in (automation.SERVER_FAILED, automation.NO_OUTCOME[-1]):
             broken = report_of("automation_bench", "automation-bench-12-v1", 0.25, state="incomplete", outcome=ending)
             (self.root / "run/runs/automation_bench/report.json").write_text(json.dumps(broken))
-            self.assertEqual(index.ended_for_good(self.root / "run/runs/automation_bench"), ending)
+            self.assertEqual(index.ended_for_good(self.root / "run/runs/automation_bench"), None if ending == automation.SERVER_FAILED else ending)
         code, said = self.run_tier("quick", "--automation-bench", "12")
         self.assertEqual((code, len(self.asked)), (0, 5))  # the index is whole, and the task that cannot be continued is not asked again
         self.assertIn("   not asked again: the harness gave a task no single grade of passed or failed. The lane cannot continue such a run", said)
@@ -3659,6 +3848,34 @@ class CandidateFiveRunTests(WithCandidateFive, MadeUpRuns):
         code, said = self.run_tier("quick", output="begun")
         record = json.loads((self.root / "begun/index-run.json").read_text())
         self.assertEqual((code, self.asked[-1], "livecodebench" in record["setup"]["panels"], record["setup"]["left_out"]), (0, "livecodebench", True, {}))
+
+    def test_a_run_tells_a_report_that_contradicts_its_files_from_a_regrade_that_could_not_be_done(self):
+        fails = {"ifbench": lane.REGRADE_CONTRADICTED, "gpqa_diamond": lane.REGRADE_NOT_RUN}
+
+        def lane_rescore(folder, cache, model_code_on_this_machine=None):  # as the lane's: it leaves what it raises, and removes it when it ends with grades
+            self.regraded.append(folder.name)
+            report, note = json.loads((folder / "report.json").read_text()), folder / lane.REGRADE_FAILED
+            if folder.name in fails:
+                note.write_text(json.dumps({"identity_sha256": report["identity_sha256"], "report_sha256": lane._digest(report), "kind": fails[folder.name], "reason": "said"}))
+                raise lane.RescoreError("said", fails[folder.name])
+            note.unlink() if note.is_file() else None
+            return regraded(folder)
+
+        def rows():
+            return {one["component"]: (one["regrade"], one["counted"]) for one in json.loads((self.root / "run/index-report.json").read_text())["components"]}
+
+        with mock.patch.object(lane, "rescore", lane_rescore):
+            self.assertEqual(self.run_tier("quick")[0], 2)  # the index lacks a score that is in doubt
+            self.assertEqual((rows()["ifbench"], rows()["gpqa_diamond"], rows()["tau2_retail"]), (("contradicted", False), ("failed: said", True), ("matches", True)))
+            # The same command tries both again. That a regrade could now not be done does not take the doubt away.
+            self.regraded.clear()
+            fails.update(ifbench=lane.REGRADE_NOT_RUN)
+            self.assertEqual(self.run_tier("quick")[0], 2)
+            self.assertEqual((sorted(self.regraded), rows()["ifbench"]), (["gpqa_diamond", "ifbench"], ("contradicted", False)))
+            # A regrade that ends with grades does.
+            fails.clear()
+            self.assertEqual(self.run_tier("quick")[0], 0)
+            self.assertEqual((rows()["ifbench"], rows()["gpqa_diamond"]), (("matches", True), ("matches", True)))
 
     def test_a_regrade_of_programs_that_differs_is_made_once_more_and_never_takes_the_score_out(self):
         answers = {"livecodebench": ["differs", "matches"]}
