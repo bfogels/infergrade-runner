@@ -18,6 +18,7 @@ every reply and decides every grade. See docs/livecodebench.md.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
 import http.server
 import json
@@ -423,6 +424,39 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
             "launcher": Path("/opt/infergrade/replay_and_grade.py"), "port": _PORT}
 
 
+def programs_left(work: Path) -> List[int]:
+    """macOS: the processes that still run under the rules of the pass whose writable folder is `work`. Only looks.
+
+    The harness's process group is ended with the pass, but a program can start a process in a session of its own, and
+    that one stays. It cannot leave the sandbox, though, and the system says of any process whether it is in a sandbox
+    and what that sandbox allows. The rules of a pass are the only ones that allow writing in this one folder and
+    refuse it in the folder above. So this finds them whatever they did to their names, groups or environment.
+    """
+    try:
+        library = ctypes.CDLL("/usr/lib/libsandbox.1.dylib")
+        allowed = library.sandbox_check
+        allowed.restype, allowed.argtypes = ctypes.c_int, [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        listed = subprocess.run(["/bin/ps", "-axo", "pid="], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        if listed.returncode or not listed.stdout.split():
+            raise OSError("ps")
+    except (OSError, AttributeError, subprocess.SubprocessError) as error:
+        raise lane.HarnessError("cannot tell whether programs of a pass are still running (%s)" % type(error).__name__) from None
+    path, quiet = 1, 0x40000000  # SANDBOX_FILTER_PATH, SANDBOX_CHECK_NO_REPORT
+    inside, above = (ctypes.c_char_p(str(place).encode()) for place in (work, work.parent))
+    return [pid for pid in map(int, listed.stdout.split()) if pid != os.getpid() and allowed(pid, None, 0) == 1
+            and allowed(pid, b"file-write-data", path | quiet, inside) == 0 and allowed(pid, b"file-write-data", path | quiet, above) == 1]
+
+
+def _outlived(work: Path, seconds: float = 5.0) -> List[int]:
+    """What is still running a few seconds after a pass ended. Processes on their way out get that long."""
+    until = time.monotonic() + seconds
+    while True:
+        left = programs_left(work)
+        if not left or time.monotonic() > until:
+            return left
+        time.sleep(0.25)
+
+
 class _NotPlain(Exception):
     """Something in a pass's folder is not the plain file or folder that the harness writes there."""
 
@@ -513,6 +547,18 @@ def grade(home: Path, private: Path, panel: Mapping[str, Any], label: str, reque
             reason = watch(process)
         if reason is None and process.returncode:
             reason = "grading_failed"
+        # Nothing is read from the pass's folder while a process that the pass started may still be alive. A container
+        # is removed with all of them, and Linux's own sandbox ends them with its first process. On macOS they are looked for.
+        if chosen == DOCKER:
+            _remove_containers(_run_id(private))
+        left = _outlived(work) if chosen == MACOS and work.is_dir() else []
+        if left:
+            said = ("%d process(es) that a reply's program started outlived the pass: PID %s. Nothing was read from the pass's folder. "
+                    "They cannot write anywhere or reach the network any more. End them, then continue the run." % (len(left), ", ".join(map(str, left))))
+            print(said, file=sys.stderr, flush=True)
+            with (private / LOG).open("a", encoding="utf-8") as log:
+                log.write(said + "\n")
+            return reason or "programs_outlived_the_pass"
         return reason or take(work / "harness", target, label, _most(private))
     finally:
         clean(private, chosen)

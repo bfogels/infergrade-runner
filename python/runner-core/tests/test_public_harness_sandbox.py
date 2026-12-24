@@ -8,7 +8,9 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -527,6 +529,106 @@ class MacosRulesTests(unittest.TestCase):
             for pid in started:
                 os.kill(int(pid), 15)
             self.assertEqual(started, [], "an application was opened for the program")
+
+
+    def test_a_process_that_a_program_put_in_a_session_of_its_own_is_found_after_the_pass(self):
+        """Ending the harness's process group does not end it. It cannot leave the sandbox, and that is how it is found."""
+        hides = ("import os\nchild = os.posix_spawn('/bin/sleep', ['sleep', '30'], {}, setsid=True)\nopen('child.txt', 'w').write(str(child))\n")
+        started = subprocess.Popen([sandbox.SANDBOX_EXEC, "-f", str(self.scratch / "rules.sb"), sys.executable, "-I", "-c", hides], cwd=str(self.work), start_new_session=True)
+        self.assertEqual(started.wait(30), 0)
+        child = int((self.work / "child.txt").read_text())
+        self.addCleanup(lambda: [os.kill(child, signal.SIGKILL) for _ in (1,) if child in sandbox.programs_left(self.work)])  # this test's own process, by its PID
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(started.pid, signal.SIGKILL)  # the group is empty: the child is not in it
+        self.assertEqual(sandbox.programs_left(self.work), [child])
+        self.assertEqual(sandbox._outlived(self.work, 0.5), [child])
+        # Another pass's folder does not count it, and neither does a process that is in no sandbox.
+        other = self.scratch / "other"
+        other.mkdir()
+        self.assertEqual(sandbox.programs_left(other), [])
+        os.kill(child, signal.SIGKILL)
+        for _ in range(40):
+            if not sandbox.programs_left(self.work):
+                break
+            time.sleep(0.1)
+        self.assertEqual(sandbox.programs_left(self.work), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.access(sandbox.SANDBOX_EXEC, os.X_OK), "needs macOS's own sandbox")
+class MacosPassTests(unittest.TestCase):
+    """A whole grading pass in macOS's sandbox, with a stand-in for the harness that this test wrote."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = Path(temporary.name).resolve()
+        self.private, self.home = self.top / "private", self.top / "home"
+        (self.home / "venv/bin").mkdir(parents=True)
+        (self.home / "venv/bin/python").symlink_to(sys.executable)
+        self.private.mkdir()
+        (self.private / sandbox.REPLIES).write_text("")
+        self.panel = {"panel_id": "p", "benchmark": "live_code_bench", "item_ids": ["a"], "sent_sha256": ["0" * 64]}
+        self.made = []
+        real = tempfile.mkdtemp
+
+        def made(**named):
+            self.made.append(Path(real(**named)).resolve())
+            return str(self.made[-1])
+        for patcher in (mock.patch.object(sandbox, "kind", return_value=sandbox.MACOS), mock.patch.object(lane, "_write_dataset"), mock.patch.object(sandbox.tempfile, "mkdtemp", side_effect=made)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def grade(self, harness):
+        """One pass in which `harness` is run where the real harness would be: by the pass's own launcher, inside the sandbox."""
+        def watch(process):
+            process.wait(120)
+        with mock.patch.object(lane, "harness_command", side_effect=lambda home, request, panel, base, dataset, work: [sys.executable, "-I", "-c", harness, str(work), base]), \
+                mock.patch.object(lane, "leashed", wraps=lane.leashed) as started, mock.patch("builtins.print"):
+            reason = sandbox.grade(self.home, self.private, self.panel, "m", {}, self.private / "harness", watch)
+        return reason, started.call_args.args[0]
+
+    WRITES = ("import os, sys\nfrom pathlib import Path\nwork = Path(sys.argv[1])\n"
+              "for kind in ('predictions', 'reviews'):\n    (work / kind / 'm').mkdir(parents=True)\n    (work / kind / 'm' / 'live_code_bench_v6.jsonl').write_text('{\"index\": 0}\\n')\n")
+
+    def test_the_pass_runs_in_the_sandbox_and_leaves_two_logs_and_nothing_else(self):
+        reason, command = self.grade(self.WRITES + "print('asks', sys.argv[2])\n")
+        self.assertIsNone(reason, (self.private / sandbox.LOG).read_text()[-600:])
+        self.assertEqual((command[0], command[1], Path(command[2]).name), (sandbox.SANDBOX_EXEC, "-f", "rules.sb"))
+        self.assertEqual(Path(command[5]).name, "replay_and_grade.py")
+        self.assertEqual(sorted(path.relative_to(self.private / "harness").as_posix() for path in (self.private / "harness").rglob("*") if path.is_file()),
+                         ["predictions/m/live_code_bench_v6.jsonl", "reviews/m/live_code_bench_v6.jsonl"])
+        self.assertRegex((self.private / sandbox.LOG).read_text(), r"asks http://127\.0\.0\.1:\d+/v1")
+        (scratch,) = self.made
+        self.assertEqual((scratch.parent, scratch.exists(), (self.private / sandbox.PLACE).exists()), (Path("/private/tmp"), False, False))
+
+    def test_a_pass_whose_logs_are_links_or_whose_harness_failed_has_no_grades(self):
+        note = self.top / "note.txt"
+        note.write_text("PRIVATE")
+        links = self.WRITES + "(work / 'reviews' / 'm' / 'live_code_bench_v6.jsonl').unlink()\nos.symlink(%r, work / 'reviews' / 'm' / 'live_code_bench_v6.jsonl')\n" % str(note)
+        for harness, expected in ((links, "grading_left_no_plain_logs"), (self.WRITES + "sys.exit(3)\n", "grading_failed"), ("pass\n", "grading_left_no_plain_logs")):
+            with self.subTest(expected=expected, harness=harness[-40:]):
+                reason, _command = self.grade(harness)
+                self.assertEqual((reason, (self.private / "harness").exists(), self.made[-1].exists()), (expected, False, False))
+
+    def test_nothing_is_read_while_a_process_that_the_pass_started_is_still_alive(self):
+        """A review's case: a child in a session of its own outlived the pass and could rewrite the finished grades while they were copied."""
+        hides = self.WRITES + "child = os.posix_spawn('/bin/sleep', ['sleep', '60'], {}, setsid=True)\nprint('child', child, flush=True)\n"
+        seen = []
+        real = sandbox.programs_left
+
+        def looked(work):
+            seen.append(real(work))
+            return seen[-1]
+        with mock.patch.object(sandbox, "programs_left", side_effect=looked):
+            reason, _command = self.grade(hides)
+        child = int(re.search(r"child (\d+)", (self.private / sandbox.LOG).read_text())[1])
+        try:
+            self.assertEqual((reason, (self.private / "harness").exists()), ("programs_outlived_the_pass", False))
+            self.assertEqual(seen[-1], [child])
+            self.assertIn("PID %d" % child, (self.private / sandbox.LOG).read_text())
+        finally:
+            if seen and child in seen[-1]:
+                os.kill(child, signal.SIGKILL)  # this test's own process, by its PID
 
 
 class RepeatingServerTests(unittest.TestCase):
