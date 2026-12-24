@@ -50,6 +50,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Server packet B (experimental)](server_packet_b.md)
 - [Capability index components (draft rules, experimental)](index_components.md)
 - [Run the capability index (experimental candidate)](capability_index_run.md)
+- [Which benchmarks do new model cards cite? (experimental)](benchmark_citations.md)
 - [What another setup of the same model loses (experimental)](setup_effects.md)
 - [Speed grid: how fast this machine runs a model, and what fits (experimental)](speed_grid.md)
 - [Server session: one command runs a queue of these on the two-GPU server (experimental)](server_session.md)
