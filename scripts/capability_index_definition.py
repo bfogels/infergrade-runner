@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "runtime/capability_index"
-CURRENT = "capability-index-v1.0-candidate.3"
+CURRENT = "capability-index-v1.0-candidate.4"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
 ROLES = ("counted", "diagnostic")  # a diagnostic is asked and shown, and never part of the number
 _NAMES = {"reply_limit_tokens": "reply", "context_tokens": "context"}  # written out in the file, short in the code
@@ -60,6 +60,13 @@ def problem_in(definition: Mapping[str, Any], index: str) -> str:
     for name in definition["on_request"]:
         if any(name in tier["panels"] for tier in definition["tiers"].values()):
             return "%s is both in a tier and on request" % name
+    needs = [name for name, one in components.items() if one.get("needs_customer")]
+    customer = definition.get("customer") or {}
+    if needs and not all(customer.get(key) for key in ("model", "context_tokens", "threads", "memory_gb", "why")):
+        return "%s needs a customer model, and the definition has to name it with its context, threads, memory and the reason for it" % needs[0]
+    for name, one in components.items():
+        if "floor_from_panel" in one and one.get("floor_by_panel"):
+            return "%s takes its floor from the panel and names floors by panel as well" % name
     for one in definition["categories"]:
         counted = [name for name, spec in components.items() if spec["category"] == one["id"] and spec["role"] == "counted"]
         if bool(counted) == bool(one.get("no_counted_component")):

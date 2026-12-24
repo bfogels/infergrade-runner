@@ -60,6 +60,7 @@ HF = "https://huggingface.co/"
 DEFINITION = definition.load()
 INDEX = DEFINITION["index"]
 COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(DEFINITION)
+CUSTOMER = DEFINITION.get("customer") or {}  # the fixed small model that plays the customer in tau2 conversations
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
@@ -317,7 +318,33 @@ def request_for(component: str, panel: str, model: Mapping[str, Any], found: Map
         request["seed"] = seed
     if slots > 1 and not COMPONENTS[component].get("one_at_a_time"):
         request["concurrency"] = slots
+    if COMPONENTS[component].get("needs_customer"):  # the second model of a conversation, on the processor
+        request["customer"] = {"label": found["customer_label"], "path": found["customer"], "sha256": found["customer_sha256"],
+                               "context_tokens": CUSTOMER["context_tokens"], "threads": CUSTOMER["threads"]}
     return request
+
+
+def bytes_of(model: Mapping[str, Any]) -> int:
+    return model.get("bytes") or (Path(model["path"]).expanduser().stat().st_size if model.get("path") and Path(model["path"]).expanduser().is_file() else 0)
+
+
+def memory_gb() -> Optional[float]:
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def customer_problem(kind: str, model: Mapping[str, Any]) -> Optional[str]:
+    """Why this machine cannot host the customer model beside the model under test, or None. The customer runs on the
+    processor and in ordinary memory. On NVIDIA cards the model under test is elsewhere; on a Mac and on a processor
+    it shares that memory. Four gigabytes are left to the system."""
+    have = memory_gb()
+    beside = 0.0 if kind == "cuda" else 1.2 * bytes_of(model) / 2**30
+    need = CUSTOMER["memory_gb"] + beside + 4
+    if have is not None and have < need:
+        return "this machine has %.0f GB of memory, and the customer model beside this model needs about %.0f GB" % (have, need)
+    return None
 
 
 NO_ROOM = "the server exited while loading the model"
@@ -562,6 +589,9 @@ def scheduled(panel: Mapping[str, Any]) -> int:
 def floor_of(component: str, panel: str) -> float:
     """What a model scores on this panel without the skill it measures. See COMPONENTS."""
     spec = COMPONENTS[component]
+    if spec.get("floor_from_panel"):  # tau2: the tasks that pass when the agent does nothing, counted when the panel was drawn
+        pinned = lane.load_panel(panel)
+        return pinned[spec["floor_from_panel"]] / scheduled(pinned)
     if "floor_strata" not in spec:
         # Panels of one benchmark can have other floors: MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix.
         return (spec.get("floor_by_panel") or {}).get(panel, spec["floor"])
@@ -654,6 +684,11 @@ def component_result(component: str, panel: str, folder: Path, note: Mapping[str
         replies_with_thinking=summary.get("items_with_reasoning"), harness_notes=notes,
         # BFCL: requests that the server answered with an error and that the harness then asked again.
         failed_attempts=(summary.get("conversations") or {}).get("failed_attempts"))
+    if spec.get("needs_customer"):  # a conversation with a customer: who played it, and what the lane saw of both sides
+        talks = summary.get("conversations") or {}
+        result["customer"] = {"label": (identity.get("customer") or {}).get("label"), "replies_cut_off": (talks.get("customer") or {}).get("replies_cut_off"),
+                              "output_tokens": (talks.get("customer") or {}).get("output_tokens")}
+        result["conversations"] = {key: talks.get(key) for key in ("ended", "replies_dropped", "passed_without_a_tool_call", "refused_tool_calls", "rounds", "replies", "tool_calls")}
     scores = summary.get("scores")
     if report["state"] == "complete" and scores:
         score, groups = scores[spec["metric"]], {}
@@ -693,7 +728,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, %s" % (
-            one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if one["component"] in ("bfcl", "bfcl_single")
+            one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if COMPONENTS[one["component"]]["category"] == "tool_use"
             else "which the harness then grades as answer"))
     elif one["thinking_in_answers"]:
         said.append("%d replies hold thinking text inside the answer; the score can be off by that many questions" % one["thinking_in_answers"])
@@ -711,13 +746,26 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
         said.append("NOT COUNTED: one %s alone is too little for an error, so it cannot enter the index" % unit_of(one["component"]))
     if (one.get("cut_off") or 0) > CUT_OFF_MUCH * questions and one.get("reply_limit"):
         ended = ""  # what the replies that were not cut off scored tells how much the limit may hide
-        if one.get("ended") and one["component"] != "bfcl" and one.get("passed") is not None:
+        if one.get("ended") and not COMPONENTS[one["component"]].get("conversations") and one.get("passed") is not None:
             ended = "; of the %d that ended on their own, %g passed" % (one["ended"], one["ended_points"])
         said.append("%d of %d %s were cut off at %s tokens, so the reply limit may decide this score%s" % (
-            one["cut_off"], questions, "conversations had a reply that" if one["component"] == "bfcl" else "replies", format(one["reply_limit"], ","), ended))
+            one["cut_off"], questions, "conversations had a reply that" if COMPONENTS[one["component"]].get("conversations") else "replies", format(one["reply_limit"], ","), ended))
     if one["component"] == "bfcl_single" and one.get("cut_off_and_passed"):  # however few: each is a point for no answer at all
         said.append("%g replies were cut off before any call and still pass, because their requests want no call. Without them the score is %.1f%%" % (
             one["cut_off_and_passed"], 100 * (one["score"] - one["cut_off_and_passed"] / questions)))
+    if one.get("customer"):
+        said.append("the customer was played by %s on the processor. A score depends on the customer, so compare it only with runs that had the same one, "
+                    "and not with published numbers, whose customer is a larger model" % (one["customer"].get("label") or "a second model"))
+        talks = one.get("conversations") or {}
+        limited = sum(count for ending, count in (talks.get("ended") or {}).items() if ending in ("turn_limit", "message_limit"))
+        if limited:
+            said.append("%d conversations ended on the limit of turns or messages, not by the customer, and were graded as they stood" % limited)
+        if talks.get("passed_without_a_tool_call"):
+            said.append("%d conversations passed without any tool call, which the agent did not earn: the task wanted nothing changed" % talks["passed_without_a_tool_call"])
+        if one["customer"].get("replies_cut_off"):
+            said.append("%d of the customer's replies were cut off at its own limit" % one["customer"]["replies_cut_off"])
+        if talks.get("replies_dropped"):
+            said.append("%d replies were thrown away by the harness with their turn after an error inside it; what they had changed in the shop stayed changed" % talks["replies_dropped"])
     if one.get("failed_attempts"):
         said.append("%d requests failed at the server and were asked again, most often after a tool call that it could not read. "
                     "A reply graded here can be a later try" % one["failed_attempts"])
@@ -856,8 +904,9 @@ def text_report(summary: Mapping[str, Any]) -> str:
     lines = ["InferGrade capability index, experimental candidate (%s)" % index["index"], "",
              "Model     %s  (sha256 %s...)" % (setup["model"]["label"], setup["model"]["sha256"][:16]),
              "Machine   %s" % (", ".join("%s" % gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]),
-             "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s" % (
-                 setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"]),
+             "Setup     tier %s · thinking on, the makers' sampler · seed %s · %d at once · cards %s · %s%s" % (
+                 setup["tier"], setup["seed"], setup["slots"], setup["cards"] or "-", setup["runtime"],
+                 " · customer %s" % setup["customer"]["label"] if setup.get("customer") else ""),
              "Runner    %s" % (setup["commit"] or "unknown")]
     lines += ["          " + line for line in other_versions(summary)] + [""]
     if index["value"] is None:
@@ -1143,6 +1192,15 @@ def run(args: argparse.Namespace) -> int:
     left: Dict[str, str] = {}
     model, limits, kind, panels = load_model(args.model, args.sampler, args.sampler_source, args.label), reply_limits(args), accelerator(), chosen(args, say, left)
     lane._check_sampler(model["sampler"])  # before anything is fetched
+    with_customer = [name for name in panels if COMPONENTS[name].get("needs_customer")]
+    no_room = customer_problem(kind, model) if with_customer else None
+    if no_room:
+        if args.components:
+            raise IndexError_("%s needs a second model as the customer, and %s" % (COMPONENTS[with_customer[0]]["name"], no_room))
+        say("%s is left out and tool use is not measured: %s" % (", ".join(COMPONENTS[name]["name"] for name in with_customer), no_room))
+        left.update({name: "no room for the customer model: %s" % no_room for name in with_customer})
+        panels = {name: panel for name, panel in panels.items() if name not in with_customer}
+        with_customer = []
     slots = args.slots or default_slots(kind, model)
     cards = ",".join(sorted(set((args.cards or model["cards"]).replace(" ", "").split(",")))) if kind == "cuda" else None  # "1,0" and "0,1" are one setup
     output = Path(args.output or "index-runs/%s-%s" % (model["label"], args.tier)).resolve()
@@ -1162,10 +1220,15 @@ def run(args: argparse.Namespace) -> int:
     with file_lock(files / ".fetch.lock", blocking=True):  # two runs started together must not unpack the same server at once
         found = server_files(files, kind, args.server_binary, say)
         found["model"], found["model_sha256"] = model_file(model, files, say)
+        if with_customer:  # the same file for every model under test, named by the index's definition
+            found["customer_label"] = MODELS[CUSTOMER["model"]]["label"]
+            found["customer"], found["customer_sha256"] = model_file(MODELS[CUSTOMER["model"]], files, say)
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
              "machine": machine(kind), "commit": commit(), "shared_machine": shared, "hours": args.hours, "left_out": left,
+             **({"customer": {"label": found["customer_label"], "sha256": found["customer_sha256"], "context_tokens": CUSTOMER["context_tokens"],
+                               "threads": CUSTOMER["threads"]}} if with_customer else {}),
              **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
     saved, earlier = output / "index-run.json", None
     if saved.is_file():
@@ -1367,6 +1430,8 @@ def compare(args: argparse.Namespace) -> int:
                     differ = differ or "%s for %s" % (words, COMPONENTS[name]["name"])
             if COMPONENTS[name].get("agent") and one.get("terminal_bench_turns") != other.get("terminal_bench_turns"):
                 differ = differ or "most turns for %s" % COMPONENTS[name]["name"]
+            if COMPONENTS[name].get("needs_customer") and one.get("customer") != other.get("customer"):  # another customer is another benchmark
+                differ = differ or "customer model for %s" % COMPONENTS[name]["name"]
         if differ:
             raise IndexError_("%s and %s differ in their %s, so their scores cannot be set side by side" % (*both, differ))
     components = [name for name in COMPONENTS if any(name in summary["setup"]["panels"] for summary in summaries)]
