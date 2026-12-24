@@ -530,9 +530,14 @@ class ReportTests(unittest.TestCase):
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
-            # Even a component that forgot to say so is held back by the lane's own list.
-            with mock.patch.dict(index.COMPONENTS["bfcl"], {"diagnostic": False}):
-                self.assertFalse(index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})["counted"])
+            # Even a component that forgot to say so is held back by the lane's own list, and the report says who holds it back.
+            forgot = {key: value for key, value in index.COMPONENTS["bfcl"].items() if key not in ("diagnostic", "why_diagnostic")}
+            with mock.patch.dict(index.COMPONENTS, {"bfcl": forgot}):
+                held = index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})
+                self.assertEqual((held["counted"], held["diagnostic"], held["score"]), (False, True, 0.75))
+                self.assertEqual(held["remarks"][0], "a diagnostic, shown and never counted in the index: the public benchmark lane holds it back: %s"
+                                 % lane.DIAGNOSTIC["bfcl_multi_turn"])
+                self.assertEqual(index.write_report(folder, setup, {})["index"]["components_counted"], ["ifbench"])
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tool-use-diagnostic"]), 0)
@@ -574,6 +579,50 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(one["passed_within"], {"1024": 10, "2048": 10, "4096": 10, "8192": 15, "16384": 20})
             self.assertEqual((one["cut_off"], one["cut_off_and_passed"], one["slots"]), (6, 0, 4))
             self.assertEqual(one["tokens_per_second"], round(sum(lengths) / 600.0, 1))
+
+    def test_reply_limit_figures_are_shown_only_for_a_component_with_a_score(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
+            summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro")), {})
+            self.assertEqual(summary["components"][1]["passed_within"]["1024"], 3)  # counted over the ten replies there are
+            text = (folder / "index-report.txt").read_text()
+            limits = text.split("Would a smaller reply limit have changed the score?")[1]
+            self.assertIn("  IFBench          1024: 15", limits)
+            self.assertNotIn("MMLU-Pro", limits.split("\n\n")[0])  # three right of ten answered is not what a limit kept of a score
+            self.assertNotIn("<h3>MMLU-Pro</h3>", (folder / "index-report.html").read_text())
+            # With no finished component the heading is not there either.
+            self.write(folder / "none", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
+            index.write_report(folder / "none", self.setup(components=("mmlu_pro",)), {})
+            self.assertNotIn("Would a smaller reply limit", (folder / "none" / "index-report.txt").read_text())
+
+    def test_the_rehearsals_terminal_bench_check_passes_in_both_states_it_names(self):
+        import shutil
+        import subprocess
+        workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
+        check = workflow.split("jq -e '(.components | length) == 1 and .components[0].component == \"terminal_bench\"")[1].split("' \\")[0]
+        self.assertIn('(.components[0].problem == null and .components[0].answered == 1) or .components[0].outcome == "output_token_limit"', check)
+        self.assertNotIn('.problem == "output_token_limit"', workflow)
+        # What the index run reports when the model used up the run's tokens before the task was recorded: the stop is
+        # the outcome, there is no problem, and nothing was answered.
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), index.TERMINAL_BENCH + "log-summary-date-ranges"
+            stopped = {"state": "incomplete", "stopped_by": "output_token_limit", "wall_seconds": 600.0, "trials": [],
+                       "identity": {"request": {"tasks": "log-summary-date-ranges", "limits": {"output_tokens_per_reply": 1024}}},
+                       "summary": {"scheduled": 1, "output_tokens": 9000, "out_of_time": 0, "turns": 3}}
+            self.write(folder, "terminal_bench", stopped, regrade=None)
+            summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}},
+                                         {"terminal_bench": {"outcome": "output_token_limit", "regrade": None, "problem": None}})
+            one = summary["components"][0]
+            self.assertEqual((one["problem"], one["outcome"], one["answered"], one["questions"]), (None, "output_token_limit", 0, 1))
+            if shutil.which("jq"):  # the workflow's own words, on this report and on one of a task that ran its three turns
+                whole = "(.components | length) == 1 and .components[0].component == \"terminal_bench\"" + check
+                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
+                stopped.update(stopped_by=None, trials=[{"task": "log-summary-date-ranges", "trial": 0, "status": "graded", "passed": False, "output_tokens": 700}])
+                (folder / "runs/terminal_bench/report.json").write_text(json.dumps(stopped))
+                index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {"terminal_bench": {"outcome": "finished", "regrade": None, "problem": None}})
+                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
 
     def test_the_other_tiers_are_projected_from_the_time_per_question_seen(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1346,6 +1395,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(batch.how_it_ended(0, self.root / "bfcl_single"), "complete")
         self.assertEqual((batch.how_it_ended(2, self.root), batch.how_it_ended(3, self.root), batch.how_it_ended(-15, self.root)),
                          ("without a full index, see its report", "stopped", "exit -15"))
+
+    def test_without_docker_the_report_says_why_coding_is_missing_and_keeps_saying_it(self):
+        def call(*extra):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--output", str(self.root / "run"), "--files", str(self.root / "files"), *extra])
+            return code, out.getvalue()
+
+        # A tier of two for the length of this case: IFBench, and SciCode, which needs Docker. Docker is not running here.
+        with mock.patch.dict(index.TIERS, {"quick": {"ifbench": "ifbench-30-v1", "scicode": "scicode-6-v1"}}):
+            code, said = call()
+            self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
+            self.assertIn("Docker is not running here, so SciCode is left out and coding is not measured", said)
+            self.assertEqual(json.loads((self.root / "run/index-run.json").read_text())["setup"]["left_out"], {"scicode": "Docker is not running here"})
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"]), (True, True))
+            self.assertIn("Coding (Docker is not running here)", summary["index"]["not_measured"])
+            self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: Reasoning and knowledge (not in this run), Coding (Docker is not running here)", said)
+            self.assertIn("Coding (Docker is not running here)", (self.root / "run/index-report.html").read_text())
+            # A later call that names only IFBench leaves nothing out itself. The reason from before still stands.
+            code, said = call("--components", "ifbench")
+            self.assertEqual(code, 0)
+            self.assertIn("Coding (Docker is not running here)", json.loads((self.root / "run/index-report.json").read_text())["index"]["not_measured"])
 
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)

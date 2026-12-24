@@ -584,11 +584,13 @@ def agent_result(result: Dict[str, Any], report: Mapping[str, Any]) -> Dict[str,
 
 def component_result(component: str, panel: str, folder: Path, note: Mapping[str, Any]) -> Dict[str, Any]:
     spec = COMPONENTS[component]
+    # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic, whatever the definition says.
+    held = None if spec.get("agent") else lane.DIAGNOSTIC.get(lane.load_panel(panel)["benchmark"])
     result: Dict[str, Any] = {"component": component, "name": spec["name"], "panel": panel, "category": spec["category"], "floor": floor_of(component, panel),
                               "questions": size_of(component, panel), "state": "not_run", "score": None, "counted": False,
-                              # The lane's own list decides too: nothing may count a benchmark that it calls a diagnostic.
-                              "diagnostic": bool(spec.get("diagnostic")) or (not spec.get("agent") and lane.load_panel(panel)["benchmark"] in lane.DIAGNOSTIC),
-                              "remarks": [], **note}
+                              "diagnostic": bool(spec.get("diagnostic")) or held is not None, "remarks": [], **note}
+    if result["diagnostic"]:
+        result["why_diagnostic"] = spec.get("why_diagnostic") or "the public benchmark lane holds it back: %s" % held
     path = folder / "report.json"
     if not path.is_file():
         return result
@@ -666,7 +668,7 @@ def remarks(one: Mapping[str, Any]) -> List[str]:
     """What a reader has to know before trusting or comparing this score. Each line is a fact of this run."""
     said, questions = [], one["questions"]
     if one.get("diagnostic"):
-        said.append("a diagnostic, shown and never counted in the index: %s" % COMPONENTS[one["component"]]["why_diagnostic"])
+        said.append("a diagnostic, shown and never counted in the index: %s" % one["why_diagnostic"])
     if one["thinking_in_answers"] > THINKING_LEFT * questions:
         said.append("NOT COUNTED: %d replies hold thinking text inside the answer, %s" % (
             one["thinking_in_answers"], "so the server did not keep thinking apart from the reply" if one["component"] in ("bfcl", "bfcl_single")
@@ -883,11 +885,11 @@ def text_report(summary: Mapping[str, Any]) -> str:
     noted = [(one["name"], line) for one in summary["components"] for line in one.get("remarks", [])]
     if noted:
         lines += ["", "Read before using a score:"] + ["  %-16s %s" % pair for pair in noted]
-    if any(one.get("passed_within") for one in summary["components"]):
+    if any(one.get("passed_within") and one["score"] is not None for one in summary["components"]):
         lines += ["", "Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens",
                   "(right answers, or for MRCR the sum of its scores):"]
     for one in summary["components"]:
-        if one.get("passed_within"):
+        if one.get("passed_within") and one["score"] is not None:  # of a run that broke off, such figures would be of a part
             lines.append("  %-16s %s   (limit used: %s, cut off there: %s, points they earned: %s)" % (
                 one["name"], "  ".join("%s: %g" % (step, count) for step, count in one["passed_within"].items()),
                 format(one["reply_limit"], ","), one.get("cut_off"), "%g" % one.get("cut_off_and_passed", 0)))
@@ -1099,6 +1101,8 @@ def run(args: argparse.Namespace) -> int:
         if changed:
             raise IndexError_("%s holds a run with another setup (%s). Choose another --output, or the same options as before" % (output, ", ".join(changed)))
         setup["panels"] = {**before["panels"], **panels}
+        # Why a component was left out stays known when a later call names only some components: until that component is asked.
+        setup["left_out"] = {name: why for name, why in {**(before.get("left_out") or {}), **left}.items() if name not in panels}
         setup["reply_limits"] = {**before["reply_limits"], **setup["reply_limits"]}
     notes: Dict[str, Dict[str, Any]] = json.loads(saved.read_text(encoding="utf-8")).get("notes", {}) if saved.is_file() else {}
     # A folder can be continued after an update. Then each component names the version that asked it last. A component that
