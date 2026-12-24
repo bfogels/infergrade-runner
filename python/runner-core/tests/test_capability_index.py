@@ -388,6 +388,11 @@ class ReportTests(unittest.TestCase):
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 75.0%", text)
             self.assertIn("a diagnostic, shown and never counted in the index: it does not tell models apart", text)
+            # A run of this diagnostic alone has no index, says why, and is not a failed run.
+            self.write(folder / "alone", "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
+            alone = index.write_report(folder / "alone", self.setup(components=("bfcl_single",)), {})
+            self.assertEqual((alone["index"]["value"], alone["index"]["components_missing"]), (None, []))
+            self.assertIn("INDEX     none: this run holds diagnostics only", (folder / "alone" / "index-report.txt").read_text())
             self.assertIn("not measured: no counted benchmark yet. Diagnostic, not counted: BFCL single-turn 75.0%", (folder / "index-report.html").read_text())
             self.assertNotIn("never calling a tool", text)
             # At the floor, the report says what the floor is: two of the ten categories want no call.

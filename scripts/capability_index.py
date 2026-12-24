@@ -778,7 +778,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
             others.setdefault(one["commit"], []).append(one["name"])
     lines += ["          %s asked by another version, %s" % (", ".join(names), version) for version, names in others.items()] + [""]
     if index["value"] is None:
-        lines.append("INDEX     no component has a score yet")
+        lines.append("INDEX     none: this run holds diagnostics only" if summary["components"] and all(one["diagnostic"] for one in summary["components"])
+                     else "INDEX     no component has a score yet")
     else:
         lines.append("INDEX     %.1f   (95%% interval %.1f to %.1f)   %s" % (
             index["value"], index["interval"][0], index["interval"][1],
@@ -1050,7 +1051,9 @@ def run(args: argparse.Namespace) -> int:
     say("")
     say(text_report(summary))
     say("%s  (%s in this call)" % (output / "index-report.txt", duration(time.monotonic() - started)))
-    return 0 if summary["index"].get("complete") else 2
+    # Done when the index is complete. A run of diagnostics alone has no index, and is done when each ran to its end.
+    only_diagnostics = summary["components"] and all(one["diagnostic"] and one["state"] == "complete" for one in summary["components"])
+    return 0 if summary["index"].get("complete") or only_diagnostics else 2
 
 
 def report(args: argparse.Namespace) -> int:

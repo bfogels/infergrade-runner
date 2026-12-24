@@ -153,18 +153,20 @@ jobs:
         with:
           python-version: "3.12"
       # Real Harbor, a real task container and a real small model, with three short agent turns. The task cannot be
-      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back.
+      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back. A small
+      # model can also use up the run's token limit by asking again after replies that were cut off, which proves the same.
       - name: One task, three turns
         run: |
           code=0
           python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components terminal_bench \
             --terminal-bench log-summary-date-ranges --terminal-bench-turns 3 --terminal-bench-free-disk 5 \
-            --reply-limit terminal_bench=256 --hours 1 \
+            --reply-limit terminal_bench=1024 --hours 1 \
             --output "$RUNNER_TEMP/index" || code=$?
           echo "exit $code"
           cat "$RUNNER_TEMP/index/index-report.txt"
           jq -e '(.components | length) == 1 and .components[0].component == "terminal_bench" and .components[0].questions == 1
-                 and (.components[0].problem == null) and .components[0].answered == 1' "$RUNNER_TEMP/index/index-report.json"
+                 and ((.components[0].problem == null and .components[0].answered == 1) or .components[0].problem == "output_token_limit")' \
+            "$RUNNER_TEMP/index/index-report.json"
       - name: Keep the reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
