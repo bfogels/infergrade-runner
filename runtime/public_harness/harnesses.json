@@ -421,6 +421,87 @@
         }
       }
     },
+    "bfcl_single_turn": {
+      "harness": "inspect",
+      "repository": "https://github.com/ShishirPatil/gorilla",
+      "commit": "dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a",
+      "license": "Apache-2.0",
+      "base_url": "https://raw.githubusercontent.com/ShishirPatil/gorilla/dac44e7ac9db5ff26a01ab0c1ec5de5a1e703b7a/berkeley-function-call-leaderboard/bfcl_eval/",
+      "files": {
+        "data/BFCL_v4_simple_python.json": {
+          "sha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+          "size_bytes": 283274
+        },
+        "data/BFCL_v4_multiple.json": {
+          "sha256": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+          "size_bytes": 316583
+        },
+        "data/BFCL_v4_parallel.json": {
+          "sha256": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+          "size_bytes": 171896
+        },
+        "data/BFCL_v4_parallel_multiple.json": {
+          "sha256": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+          "size_bytes": 347080
+        },
+        "data/BFCL_v4_live_simple.json": {
+          "sha256": "1af2ac87dca47556db7b7e37e51e28b459a38b594e3c7b3c792b4903598ca0c4",
+          "size_bytes": 260140
+        },
+        "data/BFCL_v4_live_multiple.json": {
+          "sha256": "fd8ccfad4d911420d0e3341dbe2fff77d1d341da934248b9bb2bda24ab3a10c8",
+          "size_bytes": 3891277
+        },
+        "data/BFCL_v4_live_parallel.json": {
+          "sha256": "6c26e9fdc3350cf596e6d1ea9c179cbff834761bccf562f4141ed29a839ca421",
+          "size_bytes": 15649
+        },
+        "data/BFCL_v4_live_parallel_multiple.json": {
+          "sha256": "21d4b9319c1faac431e22757b367ea28917fe467364c3a4b17f16ec06d4f6e79",
+          "size_bytes": 82332
+        },
+        "data/BFCL_v4_irrelevance.json": {
+          "sha256": "2b6ed4c2e992cdcf5f1678a701851f944bef7550ee026ed1ddb89efed5be01a6",
+          "size_bytes": 159940
+        },
+        "data/BFCL_v4_live_irrelevance.json": {
+          "sha256": "6559fda2beaceb609a2cd2e504c65b4a56cb448e1ef88fddfd199e163d163349",
+          "size_bytes": 2209534
+        },
+        "data/possible_answer/BFCL_v4_simple_python.json": {
+          "sha256": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+          "size_bytes": 63627
+        },
+        "data/possible_answer/BFCL_v4_multiple.json": {
+          "sha256": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+          "size_bytes": 32254
+        },
+        "data/possible_answer/BFCL_v4_parallel.json": {
+          "sha256": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+          "size_bytes": 66005
+        },
+        "data/possible_answer/BFCL_v4_parallel_multiple.json": {
+          "sha256": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+          "size_bytes": 74602
+        },
+        "data/possible_answer/BFCL_v4_live_simple.json": {
+          "sha256": "fec9cfa9744a936f9126981e85a2023da1e63e273eafebc81923a1162fad70ce",
+          "size_bytes": 46972
+        },
+        "data/possible_answer/BFCL_v4_live_multiple.json": {
+          "sha256": "97e90d59c5bd76c55a2920ce93e5566e9046307d3f558578f085f9d3a56c3084",
+          "size_bytes": 199668
+        },
+        "data/possible_answer/BFCL_v4_live_parallel.json": {
+          "sha256": "8a9f189ff0e832ebbbbdade1fd95a7dbcc67406e9177df3f0aad76f59ab00350",
+          "size_bytes": 4972
+        },
+        "data/possible_answer/BFCL_v4_live_parallel_multiple.json": {
+          "sha256": "f5b5f360556c5feb51db46fb9f56ee4b304f4b45b161599bbb14161c98a2873f",
+          "size_bytes": 7420
+        }
+      }
+    },
     "helmet": {
       "harness": "helmet",
       "repository": "https://github.com/princeton-nlp/HELMET",
