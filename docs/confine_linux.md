@@ -5,8 +5,10 @@ network or change files outside the folders it is given. It is meant for grading
 wrote. It uses only the Linux kernel and the Python standard library: no Docker, no root, nothing
 to install.
 
-**Nothing uses it yet.** It has not run a real benchmark harness. Docker stays the way to grade
-on a machine where `available()` says no.
+**One thing uses it:** [LiveCodeBench](livecodebench.md) tests a model's programs at the full
+level where `available()` says yes. That path has run the real harness inside a Linux container
+only, not on a Linux machine itself. Docker stays the way to grade on a machine where
+`available()` says no.
 
 ## Use
 

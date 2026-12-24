@@ -205,6 +205,27 @@ class PrefixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             confine_linux.command_prefix(level="strict")
 
+    def test_the_trial_runs_the_interpreter_itself_and_not_a_link_to_it(self):
+        """With a Python that uv manages, an environment's `python` links through an alias folder that is not inside the confinement.
+
+        The trial then said "command not found inside the confinement", and the machine counted as one without its own sandbox.
+        """
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            folder = os.path.realpath(folder)
+            real = os.path.join(folder, "uv/python/cpython-3.12.9-linux-x86_64-gnu/bin/python3.12")
+            os.makedirs(os.path.dirname(real))
+            os.makedirs(os.path.join(folder, "venv/bin"))
+            open(real, "w").close()
+            os.symlink("cpython-3.12.9-linux-x86_64-gnu", os.path.join(folder, "uv/python/cpython-3.12-linux-x86_64-gnu"))
+            os.symlink(os.path.join(folder, "uv/python/cpython-3.12-linux-x86_64-gnu/bin/python3.12"), os.path.join(folder, "venv/bin/python"))
+            done = mock.Mock(returncode=0, stdout=b"confined", stderr=b"")
+            with mock.patch.object(sys, "platform", "linux"), mock.patch.object(sys, "executable", os.path.join(folder, "venv/bin/python")), \
+                    mock.patch.object(confine_linux, "landlock_abi", return_value=(6, "")), mock.patch("subprocess.run", return_value=done) as started:
+                self.assertEqual(confine_linux._try_now("full")[0], True)
+            command = started.call_args.args[0]
+            self.assertEqual(command[command.index("--") + 1], real)
+
     def test_available_always_answers_with_a_reason(self):
         for reduced_ok in (False, True):
             works, words = confine_linux.available(reduced_ok=reduced_ok)

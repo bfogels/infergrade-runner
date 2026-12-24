@@ -62,7 +62,7 @@ def reply_to(prompt):
             return BEHAVIOR["again"]
         ASKED_BEFORE.add(prompt)
     if BEHAVIOR.get("replies"):  # [text to find in the question, reply], first match
-        return next((reply for text, reply in BEHAVIOR["replies"] if text in prompt), "")
+        return next((reply for text, reply, *_ in BEHAVIOR["replies"] if text in prompt), "")
     if BEHAVIOR.get("answers") == "mrcr":
         return prompt.split("Prepend ")[1].split()[0] + "The morning light"
     if BEHAVIOR.get("answers"):
@@ -94,6 +94,11 @@ def played_in_order(messages):
         HELD.append(len(HELD))
     scripts = BEHAVIOR["plays_in_order"]
     return played(messages, scripts[len(HELD) - 1] if len(HELD) <= len(scripts) else [])
+
+
+def own_ending(prompt):
+    """A third part of a "replies" entry: how that one reply ends, {"finish": "length", "tokens": 256, "reasoning": "..."}."""
+    return next((entry[2] for entry in BEHAVIOR.get("replies") or () if len(entry) > 2 and entry[0] in prompt), {})
 
 
 def played(messages, calls=None):
@@ -321,7 +326,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         message = played(body["messages"]) if "plays" in BEHAVIOR else customer(body["messages"]) if "customer" in BEHAVIOR else \
             played_in_order(body["messages"]) if "plays_in_order" in BEHAVIOR else \
             {"role": "assistant", "content": BEHAVIOR.get("prefix", "") + reply_to(prompt if isinstance(prompt, str) else prompt[0]["text"])}
-        tokens = BEHAVIOR.get("tokens", 60)
+        ending = own_ending(prompt) if isinstance(prompt, str) else {}
+        tokens = ending.get("tokens", BEHAVIOR.get("tokens", 60))
         asked, long = body.get("chat_template_kwargs", {}).get("enable_thinking", BEHAVIOR.get("unswitched") == "on"), len(body["messages"]) > 2
         wrong = BEHAVIOR.get("wrong")  # True, or only for "long" conversations, with "thinking" on, or for "short" questions with neither
         if wrong is True or wrong == ("thinking" if asked else "long" if long else "short"):
@@ -332,9 +338,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message["content"] = "<think>hidden</think>" + (message["content"] or "")
         elif BEHAVIOR.get("thinks") and (asked or BEHAVIOR["thinks"] != "if_asked"):
             message["reasoning_content"] = "hidden"
+        if ending.get("reasoning"):
+            message["reasoning_content"] = ending["reasoning"]
         self.log_end(tokens or 60, slot)
         self.answer({"id": "x", "object": "chat.completion", "created": 1, "model": "fake", "choices": [
-            {"index": 0, "finish_reason": BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop"), "message": message,
+            {"index": 0, "finish_reason": ending.get("finish", BEHAVIOR.get("finish", "tool_calls" if message.get("tool_calls") else "stop")), "message": message,
              **({"logprobs": {"content": token_probabilities(message["content"] or "", BEHAVIOR.get("drift", 0) + (BEHAVIOR.get("long_drift", 0) if long else 0))}} if body.get("logprobs") and not BEHAVIOR.get("no_logprobs") else {})}],
             **({"usage": {"prompt_tokens": read, "completion_tokens": tokens, "total_tokens": read + tokens,
                           **({} if BEHAVIOR.get("hides_reuse") else {"prompt_tokens_details": {"cached_tokens": BEHAVIOR.get("reused", 0)}})}} if tokens else {})})

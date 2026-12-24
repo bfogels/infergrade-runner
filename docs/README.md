@@ -39,6 +39,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [HELMET fixed-passage questions (experimental)](helmet_rag.md)
 - [BFCL multi-turn and the audit of its checker (experimental)](bfcl_multi_turn.md)
 - [BFCL single-turn (experimental)](bfcl_single_turn.md)
+- [LiveCodeBench (experimental)](livecodebench.md)
 - [tau2-bench retail, with a second model as the customer (experimental)](tau2.md)
 - [Document questions at a chosen load (experimental)](document_questions.md)
 - [KV cache precision (experimental)](kv_cache_precision.md)
