@@ -41,7 +41,7 @@ anew after each, and prints it at the end. Results are in `~/infergrade-4090/ind
 network, and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.
 
-Start with `--tier quick`. Its report ends with the hours that `standard` and `full` would take for this model
+Start with `--tier quick`. Its report gives the hours that `standard` and `full` would take for this model
 on this machine, from the time per question it just measured. That figure covers the components that ran: a run
 without Docker says nothing about SciCode's time.
 
@@ -81,8 +81,9 @@ and the new number can be set side by side.
 ## Tiers
 
 A tier is a time budget. Every panel is fixed, and each is a draw from the same benchmark by a hash or by even
-shares per task, never by what a model answered. The standard panels are parts of the full ones; the quick
-panels are smaller draws of their own.
+shares per task, never by what a model answered. The standard panels are parts of the full ones. Of the quick
+panels, MRCR's and BFCL single-turn's are the start of the standard ones, IFBench's and BBEH mini's lie inside
+the full panels, and MMLU-Pro's and SciCode's are draws of their own.
 
 | Tier | IFBench | MMLU-Pro | BBEH mini | MRCR | SciCode | BFCL single-turn | Interval of one score, about | What it is for |
 |---|---|---|---|---|---|---|---|---|
@@ -246,64 +247,85 @@ to the server.
 The layout, with made-up numbers:
 
 ```
-INDEX     61.7   (95% interval 54.4 to 69.0)   all components of this run
+INDEX     62.1*  (95% interval 56.2 to 68.3)   all counted components of this tier
+          * Estimated: the mean of what was measured stands in for the whole. Not measured: Tool use (no counted benchmark yet)
+          Shown beside the index and never counted: BFCL single-turn 82.5%
           Mean of 3 of the draft index's 4 categories, each the mean of its components:
-            Reasoning and knowledge     62.5   from MMLU-Pro, BBEH mini
-            Context and instructions    50.0   from IFBench, MRCR
-            Coding                      72.5   from SciCode   (not in this run: Terminal-Bench)
+            Reasoning and knowledge     62.4   from MMLU-Pro, BBEH mini
+            Context and instructions    49.1   from IFBench, MRCR
+            Coding                      74.7   from SciCode   (not in this run: Terminal-Bench)
             Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL single-turn 82.5%
           Compare it only with an index from the same tier and the same components.
 
 component        panel                        score    95% interval questions  cut off   med.tok     time    tok/s  state
-IFBench          ifbench-100-v1               50.0%    40.4 to 59.6       100       11      6212   41 min    512.3  ok
+IFBench          ifbench-100-v1               50.0%    40.4 to 59.6       100       11      3000   41 min    191.1  ok
 ...
+BFCL single-turn bfcl-single-turn-120-v1      82.5%    74.7 to 88.3       120        0       420   10 min     84.0  diagnostic, not counted
+
 Read before using a score:
-  BBEH mini        14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that
-                   ended on their own, 31 passed
+  BBEH mini        14 of 115 replies were cut off at 16,384 tokens, so the reply limit may decide this score; of the 101 that ended on their own, 63 passed
+  BFCL single-turn a diagnostic, shown and never counted in the index: it does not tell models apart. ...
 
 Would a smaller reply limit have changed the score? Points earned by replies that ended within N tokens
 (right answers, or for MRCR the sum of its scores):
   IFBench          1024: 3  2048: 9  4096: 21  8192: 44  16384: 50   (limit used: 16,384, cut off there: 11, points they earned: 0)
+...
+This report is experimental and stays on this machine: nothing uploads it.
 ```
 
 - **The index number** is the mean of the measured categories of the [draft index](index_components.md), each
-  category the mean of its components that have a score. The draft has four categories of equal weight:
+  category the mean of its counted components. The draft has four categories of equal weight:
   reasoning and knowledge (MMLU-Pro, BBEH mini), context and instructions (IFBench, MRCR), coding (SciCode where
   Docker runs, and Terminal-Bench on request) and tool use. Tool use has no counted benchmark yet: BFCL
   single-turn is asked and shown beside the index (see [Tool use](#tool-use)). Without Terminal-Bench the number
   says nothing about agentic coding.
-- **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
-  problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
-  only when both come from the same tier and the same components.
-- **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
 - **An asterisk marks an estimated index.** The index is meant to cover four categories. Where one could not be
   measured (Docker is not running, a model did not fit, a component was left out, or tool use, which has no
   counted benchmark yet), the number is the mean of the categories that were measured and carries `*`, and the line
   below it names what is missing and why. It stands in for the whole only if the model is about as good at what
-  was not measured. `compare` never ranks runs on different sets: it takes each index again over the components
-  that all runs count.
+  was not measured. Because tool use has no counted benchmark, every index of this version is an estimate.
+- **The words after the interval say what the index holds,** and count only counted components: "all counted
+  components of this tier", or "4 of the tier's 5 counted components. Not in this run: SciCode", with
+  Terminal-Bench named apart when it was asked for. Diagnostics have lines of their own: what is shown beside the
+  index, a diagnostic that did not finish, a diagnostic of the tier that is not in the run.
+- **A component without a score is named, never counted as zero.** The text report then says `PARTIAL: missing`
+  and the components; the page names them under the index ("Without a counted score here").
+- **Without any counted component there is no index,** and the report says why for each one: "none: no component
+  is counted (BFCL single-turn: a diagnostic; IFBench: thinking text inside 3 answers)".
+- **SciCode's score is the share of steps passed,** with the scientists' background text on, as in the lane. Whole
+  problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
+  only when both come from the same tier and the same components.
+- **The interval of a score** treats each question as one draw of the model. So it covers the choice of
+  questions and the luck of this one run together, and one seed is enough for it to be valid. Earlier runs
+  changed 5 of 28 grades between two seeds on the short MMLU-Pro panel; that spread is inside such an interval.
+  More seeds or more questions narrow it. A pass-or-fail score has Wilson's interval, also at 0% and 100%: none
+  of 46 right does not prove that the true share is zero. MRCR's mean of scores has the spread of its
+  conversations with Student's t. SciCode has the lane's interval from resampling whole problems where at least
+  ten problems have a passed step, and otherwise the spread of its problems with Student's t, which for the 6
+  problems of the quick tier reaches 2.57 standard errors where a large sample needs 1.96.
+- **The interval of the index is put together from the intervals of the rows and from nothing else.** The
+  distance from each score down to the low end of its interval is weighted, squared and added, and the root is
+  the index's distance down; the same upwards. So an index of one component has exactly that component's
+  interval, and an index of scores near 0% reaches further up than down.
 - **The page draws a spider chart:** one spoke for each benchmark from 0 to 100%, the model's scores as an
-  outline, the floors as a dashed outline, a gap where a benchmark was not measured. A comparison draws up to
-  three models on it. It shows the shape at a glance and no intervals, so it decides nothing: with 30 questions a
-  spoke is uncertain by 15 to 20 points. The rows with intervals below it, and for two models the differences on
-  the same questions, are where a conclusion comes from.
-- **The interval** treats each question as one draw of the model. So it covers the choice of questions and the
-  luck of this one run together, and one seed is enough for it to be valid. Earlier runs changed 5 of 28 grades
-  between two seeds on the short MMLU-Pro panel; that spread is inside such an interval. More seeds or more
-  questions narrow it.
+  outline, each floor as a short dashed tick across its spoke, a gap where a benchmark was not measured. A score
+  that is not in the index is labelled "not counted", whatever the reason. A comparison draws up to three models
+  on it. It shows the shape at a glance and no intervals, so it decides nothing: with 30 questions a spoke is
+  uncertain by 15 to 20 points. The rows with intervals below it, and for several models the differences on the
+  same questions, are where a conclusion comes from.
 - **`state`** is `ok` when the run finished and the offline regrade gave the same grades. A regrade that gave
   other grades takes the component out of the index (`NOT COUNTED`), with its score still shown. A regrade that
   could not run leaves the score counted and says so beside it. A run that did not finish has no score, and
-  `state` says why.
-- **A score of 0% or 100%** still has an interval, Wilson's, and brings the distance to its far end into the
-  index as its error: none of 46 right does not prove that the true share is zero. In the same way, two models
-  that agree on every question get an interval around their difference of zero, not a point.
+  `state` says why. A finished component is regraded once, not again on every continued call.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
   - thinking text left inside answers. EvalScope then grades it as part of the answer. Above 1% of the replies the
-    component is shown but not counted in the index;
+    component is shown but not counted in the index: on the 30 questions of the quick tier that is one reply;
   - more than 10% of replies cut off at the reply limit;
-  - a score that is not clearly above guessing. Guessing scores 11.2% on MMLU-Pro and 8.4% on BBEH mini, and
-    repeating any one of MRCR's eight answers scores about 19%;
+  - a score that is not clearly above guessing. Guessing scores 8.4% on BBEH mini, and repeating any one of
+    MRCR's eight answers scores about 19%. For MMLU-Pro the report uses 11.2%, which is what guessing scores on
+    the 1,000 questions of the full tier. On the standard tier's 200 it is 11.6% and on the quick tier's 28 it is
+    12.9%, because the panels differ in how many choices their questions have; the report does not tell them
+    apart yet;
   - replies in which the harness could not read an answer. Inspect's MMLU-Pro reader wants a last line of the
     form `ANSWER: B` and counts anything else as wrong, also a right answer in bold or in a box;
   - SciCode steps that passed although their code can end the program before the tests run, and steps stopped
@@ -312,6 +334,9 @@ Would a smaller reply limit have changed the score? Points earned by replies tha
 - A score belongs to this model file, this sampler, this reply limit and this one draw. It is not comparable with
   published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro asks without worked examples
   and reads answers differently from the benchmark's authors.
+- **A report is experimental and stays on this machine.** `index-report.json` says so at its top
+  (`"experimental": true`, `"publishable": false`), and the text report and the page end with that line. Nothing
+  uploads a report.
 
 ## Comparing models
 
@@ -320,24 +345,58 @@ python3 scripts/capability_index.py compare index-runs/model-a-standard index-ru
 ```
 
 Prints the models in the order of their index, each score with its interval, and for every pair the difference
-on the same questions: for the index and for each component, with a 95% interval and how many questions only one
+on the same questions: for the index and for each component, with an interval and how many questions only one
 of the two got right. A pair counts as different only when that interval excludes zero. Otherwise it says "no
 clear difference", which is the usual answer on the quick tier. `--html` writes the same as one page with the
 models as rows on one scale, and `--json` the differences for programs.
 
-It refuses runs that differ in tier or mode, or in the panel or reply limit of a component that both have,
-because those are different measurements. A component that one of the models did not run, or has no counted
-score for, is shown as missing and left out of all differences. Each question's difference is one
-draw of both models, so the interval holds the choice of questions and the run-to-run luck of both.
+- **It reads the runs, not the reports.** Each folder's report is built again in memory from its saved runs, as
+  `report` would build it with this version's index, and nothing is written into the folders. So two folders
+  that were reported while the index counted something else are compared by today's index. A folder needs its
+  `index-run.json`; one that this version cannot read is refused with the reason.
+- **Several models: every pair's interval is widened for the number of pairs.** Among many pairs some look
+  different by luck alone: with six equally good models, about one comparison in three showed at least one "is
+  higher" at 95% each. So each of N pairs gets an interval at 1 − 0.05 / N (98.33% for three models, 99.17% for
+  four), for all N to hold together at 95%. The text, the page and the JSON say how many pairs were tested and
+  to what the intervals were widened. Two models alone are compared at 95%.
+- **The intervals of the differences are the lane's own** for paired results
+  ([paired differences](paired_difference.md)): for pass or fail the score interval, which keeps its width when
+  few or no answers differ; for SciCode's problems and MRCR's conversations the resampling of whole groups, and
+  where fewer than ten groups differ the spread of their differences with Student's t. The index's difference is
+  put together from the components' intervals as the index is. No difference is more than 100 points, and no
+  interval reaches further.
+- **A pair that rests on fewer than 100 shared questions says so:** with so few, a handful of answers decides
+  it. On 30 questions, four answers that only one model got right make "is higher" at 95%.
+- **It refuses runs that are different measurements:** another tier or mode, or for a component that two runs
+  both have another panel, another reply limit or another most number of Terminal-Bench turns. Every run is
+  checked against every other, whatever the order they are named in.
+- **Runs that count different components** are compared on what all of them count: each index is taken again
+  over those components and the table says so. A score that is shown and not counted in a model's index carries
+  a dagger, and a component that a model did not run or has no score for is shown as missing. Both are left out
+  of all differences.
+- **Runs that share no counted component** get no index side by side: the components are shown, no index for
+  any run, and one sentence says why. The exit code is 2.
+
+Each question's difference is one draw of both models, so its interval holds the choice of questions and the
+run-to-run luck of both.
 
 ## Stopping and continuing
 
-Ctrl-C once stops in order within seconds. The same command continues: finished replies are kept. A component
-whose server or harness broke down is continued from its saved replies twice more within the same call. If another
-benchmark or model server is running, the command waits up to 30 minutes for it to end, and then ends itself.
+Ctrl-C once stops in order within seconds, and so does `kill` (SIGTERM), also while the command fetches, prepares
+or waits. The same command continues: finished replies are kept. A component whose server or harness broke down
+is continued from its saved replies twice more within the same call. If another benchmark or model server is
+running, the command waits up to 30 minutes for it to end, and then ends itself.
 
-To change the setup (model file, label, sampler, seed, slots, cards, reply limits or `--hours`), choose another
-`--output`: one folder holds one setup, and the command refuses to mix two.
+To change the setup (model file, label, sampler, seed, slots, cards, tier, server, reply limits, `--hours` or the
+most turns of a Terminal-Bench task), choose another `--output`: one folder holds one setup, and the command
+refuses to mix two. It also refuses a folder whose tier now names another panel for a component, and a saved run
+that asked another panel than the run does is shown as a problem of that component, with no score.
+
+The command ends with 0 when the index is complete, with 2 when it is not or when the command refuses, and with 3
+when it was stopped. A
+diagnostic beside a complete index does not change that: if it did not finish, the last line says "complete; a
+diagnostic did not finish" and names it. A folder continued by a later version of the command names, for each
+component, the version that asked it, in the text report and on the page.
 
 ## Several models in one go
 
@@ -350,8 +409,9 @@ own log (`index-runs/<model>-<tier>.log`), and then compares them on one page (`
 On a machine with two NVIDIA cards, two models that each fit one card run side by side as described above, and a
 model that needs both cards runs alone when both are free. `--one-at-a-time` never runs two side by side, which
 keeps the times usable as timing evidence. Ctrl-C stops every run in order, and the same command continues them,
-each on the cards it began on. A model that ends without an index is named and left out of the comparison. Start
-it inside tmux: a lost terminal stops the runs in order too.
+each on the cards it began on. Only what this call's runs wrote is compared: a model that ends without an index,
+or whose run was refused and left an earlier call's report in its folder, is named with the reason and left out.
+Start it inside tmux: a lost terminal stops the runs in order too.
 
 ## Not here yet
 
@@ -362,4 +422,6 @@ it inside tmux: a lost terminal stops the runs in order too.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.
 - More than one seed, to narrow the intervals.
+- A floor for each MMLU-Pro panel. The run can take one from the definition (`floor_by_panel`); the current
+  definition names one floor, that of the full panel.
 - Sending the report to the Hub.
