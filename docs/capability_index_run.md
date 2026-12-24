@@ -37,7 +37,8 @@ the pinned server work there.
 The first call fetches about 1.2 GB of benchmark tools, 0.2 GB of MRCR conversations, the pinned server (0.8 GB)
 and the model. Then it works
 through the components and prints the report. Results are in `~/infergrade-4090/index-runs/<model>-<tier>/`:
-`index-report.txt` to read and `index-report.json` for programs. Questions, replies and logs stay in
+`index-report.txt` to read in the terminal, `index-report.html` as one page with charts that opens anywhere without a
+network, and `index-report.json` for programs. Questions, replies and logs stay in
 `runs/<component>/private/`.
 
 Start with `--tier quick`. Its report ends with the hours that `standard` and `full` would take for this model
@@ -165,8 +166,10 @@ Would a smaller reply limit have changed the score? Replies that passed and ende
   problems are the sample, so its interval is wide: 6 problems say almost nothing. Compare two index numbers
   only when both come from the same tier and the same components.
 - **A component without a score is named, never counted as zero.** The index is then marked `PARTIAL`.
-- **The interval** covers the choice of questions only. With one seed it says nothing about the noise between two
-  runs, which was 5 of 28 grades on the short MMLU-Pro panel in earlier runs.
+- **The interval** treats each question as one draw of the model. So it covers the choice of questions and the
+  luck of this one run together, and one seed is enough for it to be valid. Earlier runs changed 5 of 28 grades
+  between two seeds on the short MMLU-Pro panel; that spread is inside such an interval. More seeds or more
+  questions narrow it.
 - **`state`** is `ok` when the run finished and the offline regrade gave the same grades. Otherwise it says why
   there is no score.
 - **"Read before using a score"** lists what makes a score doubtful in this run:
@@ -196,8 +199,8 @@ of the two got right. A pair counts as different only when that interval exclude
 clear difference", which is the usual answer on the quick tier.
 
 It refuses runs that differ in panels, reply limits or mode, because those are different measurements. A component
-that one of the models has no counted score for is left out of all differences. With one seed each, a difference
-can also come from the noise between two runs of one model, which the intervals do not cover.
+that one of the models has no counted score for is left out of all differences. Each question's difference is one
+draw of both models, so the interval holds the choice of questions and the run-to-run luck of both.
 
 ## Stopping and continuing
 
@@ -213,5 +216,5 @@ To change the setup (slots, limits, seed, cards or model file), choose another `
 - Terminal-Bench inside a tier, and more than one trial per task.
 - MRCR for models whose chat template refuses two user messages in a row (Gemma 2 and some Mistral models): the
   component then has no score and the index is marked `PARTIAL`.
-- More than one seed.
+- More than one seed, to narrow the intervals.
 - Sending the report to the Hub.

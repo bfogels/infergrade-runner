@@ -33,6 +33,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
+import capability_index_html  # noqa: E402
 import server_packet_a as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import agent_tasks  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
@@ -546,7 +547,7 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
         ones = [one for one in counted if one["category"] == name]
         if ones:
             value = sum(one["score"] for one in ones) / len(ones)
-            # Each component's questions are an independent sample. This covers the choice of questions, not the noise between two runs.
+            # Each component's questions are an independent sample, and each reply is one draw of the model.
             error = math.sqrt(sum(one["error"] ** 2 for one in ones)) / len(ones)
             categories[name] = {"value": round(100 * value, 1), "error": error, "components": [one["component"] for one in ones]}
     index: Dict[str, Any] = {"index": INDEX, "value": None, "interval": None,
@@ -645,7 +646,8 @@ def text_report(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         lines += ["", "At the speed and reply lengths seen here, this model on this machine would need about: " +
                   ", ".join("%s %.1f h" % (name, hours) for name, hours in summary["projected_hours"].items())]
-    lines += ["", "Read this as a candidate. One seed, so the interval covers the choice of questions and not the noise between runs.",
+    lines += ["", "Read this as a candidate. An interval treats each question as one draw, so it covers the choice of questions and the",
+              "luck of this one run together. More seeds would narrow it.",
               "Scores belong to this model file, this sampler and this reply limit. A cut-off reply counts as the harness graded it.",
               "They are not comparable with published numbers: IFBench's authors run at temperature 0, and Inspect's MMLU-Pro uses",
               "no worked examples and another answer reader than the benchmark's authors.", ""]
@@ -659,6 +661,7 @@ def write_report(output: Path, setup: Mapping[str, Any], notes: Mapping[str, Map
                "index": index_of(results), "components": results, "projected_hours": projections(results, setup["tier"])}
     write_json_atomic(str(output / "index-report.json"), summary)
     (output / "index-report.txt").write_text(text_report(summary), encoding="utf-8")
+    (output / "index-report.html").write_text(capability_index_html.page(summary), encoding="utf-8")
     return summary
 
 
@@ -834,8 +837,8 @@ def _groups(folder: Path, component: str) -> Dict[str, Tuple[float, float]]:
 def difference(first: Path, second: Path, components: List[str]) -> Dict[str, Any]:
     """First minus second on the same questions, per component and for the index, with 95% intervals.
 
-    Questions are paired, so what both models got right or wrong cancels out. The interval covers the choice of
-    questions, not the noise between two runs of one model.
+    Questions are paired, so what both models got right or wrong cancels out. Each question's difference is one
+    draw of both models, so its spread holds the choice of questions and the run-to-run luck of both together.
     """
     parts: Dict[str, Dict[str, Any]] = {}
     for component in components:
@@ -899,7 +902,7 @@ def compare(args: argparse.Namespace) -> int:
             for name, part in found["components"].items():
                 print("      %-10s %+5.1f (%+.1f to %+.1f)   better for the first: %d, for the second: %d (questions, or problems for SciCode), of %d replies" % (
                     COMPONENTS[name]["name"], part["difference"], part["interval"][0], part["interval"][1], part["better_for_first"], part["better_for_second"], part["questions"]))
-    print("\nOne seed each: a difference can also come from the noise between two runs of one model, which these intervals do not cover.")
+    print("\nEach interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together.")
     if args.json:
         write_json_atomic(args.json, {"version": VERSION, "tier": first["tier"], "components_used": usable, "pairs": result})
     return 0

@@ -325,6 +325,27 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(hours["quick"], round((300 + 280 + 460) / 3600, 2))
             self.assertEqual(hours["full"], round(10 * (300 + 1000 + 460) / 3600, 2))
 
+    def test_the_page_holds_every_figure_and_needs_no_script_or_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 20 + [16384] * 10, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 21, [300] * 28, 8192))
+            summary = index.write_report(folder, self.setup(), {"bbeh_mini": {"problem": "the model <does not> fit"}})
+            page = (folder / "index-report.html").read_text()
+            self.assertTrue(page.startswith("<!DOCTYPE html>"))
+            for forbidden in ("<script", "http://", "https://", "src=", "@import", "url("):
+                self.assertNotIn(forbidden, page)
+            self.assertIn("%.1f" % summary["index"]["value"], page)
+            for one in summary["components"]:
+                self.assertIn(one["name"], page)
+                if one["score"] is not None:
+                    self.assertIn("%.1f%%" % (100 * one["score"]), page)
+            self.assertIn("No score: the model &lt;does not&gt; fit", page)  # text from a run is never markup
+            self.assertIn("10 of 30 replies were cut off", page)
+            self.assertIn("Within 8,192 tokens", page)
+            self.assertIn("not measured", page)
+            self.assertEqual(page.count("<svg"), page.count("</svg>"))
+
     def test_two_models_are_compared_on_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:
             strong, weak, other = Path(temporary) / "strong", Path(temporary) / "weak", Path(temporary) / "other"

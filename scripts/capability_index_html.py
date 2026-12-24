@@ -1,0 +1,193 @@
+"""One self-contained HTML page for a capability index report: no script, no network, light and dark.
+
+`page(summary)` takes what `capability_index.write_report` saves as index-report.json. Every number on the
+page is in that file; nothing is computed here but positions. Charts are inline SVG, each mark carries its
+value as a tooltip, and the table at the end holds every figure again.
+"""
+
+from __future__ import annotations
+
+from html import escape
+from typing import Any, List, Mapping, Optional
+
+CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
+              "coding": "Coding", "tool_use": "Tool use"}
+
+STYLE = """
+.viz-root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink-2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
+  --series:#257de0; --wash:#cce3fd; --ring:rgba(11,11,11,0.10); }
+@media (prefers-color-scheme: dark) { .viz-root { color-scheme: dark; --plane:#0b0b0b; --surface:#191919; --ink:#efefef; --ink-2:#9c9c9c;
+  --grid:#303030; --axis:#474747; --series:#338ced; --wash:#0e3d7e; --ring:rgba(255,255,255,0.10); } }
+* { box-sizing: border-box; }
+body { margin:0; }
+.viz-root { background:var(--plane); color:var(--ink); font:15px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; padding:28px 20px 48px; }
+.wrap { max-width:960px; margin:0 auto; }
+h1 { font-size:20px; margin:0 0 2px; font-weight:600; }
+h2 { font-size:15px; margin:0 0 12px; font-weight:600; }
+.sub { color:var(--ink-2); margin:0 0 20px; }
+.card { background:var(--surface); border:1px solid var(--ring); border-radius:10px; padding:18px 20px; margin:0 0 16px; }
+.hero { display:flex; flex-wrap:wrap; gap:28px; align-items:flex-end; }
+.hero .value { font-size:56px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; }
+.hero .label, .tile .label { color:var(--ink-2); font-size:13px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; }
+.tile { border:1px solid var(--ring); border-radius:8px; padding:10px 12px; }
+.tile .value { font-size:24px; font-weight:600; font-variant-numeric:tabular-nums; }
+.note { color:var(--ink-2); font-size:13px; margin:10px 0 0; }
+.flag { border-left:3px solid var(--ink-2); padding:2px 0 2px 10px; margin:6px 0; }
+.rows { display:grid; grid-template-columns:minmax(110px, 160px) minmax(0, 1fr) 132px; gap:10px 14px; align-items:center; }
+.rows .name { font-weight:600; }
+.rows .meta { color:var(--ink-2); font-size:12px; font-weight:400; }
+.rows .figure { font-variant-numeric:tabular-nums; text-align:right; }
+svg { display:block; width:100%; height:auto; overflow:visible; }
+svg text { fill:var(--ink-2); font:11px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+.multiples { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:16px; }
+.multiples h3 { font-size:13px; font-weight:600; margin:0 0 4px; }
+table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums; }
+th, td { text-align:right; padding:6px 8px; border-bottom:1px solid var(--grid); white-space:nowrap; }
+th:first-child, td:first-child, td.words, th.words { text-align:left; white-space:normal; }
+th { color:var(--ink-2); font-weight:500; }
+.scroll { overflow-x:auto; }
+"""
+
+
+def _percent(value: Optional[float]) -> str:
+    return "-" if value is None else "%.1f%%" % (100 * value)
+
+
+def _time(seconds: Optional[float]) -> str:
+    if seconds is None:
+        return "-"
+    return "%d min" % round(seconds / 60) if seconds < 5400 else "%.1f h" % (seconds / 3600)
+
+
+def _state(one: Mapping[str, Any]) -> str:
+    if one.get("problem"):
+        return "No score: %s" % one["problem"]
+    if one["state"] == "complete" and not one["counted"]:
+        return "Not counted"
+    if one["state"] == "complete":
+        return "OK" if one.get("regrade") in ("matches", "graded once") else "OK, regrade %s" % (one.get("regrade") or "missing")
+    if one["state"] == "not_run":
+        return "Not run"
+    return "No score: %s (%s of %d answered)" % (one.get("outcome"), one.get("answered", 0), one["questions"])
+
+
+def _bar(one: Mapping[str, Any]) -> str:
+    """One score from 0 to 100%: a thin bar from the baseline, its 95% interval as a line, and the floor as a dashed tick."""
+    width, height, mid = 600.0, 30.0, 15.0
+    if one["score"] is None:
+        return '<svg viewBox="0 0 %d %d" role="img" aria-label="no score"><line x1="0" y1="%g" x2="%g" y2="%g" stroke="var(--axis)"/></svg>' % (width, height, mid, width, mid)
+    score, (low, high) = one["score"], one["interval"]
+    end = max(4.0, score * width)
+    parts = ['<svg viewBox="0 0 %d %d" role="img" aria-label="%s: %s, 95%% interval %s to %s">' % (
+        width, height, escape(one["name"]), _percent(score), _percent(low), _percent(high)),
+        '<line x1="0" y1="%g" x2="%g" y2="%g" stroke="var(--grid)"/>' % (height - 1, width, height - 1)]
+    for tick in (0.25, 0.5, 0.75, 1.0):
+        parts.append('<line x1="%g" y1="3" x2="%g" y2="%g" stroke="var(--grid)"/>' % (tick * width, tick * width, height - 1))
+    parts.append('<path d="M0 %g H%g a4 4 0 0 1 4 4 V%g a4 4 0 0 1 -4 4 H0 Z" fill="var(--series)"><title>%s: %s</title></path>' % (
+        mid - 8, end - 4, mid + 4, escape(one["name"]), _percent(score)))
+    parts.append('<g stroke="var(--ink)" stroke-width="1.5"><line x1="%g" y1="%g" x2="%g" y2="%g"/><line x1="%g" y1="%g" x2="%g" y2="%g"/>'
+                 '<line x1="%g" y1="%g" x2="%g" y2="%g"/><title>95%% interval: %s to %s</title></g>' % (
+                     low * width, mid, high * width, mid, low * width, mid - 4, low * width, mid + 4, high * width, mid - 4, high * width, mid + 4,
+                     _percent(low), _percent(high)))
+    if one.get("floor"):
+        x = one["floor"] * width
+        parts.append('<line x1="%g" y1="1" x2="%g" y2="%g" stroke="var(--ink-2)" stroke-width="1.5" stroke-dasharray="4 3"><title>Guessing scores %s</title></line>' % (
+            x, x, height - 1, _percent(one["floor"])))
+    return "".join(parts) + "</svg>"
+
+
+def _curve(one: Mapping[str, Any]) -> str:
+    """Share of all questions earned by replies that ended within each reply limit. One hue, one line."""
+    steps = list(one["passed_within"].items())
+    width, height, left, bottom, top = 220.0, 120.0, 30.0, 18.0, 8.0
+    plot_w, plot_h = width - left - 8, height - bottom - top
+    def x(index: int) -> float:
+        return left + (plot_w * index / max(1, len(steps) - 1) if len(steps) > 1 else plot_w / 2)
+    def y(share: float) -> float:
+        return top + plot_h * (1 - share)
+    shares = [points / one["questions"] for _, points in steps]
+    parts = ['<svg viewBox="0 0 %d %d" role="img" aria-label="%s: score kept at smaller reply limits">' % (width, height, escape(one["name"]))]
+    for tick in (0.0, 0.5, 1.0):
+        parts.append('<line x1="%g" y1="%g" x2="%g" y2="%g" stroke="%s"/><text x="%g" y="%g" text-anchor="end">%d%%</text>' % (
+            left, y(tick), width - 8, y(tick), "var(--axis)" if tick == 0 else "var(--grid)", left - 5, y(tick) + 4, 100 * tick))
+    if len(steps) > 1:
+        parts.append('<polyline fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="%s"/>' % " ".join(
+            "%g,%g" % (x(index), y(share)) for index, share in enumerate(shares)))
+    for index, ((step, points), share) in enumerate(zip(steps, shares)):
+        parts.append('<circle cx="%g" cy="%g" r="4" fill="var(--series)" stroke="var(--surface)" stroke-width="2"><title>Within %s tokens: %s (%g points of %d)</title></circle>' % (
+            x(index), y(share), format(int(step), ","), _percent(share), points, one["questions"]))
+        if index in (0, len(steps) - 1) or len(steps) <= 4:
+            parts.append('<text x="%g" y="%g" text-anchor="middle">%s</text>' % (x(index), height - 4, "%dK" % (int(step) // 1024)))
+    parts.append('<text x="%g" y="%g" text-anchor="end" fill="var(--ink)">%s</text>' % (width - 8, max(top + 8, y(shares[-1]) - 8), _percent(shares[-1])))
+    return "".join(parts) + "</svg>"
+
+
+def page(summary: Mapping[str, Any]) -> str:
+    index, setup, components = summary["index"], summary["setup"], summary["components"]
+    machine = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
+    out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+                      "<title>Capability index: %s</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (escape(setup["model"]["label"]), STYLE),
+                      "<h1>%s</h1>" % escape(setup["model"]["label"]),
+                      '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s · thinking on, the makers\' sampler · seed %s · written %s</p>' % (
+                          escape(setup["tier"]), escape(machine), escape(str(setup["seed"])), escape(summary["written"]))]
+    # The headline number and its categories.
+    out.append('<section class="card"><div class="hero">')
+    if index["value"] is None:
+        out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">No component has a score yet.</p>')
+    else:
+        out.append('<div><div class="label">Index%s</div><div class="value">%.1f</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
+            "" if index.get("complete") else ", partial", index["value"], index["interval"][0], index["interval"][1]))
+    out.append('<div class="tiles" style="flex:1 1 420px">')
+    for name, label in CATEGORIES.items():
+        found = index["categories"].get(name)
+        parts = [one["name"] for one in components if one["category"] == name and one["counted"]]
+        out.append('<div class="tile"><div class="label">%s</div><div class="value">%s</div><div class="label">%s</div></div>' % (
+            escape(label), "%.1f" % found["value"] if found else "-", escape(", ".join(parts)) if found else "not measured"))
+    out.append("</div></div>")
+    out.append('<p class="note">The index is the mean of the measured categories, each the mean of its components. Compare it only with an index '
+               "from the same tier and the same components.%s</p></section>" % (
+                   "" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
+                       ", ".join(one["name"] for one in components if not one["counted"]))))
+    # Scores.
+    out.append('<section class="card"><h2>Component scores</h2><div class="rows">')
+    for one in components:
+        out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+            escape(one["name"]), escape(one["panel"]), _bar(one), _percent(one["score"]),
+            "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "no score"))
+    out.append('<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
+        '<text x="%g" y="11" text-anchor="%s">%d%%</text>' % (6 * tick, "start" if tick == 0 else "end" if tick == 100 else "middle", tick) for tick in (0, 25, 50, 75, 100)))
+    out.append('</div><p class="note">The thin line across the end of each bar is the 95% interval. A dashed tick marks what guessing scores, where that is not zero.</p></section>')
+    # What a reader must know first.
+    noted = [(one["name"], line) for one in components for line in one.get("remarks", [])] + [
+        (one["name"], _state(one)) for one in components if one["score"] is None]
+    if noted:
+        out.append('<section class="card"><h2>Read before using a score</h2>')
+        out += ['<div class="flag"><strong>%s.</strong> %s</div>' % (escape(name), escape(line)) for name, line in noted]
+        out.append("</section>")
+    # Reply limits.
+    curved = [one for one in components if one.get("passed_within") and one["score"] is not None]
+    if curved:
+        out.append('<section class="card"><h2>Would a smaller reply limit have changed the score?</h2><div class="multiples">')
+        for one in curved:
+            out.append("<div><h3>%s</h3>%s</div>" % (escape(one["name"]), _curve(one)))
+        out.append('</div><p class="note">Each point is the score if only replies that ended within that many tokens had counted. A line that is '
+                   "still rising at its last point means the limit used may be too small; a line that went flat early means a smaller one would do.</p></section>")
+    # Every figure again, as a table.
+    out.append('<section class="card"><h2>All figures</h2><div class="scroll"><table><thead><tr><th>Component</th><th>Score</th><th>95% interval</th><th>Questions</th>'
+               '<th>Cut off</th><th>Median tokens</th><th>Time</th><th>Tokens/s</th><th class="words">State</th></tr></thead><tbody>')
+    for one in components:
+        out.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class="words">%s</td></tr>' % (
+            escape(one["name"]), _percent(one["score"]),
+            "%s to %s" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "-", one["questions"],
+            "-" if one.get("cut_off") is None else one["cut_off"], one.get("median_tokens") or "-", _time(one.get("wall_seconds")),
+            one.get("tokens_per_second") or "-", escape(_state(one))))
+    out.append("</tbody></table></div>")
+    if summary.get("projected_hours"):
+        out.append('<p class="note">At the speed and reply lengths seen here, this model on this machine would need about: %s.</p>' % escape(
+            ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())))
+    out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s</p></section>' % (
+        escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown")))
+    out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
+               "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p></div></body></html>")
+    return "\n".join(out)
