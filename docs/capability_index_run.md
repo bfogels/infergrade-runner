@@ -61,6 +61,23 @@ processor and the disk, and the report says so. Without `--share-machine` a run 
 machine to be free and then ends; the same command continues it later. Terminal-Bench never runs beside another run. A model that needs both
 cards runs alone.
 
+## The index is a definition file
+
+`runtime/capability_index/<index name>.json` is the index: its four categories and the question each answers, the
+benchmarks in each, whether a benchmark is counted or only shown and why, its reply limit, context and floor, and the
+panel each tier asks. The run reads it and holds no list of its own. `describe` prints it as a tree:
+
+```bash
+python3 scripts/capability_index.py describe
+```
+
+Benchmarks age: models reach the top of them, or learn their questions. So a benchmark can be replaced without
+touching the rest. A change is a new file with a new index name, never an edit, and every report carries the name
+and the file's sha256. The file also states when a benchmark is taken in (cited in current model cards, room at both
+ends, one machine without the network, graded by code by an unmodified public harness, affordable, no prompt or
+scorer of our own) and when it is retired. A retired benchmark stays as a diagnostic for one version, so the old
+and the new number can be set side by side.
+
 ## Tiers
 
 A tier is a time budget. Every panel is fixed, and each is a draw from the same benchmark by a hash or by even

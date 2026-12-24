@@ -17,6 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
+import capability_index_definition as definition  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 
@@ -34,6 +35,59 @@ def lane_report(panel, metric, passed, tokens, limit, state="complete", slots=1,
             "summary": {"hit_token_cap": sum(item["hit_token_cap"] for item in items), "output_tokens": sum(tokens), "generation_seconds": wall,
                         "empty_answers": 0, "items_with_reasoning": len(items) if thought is None else thought,
                         "scores": {metric: {"passed": passed, "rate": passed / total, "wilson_95": index.wilson(passed, total)}} if state == "complete" else None}}
+
+
+class DefinitionTests(unittest.TestCase):
+    """The index is one data file. What the run works with comes from it, and a file that does not hang together is refused."""
+
+    def test_the_run_asks_what_the_definition_says(self):
+        found = definition.load()
+        self.assertEqual((found["index"], found["protocol"], index.INDEX, index.PROTOCOL), (definition.CURRENT, "reference_v1", definition.CURRENT, "reference_v1"))
+        self.assertEqual(index.index_of([])["definition_sha256"], found["sha256"])  # every report names the definition it was made with
+        self.assertEqual(list(index.CATEGORIES), ["reasoning_and_knowledge", "context_and_instructions", "coding", "tool_use"])
+        for tier, panels in index.TIERS.items():
+            for component, panel in panels.items():  # every panel is one the lane has, of the harness the definition names
+                self.assertEqual(lane.load_panel(panel)["harness"], index.COMPONENTS[component]["harness"], (tier, component))
+        self.assertEqual(lane.load_panel(index.ON_REQUEST["bfcl"])["benchmark"], "bfcl_multi_turn")
+        # Written out in the file, short in the code; a diagnostic carries its reason.
+        self.assertEqual((index.COMPONENTS["scicode"]["reply"], index.COMPONENTS["scicode"]["context"]), (16384, 49152))
+        self.assertEqual(index.COMPONENTS["bfcl_single"]["floor_strata"], ("irrelevance", "live_irrelevance"))
+        self.assertTrue(all(bool(one.get("diagnostic")) == bool(one.get("why_diagnostic")) for one in index.COMPONENTS.values()))
+        self.assertEqual(index.NOT_IN_THIS_RUN, {"tool_use": ["no counted benchmark yet"]})
+
+    def test_a_definition_that_does_not_hang_together_is_refused(self):
+        good = json.loads((definition.FOLDER / (definition.CURRENT + ".json")).read_text())
+        self.assertEqual(definition.problem_in(good, definition.CURRENT), "")
+        self.assertIn("not the definition", definition.problem_in(good, "capability-index-v9"))
+
+        def broken(change):
+            copy = json.loads(json.dumps(good))
+            change(copy)
+            return definition.problem_in(copy, definition.CURRENT)
+
+        self.assertIn("which the index does not have", broken(lambda d: d["components"]["ifbench"].update(category="speed")))
+        self.assertIn("a diagnostic with the reason why", broken(lambda d: d["components"]["ifbench"].update(role="diagnostic")))
+        self.assertIn("a diagnostic with the reason why", broken(lambda d: d["components"]["bfcl"].pop("why_diagnostic")))
+        self.assertIn("does not say what it measures", broken(lambda d: d["components"]["mrcr"].pop("measures")))
+        self.assertIn("is asked and is not a component", broken(lambda d: d["tiers"]["quick"]["panels"].update(gpqa="gpqa-1")))
+        self.assertIn("in no tier and not on request", broken(lambda d: d["on_request"].pop("terminal_bench")))
+        self.assertIn("both in a tier and on request", broken(lambda d: d["on_request"].update(ifbench={"flag": "--x"})))
+        # A category must have something counted, or say why it has nothing: here tool use gains no reason by losing it.
+        self.assertIn("needs a counted component, or the reason", broken(lambda d: d["categories"][3].pop("no_counted_component")))
+        self.assertIn("needs a counted component, or the reason", broken(lambda d: d["components"]["scicode"].update(role="diagnostic", why_diagnostic="x") or d["components"]["terminal_bench"].update(role="diagnostic", why_diagnostic="x")))
+        with self.assertRaises(definition.DefinitionError):
+            definition.load("capability-index-v9")
+
+    def test_the_index_can_be_read_as_a_tree(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(index.main(["describe"]), 0)
+        text = out.getvalue()
+        self.assertIn("Tool use: Can it get something done with tools?", text)
+        self.assertIn("no counted component: no counted benchmark yet", text)
+        self.assertIn("quick mmlu-pro-28-v1, standard mmlu-pro-compare-200-v1, full mmlu-pro-compare-1000-v1", text)
+        self.assertIn("on request, --terminal-bench TASKS", text)
+        self.assertIn("A benchmark is taken in when:", text)
 
 
 class PlanTests(unittest.TestCase):

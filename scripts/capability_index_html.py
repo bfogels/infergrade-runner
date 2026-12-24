@@ -11,10 +11,9 @@ from html import escape
 import math
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
-CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
-              "coding": "Coding", "tool_use": "Tool use"}
+import capability_index_definition as definition
 
-NO_COUNTED = {"tool_use": ["no counted benchmark yet"]}  # the same words as the text report (NOT_IN_THIS_RUN there)
+_, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())  # the same names and reasons as the text report
 STYLE = """
 .viz-root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink-2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
   --series:#257de0; --series-2:#f47230; --series-3:#00b894; --wash:#cce3fd; --ring:rgba(11,11,11,0.10); }

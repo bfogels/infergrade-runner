@@ -15,6 +15,7 @@ on:
       - "python/runner-core/src/infergrade/public_harness*.py"
       - "python/runner-core/src/infergrade/agent_tasks.py"
       - "runtime/public_harness/**"
+      - "runtime/capability_index/**"
 
 permissions:
   contents: read

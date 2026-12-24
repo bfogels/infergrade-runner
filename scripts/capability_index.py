@@ -35,6 +35,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
+import capability_index_definition as definition  # noqa: E402
 import capability_index_html  # noqa: E402
 import server_packet_a as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import agent_tasks  # noqa: E402
@@ -44,76 +45,20 @@ from infergrade.atomic_json import write_json_atomic  # noqa: E402
 from infergrade.process_locks import file_lock  # noqa: E402
 
 VERSION = "infergrade.capability_index_run.candidate_1"
-INDEX = "capability-index-v1.0-candidate.3"  # .3 no longer counts BFCL single-turn: it does not tell models apart
 HF = "https://huggingface.co/"
 
 # What is asked ---------------------------------------------------------------------------------------
-# The draft index (runtime/index_components/capability-index-v1.json) has four categories of equal weight, with
-# benchmarks of equal weight inside each. Only components that run here are listed. The index number is the
-# mean of the categories that were measured, and the report names what is missing.
-# `floor` is what guessing scores: for MMLU-Pro the mean of one over the number of choices on the pinned panel, for BBEH
-# mini the random baseline on its authors' leaderboard. A score at the floor says nothing about the model.
-COMPONENTS: Dict[str, Dict[str, Any]] = {
-    "ifbench": {"name": "IFBench", "category": "context_and_instructions", "metric": "prompt_level_loose",
-                "harness": "evalscope", "reply": 16384, "tokens_guess": 8000, "floor": 0.0},
-    "mmlu_pro": {"name": "MMLU-Pro", "category": "reasoning_and_knowledge", "metric": "correct",
-                 "harness": "inspect", "reply": 8192, "tokens_guess": 3000, "floor": 0.1125},
-    "bbeh_mini": {"name": "BBEH mini", "category": "reasoning_and_knowledge", "metric": "correct",
-                  "harness": "inspect", "reply": 16384, "tokens_guess": 14000, "floor": 0.084},
-    # OpenAI's MRCR with 8 needles, conversations of 16K to 32K tokens. The score is a similarity from 0 to 1, and a model
-    # that repeats a wrong one of the eight answers still scores about 0.19 (docs/mrcr.md). Long conversations are asked
-    # one at a time: reading them is most of the work, and several at once would need several times the memory.
-    "mrcr": {"name": "MRCR", "category": "context_and_instructions", "metric": "mrcr_score", "continuous": True, "one_at_a_time": True,
-             "harness": "evalscope", "reply": 8192, "tokens_guess": 6000, "floor": 0.19},
-    # SciCode: research problems of 1 to 15 steps, one Python function per step, tested in a container. The score is the
-    # share of steps passed, with scientific background on (docs/public_harness_lane.md). Whole problems are the sample,
-    # because steps build on each other. One conversation holds a whole problem, so the context is fixed and large: every
-    # earlier question and answer of the problem, without the earlier thinking, and the reply. At 8,192 tokens a small
-    # model was cut off in 12 of 23 steps and lost a third of its right ones, so a step gets 16,384.
-    "scicode": {"name": "SciCode", "category": "coding", "metric": "subproblems", "clustered": True, "one_at_a_time": True, "needs_docker": True,
-                "harness": "inspect", "reply": 16384, "context": 49152, "tokens_guess": 6500, "floor": 0.0},
-    # Terminal-Bench 2.1 through the agent-tasks lane: Harbor 0.30.0 starts each task in its own container, its Terminus 2
-    # agent works in it, and the task's own tests decide. Only on request (--terminal-bench): a task can take from 15
-    # minutes to hours, so it belongs to no tier. Linux on x86_64 with Docker only.
-    "terminal_bench": {"name": "Terminal-Bench", "category": "coding", "agent": True, "one_at_a_time": True, "needs_docker": True,
-                       "harness": "harbor", "reply": 8192, "context": 65536, "turns": 100, "tokens_guess": 60000, "floor": 0.0},
-    # BFCL single-turn: one request with tools on offer and one reply, checked against the benchmark's answer key by the
-    # harness's copy of the authors' matcher. Ten categories, the same number of items from each where there are enough.
-    # In two of them the right reply calls no tool, so a model that never calls one scores their share of the panel. That
-    # share is the floor here, read from the panel (docs/bfcl_single_turn.md). Asked one at a time, as the lane requires.
-    # A diagnostic since candidate.3: the benchmark's own list (April 2026) has a 1.7B model at 83% of the classic single
-    # requests and the best model at 91%, so a counted score would add noise to the index and no difference between models.
-    "bfcl_single": {"name": "BFCL single-turn", "category": "tool_use", "metric": "correct", "one_at_a_time": True, "diagnostic": True,
-                    "why_diagnostic": "it does not tell models apart. On the benchmark's own list a 1.7B model has 83% of the classic single requests and the best model 91%",
-                    "harness": "inspect", "reply": 8192, "tokens_guess": 800, "floor": 0.2, "floor_strata": ("irrelevance", "live_irrelevance")},
-    # BFCL multi-turn: whole conversations with tools. A diagnostic: its checker can fail good conversations, so the lane
-    # gives it weight 0 everywhere (docs/bfcl_multi_turn.md). Only on request (--tool-use-diagnostic), shown beside the
-    # index and never counted in it. About 400 replies that each read the whole conversation again.
-    "bfcl": {"name": "BFCL multi-turn", "category": "tool_use", "metric": "correct", "diagnostic": True, "one_at_a_time": True, "no_limit_curve": True,
-             "why_diagnostic": "its checker can fail good conversations",
-             "harness": "inspect", "reply": 8192, "context": 49152, "replies_per_item": 40, "tokens_guess": 15000, "floor": 0.0},
-}
-ON_REQUEST = {"bfcl": "bfcl-multi-turn-40-v1"}  # in no tier
-# The order in which a run asks, unless --components names another: the quickest first, so that most of a report is there
-# early. BBEH mini comes last of the tier's own: with thinking on, small models write to the reply limit on most of it.
-RUN_ORDER = ("mmlu_pro", "bfcl_single", "ifbench", "mrcr", "scicode", "bbeh_mini", "bfcl", "terminal_bench")
+# The index is data: runtime/capability_index/<index>.json names its categories, the benchmarks in each, whether each is
+# counted or only shown, its limits and floor, and the panel each tier asks (scripts/capability_index_definition.py).
+# A change to any of it is a new file and a new index name. `floor` is what a model scores without the skill, and
+# `tokens_guess` what a small model wrote for one question when measured.
+DEFINITION = definition.load()
+INDEX = DEFINITION["index"]
+COMPONENTS, TIERS, ON_REQUEST, RUN_ORDER, CATEGORIES, NOT_IN_THIS_RUN = definition.tables(DEFINITION)
 TERMINAL_BENCH = "terminal-bench-2.1:"  # how its panel is written in a run's setup, before sample_12, sample_30, all or one task's name
-# The draft's four categories weigh the same, and so do the benchmarks within one.
-CATEGORIES = {"reasoning_and_knowledge": "Reasoning and knowledge", "context_and_instructions": "Context and instructions",
-              "coding": "Coding", "tool_use": "Tool use"}
-NOT_IN_THIS_RUN: Dict[str, List[str]] = {"tool_use": ["no counted benchmark yet"]}  # a category for which no component exists yet, and why
 THINKING_LEFT = 0.01  # above this share of replies with thinking text inside the answer, a score is not counted
 CUT_OFF_MUCH = 0.10  # above this share of cut-off replies, the reply limit may decide the score
-# A tier is a time budget. Each panel is fixed, and the smaller ones are parts of the complete ones.
-TIERS: Dict[str, Dict[str, str]] = {
-    "quick": {"ifbench": "ifbench-30-v1", "mmlu_pro": "mmlu-pro-28-v1", "bbeh_mini": "bbeh-mini-46-v1", "mrcr": "mrcr-8needle-32k-24-v1",
-              "scicode": "scicode-6-v1", "bfcl_single": "bfcl-single-turn-40-v1"},
-    "standard": {"ifbench": "ifbench-100-v1", "mmlu_pro": "mmlu-pro-compare-200-v1", "bbeh_mini": "bbeh-mini-115-v1", "mrcr": "mrcr-8needle-32k-48-v1",
-                 "scicode": "scicode-20-v1", "bfcl_single": "bfcl-single-turn-120-v1"},
-    "full": {"ifbench": "ifbench-300-v1", "mmlu_pro": "mmlu-pro-compare-1000-v1", "bbeh_mini": "bbeh-mini-460-v1", "mrcr": "mrcr-8needle-32k-v1",
-             "scicode": "scicode-59-v1", "bfcl_single": "bfcl-single-turn-360-v1"},
-}
-PROTOCOL = "reference_v1"  # thinking on, the sampler from the model's card
+PROTOCOL = DEFINITION["protocol"]  # reference_v1: thinking on, the sampler from the model's card
 PROMPT_ROOM = 8192  # context beside the reply, for the question and the chat template
 LONG_PROMPT_MARGIN = 1.2  # a panel that records its lengths counts them with o200k_base; a model's own tokenizer may need more
 REQUEST_SECONDS = 3600  # the longest silence of one request
@@ -722,7 +667,7 @@ def index_of(results: List[Mapping[str, Any]]) -> Dict[str, Any]:
             # Each component's questions are an independent sample, and each reply is one draw of the model.
             error = math.sqrt(sum(one["error"] ** 2 for one in ones)) / len(ones)
             categories[name] = {"exact": 100 * value, "error": error, "components": [one["component"] for one in ones]}
-    index: Dict[str, Any] = {"index": INDEX, "value": None, "interval": None,
+    index: Dict[str, Any] = {"index": INDEX, "definition_sha256": DEFINITION["sha256"], "value": None, "interval": None,
                              "components_counted": [one["component"] for one in counted],
                              "components_missing": [one["component"] for one in results if not one["counted"] and not one["diagnostic"]],
                              "diagnostics": [one["component"] for one in results if one["diagnostic"]],
@@ -908,7 +853,7 @@ def chosen(args: argparse.Namespace, say: Callable[[str], None] = lambda line: N
     if getattr(args, "tool_use_diagnostic", False):
         panels["bfcl"] = ON_REQUEST["bfcl"]
     names = [name.strip() for name in args.components.split(",")] if args.components else sorted(panels, key=RUN_ORDER.index)
-    flags = {"terminal_bench": "--terminal-bench TASKS", "bfcl": "--tool-use-diagnostic"}
+    flags = {name: one["flag"] for name, one in DEFINITION["on_request"].items()}
     for name, flag in flags.items():
         if name in names and name not in panels:
             raise IndexError_("%s runs only with %s" % (name, flag))
@@ -1256,7 +1201,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     both.add_argument("runs", nargs="+", metavar="RUN", help="Folders of finished index runs with the same tier and limits.")
     both.add_argument("--json", help="Also write the differences to this file.")
     both.add_argument("--html", help="Also write one page with the models side by side to this file.")
+    commands.add_parser("describe", help="Print the index: its categories, the benchmarks in each, and what every tier asks.")
     args = parser.parse_args(argv)
+    if args.command == "describe":
+        print(definition.described(DEFINITION))
+        return 0
     try:
         return {"plan": plan, "run": run, "report": report, "compare": compare}[args.command](args)
     except (IndexError_, lane.HarnessError, packet.PacketError) as error:
