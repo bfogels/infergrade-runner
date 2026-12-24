@@ -291,15 +291,16 @@ def context_for(reply: int, panel: Optional[Mapping[str, Any]] = None) -> int:
 
 
 def request_for(component: str, panel: str, model: Mapping[str, Any], found: Mapping[str, str], kind: str,
-                slots: int, seed: int, reply: int, hours: float) -> Dict[str, Any]:
+                slots: int, seed: int, reply: int, hours: float, turns: Optional[int] = None, free_disk: int = 30) -> Dict[str, Any]:
     if COMPONENTS[component].get("agent"):
         spec, tasks = COMPONENTS[component], size_of(component, panel)
         return {"request_version": agent_tasks.REQUEST_VERSION, "tasks": panel[len(TERMINAL_BENCH):], "trials": 1, "protocol": PROTOCOL,
                 "model": {"label": model["label"], "path": found["model"], "sha256": found["model_sha256"]},
                 "server": {"mode": "managed", "binary": found["server"], "binary_sha256": found["server_sha256"],
                            "context_tokens": spec["context"], "gpu_layers": 0 if kind == "cpu" else 99},
-                "limits": {"turns_per_task": spec["turns"], "output_tokens_per_reply": reply, "total_output_tokens": min(50_000_000, tasks * spec["turns"] * reply),
-                           "wall_seconds": int(hours * 3600), "time_multiplier": 1, "free_disk_gb": 30},
+                "limits": {"turns_per_task": turns or spec["turns"], "output_tokens_per_reply": reply,
+                           "total_output_tokens": min(50_000_000, tasks * (turns or spec["turns"]) * reply),
+                           "wall_seconds": int(hours * 3600), "time_multiplier": 1, "free_disk_gb": free_disk},
                 "sampler": model["sampler"]}
     pinned = lane.load_panel(panel)
     count = scheduled(pinned)
@@ -832,12 +833,13 @@ def run(args: argparse.Namespace) -> int:
     setup = {"tier": args.tier, "panels": panels, "protocol": PROTOCOL, "seed": args.seed, "slots": slots, "cards": cards,
              "reply_limits": {name: limits[name] for name in panels}, "runtime": found["runtime"], "server_sha256": found["server_sha256"],
              "model": {"label": model["label"], "sha256": found["model_sha256"], "file": Path(found["model"]).name, "sampler": model["sampler"]},
-             "machine": machine(kind), "commit": commit(), "shared_machine": shared}
+             "machine": machine(kind), "commit": commit(), "shared_machine": shared,
+             **({"terminal_bench_turns": args.terminal_bench_turns} if args.terminal_bench_turns and "terminal_bench" in panels else {})}
     saved = output / "index-run.json"
     if saved.is_file():
         before = json.loads(saved.read_text(encoding="utf-8"))["setup"]
-        same = ("tier", "seed", "slots", "cards", "server_sha256")
-        if any(before.get(key) != setup[key] for key in same) or before["model"]["sha256"] != setup["model"]["sha256"] \
+        same = ("tier", "seed", "slots", "cards", "server_sha256", "terminal_bench_turns")
+        if any(before.get(key) != setup.get(key) for key in same) or before["model"]["sha256"] != setup["model"]["sha256"] \
                 or any(before["reply_limits"].get(name) not in (None, limit) for name, limit in setup["reply_limits"].items()):
             raise IndexError_("%s holds a run with another setup. Choose another --output, or the same options as before" % output)
         setup["panels"] = {**before["panels"], **panels}
@@ -850,7 +852,7 @@ def run(args: argparse.Namespace) -> int:
         if component in unprepared:
             notes[component] = {"outcome": None, "regrade": None, "problem": unprepared[component]}
         else:
-            request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours)
+            request = request_for(component, panel, model, found, kind, slots, args.seed, limits[component], args.hours, args.terminal_bench_turns, args.terminal_bench_free_disk)
             notes[component] = (run_agent if COMPONENTS[component].get("agent") else run_component)(output / "runs" / component, request, cards, say, cache, shared)
         write_json_atomic(str(saved), {"version": VERSION, "setup": setup, "notes": notes})
         summary = write_report(output, setup, notes)
@@ -982,6 +984,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             sub.add_argument("--seed", type=int, default=1)
             sub.add_argument("--hours", type=float, default=12.0, help="Most hours for one component. Default 12.")
             sub.add_argument("--server-binary", help="A llama-server to use in place of the pinned one.")
+            sub.add_argument("--terminal-bench-turns", type=int, metavar="N", help="Most agent turns for one Terminal-Bench task. Default 100. "
+                                                                                "Fewer is another measurement; it is for rehearsals.")
+            sub.add_argument("--terminal-bench-free-disk", type=int, default=30, metavar="GB", help="Free disk that Terminal-Bench keeps for task images. Default 30.")
             sub.add_argument("--share-machine", action="store_true", help="Start although another index run is using other cards. Give each run its own --cards. "
                                                                           "Times measured this way are no timing evidence.")
     shown = commands.add_parser("report")

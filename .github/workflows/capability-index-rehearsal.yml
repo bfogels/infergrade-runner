@@ -102,3 +102,38 @@ jobs:
             ${{ runner.temp }}/index/index-report.txt
             ${{ runner.temp }}/index/index-report.json
           retention-days: 14
+
+  terminal-bench:
+    name: One Terminal-Bench task on a CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # Real Harbor, a real task container and a real small model, with three short agent turns. The task cannot be
+      # solved that way: this proves that the index run starts the agent-tasks lane and reads its result back.
+      - name: One task, three turns
+        run: |
+          code=0
+          python3 scripts/capability_index.py run --model lfm3-1.7b --tier quick --components terminal_bench \
+            --terminal-bench log-summary-date-ranges --terminal-bench-turns 3 --terminal-bench-free-disk 5 \
+            --reply-limit terminal_bench=256 --hours 1 \
+            --output "$RUNNER_TEMP/index" || code=$?
+          echo "exit $code"
+          cat "$RUNNER_TEMP/index/index-report.txt"
+          jq -e '(.components | length) == 1 and .components[0].component == "terminal_bench" and .components[0].questions == 1
+                 and (.components[0].problem == null) and .components[0].answered == 1' "$RUNNER_TEMP/index/index-report.json"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: capability-index-rehearsal-terminal-bench
+          path: |
+            ${{ runner.temp }}/index/index-report.txt
+            ${{ runner.temp }}/index/index-report.json
+            ${{ runner.temp }}/index/runs/terminal_bench/report.json
+          retention-days: 14
