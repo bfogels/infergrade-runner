@@ -1,0 +1,152 @@
+# How much of a score depends on the reply limit? (experimental)
+
+A thinking model writes thousands of tokens before it answers. A reply that reaches its limit first has no
+answer and counts as wrong, so for such a model a score is partly a measure of the limit, and people who
+run local models choose that limit themselves. `scripts/reply_budget.py` answers one question: how much of
+this model's score on a benchmark depends on how many tokens a reply may take?
+
+It asks the same questions under several reply limits, a ladder, and sets the rungs side by side:
+
+```
+GPQA Diamond  (gpqa-diamond-50-v1, 50 questions; the index asks it with 16,384 tokens and counts it)
+  RESULT   At 16,384 tokens 16 of 50 replies ran out and the score was 62.0%. At 32,768 tokens 5 ran out, and the
+           score rose to 74.0% (difference +12.0 points, 95% interval +4.0 to +23.8 on the same 50 questions).
+           More budget than 32,768 tokens was not measured.
+```
+
+Those figures are from a stand-in, not from a model.
+
+## What it is not
+
+- **Not a recommendation.** It says what each limit scored and cost. Which limit is right depends on what
+  the tokens and the waiting are worth to you.
+- **Not a capability score.** The [capability index](capability_index_run.md) asks each benchmark with one
+  limit. This shows what that choice does to one model.
+- **Not general.** A result holds for this model file, this sampler, this seed and these questions.
+- **Not above the highest rung.** What more budget than that gains was not measured, and is never guessed.
+
+## Run a ladder
+
+```bash
+python3 scripts/reply_budget.py plan --model spark-x2.6-4b --panels gpqa-diamond-50-v1   # what would be asked; starts nothing
+python3 scripts/reply_budget.py run  --model spark-x2.6-4b --panels gpqa-diamond-50-v1 --limits 8192,16384,32768
+```
+
+`--model` is what the [index run](capability_index_run.md) takes: a listed model, a GGUF file with
+`--sampler` and `--sampler-source`, or a model JSON file. `--panels` names one panel for each benchmark.
+Without `--limits` the ladder is the index's own limit for that benchmark, half of it and double it.
+
+Each rung is a run of its own through the [public benchmark lane](public_harness_lane.md), with exactly the
+request that the index run would send for that limit: thinking on, the makers' sampler (`reference_v1`),
+the same seed on every rung, and the context that the index sizes for the limit. The report is written to
+`budget-report.txt`, `.json` and `.html` in the ladder's folder after every rung.
+
+- **One question at a time**, unless `--slots` says otherwise. Then a larger limit continues the same
+  replies, and a difference between two rungs is what the limit did. With several at once a ladder is
+  faster, but each rung is another draw of the replies (see below), and the luck of the draw is in every
+  difference.
+- **Stop and continue.** Ctrl-C stops it, and the same command continues. A finished rung is not asked
+  again. A later call with another `--limits` or another panel adds rungs to the same folder. A folder
+  takes no other model, seed, number at once, cards, `--hours` or server.
+- `plan` prints every rung with its context, a guess of its tokens and the most it can write. The guess is
+  the index's figure for a small model and is the same for every rung, so read the upper figure too.
+
+It uses the pinned llama-server and the harnesses of the index run, and needs the GPU to itself.
+
+## Report from runs you already have
+
+```bash
+python3 scripts/reply_budget.py report --output budget-runs/spark-x2.6-4b-q4_k_m        # a ladder's folder, again
+python3 scripts/reply_budget.py report --runs index-runs/a/runs/gpqa_diamond runs/gpqa-32k --output budget
+```
+
+`--runs` takes finished and regraded runs of the lane, such as the component folders of index runs: one
+model, sorted into panels and limits by what each run says it asked. No model is asked.
+
+## Read a result
+
+For each rung:
+
+| Column | Means |
+|---|---|
+| score, 95% interval | The harness's score at that limit, as the index run reads it. A reply that ran out counts as the harness graded it, nearly always wrong |
+| ran out | Replies that reached the limit. The line under the table says how many of them were still thinking, with no answer text at all |
+| reached, right of those | Replies that ended on their own, and how many of those were right. **A diagnostic, biased by which questions got answered**: the replies that ran out are not a random part of the questions, so this is not what a larger limit would score |
+| med. tok, p90 tok, tok/quest. | The median and the 90th percentile of a reply's length, and all tokens written divided by the questions. Thinking is included |
+| time/quest. | The run's time divided by the questions, on this machine |
+| thinking chars | The median length of a reply's thinking text. The lane records its characters, not its tokens |
+
+Between two neighbouring rungs, on the same questions: the difference with its interval, the questions that
+changed, and where the change came from. Of the replies that had run out, how many ended under the larger
+limit and how many became right. Of the replies that had ended, how many are the same reply under the larger
+limit: same text, same length, same thinking. A changed grade among those is not the limit's doing.
+
+A difference is "not told apart from no change" when its interval includes zero, or when the exact check
+does not confirm what the interval says.
+
+## Measured and derived
+
+A **measured** point is a run with that limit. A **derived** point costs nothing: it is worked out from one
+run's token counts, as the index report's table "would a smaller reply limit have changed the score" does.
+A reply counts at a smaller limit only if it ended within that many tokens. So the lowest rung also shows
+the curve beneath it. Every figure says which of the two it is, and the page draws measured points filled
+and derived ones hollow.
+
+Is a derived point what a run at that limit would score? Only if a smaller limit gives the same replies
+cut short. The lane sends the same seed and sampler with every question, and the reply limit is not part of
+what is drawn, so on one machine and server build it should. llama-server does not log the seed, so no run
+can prove it. Every report therefore checks it on its own rungs: each reply that had ended under the
+smaller limit must be the same reply under the larger one, and the score derived for the smaller limit from
+the larger run is set against the score measured there, question by question.
+
+What runs on disk showed when this was built, none of them through this command:
+
+| Runs | Finding |
+|---|---|
+| LFM3-1.7B on an Apple GPU, one at a time, temperature 0.1: the same limit twice | 122 of 122 replies the same on IFBench, MMLU-Pro, MRCR and BFCL single-turn |
+| The same model on SciCode, 8,192 against 16,384 tokens a step, one at a time | All 10 steps that ended under 8,192 were the same reply at 16,384. The 5 that were cut off went on, three of them to an end |
+| The same model on MMLU-Pro, 1,024 with two at once against 8,192 one at a time | Of 5 replies that ended under 1,024 tokens, 4 were the same reply and 1 was not |
+| Spark-X2.6-4B on IFBench on rented cards, four at once | The 16,384 run derives 8 of 30 right and 20 replies not ended at 8,192. A separate run at 8,192 scored 8 of 30 with 20 cut off. Only the totals could be compared |
+
+So one at a time, a smaller limit gave the same replies cut short. With several at once it did not always,
+as the lane's guide says. Not shown yet: a model at temperature 1.0 on NVIDIA cards, where a tiny numeric
+difference can change a long reply. The first ladder there will say.
+
+A derived point cannot see a cut-off reply that the harness grades right all the same, so it can be too low,
+and it says nothing above its run's own limit.
+
+## Which benchmarks
+
+A ladder needs one reply for each question, because a limit bounds a reply.
+
+| Benchmark | Ladder |
+|---|---|
+| GPQA Diamond, IFBench, MMLU-Pro, BBEH mini, BFCL single-turn | Yes |
+| LiveCodeBench | Yes, with its programs tested in a sandbox, as in the index run |
+| MRCR | Yes. Its answers are short, so a limit only matters while the model thinks. Its score runs from 0 to 1, so a difference is resampled by question and has an interval only if ten or more scores changed |
+| tau2 retail, BFCL multi-turn, AutomationBench, SciCode, Terminal-Bench | No. One item is many replies, the limit bounds each of them, and the lane records lengths for the whole item only |
+
+## What is refused
+
+Two rungs are paired only if nothing but the limit differs, by the rules of `public-benchmark compare`:
+the same model file, protocol, sampler, seed, number at once, harness, Runner version, server build and chat
+template. The context differs by design, because the index sizes it for the limit. A pair that is refused
+still shows both rungs, with the reason. Runs of two model files, and two runs of one panel with the same
+limit, are refused altogether. A rung without a finished and regraded run has no score.
+
+## How the numbers are made
+
+Nothing here is new statistics, and nothing here reads a reply or grades. A rung's score, interval and counts
+are the index run's own reading of the lane's report. The interval of a difference is Tango's score interval
+for paired answers ([paired difference](paired_difference.md)), and a gain or a loss counts only if the exact
+p-value carries it too, as in [setup effects](setup_effects.md).
+
+An interval treats the questions as a random draw from questions like them. Where two rungs hold the same
+replies it covers the choice of questions alone. Where they are separate draws it also holds the luck of
+both. It does not cover what a whole run shares, such as a busy machine.
+
+## Not here yet
+
+- Nobody has run `run` on a real model yet. Its tests replace the lane with a stand-in.
+- One seed. More seeds would say how much of a score at one limit is the luck of the draw.
+- No estimate of a rung's tokens from the rung below it. `plan` gives a guess and an upper figure.
