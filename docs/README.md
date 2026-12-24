@@ -53,6 +53,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Run the capability index (experimental candidate)](capability_index_run.md)
 - [Which benchmarks do new model cards cite? (experimental)](benchmark_citations.md)
 - [What another setup of the same model loses (experimental)](setup_effects.md)
+- [Reply budget: how much of a score depends on the reply limit (experimental)](reply_budget.md)
 - [Speed grid: how fast this machine runs a model, and what fits (experimental)](speed_grid.md)
 - [Server session: one command runs a queue of these on the two-GPU server (experimental)](server_session.md)
 - [MRCR as a long-context component (experimental)](mrcr.md)
