@@ -34,6 +34,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Capability Benchmarks](capability_benchmarks.md)
 - [Reading benchmark coverage](coverage_expansion_v0_3_5.md)
 - [Paired difference (experimental)](paired_difference.md)
+- [Planned comparison of several setups (experimental)](planned_comparison.md)
 - [Public benchmark lane (experimental)](public_harness_lane.md)
 - [HELMET fixed-passage questions (experimental)](helmet_rag.md)
 - [BFCL multi-turn and the audit of its checker (experimental)](bfcl_multi_turn.md)
