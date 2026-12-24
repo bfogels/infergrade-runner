@@ -119,6 +119,25 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([row["sent_sha256"] for row in rows], [lcb.sent_digest(QUESTION), lcb.sent_digest(other)])
         self.assertEqual(self.kept.read_text().count("\n"), 2)
 
+    def test_nothing_the_model_wrote_reaches_the_harness_in_any_field_of_an_answer(self):
+        """A review found three more places than the message: logprobs, a legacy text field and a server's own copy of the reply."""
+        secret = "print('the model wrote this')"
+        answer = {"id": "chatcmpl-9", "object": "chat.completion", "created": 1700000000, "model": "org/model-q4.gguf", "system_fingerprint": secret, "__verbose": {"content": secret},
+                  "timings": {"predicted_n": 7, "note": secret}, secret: 1,
+                  "choices": [{"index": 0, "finish_reason": "length", "text": secret, "logprobs": {"content": [{"token": secret, "logprob": -0.1, "top_logprobs": [{"token": secret}]}]},
+                               "message": {"role": "assistant", "content": secret, "reasoning_content": secret, "refusal": secret, "tool_calls": [{"function": {"arguments": secret}}]}}],
+                  "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16, "note": secret, "completion_tokens_details": {"reasoning_tokens": 2, "text": secret}}}
+        self.says = [(200, answer)]
+        with sandbox.relay(self.upstream, self.kept, 30) as base:
+            code, got = post(base, {"messages": QUESTION})
+        self.assertEqual((code, got), (200, {"id": "chatcmpl-9", "object": "chat.completion", "created": 1700000000, "model": "org/model-q4.gguf", "choices": [
+            {"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "total_tokens": 16}}))
+        self.assertEqual(lane._jsonl(self.kept)[0]["response"], answer)  # the kept answer is whole
+        # Names that are no short names, and counts that are no counts, are left out and never passed on.
+        odd = {"id": secret, "model": ["m"], "created": "now", "choices": [{"finish_reason": secret, "message": {"content": "x"}}], "usage": {"prompt_tokens": "9", "completion_tokens": 7.5}}
+        self.assertEqual(sandbox._stand_in(odd), {"id": "", "object": "chat.completion", "created": 0, "model": "", "choices": [
+            {"index": 0, "finish_reason": None, "message": {"role": "assistant", "content": sandbox.PLACEHOLDER}}]})
+
     def test_the_placeholder_holds_no_code_for_the_harness_to_run(self):
         lines = sandbox.PLACEHOLDER.split("\n")
         fences = [number for number, line in enumerate(lines) if "```" in line]  # as the harness looks for code: between the last two fence lines

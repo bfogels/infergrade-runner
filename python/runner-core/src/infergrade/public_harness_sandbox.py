@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -184,8 +185,19 @@ def verified(cache: Path, harness: Path) -> Dict[str, Any]:
 # Pass 1: the relay -----------------------------------------------------------------------
 
 def _stand_in(answer: Mapping[str, Any]) -> Dict[str, Any]:
-    """The server's answer with a placeholder where the reply was. Length, ending and everything else stay."""
-    return {**answer, "choices": [{**choice, "message": {"role": "assistant", "content": PLACEHOLDER}} for choice in answer["choices"]]}
+    """What the harness gets in place of the server's answer: a placeholder as the reply, and the answer's length, ending and name.
+
+    Built from named fields only. An answer can carry what the model wrote in more places than its message: token by
+    token beside their probabilities, in an older `text` field, or in a server's own copy of the whole reply.
+    """
+    def word(value: Any, default: Any) -> Any:  # a short name that the server chose, never text of a reply
+        return value if isinstance(value, str) and re.fullmatch(r"[\w.:/@+-]{1,200}", value) else default
+    used = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
+    counted = {name: used[name] for name in ("prompt_tokens", "completion_tokens", "total_tokens") if type(used.get(name)) is int}
+    choices = [{"index": place, "finish_reason": word(choice.get("finish_reason"), None), "message": {"role": "assistant", "content": PLACEHOLDER}}
+               for place, choice in enumerate(answer["choices"])]
+    return {"id": word(answer.get("id"), ""), "object": "chat.completion", "created": answer["created"] if type(answer.get("created")) is int else 0,
+            "model": word(answer.get("model"), ""), "choices": choices, **({"usage": counted} if counted else {})}
 
 
 def _is_answer(found: Any) -> bool:
