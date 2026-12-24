@@ -23,7 +23,7 @@ import speed_grid as grid  # noqa: E402
 from infergrade import endpoint_performance as perf  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade.memory_fit import GIB, MIB  # noqa: E402
-from test_context_capacity import LLAMA, write_gguf  # noqa: E402 - 131,072 bytes of context cache per token, trained for 32,768
+from test_context_capacity import LLAMA, SPARK, SPARK_MEASURED, SPARK_SIZE, write_gguf  # noqa: E402 - LLAMA: 131,072 bytes of context cache per token, trained for 32,768
 
 FOUND = {"server": "/s", "server_sha256": "1" * 64, "model": "/m.gguf", "model_sha256": "2" * 64}
 CARDS = [{"index": str(number), "name": "NVIDIA GeForce RTX 4090", "memory.total": "24564", "driver_version": "595.71.05"} for number in (0, 1)]
@@ -148,6 +148,28 @@ class PlanTests(unittest.TestCase):
         self.assertIn("sliding_window_attention", said["why"])
         self.assertEqual(grid.estimates(str(Path(self.file).with_name("absent.gguf")), GIB, [1])["status"], "refused")
         self.assertEqual(grid.estimate_words(said), "no estimate")
+
+    def test_a_file_with_sliding_window_layers_is_estimated_as_the_server_allocates_it(self):
+        # The header of the real Spark-X2.6-4B file and the cells of its first run on one RTX 4090, from the server's own log.
+        windowed = write_gguf(os.path.dirname(self.file), SPARK, "spark.gguf")
+        with open(windowed, "ab") as handle:
+            handle.truncate(SPARK_SIZE)
+        plan = grid.estimates(windowed, 24564 * MIB, [1, 2, 4, 8])
+        self.assertEqual((plan["status"], plan["cache_layout_policy"]), ("estimated", "context_cache_layout_v2"))
+        for context, parallel, buffers_mib, cache_mib in SPARK_MEASURED:
+            said = grid.predicted(plan, context, parallel)
+            self.assertEqual((said["verdict"], said["kv_cache_bytes"], said["policy"]), ("fits", cache_mib * MIB, "context_cache_layout_v2"), (context, parallel))
+            self.assertTrue(said["low_bytes"] < buffers_mib * MIB < said["high_bytes"], (context, parallel))
+        # The cell that did not load, "failed to allocate buffer for kv cache", is ruled out before anything starts.
+        setup = {"contexts": [8192, 32768, 1048576], "parallel": [1, 2, 4, 8], "reply_tokens": 256, "quick": False}
+        cells = {cell["cell"]: cell for cell in grid.planned(setup, plan)}
+        self.assertEqual(cells["1048576x1"]["predicted"]["verdict"], "does_not_fit")
+        self.assertIn("the estimate needs at least 38.8 GiB and the budget is 24.0 GiB", grid.why_not_tried(cells["1048576x1"], {}, False))
+        self.assertEqual(grid.estimate_words(cells["32768x8"]["predicted"]), "fits (12.5 to 13.3 GiB)")
+        # A plan kept from before the policy was named is the first policy's, with the figures it always had.
+        old = grid.estimates(self.file, 4 * GIB, [2])
+        del old["cache_layout_policy"]
+        self.assertEqual((grid.predicted(old, 8192, 2)["kv_cache_bytes"], grid.predicted(old, 8192, 2)["policy"]), (2 * GIB, "context_cache_layout_v1"))
 
     def test_a_cell_that_cannot_fit_is_not_loaded(self):
         setup = {"contexts": [8192, 16384], "parallel": [1, 2, 4], "reply_tokens": 256, "quick": True}
@@ -351,6 +373,9 @@ class RunTests(unittest.TestCase):
         self.assertRegex(text, r"8,192 +2 +yes +fits \(2\.3 to 3\.0 GiB\) +0\.40 s +0\.40 s +50\.0 +\d+\.\d +0\.55 s \* +6 of 6")
         self.assertIn("8,192 x 2  6,000 tokens in 0.40 s, 15,000 tokens a second. At that rate the whole context takes 0.55 s.", text)
         self.assertIn("They say nothing about how\ncapable the model is.", text)
+        # The report names the policy that made the estimate.
+        self.assertIn("Estimates are context_capacity's, from the file's header (context_cache_layout_v1)", text)
+        self.assertEqual(self.summary()["estimate"]["cache_layout_policy"], "context_cache_layout_v1")
 
     def test_without_cards_to_read_the_servers_own_buffers_stand_beside_the_estimate(self):
         self.kind = "metal"
