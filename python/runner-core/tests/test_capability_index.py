@@ -17,7 +17,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import capability_index as index  # noqa: E402
+import capability_index_batch as batch  # noqa: E402
 import capability_index_definition as definition  # noqa: E402
+from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402
 from infergrade import public_harness_documents as documents  # noqa: E402
 
@@ -283,6 +285,47 @@ class PlanTests(unittest.TestCase):
         # Both harnesses are installed first, then MRCR's own data file is fetched by its panel.
         self.assertEqual([call.kwargs for call in harness.call_args_list],
                          [{"name": "evalscope"}, {"name": "inspect"}, {"name": "evalscope", "panels": ("mrcr-8needle-32k-24-v1",)}])
+        self.assertEqual({call.args[1] for call in harness.call_args_list}, {None})  # no Python was named, so the lane looks for one
+        # A Python named with --python is the one every harness is built with.
+        with mock.patch.object(index.lane, "prepare", return_value=Path("/home")) as harness:
+            self.assertEqual(index.prepare({"ifbench": "ifbench-30-v1", "mrcr": "mrcr-8needle-32k-24-v1"}, lambda line: None, python="/opt/python3.12"), {})
+        self.assertEqual([call.args[1] for call in harness.call_args_list], ["/opt/python3.12"] * 2)
+
+    def test_a_machine_without_a_python_for_the_benchmark_tools_is_told_what_to_do(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            refuse = mock.patch.object(index.lane, "_python_for", side_effect=lane.HarnessError("the harness needs Python 3.11 to 3.13; pass one with --python"))
+            # Stock Ubuntu 22.04: python3 is 3.10 and there is no newer one. The sentence says what is there, what will do, and how to name it.
+            with refuse, mock.patch.object(index.sys, "version_info", (3, 10, 12, "final", 0)):
+                said = index.harness_python_problem({"inspect", "evalscope"}, None, cache)
+            self.assertEqual(said, "the benchmark tools (EvalScope) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10 "
+                                   "and there is no python3.11, python3.12 or python3.13 on the PATH. Any Python 3.11 to 3.13 will do, and it need not be the "
+                                   "system's python3. Install one and run this again, or give the path of one that is there: --python /path/to/python3.13")
+            # A --python that is too old, or no Python at all, is named as what it is.
+            with refuse, mock.patch.object(index, "python_version", return_value="3.10"):
+                self.assertIn("and --python /usr/bin/python3 is Python 3.10. Any Python 3.11 to 3.13 will do", index.harness_python_problem({"inspect"}, "/usr/bin/python3", cache))
+            with refuse:
+                self.assertIn("and --python /no/such/python is not a Python that runs.", index.harness_python_problem({"inspect"}, "/no/such/python", cache))
+                self.assertIn("the benchmark tools (Harbor) need Python 3.12 to 3.13", index.harness_python_problem({"harbor"}, None, cache))
+            self.assertEqual(index.python_version(sys.executable), "%d.%d" % sys.version_info[:2])
+            self.assertIsNone(index.python_version("/no/such/python"))
+            # A Python that fits and cannot make an environment: Debian and Ubuntu keep that in a package of its own.
+            done = subprocess.CompletedProcess([], 1)
+            with mock.patch.object(index.lane, "_python_for", return_value="/usr/bin/python3.11"), mock.patch.object(index.shutil, "which", return_value=None), \
+                    mock.patch.object(index.subprocess, "run", return_value=done), mock.patch.object(index, "python_version", return_value="3.11"):
+                said = index.harness_python_problem({"inspect"}, None, cache)
+            self.assertIn("would be installed with /usr/bin/python3.11, but that Python cannot make an environment for them", said)
+            self.assertIn("On Debian and Ubuntu that is the package python3.11-venv. Install it, or install uv", said)
+            # With a Python that fits there is nothing to say, and a harness that is already installed needs none.
+            with mock.patch.object(index.lane, "_python_for", return_value=sys.executable), mock.patch.object(index.shutil, "which", return_value="/usr/bin/uv"):
+                self.assertIsNone(index.harness_python_problem({"inspect", "evalscope"}, None, cache))
+            for name in ("inspect", "evalscope"):
+                home = lane.harness_home(lane.harness_pins(lane.load_pins(), name), cache)
+                home.mkdir(parents=True)
+                (home / "ready.json").write_text("{}")
+            with mock.patch.object(index.lane, "_python_for", side_effect=AssertionError("looked for a Python that nothing needs")):
+                self.assertIsNone(index.harness_python_problem({"inspect", "evalscope"}, None, cache))
 
     def test_without_docker_the_coding_component_is_left_out_and_said_so_or_refused_when_asked_for(self):
         out = io.StringIO()
@@ -300,6 +343,12 @@ class ReportTests(unittest.TestCase):
         (target / "report.json").write_text(json.dumps(report), encoding="utf-8")
         if regrade is not None and report["state"] == "complete":  # as the lane leaves it after `rescore`
             (target / "rescore.json").write_text(json.dumps({"harness_regrade_identical": regrade, "authors_scorer_identical": True if component == "ifbench" else None}))
+
+    def save(self, folder, setup, notes=None):
+        """A run folder as `run` leaves it: the saved run, and the report written from it."""
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index-run.json").write_text(json.dumps({"version": index.VERSION, "setup": setup, "notes": notes or {}}), encoding="utf-8")
+        return index.write_report(folder, setup, notes or {})
 
     def setup(self, tier="quick", components=("ifbench", "mmlu_pro", "bbeh_mini")):
         return {"tier": tier, "panels": {name: index.TIERS[tier][name] for name in components if name in index.TIERS[tier]}, "seed": 1, "slots": 4, "cards": "0", "runtime": "llama", "commit": "abc",
@@ -464,7 +513,9 @@ class ReportTests(unittest.TestCase):
             self.write(folder / "alone", "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
             alone = index.write_report(folder / "alone", self.setup(components=("bfcl_single",)), {})
             self.assertEqual((alone["index"]["value"], alone["index"]["components_missing"]), (None, []))
-            self.assertIn("INDEX     none: this run holds diagnostics only", (folder / "alone" / "index-report.txt").read_text())
+            self.assertIn("INDEX     none: no component is counted (BFCL single-turn: a diagnostic)", (folder / "alone" / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. BFCL single-turn: a diagnostic.", (folder / "alone" / "index-report.html").read_text())
+            self.assertNotIn("has a score yet", (folder / "alone" / "index-report.html").read_text())
             self.assertIn("not measured: no counted benchmark yet. Diagnostic, not counted: BFCL single-turn 75.0%", (folder / "index-report.html").read_text())
             self.assertNotIn("never calling a tool", text)
             # At the floor, the report says what the floor is: two of the ten categories want no call.
@@ -513,13 +564,21 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("tool_use", summary["index"]["categories"])
             text = (folder / "index-report.txt").read_text()
             self.assertIn("Tool use                       -   not measured (no counted benchmark yet). Diagnostic only, not counted: BFCL multi-turn 75.0%", text)
-            self.assertIn("1 of the tier's 6 components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode, BFCL single-turn", text)
+            # The headline counts what is counted: one of the tier's five. Diagnostics are named apart.
+            self.assertIn("1 of the tier's 5 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode\n", text)
+            self.assertIn("          Shown beside the index and never counted: BFCL multi-turn 75.0%\n", text)
+            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
             self.assertIn("diagnostic, not counted", text)
             self.assertIn("a diagnostic, shown and never counted in the index", text)
             self.assertIn("Diagnostic, not counted: BFCL multi-turn 75.0%", (folder / "index-report.html").read_text())
-            # Even a component that forgot to say so is held back by the lane's own list.
-            with mock.patch.dict(index.COMPONENTS["bfcl"], {"diagnostic": False}):
-                self.assertFalse(index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})["counted"])
+            # Even a component that forgot to say so is held back by the lane's own list, and the report says who holds it back.
+            forgot = {key: value for key, value in index.COMPONENTS["bfcl"].items() if key not in ("diagnostic", "why_diagnostic")}
+            with mock.patch.dict(index.COMPONENTS, {"bfcl": forgot}):
+                held = index.component_result("bfcl", index.ON_REQUEST["bfcl"], folder / "runs" / "bfcl", {})
+                self.assertEqual((held["counted"], held["diagnostic"], held["score"]), (False, True, 0.75))
+                self.assertEqual(held["remarks"][0], "a diagnostic, shown and never counted in the index: the public benchmark lane holds it back: %s"
+                                 % lane.DIAGNOSTIC["bfcl_multi_turn"])
+                self.assertEqual(index.write_report(folder, setup, {})["index"]["components_counted"], ["ifbench"])
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(index, "docker_ready", return_value=False):
             self.assertEqual(index.main(["plan", "--model", "spark-x2.6-4b", "--tool-use-diagnostic"]), 0)
@@ -551,6 +610,30 @@ class ReportTests(unittest.TestCase):
             self.assertTrue(one["counted"])
             self.assertIn("can be off by that many questions", one["remarks"][0])
 
+    def test_thinking_text_in_more_than_one_answer_in_a_hundred_takes_a_score_out(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # 300 questions: three such answers are one in a hundred and stay in with a remark, four are more and take the score out.
+            for leaked, counted in ((0, True), (3, True), (4, False)):
+                self.write(folder / str(leaked), "ifbench", lane_report("ifbench-300-v1", "prompt_level_loose", 150, [500] * 300, 16384, thinking_left=leaked))
+                one = index.component_result("ifbench", "ifbench-300-v1", folder / str(leaked) / "runs" / "ifbench", {})
+                self.assertEqual((one["counted"], any("NOT COUNTED" in line for line in one["remarks"])), (counted, not counted), leaked)
+            # On the 30 questions of the quick tier a single one is already more than one in a hundred.
+            self.write(folder / "quick", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=1))
+            one = index.component_result("ifbench", "ifbench-30-v1", folder / "quick" / "runs" / "ifbench", {})
+            self.assertEqual((one["counted"], one["remarks"][0][:59]), (False, "NOT COUNTED: 1 replies hold thinking text inside the answer"))
+
+    def test_a_floor_can_differ_by_panel(self):
+        # MMLU-Pro's questions have 3 to 10 choices, and each panel its own mix. A definition can name a panel's own floor.
+        self.assertEqual(index.floor_of("mmlu_pro", "mmlu-pro-28-v1"), index.COMPONENTS["mmlu_pro"]["floor"])
+        with mock.patch.dict(index.COMPONENTS["mmlu_pro"], {"floor_by_panel": {"mmlu-pro-28-v1": 0.1289}}):
+            self.assertEqual((index.floor_of("mmlu_pro", "mmlu-pro-28-v1"), index.floor_of("mmlu_pro", "mmlu-pro-compare-1000-v1")), (0.1289, 0.1125))
+            with tempfile.TemporaryDirectory() as temporary:
+                # 7 of 28 right: Wilson's low end is 12.7%, above 11.25% and not above the 12.89% that guessing scores on these 28.
+                self.write(Path(temporary), "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))
+                one = index.component_result("mmlu_pro", "mmlu-pro-28-v1", Path(temporary) / "runs" / "mmlu_pro", {})
+                self.assertEqual((one["floor"], one["remarks"]), (0.1289, ["not clearly above guessing, which scores 12.9%"]))
+
     def test_the_report_shows_what_a_smaller_reply_limit_would_have_kept(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
@@ -561,6 +644,50 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(one["passed_within"], {"1024": 10, "2048": 10, "4096": 10, "8192": 15, "16384": 20})
             self.assertEqual((one["cut_off"], one["cut_off_and_passed"], one["slots"]), (6, 0, 4))
             self.assertEqual(one["tokens_per_second"], round(sum(lengths) / 600.0, 1))
+
+    def test_reply_limit_figures_are_shown_only_for_a_component_with_a_score(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
+            summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro")), {})
+            self.assertEqual(summary["components"][1]["passed_within"]["1024"], 3)  # counted over the ten replies there are
+            text = (folder / "index-report.txt").read_text()
+            limits = text.split("Would a smaller reply limit have changed the score?")[1]
+            self.assertIn("  IFBench          1024: 15", limits)
+            self.assertNotIn("MMLU-Pro", limits.split("\n\n")[0])  # three right of ten answered is not what a limit kept of a score
+            self.assertNotIn("<h3>MMLU-Pro</h3>", (folder / "index-report.html").read_text())
+            # With no finished component the heading is not there either.
+            self.write(folder / "none", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 3, [300] * 10, 8192, state="incomplete"))
+            index.write_report(folder / "none", self.setup(components=("mmlu_pro",)), {})
+            self.assertNotIn("Would a smaller reply limit", (folder / "none" / "index-report.txt").read_text())
+
+    def test_the_rehearsals_terminal_bench_check_passes_in_both_states_it_names(self):
+        import shutil
+        import subprocess
+        workflow = (ROOT / ".github/workflows/capability-index-rehearsal.yml").read_text()
+        check = workflow.split("jq -e '(.components | length) == 1 and .components[0].component == \"terminal_bench\"")[1].split("' \\")[0]
+        self.assertIn('(.components[0].problem == null and .components[0].answered == 1) or .components[0].outcome == "output_token_limit"', check)
+        self.assertNotIn('.problem == "output_token_limit"', workflow)
+        # What the index run reports when the model used up the run's tokens before the task was recorded: the stop is
+        # the outcome, there is no problem, and nothing was answered.
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), index.TERMINAL_BENCH + "log-summary-date-ranges"
+            stopped = {"state": "incomplete", "stopped_by": "output_token_limit", "wall_seconds": 600.0, "trials": [],
+                       "identity": {"request": {"tasks": "log-summary-date-ranges", "limits": {"output_tokens_per_reply": 1024}}},
+                       "summary": {"scheduled": 1, "output_tokens": 9000, "out_of_time": 0, "turns": 3}}
+            self.write(folder, "terminal_bench", stopped, regrade=None)
+            summary = index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}},
+                                         {"terminal_bench": {"outcome": "output_token_limit", "regrade": None, "problem": None}})
+            one = summary["components"][0]
+            self.assertEqual((one["problem"], one["outcome"], one["answered"], one["questions"]), (None, "output_token_limit", 0, 1))
+            if shutil.which("jq"):  # the workflow's own words, on this report and on one of a task that ran its three turns
+                whole = "(.components | length) == 1 and .components[0].component == \"terminal_bench\"" + check
+                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
+                stopped.update(stopped_by=None, trials=[{"task": "log-summary-date-ranges", "trial": 0, "status": "graded", "passed": False, "output_tokens": 700}])
+                (folder / "runs/terminal_bench/report.json").write_text(json.dumps(stopped))
+                index.write_report(folder, {**self.setup(components=()), "panels": {"terminal_bench": panel}}, {"terminal_bench": {"outcome": "finished", "regrade": None, "problem": None}})
+                self.assertEqual(subprocess.run(["jq", "-e", whole, str(folder / "index-report.json")], capture_output=True).returncode, 0)
 
     def test_the_other_tiers_are_projected_from_the_time_per_question_seen(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -588,10 +715,89 @@ class ReportTests(unittest.TestCase):
                 if one["score"] is not None:
                     self.assertIn("%.1f%%" % (100 * one["score"]), page)
             self.assertIn("No score: the model &lt;does not&gt; fit", page)  # text from a run is never markup
+            self.assertNotIn("<does not>", page)  # nowhere: not in the table, not among the remarks
+            # A label with markup in it stays text in the title, the heading and its tooltip.
+            setup = self.setup()
+            setup["model"] = {"label": '<b onmouseover="x">bold</b> & "quoted"', "sha256": "2" * 64}
+            index.write_report(folder, setup, {"bbeh_mini": {"problem": "the model <does not> fit"}})
+            page = (folder / "index-report.html").read_text()
+            for raw in ("<b onmouseover", "<b ", '"quoted"', "<does not>"):
+                self.assertNotIn(raw, page.replace('<body class="viz-root">', ""))
+            self.assertGreaterEqual(page.count("&lt;b onmouseover=&quot;x&quot;&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot;"), 3)
             self.assertIn("10 of 30 replies were cut off", page)
             self.assertIn("Within 8,192 tokens", page)
             self.assertIn("not measured", page)
             self.assertEqual(page.count("<svg"), page.count("</svg>"))
+
+    def test_the_spider_chart_marks_what_is_not_counted_leaves_gaps_open_and_ticks_each_floor(self):
+        import re
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, tools = Path(temporary), index.TIERS["quick"]["bfcl_single"]
+            # IFBench with thinking text in its answers and MMLU-Pro with a regrade that differs are not counted; BBEH mini is.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192), regrade=False)
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 23, [900] * 46, 16384))
+            self.write(folder, "bfcl_single", lane_report(tools, "correct", 30, [700] * 40, 8192))
+            similar = [0.19] * 12 + [0.5] * 12
+            long = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(long["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            long["summary"]["scores"] = {"mrcr_score": {"mean": sum(similar) / 24}}
+            self.write(folder, "mrcr", long)
+            index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "mrcr", "bfcl_single")), {})
+            page = (folder / "index-report.html").read_text()
+            chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
+            under = dict(re.findall(r'font-weight:600">([^<]+)</text><text [^>]*>([^<]+)</text>', chart))
+            self.assertEqual(under, {"MMLU-Pro": "25.0% · not counted", "BBEH mini": "50.0%", "IFBench": "50.0% · not counted", "MRCR": "34.5%",
+                                     "BFCL single-turn": "75.0% · not counted"})
+            # Every benchmark has a score, so the outline is closed. A floor is a tick on its own spoke, never an outline through the others.
+            self.assertEqual((chart.count("<polygon") - 4, chart.count("<polyline")), (1, 0))  # four rings and the model
+            self.assertEqual(sorted(re.findall(r"Floor of ([^,]+), the score without the skill: ([0-9.]+%)", chart)),
+                             [("BBEH mini", "8.4%"), ("BFCL single-turn", "20.0%"), ("MMLU-Pro", "11.2%"), ("MRCR", "19.0%")])
+            self.assertNotIn("stroke-dasharray=\"4 3\"><title>Floor:", page)
+            self.assertTrue("A short dashed tick across a spoke is that benchmark's floor" in __import__("html").unescape(page))
+            self.assertNotIn("dashed outline", page)
+            # The reply-limit curve ends at the score itself: 34.5%, from sums that were not rounded on the way.
+            curve = page.split("<h3>MRCR</h3>")[1].split("</svg>")[0]
+            self.assertIn(">34.5%</text>", curve)
+            self.assertNotIn("34.6%", page)
+            text = (folder / "index-report.txt").read_text()
+            self.assertIn("  MRCR             1024: 8.3  2048: 8.3", text)  # the text rounds what it shows; the saved sums stay as they are
+            self.assertIn("The index's interval is put together from the intervals\nof the rows above and from nothing else.", text)
+            # A benchmark without a score is a gap: its neighbours are not joined across it, and nothing is filled.
+            self.write(folder / "gap", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder / "gap", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 7, [300] * 28, 8192))
+            self.write(folder / "gap", "bfcl_single", lane_report(tools, "correct", 30, [700] * 40, 8192))
+            index.write_report(folder / "gap", self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "bfcl_single")), {"bbeh_mini": {"problem": "the model does not fit"}})
+            chart = (folder / "gap" / "index-report.html").read_text().split("Across the benchmarks")[1].split("</svg>")[0]
+            # Spokes in order: MMLU-Pro, BBEH mini (the gap), IFBench, BFCL single-turn. Joined: IFBench to BFCL, and BFCL round to MMLU-Pro.
+            self.assertEqual((chart.count("<polygon") - 4, chart.count("<polyline"), chart.count("<circle")), (0, 2, 3))
+            self.assertIn(">not measured</text>", chart)
+
+    def test_a_comparisons_chart_keeps_the_order_of_the_index_and_long_names_keep_to_their_column(self):
+        import re
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            long_name = "a_name_without_any_place_to_break_it_0123456789_0123456789_q4_k_m"
+            # The first run named has no MMLU-Pro. Its spoke still stands with the other reasoning benchmark, before IFBench.
+            first = self.quick_run(root / "first", "<b>short</b>", {"ifbench": 15, "bbeh_mini": 23}, components=("ifbench", "bbeh_mini"))
+            second = self.quick_run(root / "second", long_name, {"ifbench": 20, "mmlu_pro": 14, "bbeh_mini": 23})
+            # In the second run IFBench is not counted, for thinking text in its answers.
+            (root / "second/runs/ifbench/report.json").write_text(json.dumps(lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 8192, thinking_left=3)))
+            code, said = self.compared(first, second, "--html", root / "page.html")
+            self.assertEqual(code, 0)
+            page = (root / "page.html").read_text()
+            chart = page.split("Across the benchmarks")[1].split("</svg>")[0]
+            self.assertEqual(re.findall(r'font-weight:600">([^<]+)</text>', chart), ["MMLU-Pro", "BBEH mini", "IFBench"])
+            self.assertIn(">not counted for 1 of 2</text>", chart)  # IFBench: counted for one of the two drawn
+            self.assertIn("IFBench: 66.7% (95% interval 48.8% to 80.8%) · not counted</title>", chart)
+            # A long name wraps inside its column and carries its whole text as a tooltip. Markup in a name stays text.
+            self.assertIn("h1, .rows .name, .rows > .meta, .legend span, td:first-child, td.words { overflow-wrap:anywhere; min-width:0; }", page)
+            self.assertIn('<div class="name" title="%s">%s<div class="meta">' % (long_name, long_name), page)
+            self.assertIn('title="%s">%s</div>' % (long_name, long_name), page)
+            self.assertIn('<span title="%s">' % long_name, page)
+            self.assertNotIn("<b>short</b>", page)
+            self.assertIn("&lt;b&gt;short&lt;/b&gt;", page)
 
     def test_two_models_are_compared_on_the_same_questions(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -600,7 +806,7 @@ class ReportTests(unittest.TestCase):
                 self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", passed[0], [500] * 30, 16384))
                 self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", passed[1], [300] * 28, 8192))
                 self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed[2], [900] * 46, 16384))
-                index.write_report(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}}, {})
+                self.save(folder, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384}, "model": {"label": folder.name, "sha256": "2" * 64}})
             three = ["ifbench", "mmlu_pro", "bbeh_mini"]
             found = index.difference(strong, weak, three)
             # Instructions: 80 - 40. Reasoning: the mean of (24 - 12) / 28 and (30 - 12) / 46. The index is the mean of the two.
@@ -614,12 +820,24 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(same["interval"][0], -same["interval"][1])
             self.assertGreater(same["interval"][1], 3.0)
             self.assertAlmostEqual(same["components"]["ifbench"]["interval"][1], round(100 * 1.96 * index.wilson(0, 30)[1] / 1.959964, 1))
-            # The interval of a paired difference, by hand for IFBench: 12 questions differ by 1, 18 by 0.
+            # The interval of a paired difference is the lane's own for pass or fail: 12 questions better for the first, none for the second.
             part = found["components"]["ifbench"]
-            deltas = [1.0] * 12 + [0.0] * 18
-            error = (sum((delta - 0.4) ** 2 for delta in deltas) / 29 / 30) ** 0.5
-            self.assertEqual((part["difference"], part["error"]), (40.0, round(100 * error, 2)))
-            self.assertEqual(part["interval"], [round(100 * (0.4 - 1.96 * error), 1), round(100 * (0.4 + 1.96 * error), 1)])
+            low, high = paired_difference.score_interval(12, 0, 30, 0.05)
+            self.assertEqual((part["difference"], part["interval"], part["interval_from"]), (40.0, [round(100 * low, 1), round(100 * high, 1)], "the score interval for paired pass or fail"))
+            self.assertTrue(0 < part["interval"][0] < 40.0 < part["interval"][1])
+            # The index's difference is put together from those intervals as the index is: weights 1/2 for IFBench, 1/4 for each of the other two.
+            ends = {name: [end / 100 for end in found["components"][name]["interval"]] for name in three}
+            middle = {name: found["components"][name]["difference"] / 100 for name in three}
+            weight = {"ifbench": 0.5, "mmlu_pro": 0.25, "bbeh_mini": 0.25}
+            value = sum(weight[name] * (24 - 12) / 30 if name == "ifbench" else weight[name] * ((24 - 12) / 28 if name == "mmlu_pro" else (30 - 12) / 46) for name in three)
+            below = sum((weight[name] * (middle[name] - ends[name][0])) ** 2 for name in three) ** 0.5
+            above = sum((weight[name] * (ends[name][1] - middle[name])) ** 2 for name in three) ** 0.5
+            self.assertAlmostEqual(found["interval"][0], 100 * (value - below), delta=0.11)  # the ends of the parts were rounded to one decimal
+            self.assertAlmostEqual(found["interval"][1], 100 * (value + above), delta=0.11)
+            self.assertEqual((found["level"], found["questions"]), (0.95, 104))
+            # One component alone: the index's difference has that component's interval.
+            alone = index.difference(strong, weak, ["ifbench"])
+            self.assertEqual(alone["interval"], alone["components"]["ifbench"]["interval"])
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(weak), str(strong)]), 0)
@@ -629,18 +847,18 @@ class ReportTests(unittest.TestCase):
             self.assertIn("->  strong is higher", text)
             # A label that holds the word "first" or "second" stays whole in the verdict.
             for folder, label in ((strong, "second-try"), (weak, "base")):
-                record = json.loads((folder / "index-report.json").read_text())
+                record = json.loads((folder / "index-run.json").read_text())
                 record["setup"]["model"]["label"] = label
-                (folder / "index-report.json").write_text(json.dumps(record))
+                (folder / "index-run.json").write_text(json.dumps(record))
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(strong), str(weak), "--html", str(Path(temporary) / "names.html")]), 0)
             self.assertIn("->  second-try is higher", out.getvalue())
             self.assertNotIn("base-try", out.getvalue() + (Path(temporary) / "names.html").read_text())
             for folder, label in ((strong, "strong"), (weak, "weak")):
-                record = json.loads((folder / "index-report.json").read_text())
+                record = json.loads((folder / "index-run.json").read_text())
                 record["setup"]["model"]["label"] = label
-                (folder / "index-report.json").write_text(json.dumps(record))
+                (folder / "index-run.json").write_text(json.dumps(record))
             page = Path(temporary) / "both.html"
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(index.main(["compare", str(weak), str(strong), "--html", str(page)]), 0)
@@ -652,14 +870,14 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn(forbidden, markup)
             # Another reply limit is another measurement.
             self.write(other, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 12, [500] * 30, 8192))
-            index.write_report(other, {**self.setup(), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}}, {})
+            self.save(other, {**self.setup(components=("ifbench",)), "protocol": "reference_v1", "reply_limits": {"ifbench": 8192}})
             self.assertEqual(index.main(["compare", str(strong), str(other)]), 2)
             # A run that lacks a component is still compared on the ones both have, and the missing one is shown as such.
             fewer = Path(temporary) / "fewer"
             self.write(fewer, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 20, [500] * 30, 16384))
             self.write(fewer, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 20, [300] * 28, 8192))
-            index.write_report(fewer, {**self.setup(components=("ifbench", "mmlu_pro")), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384},
-                                       "model": {"label": "fewer", "sha256": "2" * 64}}, {})
+            self.save(fewer, {**self.setup(components=("ifbench", "mmlu_pro")), "protocol": "reference_v1", "reply_limits": {"ifbench": 16384},
+                              "model": {"label": "fewer", "sha256": "2" * 64}})
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(index.main(["compare", str(strong), str(fewer), "--html", str(Path(temporary) / "fewer.html")]), 0)
@@ -671,33 +889,349 @@ class ReportTests(unittest.TestCase):
             self.assertIn("* An estimated index: not every category of the index was measured", out.getvalue())
             self.assertNotEqual(both["value"], json.loads((strong / "index-report.json").read_text())["index"]["value"])
             self.assertIn("no score", out.getvalue())
+            self.assertNotIn("†", out.getvalue())  # nothing in this table is marked, so no legend either
             self.assertIn("Not run", (Path(temporary) / "fewer.html").read_text())
             self.assertIn("over the components every run counts", (Path(temporary) / "fewer.html").read_text())
 
-    def test_a_score_of_zero_still_brings_its_uncertainty_into_the_index(self):
+    def compared(self, *words):
+        from contextlib import redirect_stderr
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = index.main(["compare", *map(str, words)])
+        return code, out.getvalue()
+
+    def test_a_comparison_reads_the_runs_again_and_not_the_reports_an_older_version_left(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            panel, folders = index.TIERS["quick"]["bfcl_single"], []
+            # Two folders reported while BFCL single-turn was still counted: equal on IFBench, 36 against 20 of 40 with tools.
+            with mock.patch.dict(index.COMPONENTS["bfcl_single"], {"diagnostic": False}):
+                for name, tools in (("then-a", 36), ("then-b", 20)):
+                    folder = Path(temporary) / name
+                    self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+                    self.write(folder, "bfcl_single", lane_report(panel, "correct", tools, [700] * 40, 8192))
+                    then = self.save(folder, {**self.setup(components=("ifbench", "bfcl_single")), "protocol": "reference_v1", "model": {"label": name, "sha256": "2" * 64}})
+                    self.assertEqual(then["index"]["components_counted"], ["ifbench", "bfcl_single"])
+                    folders.append(folder)
+            before = {path: path.read_bytes() for folder in folders for path in folder.rglob("*") if path.is_file()}
+            code, said = self.compared(*folders)
+            # Today's index counts IFBench alone, on which the two are equal. The old reports would have made the first one higher.
+            self.assertEqual(code, 0)
+            self.assertIn("then-a  vs  then-b:  index +0.0", said)
+            self.assertIn("->  no clear difference", said)
+            self.assertNotIn("is higher", said)
+            self.assertIn("†", said)  # BFCL single-turn is shown and marked as not counted
+            self.assertEqual({path: path.read_bytes() for folder in folders for path in folder.rglob("*") if path.is_file()}, before)  # nothing was written
+            # A folder that this version cannot read is refused in a sentence, and one without a saved run is named.
+            record = json.loads((folders[0] / "index-run.json").read_text())
+            del record["setup"]["panels"]
+            (folders[0] / "index-run.json").write_text(json.dumps(record))
+            code, said = self.compared(*folders)
+            self.assertEqual(code, 2)
+            self.assertIn("cannot be read by this version of the command: its saved run has no 'panels'", said)
+            self.assertNotIn("Traceback", said)
+            (folders[0] / "index-run.json").unlink()
+            code, said = self.compared(*folders)
+            self.assertEqual((code, "there is no index run in" in said), (2, True))
+
+    def quick_run(self, folder, label, passed, components=("ifbench", "mmlu_pro", "bbeh_mini")):
+        """A finished quick run in which the first `passed[component]` questions of each component are right."""
+        for component in components:
+            panel = index.TIERS["quick"][component]
+            self.write(folder, component, lane_report(panel, index.COMPONENTS[component]["metric"], passed[component], [500] * len(lane.load_panel(panel)["item_ids"]), 8192))
+        self.save(folder, {**self.setup(components=components), "protocol": "reference_v1", "reply_limits": {name: 8192 for name in components},
+                           "model": {"label": label, "sha256": "2" * 64}})
+        return folder
+
+    def test_with_several_models_every_pairs_interval_is_widened_for_the_number_of_pairs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # IFBench: 15, 20 and 11 of 30 right. On 5 questions the second is better than the first and never worse.
+            runs = [self.quick_run(root / name, name, {"ifbench": right, "mmlu_pro": 14, "bbeh_mini": 23}) for name, right in (("one", 15), ("two", 20), ("three", 11))]
+            code, two = self.compared(runs[0], runs[1], "--json", root / "two.json")
+            self.assertEqual(code, 0)
+            self.assertIn("Differences on the same questions (first minus second), with 95% intervals:", two)
+            self.assertNotIn("widened", two)
+            code, three = self.compared(*runs, "--json", root / "three.json", "--html", root / "three.html")
+            said = "3 pairs are tested, so each interval of a difference is widened, to 98.33%, for all 3 to hold together at 95%"
+            self.assertIn(said, three)
+            self.assertIn(said[0].upper() + said[1:], (root / "three.html").read_text())
+            alone, among = json.loads((root / "two.json").read_text()), json.loads((root / "three.json").read_text())
+            self.assertEqual((alone["pairs_tested"], alone["level_of_each_interval"], among["pairs_tested"], among["all_hold_together_at"]), (1, 0.95, 3, 0.95))
+            self.assertAlmostEqual(among["level_of_each_interval"], 1 - 0.05 / 3)
+            first, same = alone["pairs"][0], among["pairs"][0]
+            self.assertEqual((first["first"], first["second"], same["first"], same["second"], same["pairs_tested"]), ("one", "two", "one", "two", 3))
+            # The same pair, the same difference, a wider interval: the lane's own at 95% and at 98.33%.
+            for found, alpha in ((first, 0.05), (same, 0.05 / 3)):
+                low, high = paired_difference.score_interval(0, 5, 30, alpha)
+                self.assertEqual(found["components"]["ifbench"]["interval"], [round(100 * low, 1), round(100 * high, 1)])
+            self.assertEqual(first["index_difference"], same["index_difference"])
+            self.assertLess(same["interval"][0], first["interval"][0])
+            self.assertGreater(same["interval"][1], first["interval"][1])
+            # Five answers decide this pair at 95% and no longer when three pairs are tested together.
+            only = [self.quick_run(root / ("only-" + name), name, {"ifbench": right}, components=("ifbench",)) for name, right in (("one", 15), ("two", 20), ("three", 11))]
+            code, pair = self.compared(only[0], only[1], "--html", root / "pair.html")
+            self.assertIn("->  two is higher", pair)
+            # And a pair that rests on fewer than a hundred shared questions says so, in the text and on the page.
+            caution = "this pair rests on 30 shared questions. With so few, a handful of answers decides it"
+            self.assertIn(caution, pair)
+            self.assertIn("one − two: %s." % caution, (root / "pair.html").read_text())
+            self.assertIn("The intervals are at 95%.", (root / "pair.html").read_text())
+            self.assertNotIn("shared questions", two)  # 104 of them
+            code, all_three = self.compared(*only)
+            self.assertIn("one  vs  two:  index -16.7", all_three)
+            self.assertRegex(all_three, r"one  vs  two:  index -16.7 \(-[0-9.]+ to \+[0-9.]+\)  ->  no clear difference")
+
+    def test_runs_that_share_no_counted_component_get_no_index_side_by_side(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            instructions = self.quick_run(root / "a", "only-instructions", {"ifbench": 24}, components=("ifbench",))
+            knowledge = self.quick_run(root / "b", "only-knowledge", {"mmlu_pro": 7}, components=("mmlu_pro",))
+            code, said = self.compared(instructions, knowledge, "--html", root / "page.html", "--json", root / "pairs.json")
+            sentence = "These runs share no counted component, so their indexes cannot be set side by side. No index is shown for any of them"
+            self.assertEqual((code, sentence in said), (2, True))
+            # Each run has an index of its own, 80.0 and 25.0, over another benchmark: neither is printed, so neither is ranked.
+            self.assertNotIn("80.0*", said)
+            self.assertNotIn("25.0*", said)
+            self.assertNotIn("index", said.splitlines()[2])
+            self.assertIn(" 80.0 (62.7 to 90.5)", said)  # the components are still shown
+            self.assertNotIn("Differences", said)
+            page = (root / "page.html").read_text()
+            self.assertIn(sentence, page)
+            for words in ("the differences below", "Differences on the same questions", "80.0*", "25.0*", ">all components<"):
+                self.assertNotIn(words, page)
+            for words in ("only-instructions", "only-knowledge", "IFBench", "MMLU-Pro", "80.0%"):
+                self.assertIn(words, page)
+            self.assertEqual(json.loads((root / "pairs.json").read_text())["pairs"], [])
+            # Nor are the rows put in the order of the indexes that are not shown: they stay as they were named.
+            code, said = self.compared(knowledge, instructions, "--html", root / "page.html")
+            self.assertLess(said.index("only-knowledge"), said.index("only-instructions"))
+            self.assertLess((root / "page.html").read_text().index(">only-knowledge<"), (root / "page.html").read_text().index(">only-instructions<"))
+            # A mark in the table always has its meaning beside it, also when the runs count different sets.
+            panel = index.TIERS["quick"]["bfcl_single"]
+            runs = []
+            for name, components in (("wide", ("ifbench", "mmlu_pro", "bfcl_single")), ("narrow", ("ifbench", "bfcl_single"))):
+                self.write(root / name, "bfcl_single", lane_report(panel, "correct", 30, [700] * 40, 8192))
+                runs.append(self.quick_run(root / name, name, {"ifbench": 15, "mmlu_pro": 14}, components=tuple(c for c in components if c != "bfcl_single")))
+                record = json.loads((root / name / "index-run.json").read_text())
+                record["setup"]["panels"]["bfcl_single"] = panel
+                (root / name / "index-run.json").write_text(json.dumps(record))
+            code, said = self.compared(*runs)
+            self.assertEqual(code, 0)
+            self.assertIn("These runs do not count the same components", said)
+            self.assertIn("75.0 (59.8 to 85.8) †", said)
+            self.assertIn("† shown, and not counted in that model's index.", said)
+            code, said = self.compared(runs[0], runs[0])
+            self.assertIn("† shown, and not counted in that model's index.", said)
+            self.assertNotIn("†", self.compared(instructions, instructions)[1])
+
+    def test_differences_stay_within_a_hundred_points_and_need_the_same_questions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            everything = self.quick_run(root / "all", "all", {"ifbench": 30}, components=("ifbench",))
+            nothing = self.quick_run(root / "none", "none", {"ifbench": 0}, components=("ifbench",))
+            found = index.difference(everything, nothing, ["ifbench"])
+            self.assertEqual((found["index_difference"], found["interval"][1], found["components"]["ifbench"]["interval"][1]), (100.0, 100.0, 100.0))
+            self.assertLess(found["interval"][0], 95.0)  # and still an interval, not a point
+            self.assertEqual(index.difference(nothing, everything, ["ifbench"])["interval"][0], -100.0)
+            # A run whose saved replies are of other questions cannot be paired.
+            report = json.loads((nothing / "runs/ifbench/report.json").read_text())
+            report["items"][0]["item_id"] = "another"
+            (nothing / "runs/ifbench/report.json").write_text(json.dumps(report))
+            code, said = self.compared(everything, nothing)
+            self.assertEqual((code, "the two runs did not ask the same IFBench questions" in said), (2, True))
+
+    def test_problems_scores_and_tasks_are_paired_by_what_they_are(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+
+            def coding(name, passes):
+                items = []
+                for problem, steps, passed in zip(panel["item_ids"], panel["steps"], passes):
+                    rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False, "inline_think_tag": False,
+                             "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                    items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
+                self.write(root / name, "scicode", {
+                    "state": "complete", "identity": {"limits": {"output_tokens_per_item": 16384}}, "thinking": {"verdict": "thinking_observed"},
+                    "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                    "summary": {"output_tokens": 23 * 900, "items_with_reasoning": 6, "scores": {
+                        "subproblems": {"passed": sum(passes), "steps": 23, "rate": sum(passes) / 23, "interval_95_by_problem": None},
+                        "main_problem": {"passed": 0, "rate": 0.0}}}})
+                return root / name
+
+            # SciCode: whole problems are paired. Steps passed of 6, 3, 3, 3, 4 and 4: the first run is better on three problems, worse on one.
+            mine, theirs = [4, 3, 0, 1, 0, 2], [2, 3, 1, 0, 0, 0]
+            found = index.difference(coding("a", mine), coding("b", theirs), ["scicode"])
+            part = found["components"]["scicode"]
+            self.assertEqual((part["groups"], part["questions"], part["better_for_first"], part["better_for_second"], part["interval_from"]), (6, 23, 3, 1, "Student's t over 6 groups"))
+            mean = (sum(mine) - sum(theirs)) / 23
+            error = (sum((a - b - mean * steps) ** 2 for a, b, steps in zip(mine, theirs, panel["steps"])) * 6 / 5) ** 0.5 / 23
+            self.assertEqual(part["difference"], round(100 * mean, 1))
+            self.assertAlmostEqual(part["interval"][0], 100 * (mean - 2.5706 * error), delta=0.06)
+            self.assertAlmostEqual(part["interval"][1], 100 * (mean + 2.5706 * error), delta=0.06)
+            self.assertEqual(found["verdict"], "no clear difference")
+            # Every step passed against none: all six problems differ alike, so there is no spread to measure. The interval is
+            # Wilson's for "none of six", and it ends at 100 points, which no difference can pass.
+            whole = index.difference(coding("g", list(panel["steps"])), coding("h", [0] * 6), ["scicode"])
+            part = whole["components"]["scicode"]
+            self.assertEqual((part["difference"], part["interval"], part["interval_from"]), (100.0, [61.0, 100.0], "Wilson, no spread among the 6"))
+            self.assertEqual((whole["interval"], whole["verdict"]), ([61.0, 100.0], "first is higher"))
+            # MRCR: 24 scores from 0 to 1, paired by conversation, with the lane's resampling of whole conversations.
+            scores = {"c": [0.2 + 0.03 * number for number in range(24)], "d": [0.9 - 0.02 * number - (0.1 if number % 3 else 0.0) for number in range(24)]}
+            for name, values in scores.items():
+                report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+                for item, value in zip(report["items"], values):
+                    item["scores"] = {"mrcr_score": value}
+                report["summary"]["scores"] = {"mrcr_score": {"mean": sum(values) / 24}}
+                self.write(root / name, "mrcr", report)
+            part = index.difference(root / "c", root / "d", ["mrcr"])["components"]["mrcr"]
+            low, high = paired_difference.clustered_interval({str(number): [mine - theirs] for number, (mine, theirs) in enumerate(zip(scores["c"], scores["d"]))}, 0.05)
+            self.assertEqual((part["interval"], part["interval_from"]), ([round(100 * low, 1), round(100 * high, 1)], "resampling whole conversations"))
+            self.assertEqual(part["difference"], round(100 * (sum(scores["c"]) - sum(scores["d"])) / 24, 1))
+            # Terminal-Bench: tasks pass or fail and are paired by their name.
+            from infergrade import agent_tasks
+            names = [task["name"] for task in agent_tasks.chosen_tasks(agent_tasks.load_tasks(), "sample_12")]
+            for name, passed in (("e", 7), ("f", 2)):
+                self.write(root / name, "terminal_bench", {
+                    "state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                    "trials": [{"task": task, "trial": 0, "status": "graded", "passed": number < passed, "output_tokens": 10} for number, task in enumerate(names)],
+                    "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+            part = index.difference(root / "e", root / "f", ["terminal_bench"])["components"]["terminal_bench"]
+            low, high = paired_difference.score_interval(5, 0, 12, 0.05)
+            self.assertEqual((part["groups"], part["better_for_first"], part["interval"]), (12, 5, [round(100 * low, 1), round(100 * high, 1)]))
+
+    def test_runs_that_are_other_measurements_are_refused_whatever_the_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            def made(name, components, **changes):
+                folder = Path(temporary) / name
+                for component in components:
+                    panel = changes.get("panels", {}).get(component, index.TIERS["quick"][component])
+                    self.write(folder, component, lane_report(panel, index.COMPONENTS[component]["metric"], 10, [500] * len(lane.load_panel(panel)["item_ids"]), 8192))
+                setup = {**self.setup(components=components), "protocol": "reference_v1", "reply_limits": {name: 8192 for name in components},
+                         "model": {"label": name, "sha256": "2" * 64}}
+                for key, value in changes.items():
+                    setup[key] = {**setup[key], **value} if isinstance(value, dict) else value
+                self.save(folder, setup)
+                return folder
+
+            plain, both = made("plain", ("ifbench",)), made("both", ("ifbench", "mmlu_pro"))
+            self.assertEqual(self.compared(plain, both)[0], 0)
+            # Two runs differ in a limit for a component that the first one named does not have.
+            short = made("short", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048})
+            for order in ((plain, both, short), (both, short, plain), (short, plain, both)):
+                code, said = self.compared(*order)
+                self.assertEqual(code, 2, order)
+                self.assertRegex(said, "(both and short|short and both) differ in their reply limits for MMLU-Pro, so their scores cannot be set side by side")
+            # Two runs of one model are named by their folders.
+            again = made("again", ("ifbench", "mmlu_pro"), reply_limits={"mmlu_pro": 2048}, model={"label": "both"})
+            self.assertIn("both and again differ in their reply limits for MMLU-Pro", self.compared(both, again)[1])
+            # Another tier, another mode, another panel for the same component: each is another measurement.
+            for other, words in ((made("standard", ("ifbench",), tier="standard", panels={"ifbench": "ifbench-100-v1"}), "tier or mode"),
+                                 (made("mode", ("ifbench",), protocol="another_v1"), "tier or mode"),
+                                 (made("panel", ("ifbench",), panels={"ifbench": "ifbench-300-v1"}), "panels for IFBench")):
+                code, said = self.compared(plain, other)
+                self.assertEqual((code, "differ in their %s, so" % words in said), (2, True), said)
+            # Terminal-Bench with fewer turns for a task is another measurement too.
+            names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
+                __import__("infergrade.agent_tasks", fromlist=["x"]).load_tasks(), "sample_12")]
+            agents = []
+            for name, turns in (("hundred", None), ("three", 3)):
+                folder = Path(temporary) / name
+                self.write(folder, "terminal_bench", {"state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                                                      "trials": [{"task": task, "trial": 0, "status": "graded", "passed": False, "output_tokens": 10} for task in names],
+                                                      "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+                self.save(folder, {**self.setup(components=()), "protocol": "reference_v1", "panels": {"terminal_bench": index.TERMINAL_BENCH + "sample_12"},
+                                   "reply_limits": {"terminal_bench": 8192}, "model": {"label": name, "sha256": "2" * 64}, **({"terminal_bench_turns": turns} if turns else {})})
+                agents.append(folder)
+            code, said = self.compared(*agents)
+            self.assertEqual((code, "hundred and three differ in their most turns for Terminal-Bench" in said), (2, True), said)
+
+    def test_the_index_takes_its_interval_from_the_intervals_of_the_rows(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
             self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
-            alone = index.write_report(folder, self.setup(components=("ifbench",)), {})["index"]
             self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 0, [300] * 28, 8192))
             self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 0, [900] * 46, 16384))
             summary = index.write_report(folder, self.setup(), {})
-            zero = next(one for one in summary["components"] if one["component"] == "mmlu_pro")
-            # 0 of 28 is not known to be exactly 0: Wilson's interval reaches 12%, and the way to that end is its error,
-            # so an index of this component alone reaches as far as the component's own interval.
-            low, high = index.wilson(0, 28)
-            self.assertAlmostEqual(zero["error"], high / 1.959964)
-            self.assertGreater(zero["error"], 0.05)
-            only = index.index_of([zero])
-            self.assertEqual(only["interval"], [0.0, round(100 * high, 1)])
-            def half(found):
-                return (found["interval"][1] - found["interval"][0]) / 2
-
-            # Two categories of equal weight: the IFBench half alone would halve the width. The zeros add to it.
-            self.assertGreater(half(summary["index"]), half(alone) / 2 + 0.3)
-            exact = 100 * 1.96 * ((0.25 / 29) + ((zero["error"] ** 2 + next(one for one in summary["components"] if one["component"] == "bbeh_mini")["error"] ** 2) / 4)) ** 0.5 / 2
-            self.assertAlmostEqual(half(summary["index"]), exact, delta=0.11)  # the report rounds both ends to one decimal
+            by_name = {one["component"]: one for one in summary["components"]}
+            # Wilson's interval by a textbook figure, not by this command's own function: 0 of 28 reaches z^2 / (28 + z^2).
+            self.assertAlmostEqual(by_name["mmlu_pro"]["interval"][1], 1.959964 ** 2 / (28 + 1.959964 ** 2), places=6)
+            self.assertEqual([round(100 * end, 1) for end in by_name["ifbench"]["interval"]], [33.2, 66.8])
+            # One interval for one number: an index of one component has that component's interval, at 0% as anywhere.
+            for name, row in by_name.items():
+                self.assertEqual(index.index_of([row])["interval"], [round(100 * end, 1) for end in row["interval"]], name)
+            self.assertEqual(index.index_of([by_name["mmlu_pro"]])["interval"], [0.0, 12.1])
+            # All three, by hand. Instructions is IFBench, reasoning the mean of the two zeros, so the weights are 1/2, 1/4, 1/4.
+            # Downwards only IFBench has room; upwards each brings the distance to its interval's high end.
+            (low, high), top = by_name["ifbench"]["interval"], {name: by_name[name]["interval"][1] for name in ("mmlu_pro", "bbeh_mini")}
+            below = 0.5 * (0.5 - low)
+            above = ((0.5 * (high - 0.5)) ** 2 + (0.25 * top["mmlu_pro"]) ** 2 + (0.25 * top["bbeh_mini"]) ** 2) ** 0.5
             self.assertEqual(summary["index"]["value"], 25.0)
+            self.assertEqual(summary["index"]["interval"], [round(25.0 - 100 * below, 1), round(25.0 + 100 * above, 1)])
+            self.assertGreater(summary["index"]["interval"][1] - 25.0, 25.0 - summary["index"]["interval"][0])  # the zeros can only be higher
+            # One right answer more never narrows the far side: 0, 1 and 2 of 46, and the same at the other end.
+            reach = []
+            for passed in (0, 1, 2, 44, 45, 46):
+                self.write(folder / str(passed), "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", passed, [900] * 46, 16384))
+                found = index.write_report(folder / str(passed), self.setup(components=("bbeh_mini",)), {})
+                self.assertEqual(found["index"]["interval"], [round(100 * end, 1) for end in found["components"][0]["interval"]])
+                reach.append(found["index"]["interval"])
+            self.assertEqual([high for _, high in reach[:3]], [7.7, 11.3, 14.5])
+            self.assertEqual([low for low, _ in reach[3:]], [85.5, 88.7, 92.3])
+
+    def test_a_score_from_few_groups_gets_students_t_and_the_lanes_own_interval_where_there_is_one(self):
+        # 2.5706, 2.0930, 2.0687 and 12.706 are the table's figures for 5, 19, 23 and 1 degrees of freedom at 95%; 4.0321 for 5 at 99%.
+        for degrees, alpha, table in ((5, 0.05, 2.5706), (19, 0.05, 2.0930), (23, 0.05, 2.0687), (1, 0.05, 12.7062), (5, 0.01, 4.0321), (100000, 0.05, 1.9600)):
+            self.assertAlmostEqual(index.student_t(degrees, alpha), table, places=4)
+        self.assertAlmostEqual(index.normal_z(0.05), 1.959964, places=6)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), lane.load_panel("scicode-6-v1")
+            passes = [4, 3, 0, 1, 0, 2]  # of 6, 3, 3, 3, 4 and 4 steps
+
+            def report(by_problem):
+                items = []
+                for problem, steps, passed in zip(panel["item_ids"], panel["steps"], passes):
+                    rows = [{"item_id": "%s.%d" % (problem, number + 1), "status": "graded", "output_tokens": 900, "hit_token_cap": False, "inline_think_tag": False,
+                             "scores": {"passed": float(number < passed)}} for number in range(steps)]
+                    items.append({"item_id": problem, "status": "graded", "steps": rows, "scores": {"subproblems": passed, "main_problem": float(passed == steps)}})
+                return {"state": "complete", "identity": {"limits": {"output_tokens_per_item": 16384}}, "thinking": {"verdict": "thinking_observed"},
+                        "attempts": [{"outcome": "finished", "wall_seconds": 600.0}], "items": items,
+                        "summary": {"output_tokens": 23 * 900, "items_with_reasoning": 6, "scores": {
+                            "subproblems": {"passed": 10, "steps": 23, "rate": 10 / 23, "interval_95_by_problem": by_problem, "infergrade_check": {"in_doubt": 0, "rate_without_them": 10 / 23}},
+                            "main_problem": {"passed": 1, "rate": 1 / 6}}}}
+
+            # Six problems are too few for the lane's resampling, so the row is the ratio estimate with Student's t for 5 degrees.
+            self.write(folder / "few", "scicode", report(None))
+            few = index.write_report(folder / "few", self.setup(components=("scicode",)), {})
+            one, mean = few["components"][0], 10 / 23
+            error = (sum((passed - mean * steps) ** 2 for passed, steps in zip(passes, panel["steps"])) * 6 / 5) ** 0.5 / 23
+            self.assertAlmostEqual(one["error"], error)
+            for end, by_table in zip(one["interval"], (mean - 2.5706 * error, mean + 2.5706 * error)):
+                self.assertAlmostEqual(end, by_table, places=4)
+            self.assertGreater(one["interval"][1] - one["interval"][0], 2 * 1.96 * error)  # wider than the normal figure would make it
+            self.assertEqual(few["index"]["interval"], [round(100 * end, 1) for end in one["interval"]])
+            self.assertEqual(one["interval_from"], "Student's t over 6 problems")
+            # Where the lane resampled whole problems, the row shows that interval and the index is put together from the same one.
+            self.write(folder / "lane", "scicode", report([0.152, 0.625]))
+            resampled = index.write_report(folder / "lane", self.setup(components=("scicode",)), {})
+            self.assertEqual((resampled["components"][0]["interval"], resampled["index"]["interval"]), ([0.152, 0.625], [15.2, 62.5]))
+            # No problem differs from the others: Wilson's interval for that share of six, not a point.
+            passes[:] = [0] * 6
+            nothing = report(None)
+            nothing["summary"]["scores"]["subproblems"].update(passed=0, rate=0.0)
+            self.write(folder / "zero", "scicode", nothing)
+            zero = index.write_report(folder / "zero", self.setup(components=("scicode",)), {})
+            self.assertEqual(([round(100 * end, 1) for end in zero["components"][0]["interval"]], zero["index"]["interval"]), ([0.0, 39.0], [0.0, 39.0]))
+            # MRCR's scores are a mean of 24 similarities: Student's t for 23 degrees on their spread.
+            similar = [1.0] * 6 + [0.5] * 12 + [0.0] * 6
+            long = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for item, value in zip(long["items"], similar):
+                item["scores"] = {"mrcr_score": value}
+            long["summary"]["scores"] = {"mrcr_score": {"mean": 0.5}}
+            self.write(folder / "long", "mrcr", long)
+            found = index.component_result("mrcr", "mrcr-8needle-32k-24-v1", folder / "long" / "runs" / "mrcr", {})
+            spread = (sum((value - 0.5) ** 2 for value in similar) / 23 / 24) ** 0.5
+            for end, by_table in zip(found["interval"], (0.5 - 2.0687 * spread, 0.5 + 2.0687 * spread)):
+                self.assertAlmostEqual(end, by_table, places=4)
 
     def test_the_index_is_rounded_once_at_the_end(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -732,11 +1266,130 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("refused", (folder / "index-report.txt").read_text())
             self.assertNotIn("No score", (folder / "index-report.html").read_text())
 
+    def test_a_saved_run_of_another_panel_is_refused_under_this_panels_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # Two panels of 24 questions each. The saved run asked one of them; the setup now names the other.
+            self.assertEqual(len(lane.load_panel("longbench-v2-docs-24-v1")["item_ids"]), len(lane.load_panel("mrcr-8needle-32k-24-v1")["item_ids"]))
+            report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+            for number, item in enumerate(report["items"]):
+                item["scores"] = {"mrcr_score": 0.2 + 0.02 * number}
+            report["summary"]["scores"] = {"mrcr_score": {"mean": sum(0.2 + 0.02 * number for number in range(24)) / 24}}
+            self.write(folder, "mrcr", report)
+            self.assertTrue(index.component_result("mrcr", "mrcr-8needle-32k-24-v1", folder / "runs" / "mrcr", {})["counted"])
+            other = index.component_result("mrcr", "longbench-v2-docs-24-v1", folder / "runs" / "mrcr", {})
+            self.assertEqual((other["score"], other["counted"], other["problem"]),
+                             (None, False, "its saved run asked mrcr-8needle-32k-24-v1, and this run asks longbench-v2-docs-24-v1. Ask it again in a new folder"))
+            setup = self.setup(components=())
+            setup["panels"] = {"mrcr": "longbench-v2-docs-24-v1"}
+            index.write_report(folder, setup, {})
+            self.assertIn("refused: its saved run asked mrcr-8needle-32k-24-v1, and this run asks longbench-v2-docs-24-v1", (folder / "index-report.txt").read_text())
+            # The same for Terminal-Bench, whose saved run names its tasks.
+            agent = {"state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"tasks": "path-tracing", "limits": {"output_tokens_per_reply": 8192}}},
+                     "trials": [{"task": "path-tracing", "trial": 0, "status": "graded", "passed": True, "output_tokens": 10}], "summary": {"output_tokens": 10, "out_of_time": 0, "turns": 1}}
+            self.write(folder, "terminal_bench", agent, regrade=None)
+            self.assertIsNone(index.component_result("terminal_bench", index.TERMINAL_BENCH + "path-tracing", folder / "runs" / "terminal_bench", {}).get("problem"))
+            self.assertIn("its saved run asked terminal-bench-2.1:path-tracing, and this run asks terminal-bench-2.1:sample_12",
+                          index.component_result("terminal_bench", index.TERMINAL_BENCH + "sample_12", folder / "runs" / "terminal_bench", {})["problem"])
+
+    def test_the_headline_counts_counted_components_and_names_diagnostics_apart(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder, panel = Path(temporary), index.TIERS["quick"]["bfcl_single"]
+            passed = {"ifbench": 15, "mmlu_pro": 14, "bbeh_mini": 23}
+
+            def reported(name, components, tools):
+                for component in components:
+                    if component == "mrcr":
+                        report = lane_report("mrcr-8needle-32k-24-v1", "mrcr_score", 0, [700] * 24, 8192)
+                        for number, item in enumerate(report["items"]):
+                            item["scores"] = {"mrcr_score": 0.2 + 0.02 * number}
+                        report["summary"]["scores"] = {"mrcr_score": {"mean": sum(0.2 + 0.02 * number for number in range(24)) / 24}}
+                    else:
+                        report = lane_report(index.TIERS["quick"][component], index.COMPONENTS[component]["metric"], passed[component],
+                                             [500] * len(lane.load_panel(index.TIERS["quick"][component])["item_ids"]), 8192)
+                    self.write(folder / name, component, report)
+                if tools is not None:
+                    self.write(folder / name, "bfcl_single", lane_report(panel, "correct", 30, [700] * (40 if tools else 10), 8192, state="complete" if tools else "incomplete"))
+                notes = {} if tools is not False else {"bfcl_single": {"outcome": "harness_failed", "regrade": None, "problem": None}}
+                summary = index.write_report(folder / name, self.setup(components=(*components, *(["bfcl_single"] if tools is not None else []))), notes)
+                return summary["index"], (folder / name / "index-report.txt").read_text(), (folder / name / "index-report.html").read_text()
+
+            # A machine without Docker: four of the tier's five counted components, and the diagnostic. Not "5 of 6".
+            found, text, page = reported("no-docker", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), True)
+            self.assertEqual((found["holds"], found["complete"]), ("4 of the tier's 5 counted components. Not in this run: SciCode", True))
+            self.assertIn("   4 of the tier's 5 counted components. Not in this run: SciCode\n", text)
+            self.assertIn("          Shown beside the index and never counted: BFCL single-turn 75.0%\n", text)
+            words = "It holds 4 of the tier's 5 counted components. Not in this run: SciCode. Shown beside the index and never counted: BFCL single-turn 75.0%."
+            self.assertTrue(words in __import__("html").unescape(page), words)
+            for words in ("of the tier's 6", "all components of this run"):
+                self.assertNotIn(words, text + page)
+            # The diagnostic did not finish: the index is complete all the same, and the report says what did not finish.
+            found, text, page = reported("broke", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), False)
+            self.assertEqual((found["complete"], found["diagnostics_unfinished"]), (True, ["BFCL single-turn (harness_failed)"]))
+            self.assertIn("          A diagnostic did not finish: BFCL single-turn (harness_failed)\n", text)
+            self.assertIn("A diagnostic did not finish: BFCL single-turn (harness_failed).", page)
+            # Without the diagnostic in the run at all, that is said too, apart from what the index holds.
+            found, text, page = reported("counted-only", ("ifbench", "mmlu_pro", "bbeh_mini", "mrcr"), None)
+            self.assertIn("          A diagnostic of this tier is not in this run: BFCL single-turn\n", text)
+            # Terminal-Bench is counted and belongs to no tier.
+            self.write(folder / "agent", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            names = [task["name"] for task in __import__("infergrade.agent_tasks", fromlist=["x"]).chosen_tasks(
+                __import__("infergrade.agent_tasks", fromlist=["x"]).load_tasks(), "sample_12")]
+            self.write(folder / "agent", "terminal_bench", {
+                "state": "complete", "stopped_by": None, "wall_seconds": 60.0, "identity": {"request": {"limits": {"output_tokens_per_reply": 8192}}},
+                "trials": [{"task": task, "trial": 0, "status": "graded", "passed": number < 3, "output_tokens": 10} for number, task in enumerate(names)],
+                "summary": {"output_tokens": 120, "out_of_time": 0, "turns": 12}}, regrade=None)
+            setup = self.setup(components=("ifbench",))
+            setup["panels"]["terminal_bench"] = index.TERMINAL_BENCH + "sample_12"
+            self.assertEqual(index.write_report(folder / "agent", setup, {})["index"]["holds"],
+                             "1 of the tier's 5 counted components. Not in this run: MMLU-Pro, BBEH mini, MRCR, SciCode. Also counted, on request: Terminal-Bench")
+
+    def test_a_report_says_at_the_top_that_it_is_experimental_and_not_for_publishing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.save(folder, {**self.setup(components=("ifbench",)), "protocol": "reference_v1"})
+            saved = json.loads((folder / "index-report.json").read_text())
+            self.assertEqual((saved["version"], saved["experimental"], saved["publishable"]), (index.VERSION, True, False))
+            # Whether an estimated number may travel is not decided here: the field stays, and stays true.
+            self.assertEqual((saved["index"]["estimated"], saved["index"]["value"]), (True, 50.0))
+            words = "This report is experimental and stays on this machine: nothing uploads it."
+            self.assertEqual((folder / "index-report.txt").read_text().rstrip().splitlines()[-1], words)
+            self.assertIn('<p class="note">%s</p></div></body></html>' % words, (folder / "index-report.html").read_text())
+            self.assertEqual(index.capability_index_html.STAYS_HERE, index.STAYS_HERE)
+            code, _ = self.compared(folder, folder, "--json", folder / "pairs.json", "--html", folder / "pairs.html")
+            pairs = json.loads((folder / "pairs.json").read_text())
+            self.assertEqual((code, pairs["experimental"], pairs["publishable"]), (0, True, False))
+            self.assertIn("This comparison is experimental and stays on this machine: nothing uploads it.", (folder / "pairs.html").read_text())
+
     def test_no_report_at_all_gives_no_index(self):
         with tempfile.TemporaryDirectory() as temporary:
             summary = index.write_report(Path(temporary), self.setup(), {})
             self.assertIsNone(summary["index"]["value"])
-            self.assertIn("no component has a score yet", (Path(temporary) / "index-report.txt").read_text())
+            self.assertIn("INDEX     none: no component is counted (IFBench: not run; MMLU-Pro: not run; BBEH mini: not run)", (Path(temporary) / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. IFBench: not run; MMLU-Pro: not run; BBEH mini: not run.", (Path(temporary) / "index-report.html").read_text())
+
+    def test_without_an_index_the_report_says_why_each_component_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            # Every component has a score and none is counted: thinking text in answers, a regrade that differs, a diagnostic, a run that broke off.
+            self.write(folder, "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384, thinking_left=3))
+            self.write(folder, "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [300] * 28, 8192), regrade=False)
+            self.write(folder, "bbeh_mini", lane_report("bbeh-mini-46-v1", "correct", 3, [900] * 10, 16384, state="incomplete"))
+            self.write(folder, "bfcl_single", lane_report(index.TIERS["quick"]["bfcl_single"], "correct", 30, [700] * 40, 8192))
+            notes = {"bbeh_mini": {"outcome": "wall_time_limit", "regrade": None, "problem": None}}
+            summary = index.write_report(folder, self.setup(components=("ifbench", "mmlu_pro", "bbeh_mini", "bfcl_single")), notes)
+            self.assertIsNone(summary["index"]["value"])
+            why = "IFBench: thinking text inside 3 answers; MMLU-Pro: the offline regrade gave other grades; BBEH mini: no score: wall_time_limit; BFCL single-turn: a diagnostic"
+            self.assertIn("INDEX     none: no component is counted (%s)" % why, (folder / "index-report.txt").read_text())
+            self.assertIn("None: no component is counted. %s." % why, (folder / "index-report.html").read_text())
+            for words in ("has a score yet", "diagnostics only"):
+                self.assertNotIn(words, (folder / "index-report.txt").read_text() + (folder / "index-report.html").read_text())
+            # The same words say what an index with a value lacks.
+            self.write(folder / "some", "ifbench", lane_report("ifbench-30-v1", "prompt_level_loose", 15, [500] * 30, 16384))
+            self.write(folder / "some", "mmlu_pro", lane_report("mmlu-pro-28-v1", "correct", 14, [300] * 28, 8192), regrade=False)
+            some = index.write_report(folder / "some", self.setup(components=("ifbench", "mmlu_pro")), {})
+            self.assertIn("Reasoning and knowledge (MMLU-Pro, the offline regrade gave other grades)", some["index"]["not_measured"])
 
 
 class RunTests(unittest.TestCase):
@@ -752,6 +1405,7 @@ class RunTests(unittest.TestCase):
         self.file = self.root / "model.gguf"
         self.file.write_bytes(b"gguf")
         self.asked, self.interrupt, self.busy, self.unprepared = [], None, None, {}
+        self.no_python, self.prepared_with = None, []  # why the benchmark tools cannot be installed here, and the --python each call prepared with
         self.room, self.at_once = 99, []  # how many questions at once the stand-in cards hold, and what each call asked for
 
         def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
@@ -779,7 +1433,8 @@ class RunTests(unittest.TestCase):
 
         for target, name, value in (
                 (index, "accelerator", lambda: "metal"), (index, "docker_ready", lambda: False), (index, "commit", lambda: "abc"),
-                (index, "prepare", lambda panels, say, cache=None: dict(self.unprepared)),
+                (index, "prepare", lambda panels, say, cache=None, python=None: self.prepared_with.append(python) or dict(self.unprepared)),
+                (index, "harness_python_problem", lambda harnesses, requested, cache: self.no_python),
                 (index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "1" * 64, "runtime": "llama"}),
                 (index, "model_file", lambda model, files, say: (str(self.file), "2" * 64)),
                 (index, "machine", lambda kind: {"gpus": [], "chip": "test", "system": "Darwin"}),
@@ -808,6 +1463,146 @@ class RunTests(unittest.TestCase):
         code, _ = self.call()
         self.assertEqual((code, len(self.asked)), (0, 3))
 
+    def test_a_run_is_done_when_its_index_is_complete_and_says_when_a_diagnostic_did_not_finish(self):
+        panel, real = index.TIERS["quick"]["bfcl_single"], lane.run
+        self.METRIC = {**self.METRIC, "bfcl_single_turn": "correct"}
+
+        def breaks(request, folder, cache, resume=False, say=None, beside_others=False):
+            if request["panel"] != panel:
+                return real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+            folder.mkdir(parents=True, exist_ok=True)
+            report = lane_report(panel, "correct", 3, [500] * 10, 8192, state="incomplete")
+            report["attempts"] = [{"outcome": "harness_failed", "wall_seconds": 60.0}]
+            (folder / "run.json").write_text(json.dumps({"state": "incomplete", "identity": {}, "attempts": [{"asked": True}]}))
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        def call(components):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--components", components, "--output", str(self.root / components.replace(",", "-")), "--files", str(self.root / "files")])
+            return code, out.getvalue()
+
+        # A run of the diagnostic alone has no index and is not a failed run.
+        code, said = call("bfcl_single")
+        self.assertEqual(code, 0)
+        self.assertIn("INDEX     none: no component is counted (BFCL single-turn: a diagnostic)", said)
+        self.assertNotIn("did not finish", said)
+        with mock.patch.object(lane, "run", breaks), mock.patch.object(index, "MOST_BREAKDOWNS", 1):
+            # Beside a complete index a diagnostic that broke off does not fail the run, and the last line says so.
+            code, said = call("ifbench,bfcl_single")
+            self.assertEqual((code, said.strip().splitlines()[-1]), (0, "complete; a diagnostic did not finish: BFCL single-turn (harness_failed)"))
+            self.assertEqual(batch.how_it_ended(0, self.root / "ifbench-bfcl_single"), "complete; a diagnostic did not finish: BFCL single-turn (harness_failed)")
+            # Alone, it is all the run was for, and the run is not done.
+            self.assertEqual(call("bfcl_single")[0], 0)  # the folder above is finished and is not asked again
+            (self.root / "other").mkdir()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--components", "bfcl_single", "--output", str(self.root / "other"), "--files", str(self.root / "files")])
+            self.assertEqual(code, 2)
+        self.assertEqual(batch.how_it_ended(0, self.root / "bfcl_single"), "complete")
+        self.assertEqual((batch.how_it_ended(2, self.root), batch.how_it_ended(3, self.root), batch.how_it_ended(-15, self.root)),
+                         ("without a full index, see its report", "stopped", "exit -15"))
+
+    def test_without_docker_the_report_says_why_coding_is_missing_and_keeps_saying_it(self):
+        def call(*extra):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = index.main(["run", "--model", str(self.file), "--sampler", "temperature=0.6", "--sampler-source", self.SOURCE, "--tier", "quick",
+                                   "--output", str(self.root / "run"), "--files", str(self.root / "files"), *extra])
+            return code, out.getvalue()
+
+        # A tier of two for the length of this case: IFBench, and SciCode, which needs Docker. Docker is not running here.
+        with mock.patch.dict(index.TIERS, {"quick": {"ifbench": "ifbench-30-v1", "scicode": "scicode-6-v1"}}):
+            code, said = call()
+            self.assertEqual((code, self.asked), (0, [("ifbench", False)]))
+            self.assertIn("Docker is not running here, so SciCode is left out and coding is not measured", said)
+            self.assertEqual(json.loads((self.root / "run/index-run.json").read_text())["setup"]["left_out"], {"scicode": "Docker is not running here"})
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual((summary["index"]["estimated"], summary["index"]["complete"]), (True, True))
+            self.assertIn("Coding (Docker is not running here)", summary["index"]["not_measured"])
+            self.assertIn("* Estimated: the mean of what was measured stands in for the whole. Not measured: Reasoning and knowledge (not in this run), Coding (Docker is not running here)", said)
+            self.assertIn("Coding (Docker is not running here)", (self.root / "run/index-report.html").read_text())
+            # A later call that names only IFBench leaves nothing out itself. The reason from before still stands.
+            code, said = call("--components", "ifbench")
+            self.assertEqual(code, 0)
+            self.assertIn("Coding (Docker is not running here)", json.loads((self.root / "run/index-report.json").read_text())["index"]["not_measured"])
+
+    def test_a_finished_component_is_regraded_once_and_not_again_on_every_call(self):
+        real, graded = lane.run, []
+
+        def lane_run(request, folder, cache, resume=False, say=None, beside_others=False):
+            report = real(request, folder, cache, resume=resume, say=say, beside_others=beside_others)
+            report["identity_sha256"] = "9" * 64  # the lane's reports carry it
+            (folder / "report.json").write_text(json.dumps(report))
+            return report
+
+        def rescore(folder, cache):  # as the lane's: it names the report it graded
+            graded.append(folder.name)
+            if folder.name in self.fails:
+                raise lane.HarnessError("the harness could not be reached")
+            result = {"identity_sha256": "9" * 64, "report_sha256": lane._digest(json.loads((folder / "report.json").read_text())),
+                      "harness_regrade_identical": True, "authors_scorer_identical": None}
+            (folder / "rescore.json").write_text(json.dumps(result))
+            return result
+
+        self.fails = {"bbeh_mini"}
+        with mock.patch.object(lane, "run", lane_run), mock.patch.object(lane, "rescore", rescore):
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded, ["ifbench", "mmlu_pro", "bbeh_mini"])
+            # The same command again: what was regraded stays regraded, and only the one whose regrade failed is tried again.
+            self.fails = {"ifbench", "mmlu_pro"}  # a regrade now would fail, and would hide the earlier match
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded[3:], ["bbeh_mini"])
+            summary = json.loads((self.root / "run/index-report.json").read_text())
+            self.assertEqual([one["regrade"] for one in summary["components"]], ["matches"] * 3)
+            # A report that changed since its regrade is graded again.
+            report = json.loads((self.root / "run/runs/ifbench/report.json").read_text())
+            report["attempts"].append({"outcome": "finished", "wall_seconds": 1.0})
+            (self.root / "run/runs/ifbench/report.json").write_text(json.dumps(report))
+            self.fails = set()
+            self.assertEqual(self.call()[0], 0)
+            self.assertEqual(graded[4:], ["ifbench"])
+
+    def test_sigterm_between_panels_stops_the_run_as_ctrl_c_does(self):
+        import os
+        import signal
+        def unheard(*_args):  # so that a command without its own handler fails this test and does not end the test run
+            pass
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, unheard))
+        before = signal.getsignal(signal.SIGTERM)
+
+        def killed(panels, say, cache=None, python=None):  # while the command prepares, as the batch's stop or a `kill` would find it
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(200):
+                __import__("time").sleep(0.01)
+            raise AssertionError("the signal did not stop the command")
+
+        with mock.patch.object(index, "prepare", killed):
+            code, said = self.call()
+        self.assertEqual((code, self.asked), (3, []))
+        self.assertIn("stopped. The same command continues.", said)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)  # and the command leaves the signal as it found it
+        self.assertEqual(self.call()[0], 0)
+
+    def test_without_a_python_for_the_tools_the_run_ends_at_once_and_fetches_nothing(self):
+        self.no_python = "the benchmark tools (Inspect) need Python 3.11 to 3.13 to be installed, and the Python that runs this command is 3.10"
+        with mock.patch.object(index, "server_files", side_effect=AssertionError("fetched the server")), \
+                mock.patch.object(index, "model_file", side_effect=AssertionError("fetched the model")):
+            code, said = self.call()
+        self.assertEqual((code, self.asked, self.prepared_with), (2, [], []))  # before anything was prepared or fetched
+        self.assertEqual(said.strip(), "capability index: " + self.no_python)
+        self.assertFalse((self.root / "run").exists())  # and before a folder was made
+        # The same machine with a Python named: the run goes on and builds the tools with it.
+        self.no_python = None
+        code, _ = self.call("--python", "/opt/python3.12")
+        self.assertEqual((code, self.prepared_with), (0, ["/opt/python3.12"]))
+        self.assertEqual(self.call()[0], 0)
+        self.assertEqual(self.prepared_with, ["/opt/python3.12", None])
+
     def test_a_folder_takes_no_other_sampler_label_hours_or_limit(self):
         self.assertEqual(self.call()[0], 0)
         for extra, word in ((("--label", "renamed"), "label"), (("--hours", "3"), "hours"), (("--reply-limit", "ifbench=8192"), "reply limit of ifbench"),
@@ -818,6 +1613,20 @@ class RunTests(unittest.TestCase):
         code, said = self.call(sampler="temperature=0.2")
         self.assertEqual(code, 2)
         self.assertIn("another setup (sampler)", said)
+        # So are the number asked at once, the tier, the server and, where there are NVIDIA cards, the cards.
+        for extra, word in ((("--slots", "2"), "slots"), (("--tier", "standard"), "tier")):
+            code, said = self.call(*extra)
+            self.assertEqual((code, "another setup (%s" % word in said), (2, True), extra)
+        with mock.patch.object(index, "server_files", lambda files, kind, binary, say: {"server": "/s", "server_sha256": "3" * 64, "runtime": "llama"}):
+            code, said = self.call()
+        self.assertEqual((code, "another setup (server_sha256)" in said), (2, True))
+        with mock.patch.object(index, "accelerator", lambda: "cuda"):
+            code, said = self.call("--cards", "1", "--slots", "1")
+        self.assertEqual((code, "another setup (cards)" in said), (2, True))
+        # A tier that names another panel for a component, as a later version of the index may, is another setup too.
+        with mock.patch.dict(index.TIERS["quick"], {"ifbench": "ifbench-100-v1"}):
+            code, said = self.call()
+        self.assertEqual((code, "another setup (panel of ifbench)" in said), (2, True))
         self.assertEqual(len(self.asked), 3)  # nothing was asked under another setup
         # A folder from before the time limit was saved may still be continued.
         saved = self.root / "run/index-run.json"
@@ -861,6 +1670,32 @@ class RunTests(unittest.TestCase):
         self.assertIn("Runner    def\n          IFBench asked by another version, abc\n", text)
         with redirect_stdout(io.StringIO()):
             self.assertEqual(index.main(["report", "--output", str(self.root / "run")]), 0)  # and the report written again says the same
+        self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
+        self.assertIn("Runner def · IFBench asked by another version, abc", (self.root / "run/index-report.html").read_text())  # and the page says it too
+
+    def test_the_version_that_asked_a_component_survives_a_call_that_could_not_prepare_it(self):
+        self.assertEqual(self.call()[0], 0)  # all three asked by abc
+        self.unprepared = {"ifbench": "could not be prepared: no network"}
+        with mock.patch.object(index, "commit", lambda: "def"):
+            self.assertEqual(self.call()[0], 0)  # nothing is asked again; IFBench could not even be prepared
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        self.assertEqual([(one["commit"], one["score"] is not None, one["problem"]) for one in summary["components"]], [("abc", True, None)] * 3)
+        self.assertIn("Runner    def\n          IFBench, MMLU-Pro, BBEH mini asked by another version, abc\n", (self.root / "run/index-report.txt").read_text())
+
+    def test_a_folder_from_before_versions_were_noted_names_the_version_of_its_last_call(self):
+        self.interrupt = "mmlu_pro"
+        self.assertEqual(self.call()[0], 3)
+        saved = self.root / "run/index-run.json"
+        record = json.loads(saved.read_text())
+        for note in record["notes"].values():  # as an older version of this command left the folder
+            note.pop("commit", None)
+        saved.write_text(json.dumps(record))
+        self.interrupt = None
+        with mock.patch.object(index, "commit", lambda: "def"):
+            self.assertEqual(self.call()[0], 0)
+        summary = json.loads((self.root / "run/index-report.json").read_text())
+        # IFBench was finished by the earlier call, whose version the folder had saved. The other two were asked now.
+        self.assertEqual([one["commit"] for one in summary["components"]], ["abc", "def", "def"])
         self.assertIn("IFBench asked by another version, abc", (self.root / "run/index-report.txt").read_text())
 
     def test_a_model_that_does_not_load_at_all_is_tried_down_to_one_and_named(self):

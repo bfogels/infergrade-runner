@@ -51,7 +51,8 @@ th { color:var(--ink-2); font-weight:500; }
 .radar { max-width:540px; margin:0 auto; }
 .legend { display:flex; flex-wrap:wrap; gap:6px 18px; justify-content:center; margin:0 0 6px; font-size:13px; }
 .legend span { display:inline-flex; align-items:center; gap:6px; }
-.legend i { width:10px; height:10px; border-radius:3px; display:inline-block; }
+.legend i { width:10px; height:10px; border-radius:3px; display:inline-block; flex:none; }
+h1, .rows .name, .rows > .meta, .legend span, td:first-child, td.words { overflow-wrap:anywhere; min-width:0; }
 """
 
 
@@ -129,14 +130,15 @@ def _curve(one: Mapping[str, Any]) -> str:
 
 
 # The first three categorical slots of the palette: the ones that stay apart pair by pair, also for colour-blind readers.
+STAYS_HERE = "This report is experimental and stays on this machine: nothing uploads it."  # the same words as the text report
 SERIES = ("var(--series)", "var(--series-2)", "var(--series-3)")
-RADAR_NOTE = ("Each spoke is one benchmark, from 0 at the centre to 100% at the rim. The dashed outline is the floor, the score without "
-              "the skill. A gap means not measured. Intervals are not drawn here: the rows below have them.")
+RADAR_NOTE = ("Each spoke is one benchmark, from 0 at the centre to 100% at the rim. A short dashed tick across a spoke is that benchmark's "
+              "floor, the score without the skill. A gap means not measured. Intervals are not drawn here: the rows below have them.")
 
 
-def _radar(axes: Sequence[Tuple[str, str, float, bool]], series: Sequence[Tuple[str, Mapping[str, Mapping[str, Any]]]]) -> str:
-    """Every benchmark as a spoke, every model as an outline. `axes` are (component, name, floor, counted in the index);
-    `series` are (label, {component: its result}). At most three outlines: more would not stay apart."""
+def _radar(axes: Sequence[Tuple[str, str, float, str]], series: Sequence[Tuple[str, Mapping[str, Mapping[str, Any]]]]) -> str:
+    """Every benchmark as a spoke, every model as an outline. `axes` are (component, name, floor, a word under the name
+    such as "not counted", or none); `series` are (label, {component: its result}). At most three outlines: more would not stay apart."""
     count = len(axes)
     if count < 3 or not series:
         return ""
@@ -156,7 +158,7 @@ def _radar(axes: Sequence[Tuple[str, str, float, bool]], series: Sequence[Tuple[
         parts.append('<polygon points="%s" fill="none" stroke="%s"/>' % (points([(index, ring) for index in range(count)]), "var(--axis)" if ring == 1.0 else "var(--grid)"))
         x, y = at(0, ring)
         parts.append('<text x="%.1f" y="%.1f">%d%%</text>' % (x + 4, y + 11, 100 * ring))
-    for index, (component, name, floor, counted) in enumerate(axes):
+    for index, (component, name, floor, mark) in enumerate(axes):
         x, y = at(index, 1.0)
         parts.append('<line x1="%g" y1="%g" x2="%.1f" y2="%.1f" stroke="var(--grid)"/>' % (cx, cy, x, y))
         across, down = math.cos(-math.pi / 2 + 2 * math.pi * index / count), math.sin(-math.pi / 2 + 2 * math.pi * index / count)
@@ -166,14 +168,16 @@ def _radar(axes: Sequence[Tuple[str, str, float, bool]], series: Sequence[Tuple[
         under = []
         if alone:
             under.append(_percent((series[0][1].get(component) or {}).get("score")) if (series[0][1].get(component) or {}).get("score") is not None else "not measured")
-        if not counted:
-            under.append("not counted")
+        if mark:
+            under.append(mark)
         parts.append('<text x="%.1f" y="%.1f" text-anchor="%s" style="fill:var(--ink);font-weight:600">%s</text>' % (lx, ly, anchor, escape(name)))
         if under:
             parts.append('<text x="%.1f" y="%.1f" text-anchor="%s">%s</text>' % (lx, ly + 13, anchor, escape(" · ".join(under))))
-    if any(floor for _, _, floor, _ in axes):
-        parts.append('<polygon points="%s" fill="none" stroke="var(--ink-2)" stroke-width="1.5" stroke-dasharray="4 3"><title>Floor: the score without the skill</title></polygon>' % (
-            points([(index, floor) for index, (_, _, floor, _) in enumerate(axes)])))
+    for index, (_, name, floor, _) in enumerate(axes):
+        if floor:  # a short tick across the spoke: a floor belongs to its own benchmark, and no line joins it to another's
+            angle, (x, y) = -math.pi / 2 + 2 * math.pi * index / count, at(index, floor)
+            parts.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="var(--ink-2)" stroke-width="1.5" stroke-dasharray="3 2"><title>Floor of %s, the score without the skill: %s</title></line>' % (
+                x + 7 * math.sin(angle), y - 7 * math.cos(angle), x - 7 * math.sin(angle), y + 7 * math.cos(angle), escape(name), _percent(floor)))
     for colour, (label, results) in zip(SERIES, series):
         have = [(index, results[component]["score"]) for index, (component, _, _, _) in enumerate(axes)
                 if results.get(component) and results[component].get("score") is not None]
@@ -190,12 +194,20 @@ def _radar(axes: Sequence[Tuple[str, str, float, bool]], series: Sequence[Tuple[
         for index, share in have:
             component, name = axes[index][0], axes[index][1]
             one, (x, y) = results[component], at(index, share)
-            parts.append('<circle cx="%.1f" cy="%.1f" r="4" fill="%s" stroke="var(--surface)" stroke-width="2"><title>%s · %s: %s%s</title></circle>' % (
+            parts.append('<circle cx="%.1f" cy="%.1f" r="4" fill="%s" stroke="var(--surface)" stroke-width="2"><title>%s · %s: %s%s%s</title></circle>' % (
                 x, y, colour, escape(label), escape(name), _percent(share),
-                " (95%% interval %s to %s)" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else ""))
+                " (95%% interval %s to %s)" % (_percent(one["interval"][0]), _percent(one["interval"][1])) if one.get("interval") else "",
+                "" if one.get("counted", True) else " · not counted"))
     legend = "" if alone else '<div class="legend">%s</div>' % "".join(
-        '<span><i style="background:%s"></i>%s</span>' % (colour, escape(label)) for colour, (label, _) in zip(SERIES, series))
+        '<span title="%s"><i style="background:%s"></i>%s</span>' % (escape(label), colour, escape(label)) for colour, (label, _) in zip(SERIES, series))
     return '%s<div class="radar">%s</svg></div>' % (legend, "".join(parts))
+
+
+def _mark(found: Sequence[Mapping[str, Any]]) -> str:
+    """The word under a spoke's name: whether the scores drawn on it are in the index. `found` are the results drawn there."""
+    scored = [one for one in found if one.get("score") is not None]
+    out = [one for one in scored if not one.get("counted")]
+    return "" if not out else "not counted" if len(out) == len(scored) else "not counted for %d of %d" % (len(out), len(scored))
 
 
 def _by_category(components: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
@@ -209,13 +221,14 @@ def page(summary: Mapping[str, Any]) -> str:
     machine = ", ".join(gpu["name"] for gpu in setup["machine"]["gpus"]) or setup["machine"].get("chip") or setup["machine"]["system"]
     out: List[str] = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
                       "<title>Capability index: %s</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (escape(setup["model"]["label"]), STYLE),
-                      "<h1>%s</h1>" % escape(setup["model"]["label"]),
+                      '<h1 title="%s">%s</h1>' % (escape(setup["model"]["label"]), escape(setup["model"]["label"])),
                       '<p class="sub">InferGrade capability index, experimental candidate · tier %s · %s · thinking on, the makers\' sampler · seed %s · written %s</p>' % (
                           escape(setup["tier"]), escape(machine), escape(str(setup["seed"])), escape(summary["written"]))]
     # The headline number and its categories.
     out.append('<section class="card"><div class="hero">')
     if index["value"] is None:
-        out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">No component has a score yet.</p>')
+        out.append('<div><div class="label">Index</div><div class="value">-</div></div><p class="note">None: no component is counted. %s.</p>' % escape(
+            "; ".join("%s: %s" % (one["name"], one.get("why_not_counted") or "not counted") for one in components)))
     else:
         out.append('<div><div class="label">Index%s</div><div class="value">%.1f%s</div><div class="label">95%% interval %.1f to %.1f</div></div>' % (
             ", estimated" if index.get("estimated") else "" if index.get("complete") else ", partial", index["value"],
@@ -238,9 +251,10 @@ def page(summary: Mapping[str, Any]) -> str:
                "from the same tier and the same components.%s</p></section>" % (
                    ("" if index.get("complete") or index["value"] is None else " Without a counted score here: %s." % escape(
                        ", ".join(one["name"] for one in components if not one["counted"] and not one.get("diagnostic"))))
-                   + (" This run leaves out part of its tier: %s." % escape(", ".join(index["tier_also_has"])) if index.get("tier_also_has") else "")))
+                   + (" It holds %s." % escape(index["holds"].rstrip(".")) if index.get("holds") and index.get("complete") and index["value"] is not None else "")
+                   + "".join(" %s." % escape(line) for line in index.get("beside") or [])))
     # The shape across the benchmarks.
-    drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, not one.get("diagnostic")) for one in _by_category(components)],
+    drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, _mark([one])) for one in _by_category(components)],
                    [(setup["model"]["label"], {one["component"]: one for one in components})])
     if drawn:
         out.append('<section class="card"><h2>Across the benchmarks</h2>%s<p class="note">%s</p></section>' % (drawn, RADAR_NOTE))
@@ -281,10 +295,12 @@ def page(summary: Mapping[str, Any]) -> str:
     if summary.get("projected_hours"):
         out.append('<p class="note">At the speed and reply lengths seen here, the components of this run would need about: %s.</p>' % escape(
             ", ".join("%s %.1f h" % pair for pair in summary["projected_hours"].items())))
-    out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s</p></section>' % (
-        escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown")))
+    out.append('<p class="note">Model file sha256 %s · %s · %d at once · Runner %s%s</p></section>' % (
+        escape(setup["model"]["sha256"]), escape(setup["runtime"]), setup["slots"], escape(setup["commit"] or "unknown"),
+        escape("".join(" · " + line for line in summary.get("other_versions") or []))))
     out.append('<p class="note">An interval treats each question as one draw, so it covers the choice of questions and the luck of this one run together. '
-               "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p></div></body></html>")
+               "Scores belong to this model file, this sampler and this reply limit, and are not comparable with published numbers.</p>"
+               '<p class="note">%s</p></div></body></html>' % STAYS_HERE)
     return "\n".join(out)
 
 
@@ -292,8 +308,11 @@ def _row_bar(label: str, score: Optional[float], interval: Optional[List[float]]
     return _bar({"name": label, "score": score, "interval": interval, "floor": floor})
 
 
-def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str]) -> str:
-    """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference."""
+def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[Mapping[str, Any]], used: List[str], widened: Optional[str] = None,
+                    no_shared: str = "") -> str:
+    """Several models on the same panels: their index and each component as rows on one scale, then every pair's difference.
+    `widened` says by how much the intervals of the differences were widened for the number of pairs, when there are several.
+    Without a component that every run counts (`used` is empty) there is no index to set side by side: `no_shared` says so."""
     ranked = sorted(summaries, key=lambda one: -(one["index"]["value"] or -1))
     names = [(one["component"], one["name"], one.get("floor") or 0.0) for one in summaries[0]["components"]]
     axis = '<div></div><div><svg viewBox="0 0 600 14" role="presentation">%s</svg></div><div></div>' % "".join(
@@ -302,21 +321,25 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
                       "<title>Capability index: %d models</title><style>%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (len(summaries), STYLE),
                       "<h1>Capability index: %d models</h1>" % len(summaries),
                       '<p class="sub">InferGrade capability index, experimental candidate · tier %s · the same questions, limits and mode for every model</p>' % escape(tier)]
-    out.append('<section class="card"><h2>Index</h2><div class="rows">')
-    for one in ranked:
-        index = one["index"]
-        value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
-        out.append('<div class="name">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-            escape(one["setup"]["model"]["label"]), "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
-            _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
-            "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
-    out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval. Two overlapping intervals decide nothing: '
-               "the differences below, paired by question, do.%s</p></section>" % (
-                   " * An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole."
-                   if any(one["index"].get("estimated") for one in ranked) else ""))
-    diagnostic = {item["component"] for one in summaries for item in one["components"] if item.get("diagnostic")}
-    drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, one["component"] not in diagnostic) for one in _by_category(summaries[0]["components"])],
-                   [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]])
+    if used:
+        out.append('<section class="card"><h2>Index</h2><div class="rows">')
+        for one in ranked:
+            index = one["index"]
+            value, interval = (index["value"] / 100, [index["interval"][0] / 100, index["interval"][1] / 100]) if index["value"] is not None else (None, None)
+            out.append('<div class="name" title="%s">%s<div class="meta">%s</div></div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+                escape(one["setup"]["model"]["label"]), escape(one["setup"]["model"]["label"]),
+                "over the components every run counts" if index.get("shared_only") else "all components" if index.get("complete") else "partial",
+                _row_bar(one["setup"]["model"]["label"], value, interval), "-" if value is None else "%.1f%s" % (index["value"], "*" if index.get("estimated") else ""),
+                "%.1f to %.1f" % tuple(index["interval"]) if value is not None else "no score"))
+        out.append(axis + '</div><p class="note">The thin line across the end of each bar is the 95%% interval.%s%s</p></section>' % (
+            " Two overlapping intervals decide nothing: the differences below, paired by question, do." if pairs else "",
+            " * An estimated index: not every category of the index was measured, and the mean of the measured ones stands in for the whole."
+            if any(one["index"].get("estimated") for one in ranked) else ""))
+    else:
+        out.append('<section class="card"><h2>Index</h2><p class="note" style="color:var(--ink)">%s</p></section>' % escape(no_shared))
+    shown = [(one["setup"]["model"]["label"], {item["component"]: item for item in one["components"]}) for one in ranked[:len(SERIES)]]
+    drawn = _radar([(one["component"], one["name"], one.get("floor") or 0.0, _mark([results[one["component"]] for _, results in shown]))
+                    for one in _by_category(summaries[0]["components"])], shown)
     if drawn:
         out.append('<section class="card"><h2>Across the benchmarks</h2>%s<p class="note">%s%s</p></section>' % (
             drawn, RADAR_NOTE, " The chart shows the three highest; every model is in the rows below." if len(ranked) > len(SERIES) else ""))
@@ -325,22 +348,27 @@ def comparison_page(tier: str, summaries: List[Mapping[str, Any]], pairs: List[M
         out.append('<h3 style="font-size:13px;margin:14px 0 6px">%s</h3><div class="rows">' % escape(name))
         for one in ranked:
             part = next(item for item in one["components"] if item["component"] == component)
-            out.append('<div class="meta" style="color:var(--ink)">%s</div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
-                escape(one["setup"]["model"]["label"]), _row_bar(one["setup"]["model"]["label"], part["score"], part.get("interval"), floor), _percent(part["score"]),
+            out.append('<div class="meta" style="color:var(--ink)" title="%s">%s</div><div>%s</div><div class="figure">%s<div class="meta">%s</div></div>' % (
+                escape(one["setup"]["model"]["label"]), escape(one["setup"]["model"]["label"]), _row_bar(one["setup"]["model"]["label"], part["score"], part.get("interval"), floor), _percent(part["score"]),
                 escape(_state(part)) if part["score"] is None or not part["counted"] else "%s to %s" % (_percent(part["interval"][0]), _percent(part["interval"][1]))))
         out.append("</div>")
     out.append('<div class="rows">%s</div></section>' % axis)
     if pairs:
         out.append('<section class="card"><h2>Differences on the same questions</h2><div class="scroll"><table><thead><tr><th>First minus second</th><th>Index</th>'
-                   '<th>95%% interval</th><th class="words">Verdict</th>%s</tr></thead><tbody>' % "".join("<th>%s</th>" % escape(name) for component, name, _ in names if component in used))
+                   '<th>Interval</th><th class="words">Verdict</th>%s</tr></thead><tbody>' % "".join("<th>%s</th>" % escape(name) for component, name, _ in names if component in used))
         for pair in pairs:
             verdict = pair["sentence"]
             cells = "".join("<td>%+.1f<br><span style=\"color:var(--ink-2)\">%+.1f to %+.1f</span></td>" % (
                 pair["components"][component]["difference"], *pair["components"][component]["interval"]) for component, _, _ in names if component in used)
             out.append('<tr><td>%s − %s</td><td>%+.1f</td><td>%+.1f to %+.1f</td><td class="words">%s</td>%s</tr>' % (
                 escape(pair["first"]), escape(pair["second"]), pair["index_difference"], pair["interval"][0], pair["interval"][1], escape(verdict), cells))
-        out.append('</tbody></table></div><p class="note">In points. A pair counts as different only when the interval of its difference excludes zero. '
-                   "Only components that every model has a counted score for are used: %s.</p></section>" % escape(", ".join(name for component, name, _ in names if component in used)))
+        out.append('</tbody></table></div><p class="note">In points. A pair counts as different only when the interval of its difference excludes zero. %s'
+                   "Only components that every model has a counted score for are used: %s.</p>" % (
+                       escape(widened[0].upper() + widened[1:] + ". ") if widened else "The intervals are at 95%. ",
+                       escape(", ".join(name for component, name, _ in names if component in used))))
+        out += ['<p class="note flag">%s − %s: %s.</p>' % (escape(pair["first"]), escape(pair["second"]), escape(pair["caution"])) for pair in pairs if pair.get("caution")]
+        out.append("</section>")
     out.append('<p class="note">Each interval treats a question as one draw for each model, so it covers the choice of questions and the luck of these runs together. '
-               "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p></div></body></html>")
+               "Scores belong to each model file, its sampler and the reply limits used, and are not comparable with published numbers.</p>"
+               '<p class="note">%s</p></div></body></html>' % STAYS_HERE.replace("This report", "This comparison"))
     return "\n".join(out)
