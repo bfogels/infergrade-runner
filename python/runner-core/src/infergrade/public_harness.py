@@ -48,6 +48,7 @@ from infergrade import public_harness_inspect as inspect_log
 from infergrade import public_harness_kv_cache as kv_cache
 from infergrade import public_harness_mrcr as mrcr
 from infergrade import public_harness_scicode as scicode
+from infergrade import public_harness_tau2 as tau2
 from infergrade.atomic_json import write_json_atomic
 from infergrade.paths import runner_root
 from infergrade.process_locks import file_lock
@@ -84,14 +85,15 @@ MAX_SEED = 2**31 - 1  # llama-server takes 2**32 - 1 to mean "pick one at random
 METRICS = {"ifbench": ("prompt_level_loose", "prompt_level_strict"), "super_gpqa": ("accuracy",), "openai_mrcr": ("mrcr_score",),
            documents.BENCHMARK: ("accuracy",),
            "mmlu_pro": ("correct",), "bbeh_mini": ("correct",), bfcl.BENCHMARK: ("correct",), bfcl.SINGLE_TURN: ("correct",),
-           "scicode": ("subproblems", "main_problem")}
+           "scicode": ("subproblems", "main_problem"), tau2.BENCHMARK: ("correct",)}
 # Inspect tasks that are more than one plain question and one reply in words. Each has its own reader.
-_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode}
+_OWN = {bfcl.BENCHMARK: bfcl, bfcl.SINGLE_TURN: bfcl, "scicode": scicode, tau2.BENCHMARK: tau2}
 # An item here is many replies. Time and tokens are totals over all of them, so nothing may be
 # said per reply, such as "correct and finished within N tokens". A BFCL single-turn item is one reply, so it is not here.
 MULTI_TIMING = {
     bfcl.BENCHMARK: "elapsed conversation time including tool calls",
     "scicode": "cumulative model response time per problem excluding tests and harness overhead",
+    tau2.BENCHMARK: "elapsed conversation time including the customer's replies and tool calls",
 }
 MANY_REPLIES = set(MULTI_TIMING)
 # Weight 0 in any headline, whatever they score. Nothing may combine them with other results by default.
@@ -173,7 +175,9 @@ def validate_request(payload: Any, cache_types: bool = False, vllm: bool = False
     `vllm` allows the managed vLLM container. Only a caller that can start it may, or it would be taken for an attached server.
     """
     request = _exact(payload, "request", {
-        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool})
+        "request_version": str, "panel": str, "protocol": str, "model": dict, "server": dict, "limits": dict}, {"sampler": dict, "seed": int, "concurrency": int, "prompt_cache": bool, "customer": dict})
+    if "customer" in request:  # the second model of a tau2 conversation. Whether the panel takes one is checked when it is loaded
+        request["customer"] = tau2.checked_customer(request["customer"])
     if request["request_version"] != REQUEST_VERSION:
         raise HarnessError("request_version must be %s" % REQUEST_VERSION)
     if request["protocol"] not in PROTOCOLS:
@@ -587,7 +591,8 @@ def _lock_entry(lock: str, package: str) -> str:
 
 def _verified(home: Path, spec: Mapping[str, Any], panel: Mapping[str, Any], cache: Path) -> Dict[str, Any]:
     """Identity of everything that asks and grades. SciCode also needs its test container."""
-    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {})}
+    return {**verify_prepared(home, spec), **(scicode.verified(cache) if panel["benchmark"] == "scicode" else {}),
+            **(tau2.verified(home) if panel["benchmark"] in tau2.BENCHMARKS else {})}
 
 
 def _site_packages(home: Path) -> Path:
@@ -968,7 +973,13 @@ def harness_env(home: Path, scratch: Path, extra: Mapping[str, str] = {}) -> Dic
 def _inspect_env(home: Path, panel: Mapping[str, Any], base: str, folder: Path, silent_seconds: int = LIMITS["request_timeout_seconds"][1]) -> Dict[str, str]:
     """`silent_seconds` is for a run: how long the server may send nothing. A regrade asks no model, so nothing is waited for."""
     own = _OWN.get(panel["benchmark"])
-    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {})}
+    return {**inspect_log.environment(base, home, silent_seconds), **(own.environment(home, folder, panel["benchmark"]) if own is bfcl else {}),
+            **(tau2.environment(base) if own is tau2 else {})}
+
+
+def _log_of(panel: Mapping[str, Any]) -> Any:
+    """Who reads this panel's Inspect log. tau2 keeps Inspect's own compressed format, as one of its logs holds gigabytes as JSON."""
+    return tau2 if panel["benchmark"] in tau2.BENCHMARKS else inspect_log
 
 
 def _jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -1110,7 +1121,7 @@ def progress(work: Path, label: str, panel: Mapping[str, Any]) -> Tuple[int, int
 
 def native_logs(work: Path, label: str, panel: Mapping[str, Any]) -> List[Path]:
     if panel["harness"] == "inspect":
-        latest = inspect_log.latest_log(work)
+        latest = _log_of(panel).latest_log(work)
         return [latest] if latest else []
     return [path for kind in ("predictions", "reviews") for path in _native_files(work, kind, label, panel["benchmark"])]
 
@@ -1185,6 +1196,8 @@ def summarize(items: List[Mapping[str, Any]], metrics: Tuple[str, ...]) -> Dict[
         "generation_seconds": round(sum(item["seconds"] or 0 for item in answered), 3), "scores": None}
     if bfcl.owns(items):
         result.update(bfcl.summary(items))
+    if tau2.owns(items):
+        result.update(tau2.summary(items))
     if any("steps" in item for item in items):
         result.update(scicode.totals(items))
     if counts["graded"] == len(items):
@@ -1259,7 +1272,7 @@ def _wait_ready(url: str, process: Any, stop: _Stop, deadline: float, tick: Call
         time.sleep(0.5)
 
 
-def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int]) -> Dict[str, Any]:
+def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Mapping[str, Any], port: Optional[int], second: Optional[int] = None) -> Dict[str, Any]:
     server = {key: value for key, value in request["server"].items() if key not in ("binary", "model_name")}
     engine: List[str] = []
     if server["mode"] == _VLLM:
@@ -1275,6 +1288,7 @@ def _identity(request: Mapping[str, Any], panel: Mapping[str, Any], harness: Map
     code = [__file__, inspect_log.__file__, *([adapter.__file__] if adapter else [])]
     return {"request_version": REQUEST_VERSION, "protocol": request["protocol"], "sampler": request.get("sampler"), **documents.load_of(request), "generation": generation_config(request),
             "limits": request["limits"], "model": model, "server": server, "port": port, "harness": dict(harness),
+            **({"customer": tau2.identity(request, second)} if second else {}),
             "panel_id": panel["panel_id"], "panel_sha256": _digest(panel),
             "runner": {"version": __version__, "lane_sha256": _digest([_sha256_file(Path(name)) for name in [*code, *cache, *engine]])}}
 
@@ -1367,7 +1381,8 @@ def run(request_payload: Any, output: Path, cache: Path, *, resume: bool = False
 
 def check_files(request: Mapping[str, Any]) -> None:
     for where, path, digest in (("model", request["model"]["path"], request["model"]["sha256"]),
-                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"])):
+                                ("server binary", request["server"]["binary"], request["server"]["binary_sha256"]),
+                                *([("customer's model", request["customer"]["path"], request["customer"]["sha256"])] if "customer" in request else [])):
         if not Path(path).is_file() or _sha256_file(Path(path)) != digest:
             raise HarnessError("the %s is missing or is not the requested file" % where)
 
@@ -1377,7 +1392,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
     panel = load_panel(request["panel"])
     request, problem = documents.with_load(request, panel)
     reply = request["limits"]["output_tokens_per_item"]
-    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens"))
+    problem = problem or mrcr.room_problem(panel, reply, request["server"].get("context_tokens")) or tau2.request_problem(request, panel)
     if problem:
         raise HarnessError(problem)
     container = request["server"]["mode"] == _VLLM
@@ -1408,7 +1423,10 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         owner = vllm.owner_of(cache)
         cards = vllm.check_machine(request, owner)
     port = _free_port() if container else None if not managed else previous["identity"]["port"] if previous else _free_port()
-    identity = _identity(request, panel, harness, port)
+    second = None  # the port of a tau2 run's customer, which a continued run has to use again as well
+    while "customer" in request and second in (None, port):
+        second = previous["identity"]["customer"]["port"] if previous else _free_port()
+    identity = _identity(request, panel, harness, port, second)
     if previous and previous["identity"] != identity:
         changed = sorted(k for k in identity if previous["identity"].get(k) != identity[k])
         raise HarnessError("the earlier run used a different %s; start a new folder" % ", ".join(changed))
@@ -1468,6 +1486,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             write_json_atomic(str(record_path), record)
 
     process: Any = None
+    customer: Any = None  # a tau2 run's second server
     count = last_count = ""  # vLLM's own counters, before the first question and after the last
     try:
         with _Stop() as stop, contextlib.ExitStack() as stack:
@@ -1493,7 +1512,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             if documents.load_of(request) and not managed and not container:
                 with contextlib.suppress(Exception):
                     seen["context_tokens_per_slot"] = documents.attached_context(seen, _http_json(base + "/models"), request["server"]["model_name"])
-            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own is bfcl else None)
+            problem = setting_problem(request, seen, slots) or documents.attached_problem(request, seen, panel) or server_change(seen, attempts, done_before) or (own.server_problem(panel, seen) if own in (bfcl, tau2) else None)
             if mrcr.applies(panel) and not problem:  # hours of reading would come before the refusal
                 longest = longest_conversation(base, request, panel, rows, seen["thinking_switch"] is not None) if managed else None
                 problem = mrcr.room_problem(panel, reply, seen["context_tokens_per_slot"], longest)
@@ -1507,6 +1526,11 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
             extra = _inspect_env(home, panel, base, private, request["limits"]["request_timeout_seconds"]) if panel["harness"] == "inspect" else {}
             if panel["benchmark"] == "scicode":
                 extra.update(stack.enter_context(scicode.bench(private, cache)))
+            if second:  # started for this start of the harness, and stopped with it
+                say("loading the customer's model")
+                customer = stack.enter_context(tau2.customer(request, panel, second, private, attempt, lambda url, server: _wait_ready(
+                    url, server, stop, min(time.monotonic() + 600, deadline), tick)))
+                extra.update(customer.environment)
             child = stack.enter_context(leashed(
                 harness_command(home, request, panel, base, private / "dataset", work, reuse=previous is not None and _asked_before(work, done_before)),
                 harness_env(home, private / "home", extra),
@@ -1534,13 +1558,15 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
                     reason = stop.reason
                 elif process is not None and process.poll() is not None:
                     reason = "server_exited"
+                elif customer is not None and customer.problem():
+                    reason = customer.problem()
                 elif _over_limit(request, spent + attempt["wall_seconds"], tokens):
                     reason = _over_limit(request, spent + attempt["wall_seconds"], tokens)
                 elif now["pressure_level"] == 4:
                     reason = "memory_pressure_critical"
             if reason is None:
                 reason = "finished" if child.returncode == 0 else "harness_failed"
-                if panel["harness"] == "inspect" and inspect_log.newest_status(work) != "success":
+                if panel["harness"] == "inspect" and _log_of(panel).newest_status(work) != "success":
                     reason = "harness_failed"
             if container:
                 if reason in ("finished", "harness_failed") and (process.poll() is not None or not vllm.alive(base[:-3])):
@@ -1585,7 +1611,7 @@ def _run_locked(request: Dict[str, Any], output: Path, cache: Path, resume: bool
         reason = mrcr.run_problem(reply, panel, items) or reason
     if reason == "finished" and panel["harness"] == "inspect":
         name = request["server"].get("model_name") or label
-        reason = inspect_log.settings_problem(inspect_log.latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
+        reason = _log_of(panel).settings_problem(_log_of(panel).latest_log(work), name, generation_config(request), getattr(own, "GENERATE", {})) or reason
     if own and reason in ("finished", "harness_failed"):
         reason = own.log_problem(work, items, reason == "finished") or reason
     attempt["outcome"] = reason
@@ -1827,7 +1853,7 @@ def _regrade_inspect(home: Path, private: Path, scratch: Path, panel: Mapping[st
 
     `inspect score` would not do: for multiple choice it trusts marks made during the run.
     """
-    cap, saved = identity["limits"]["output_tokens_per_item"], inspect_log.latest_log(private / "harness")
+    cap, saved = identity["limits"]["output_tokens_per_item"], _log_of(panel).latest_log(private / "harness")
     logs, request = scratch / "harness", _asked(identity)
     (scratch / ".env").write_text("")
     with _OWN[panel["benchmark"]].replay(saved) if panel["benchmark"] in _OWN else _replay(inspect_log.saved_replies(saved)) as base:
