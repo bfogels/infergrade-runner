@@ -6,7 +6,7 @@ name: Confine Linux
 on:
   workflow_dispatch:
   push:
-    branches: [develop-claude-sandbox]
+    branches: [develop-claude, develop-claude-sandbox]
     paths:
       - ".github/workflows/confine-linux.yml"
       - "python/runner-core/src/infergrade/confine_linux.py"
