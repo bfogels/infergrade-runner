@@ -47,6 +47,7 @@ see [private benchmarks](desktop_private_benchmark.md).
 - [Server packet B (experimental)](server_packet_b.md)
 - [Capability index components (draft rules, experimental)](index_components.md)
 - [Run the capability index (experimental candidate)](capability_index_run.md)
+- [Speed grid: how fast this machine runs a model, and what fits (experimental)](speed_grid.md)
 - [MRCR as a long-context component (experimental)](mrcr.md)
 - [Local Benchmark Methodology](local_benchmark_methodology.md)
 - [Local Capability Score](local_capability_score.md)
