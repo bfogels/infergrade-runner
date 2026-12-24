@@ -32,6 +32,10 @@ TOOLSET = "api"  # the adapter's default: three tools, a search over API descrip
 TURNS = 50  # the adapter's default, and the budget that the benchmark's own instructions tell the model
 TIMING = "the time of the model's replies and of the simulated tools, as the benchmark added them up, without waits between tries"
 PREPARE = "run `infergrade public-benchmark prepare --harness %s`" % HARNESS
+# How the harness's Python is started: alone, and reading and writing text as UTF-8 whatever the machine's locale says. The benchmark
+# opens its API descriptions and its search index without naming an encoding, and they hold characters beyond ASCII. Left to
+# the locale, the index would have other bytes on another machine, and so would the search results that the model reads.
+ISOLATED = ("-I", "-X", "utf8")
 # Why a saved task has no outcome, most telling first. The harness holds such a task as finished, grades it as it stands and would
 # not ask it again, so the first one ends the run under its name. The first two are a server's failure, not a model's.
 NO_OUTCOME = (
@@ -135,7 +139,7 @@ def prepare(home: Path) -> None:
     """
     if not _index(home).is_file():
         with tempfile.TemporaryDirectory(prefix="infergrade-automation-") as scratch:
-            lane._offline([str(home / "venv/bin/python"), "-I", "-c", "from automationbench.tools.api.search import api_search; api_search('index')"],
+            lane._offline([str(home / "venv/bin/python"), *ISOLATED, "-c", "from automationbench.tools.api.search import api_search; api_search('index')"],
                           lane.harness_env(home, Path(scratch)), Path(scratch), "the benchmark could not write its search index", 300)
     verified(home)
 
@@ -177,7 +181,7 @@ def verified(home: Path) -> Dict[str, Any]:
 def tasks(home: Path, seed: int, count: int) -> List[Dict[str, Any]]:
     """The first `count` tasks of every domain in the order in which EvalScope asks them with this seed, each with its two digests."""
     with tempfile.TemporaryDirectory(prefix="infergrade-automation-") as scratch:
-        done = subprocess.run([str(home / "venv/bin/python"), "-I", "-c", _TASKS, str(seed), str(count), *DOMAINS], env=lane.harness_env(home, Path(scratch)),
+        done = subprocess.run([str(home / "venv/bin/python"), *ISOLATED, "-c", _TASKS, str(seed), str(count), *DOMAINS], env=lane.harness_env(home, Path(scratch)),
                               cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     if done.returncode:
         raise lane.HarnessError("the benchmark's tasks could not be read: %s" % done.stderr.strip()[-300:])
@@ -193,7 +197,7 @@ def command(python: Path, panel: Mapping[str, Any], model: str, label: str, gene
     """
     sent = {**generation, "extra_body": {**generation["extra_body"], "seed": generation["seed"]}}
     asked = {BENCHMARK: {"subset_list": list(DOMAINS), "shuffle": True, "extra_params": {"toolset": TOOLSET}}}
-    return [str(python), "-I", "-m", "evalscope.cli.cli", "eval", "--model", model, "--model-id", label, "--eval-type", "openai_api",
+    return [str(python), *ISOLATED, "-m", "evalscope.cli.cli", "eval", "--model", model, "--model-id", label, "--eval-type", "openai_api",
             "--api-url", base, "--api-key", "none", "--datasets", BENCHMARK, "--dataset-args", json.dumps(asked),
             "--limit", str(per_domain(panel)), "--seed", str(panel["shuffle_seed"]), "--eval-batch-size", "1",
             "--generation-config", json.dumps(sent), "--work-dir", str(work), "--no-timestamp", *(["--use-cache", str(work)] if reuse else [])]
@@ -455,7 +459,7 @@ def regrade(home: Path, private: Path, scratch: Path, panel: Mapping[str, Any]) 
     saved calls lead to is not shown.
     """
     files, out = _files(private / "harness", "predictions"), scratch / "regrade.jsonl"
-    lane._offline([str(home / "venv/bin/python"), "-I", "-c", _REGRADE, str(out), *map(str, files)], lane.harness_env(home, scratch), scratch,
+    lane._offline([str(home / "venv/bin/python"), *ISOLATED, "-c", _REGRADE, str(out), *map(str, files)], lane.harness_env(home, scratch), scratch,
                   "the benchmark could not check the saved end states again", 900 + 10 * len(panel["item_ids"]))
     found = {(row["domain"], row["index"]): row for row in lane._jsonl(out)}
     grades = []

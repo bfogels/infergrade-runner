@@ -33,9 +33,20 @@ infergrade public-benchmark run --request-file request.json --output runs/one --
 infergrade public-benchmark rescore --output runs/one
 ```
 
-`prepare --harness automation` needs Python 3.13 and the network. It installs a second environment of about
-800 MB beside the one of the other EvalScope panels, which it leaves alone. `prepare` without `--harness`
-does not include it. Runs are offline.
+`prepare --harness automation` needs Python 3.13, a C++ compiler and the network. It installs a second
+environment of about 800 MB beside the one of the other EvalScope panels, which it leaves alone. `prepare`
+without `--harness` does not include it. Runs are offline. macOS on Apple Silicon and Linux on x86-64 and
+ARM64 with glibc 2.28 or later.
+
+**Why a compiler.** EvalScope imports `editdistance` when it starts, and that package has no file for
+Python 3.13 on any system: its last release came before 3.13. So it is built from its source, which is C++.
+Without a compiler `prepare` stops with an error from the build of `editdistance`.
+
+- On macOS the Xcode command line tools are enough. On Debian and Ubuntu, `apt install g++`.
+- On Linux a compiler from PyPI also does it, with nothing installed in the system:
+  `pip install ziglang`, then `CC="python3 -m ziglang cc" CXX="python3 -m ziglang c++"` before `prepare`.
+  That one is not pinned by Runner. On macOS it fails when it links.
+- AutomationBench never calls `editdistance`. It is loaded because EvalScope's package of metrics loads it.
 
 ```json
 {
@@ -64,9 +75,10 @@ does not include it. Runs are offline.
 | Harness | EvalScope 1.16.0, the same published package as for the other panels, checked file by file on every run |
 | Benchmark | `zapier/AutomationBench` at commit `a321764ace3cfbe42289e6a13abef2f0f4f56fad` (16 July 2026), version 1.0.5, MIT. This is the commit that EvalScope's adapter names |
 | How it is fetched | As GitHub's source archive of that commit, by its sha256, and built on your machine with hash-locked build tools. It is not on PyPI |
+| Built on your machine | With Python 3.13 eight of the 156 locked packages exist as source only. Their build tools are in the lock by digest and are installed first: hatchling for the benchmark; setuptools for `crcmod`, `jieba`, `oss2`, `rouge-score`, `wget` and `zhconv`; pdm-backend, Cython and setuptools for `editdistance`. Only `editdistance` needs a compiler. `crcmod` uses one if it is there and installs without. The other 147 have a published file for each of the three systems |
 | Checked on every run | Each of the 484 files of the benchmark's package against a list made from the source archive, and the search index it builds from them |
 | Its framework | `verifiers` 0.1.12.dev2, MIT, the version the adapter names, checked file by file |
-| Everything else | The other 151 packages in `runtime/public_harness/automation-bench-a321764.lock.txt`, each by its digest. Those that EvalScope also needs are at the versions of its own lock |
+| Everything else | The other packages in `runtime/public_harness/automation-bench-a321764.lock.txt`, each by its digest. Those that EvalScope also needs are at the versions of its own lock |
 | Tasks | Inside the benchmark's package, as Python code. Nothing else is downloaded |
 
 The licence file of the benchmark says that the MIT licence covers Zapier's own work, and that the shapes of
@@ -111,6 +123,10 @@ Read from the requests that reached a stand-in server.
   template.
 - A call with arguments that are not JSON, or to a tool that does not exist, is answered with an error
   message, and the task goes on.
+- **The same text on every machine.** The benchmark reads its API descriptions without naming an encoding,
+  and they hold characters beyond ASCII. Under a Latin-1 locale the search results would reach the model
+  garbled, and under some locales the benchmark could not read them at all. Runner starts the harness's
+  Python with `-X utf8`, so they are read as UTF-8 whatever the locale is.
 
 ## How it is graded
 
@@ -316,5 +332,8 @@ Without any model, with a stand-in server that answers with scripted calls:
   lane's stand-in server, as for tau2.
 - Whether a real llama-server logs a generation for a request that it then fails to parse, or for one that
   the client gave up on. If it does, the count of generations no longer fits and the task has no outcome.
+- **`prepare` on a real Linux x86-64 machine.** It ran in Linux containers on an ARM64 Mac: natively for
+  ARM64, and for x86-64 under emulation. Every locked file for Linux x86-64 was also fetched and checked
+  against its digest from the Mac.
 - That GitHub serves the same bytes for the source archive in the future. If it does not, `prepare` refuses
   the download, and the pin has to be renewed.

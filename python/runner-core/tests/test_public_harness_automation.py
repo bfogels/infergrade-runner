@@ -313,8 +313,10 @@ class LaneTests(unittest.TestCase):
 
     def test_the_command_is_evalscopes_own_with_its_shuffle_and_no_prompt_of_ours(self):
         command = lane.harness_command(Path("/h"), self.request, self.panel, "http://127.0.0.1:1/v1", Path("/d"), Path("/w"))
-        self.assertEqual(command[:5], ["/h/venv/bin/python", "-I", "-m", "evalscope.cli.cli", "eval"])
-        options = dict(zip(command[5::2], command[6::2]))
+        # Alone, and with UTF-8 for every text file: the benchmark names no encoding when it reads its API descriptions.
+        self.assertEqual(command[:7], ["/h/venv/bin/python", "-I", "-X", "utf8", "-m", "evalscope.cli.cli", "eval"])
+        self.assertEqual(lane._python_target(command[1:4] + command[4:6]), ["evalscope"], "another run still sees this one as a benchmark")
+        options = dict(zip(command[7::2], command[8::2]))
         self.assertEqual(set(options), {"--model", "--model-id", "--eval-type", "--api-url", "--api-key", "--datasets", "--dataset-args", "--limit", "--seed", "--eval-batch-size",
                                         "--generation-config", "--work-dir"}, "only public options, and none that sets a prompt, a filter, a judge or a number of turns")
         self.assertEqual(command[-1], "--no-timestamp")
@@ -375,6 +377,10 @@ class LaneTests(unittest.TestCase):
         for tool in spec["build_tools"]:
             self.assertRegex(lane._lock_entry(lock, tool), r"\A%s==[\w.]+ \\\n    --hash=sha256:" % tool)
         self.assertEqual((spec["python_min"], spec["python_max"]), ([3, 13], [3, 13]), "the benchmark needs Python 3.13")
+        # EvalScope loads editdistance when it starts, and no release of it has a file for Python 3.13. So it is built from source on
+        # every system, with pdm-backend and Cython, which a machine with an empty package cache does not have unless they are named here.
+        self.assertLessEqual({"hatchling", "setuptools", "pdm-backend", "cython"}, set(spec["build_tools"]))
+        self.assertRegex(lock, r"(?m)^editdistance==0\.8\.1 ")
         # A harness of its own: nothing about it names or moves the environment of the EvalScope panels.
         before = lane.harness_home(lane.harness_pins(pins, "evalscope"), Path("/c"))
         changed = copy.deepcopy(pins)
@@ -387,7 +393,7 @@ class LaneTests(unittest.TestCase):
         # The benchmark is published as source and builds with hatchling. With no build isolation the tools have to be there first,
         # each from the lock by its digest. A harness that names none gets setuptools alone, as before.
         pins = lane.load_pins()
-        for name, wanted in ((automation.HARNESS, ["setuptools", "hatchling", "packaging", "pathspec", "pluggy", "trove-classifiers"]), ("evalscope", ["setuptools"])):
+        for name, wanted in ((automation.HARNESS, ["setuptools", "hatchling", "packaging", "pathspec", "pluggy", "trove-classifiers", "pdm-backend", "cython"]), ("evalscope", ["setuptools"])):
             spec, steps = lane.harness_pins(pins, name), []
             with tempfile.TemporaryDirectory() as temporary, mock.patch.object(lane.subprocess, "run", side_effect=lambda step, **_how: steps.append(step) or mock.Mock(returncode=0)):
                 lane._build_environment(Path(temporary), spec, sys.executable, lane._resources() / spec["lock_file"], {})
@@ -522,7 +528,7 @@ class RealHarnessTests(unittest.TestCase):
     def first_task(self):
         """The first task's own request, read from the benchmark's package: the stand-in knows a task by it."""
         self.assertEqual(self.panel["item_ids"][0], "sales.slack_channel_for_new_account")
-        done = subprocess.run([str(self.home / "venv/bin/python"), "-I", "-c", "import json; from automationbench.domains import get_domain_dataset; "
+        done = subprocess.run([str(self.home / "venv/bin/python"), *automation.ISOLATED, "-c", "import json; from automationbench.domains import get_domain_dataset; "
                                     "print(json.dumps([dict(row)['prompt'][1]['content'] for row in get_domain_dataset('sales') if row['task'] == 'sales.slack_channel_for_new_account']))"],
                                    env=lane.harness_env(self.home, self.work), capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 0, done.stderr[-800:])

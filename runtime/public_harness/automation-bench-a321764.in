@@ -1,6 +1,10 @@
 evalscope==1.16.0
 verifiers==0.1.12.dev2
 automation-bench @ https://github.com/zapier/AutomationBench/archive/a321764ace3cfbe42289e6a13abef2f0f4f56fad.tar.gz
-# build tools: automation-bench is published as source only and builds with hatchling
+# Build tools. With Python 3.13 eight packages are published as source only, and they are built with these, by digest:
+# automation-bench with hatchling; crcmod, jieba, oss2, rouge-score, wget and zhconv with setuptools;
+# editdistance with pdm-backend, Cython and setuptools, and a C++ compiler, which is not in this file.
 hatchling
 setuptools
+pdm-backend
+cython
