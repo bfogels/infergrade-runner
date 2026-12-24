@@ -37,11 +37,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optio
 import urllib.error
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/runner-core/src")]
-import capability_index_definition as definition  # noqa: E402
-import capability_index_html  # noqa: E402
-import server_packet_a as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
+from infergrade.paths import runner_root
+
+ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place: runtime/ is below it
+from infergrade import capability_index_definition as definition  # noqa: E402
+from infergrade import capability_index_html  # noqa: E402
+from infergrade import packet_a_machine as packet  # noqa: E402 - the helpers that already ran on the two-GPU server
 from infergrade import agent_tasks  # noqa: E402
 from infergrade import paired_difference  # noqa: E402
 from infergrade import public_harness as lane  # noqa: E402

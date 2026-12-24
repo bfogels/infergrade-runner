@@ -11,7 +11,7 @@ from html import escape
 import math
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
-import capability_index_definition as definition
+from . import capability_index_definition as definition
 
 # The same names and reasons as the text report. The index run puts its own definition's here when it works with another one.
 _, _, _, _, CATEGORIES, NO_COUNTED = definition.tables(definition.load())

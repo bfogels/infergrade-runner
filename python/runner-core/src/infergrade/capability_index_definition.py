@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import re
 from typing import Any, Dict, List, Mapping, Tuple
 
-ROOT = Path(__file__).resolve().parents[1]
+from .paths import runner_root
+
+ROOT = runner_root()  # the checkout, or what an installed Runner carries in its place
 FOLDER = ROOT / "runtime/capability_index"
 CURRENT = "capability-index-v1.0-candidate.5"
 SCHEMA = "infergrade.capability_index_definition.experimental_v1"
