@@ -194,7 +194,7 @@ folder. A pass that leaves anything else in their place has no grades
 |---|---|---|---|
 | **Network** | None, except one loopback port, where the repeating server listens | None. A network of its own with only loopback | None. The only interface is the container's own loopback |
 | **Writing** | One folder, made for the pass and removed after it. Everything else is refused, also when a system service is asked to write | The same folder, and a `/tmp` of its own in memory | The same folder, and a `/tmp` of its own in memory. The rest of the container is read-only |
-| **Reading** | The system's own folders, what the harness is made of, the panel's rows and the kept answers. Nothing else can be opened or listed: not your home folder, not other volumes, not temporary files. That a file exists, its size and its dates can be asked anywhere | System folders, what the harness is made of, the panel's rows and the kept answers. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
+| **Reading** | The system's own folders, what the harness is made of, the panel's rows and the kept answers. Nothing else can be opened or listed: not your home folder, not other volumes, not temporary files. That a file exists, its size and its dates can be asked anywhere | System folders, what the harness is made of, the panel's rows and the kept answers. Where a link to the harness's Python leads through another folder, as with a Python that uv installed, that folder too. Nothing else is there | The container's own files, the panel's rows and the kept answers. Nothing else of your machine is there |
 | **System services** | None: no preferences, no launchd, no keychains, no opening of applications, no Apple events, no devices | None are there | None are there |
 | **User** | You | You, without any capability | You, without any capability, or `nobody` if Runner runs as root |
 | **Limits** | None on memory, processors or processes | 512 processes, 1 GB of temporary files. None on memory or processors | 4 GB of memory for the harness and the programs together, 2 processors, 512 processes, 1 GB of temporary files |
@@ -353,8 +353,9 @@ No model ran in any of this, and no program here was written by one.
   program was tested in it.
 - **Linux's own sandbox** ran the same test and the 168 stand-in answers inside a Linux
   container on that Mac (kernel 7.0, arm64), started without Docker's system call filter,
-  because an ordinary container refuses namespaces. No Linux machine itself has run it with
-  this harness.
+  because an ordinary container refuses namespaces. The test ran there again with Runner
+  and the harness on a Python 3.12 that uv installed, which both are then linked to
+  through an alias folder. No Linux machine itself has run it with this harness.
 - **Not verified:** any model. Any of this on a Linux machine or on x86-64. The guard on Linux.
   macOS versions other than 27. Whether a program can get out of macOS's sandbox by a way
   that we did not try.
