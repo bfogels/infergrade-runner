@@ -215,7 +215,14 @@ class RealSandboxTests(unittest.TestCase):
         found = open_machine.found_by_the_probe(out)
         found.pop("uid")
         asked = found.pop("svc")
-        self.assertEqual(found, FOUND[self.kind])
+        expected = dict(FOUND[self.kind])
+        if self.kind == sandbox.LINUX:
+            # Where the harness or its Python is kept under the home folder, that folder is there inside, with the way to them and nothing else in it.
+            kept = sandbox._readable(lane.harness_home(lane.harness_pins(lane.load_pins(), "evalscope"), self.cache), self.work, links=True)
+            under = sorted({folder.relative_to(Path.home()).parts[0] for folder in kept if folder.is_relative_to(Path.home()) and folder != Path.home()})
+            expected["home"] = ",".join(under) if under else "FileNotFound"
+            self.assertLessEqual(len(under), 3)
+        self.assertEqual(found, expected)
         self.assertFalse((self.outside / "written-by-the-program.txt").exists())
         if self.kind == sandbox.MACOS:
             # The preferences service neither wrote nor read for it, launchd told it nothing, the keychains were not listed and no application opened.

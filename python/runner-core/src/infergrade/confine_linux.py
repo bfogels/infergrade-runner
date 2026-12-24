@@ -905,7 +905,9 @@ def _try_now(level):
     try:
         with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as outside:
             command = command_prefix(write=[scratch], level=level)
-            command += [sys.executable, "-I", "-c", _SELF_TEST, level, scratch, outside]
+            # The interpreter itself, not a link to it. An environment's `python` can lead through a folder that is not
+            # inside: uv links through an alias of its Python's folder. This small test needs no environment.
+            command += [os.path.realpath(sys.executable), "-I", "-c", _SELF_TEST, level, scratch, outside]
             done = subprocess.run(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60
             )

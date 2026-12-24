@@ -386,7 +386,7 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(words[:5] + words[-1:], [str(self.work / "python/bin/python3"), "-I", os.path.abspath(sandbox.confine_linux.__file__), "--level", "full", "--"])
         self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--write"], [str(work)])
         self.assertEqual([words[n + 1] for n, word in enumerate(words) if word == "--read"],
-                         [str(home), str(home / "venv"), str(home / "venv/bin"), str(self.work / "python"), str(lane._resources() / "livecodebench"), str(scratch)])
+                         [str(home), str(home / "venv"), str(self.work / "python"), str(home / "venv/bin"), str(lane._resources() / "livecodebench"), str(scratch)])
         self.assertEqual((words[words.index("--max-processes") + 1], words[words.index("--tmpfs-mb") + 1]), ("512", "1024"))
         # A clean environment, a home folder in the scratch folder, and the sandbox's own short /tmp.
         self.assertEqual((place["env"]["HOME"], place["env"]["TMPDIR"], place["cwd"], place["home"], place["port"]), (str(work / "home"), "/tmp", work / "cwd", home, 8000))
@@ -410,7 +410,12 @@ class PlaceTests(unittest.TestCase):
         work.mkdir(parents=True)
         words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]
         given = [words[n + 1] for n, word in enumerate(words) if word == "--read"]
-        self.assertEqual(given, [str(home), str(venv), str(venv / "bin"), str(pythons), str(real), str(lane._resources() / "livecodebench"), str(scratch)])
+        self.assertEqual(given, [str(home), str(venv), str(real), str(venv / "bin"), str(pythons), str(lane._resources() / "livecodebench"), str(scratch)])
+        # macOS's rules resolve a link by its name alone, so they name no folder for the links' sake.
+        self.assertEqual(sandbox._readable(home, scratch), [home, venv, real, lane._resources() / "livecodebench", scratch])
+        # A link that sits in the home folder is no reason to show the home folder to the programs. The trial before the first question then says so.
+        with mock.patch.object(Path, "home", return_value=pythons):
+            self.assertEqual(sandbox.interpreter_folders(home), [home, venv / "bin", real])
         self.assertEqual(words[0], str(real / "bin/python3.12"))
         with mock.patch.object(sandbox.confine_linux, "SYSTEM_FOLDERS", (*sandbox.confine_linux.SYSTEM_FOLDERS, self.work.parts[1])):  # as if all of it were under /usr
             words = sandbox._confined("linux_confine", home, self.work, scratch, work)["before"]

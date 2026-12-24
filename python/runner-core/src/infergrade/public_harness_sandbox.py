@@ -482,12 +482,14 @@ def interpreter_folders(home: Path) -> List[Path]:
         named = next(line.split("=", 1)[1].strip() for line in (home / "venv/pyvenv.cfg").read_text(encoding="utf-8").splitlines() if line.split("=")[0].strip() == "home")
         way = _real_folders(Path(named))
         found += [*way[:-1], way[-1].parent]
-    return list(dict.fromkeys(folder for folder in found if folder != Path(folder.anchor)))
+    # Never the home folder or anything above it: a link that sits there is no reason to show all of it to the programs.
+    return list(dict.fromkeys(folder for folder in found if not Path.home().resolve().is_relative_to(folder)))
 
 
-def _readable(home: Path, scratch: Path) -> List[Path]:
-    """What the harness is made of, and the pass's own files."""
-    return list(dict.fromkeys([home.resolve(), (home / "venv").resolve(), *interpreter_folders(home), _resources().resolve(), scratch]))
+def _readable(home: Path, scratch: Path, links: bool = False) -> List[Path]:
+    """What the harness is made of, and the pass's own files. With `links`, also every folder that a link to its Python leads through."""
+    python = Path(os.path.realpath(home / "venv/bin/python"))
+    return list(dict.fromkeys([home.resolve(), (home / "venv").resolve(), python.parents[1], *(interpreter_folders(home) if links else []), _resources().resolve(), scratch]))
 
 
 def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path) -> Dict[str, Any]:
@@ -502,7 +504,8 @@ def _confined(chosen: str, home: Path, private: Path, scratch: Path, work: Path)
         # Everything the harness is made of that is no system folder. Inside, the folders are where they are outside, the
         # network is the sandbox's own loopback, and /tmp is its own and short enough for the runner's socket files.
         python = Path(os.path.realpath(home / "venv/bin/python"))
-        readable = [folder for folder in _readable(home, scratch) if folder.parts[1] not in confine_linux.SYSTEM_FOLDERS]  # those are there already
+        # Only the folders that it is given exist inside, so it needs each one that a link leads through. System folders are there already.
+        readable = [folder for folder in _readable(home, scratch, links=True) if folder.parts[1] not in confine_linux.SYSTEM_FOLDERS]
         before = confine_linux.command_prefix(write=[work], read=readable, level="full", max_processes=_PROCESSES, tmpfs_mb=1024, python=str(python))
         return {"before": before, "env": lane.harness_env(home, work / "home", {"TMPDIR": "/tmp"}), "cwd": work / "cwd", "home": home, "dataset": scratch / "dataset",
                 "work": work, "replies": scratch / "replies.json", "launcher": _resources() / "replay_and_grade.py", "port": _PORT}

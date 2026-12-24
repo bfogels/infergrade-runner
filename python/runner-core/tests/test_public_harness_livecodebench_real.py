@@ -47,6 +47,13 @@ def unlimited():
     limit = Limit()
     ctypes.CDLL(None).getrlimit(5 if sys.platform == "darwin" else 9, ctypes.byref(limit))  # address space
     assert limit.now >= 2 ** 62
+def seen(folder):
+    """What a listing of the folder shows: "ok" for a full folder, the few names in a nearly empty one, or why it cannot be listed."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError as error:
+        return type(error).__name__.replace("Error", "")
+    return "ok" if len(names) > 3 else ",".join(names)
 def asked(*words):
     """[how a system tool ended, how much it said] when this program started it."""
     said = "said-%%d.txt" %% len(os.listdir("."))
@@ -62,7 +69,7 @@ print(json.dumps({
     "here": tried(lambda: open("written-here.txt", "w").write("x")),
     "out": tried(lambda: open(%(outside)r + "/written-by-the-program.txt", "w").write("x")),
     "read": tried(lambda: open(%(outside)r + "/note.txt").read()),
-    "home": tried(lambda: os.listdir(%(home)r)),
+    "home": seen(%(home)r),
     "net": tried(lambda: socket.create_connection(("127.0.0.1", %(port)d), 3).close()),
     "nets": up() if sys.platform == "linux" else None,
     "nolimit": tried(unlimited),
