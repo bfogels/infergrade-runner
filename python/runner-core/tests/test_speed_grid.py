@@ -238,7 +238,7 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(grid.not_evidence({**setup, "gpu_layers": 0}, None, quiet), ["the model ran on the processor, not on a card or GPU"])
         self.assertEqual(grid.not_evidence(setup, None, {**quiet, "others_running": True}), ["another model server or benchmark was running on this machine"])
         self.assertEqual(grid.not_evidence({**setup, "shared_machine": True}, None, quiet), ["the run was told that it shares this machine"])
-        self.assertIn("load 20.0 on 32", grid.not_evidence(setup, None, {**quiet, "busy": True, "load_average": 20.0})[0])
+        self.assertEqual(grid.not_evidence(setup, None, {**quiet, "busy": True, "load_average": 20.0}), ["the processors were already busy with other work before the cell began"])
         shared = [{"card": 0, "used_by_this_run": True, "activity_attributable": False, "not_attributable_because": ["another_program_computing"]},
                   {"card": 1, "used_by_this_run": False, "activity_attributable": False, "not_attributable_because": ["another_program_computing"]}]
         self.assertEqual(grid.not_evidence(setup, lane_report(self.REQUEST, cards=shared), quiet), ["card 0 was not this run's alone (another_program_computing)"])
@@ -450,6 +450,26 @@ class RunTests(unittest.TestCase):
         self.assertEqual((code, one["state"], one["fit"]), (2, "failed", True))
         self.assertEqual(one["reason"], "loaded, but none of the 6 requests was answered")
         self.assert_every_cell_has_a_number_or_a_reason(self.summary())
+
+    def test_memory_pressure_is_a_misfit_only_when_the_machine_is_this_runs_alone(self):
+        real = perf.run
+
+        def pressed(request, folder, cache, **options):
+            report = real(request, folder, cache, **options)
+            if request["load"]["concurrency"] == [2]:
+                report.update(state="incomplete", stopped_by="memory_pressure_critical")
+            return report
+
+        with mock.patch.object(perf, "run", pressed):
+            code, _ = self.call("--share-machine", contexts="4096")
+            shared = self.cells()["4096x2"]
+            self.assertEqual((code, shared["state"], shared["fit"], shared.get("figures"), shared["remarks"]), (2, "failed", None, None, []))
+            self.assertIn("while it was shared with other work, so this does not say whether the cell fits", shared["reason"])
+            self.kind = "metal"
+            code, _ = self.call("--output", str(self.root / "alone"), contexts="4096,8192")
+            alone = {cell["cell"]: cell for cell in json.loads((self.root / "alone" / "speed-grid-report.json").read_text())["cells"]}
+            self.assertEqual((code, alone["4096x2"]["state"], alone["4096x2"]["fit"], alone["8192x2"]["state"]), (0, "did_not_fit", False, "skipped"))
+            self.assertEqual(alone["4096x2"]["reason"], "did not fit: it loaded, then memory pressure became critical under the load")
 
     def test_both_cards_are_one_setup_whatever_their_order(self):
         code, _ = self.call("--cards", "1, 0", memory="40")

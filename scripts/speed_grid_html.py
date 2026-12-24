@@ -15,7 +15,7 @@ from capability_index_html import SERIES, STYLE
 
 GIB, MIB = 1024 ** 3, 1024 ** 2
 EXTRA = """
-.grid td, .grid th { text-align:center; vertical-align:top; white-space:normal; }
+.grid td, .grid th { text-align:center; vertical-align:top; white-space:normal; min-width:132px; }
 .grid th:first-child, .grid td:first-child { text-align:left; white-space:nowrap; }
 .grid .big { font-size:20px; font-weight:600; }
 .grid .small { color:var(--ink-2); font-size:12px; }
@@ -44,16 +44,24 @@ def _estimate(said: Mapping[str, Any]) -> str:
     return "%s, %.1f to %.1f GiB" % (said["verdict"].replace("_", " "), said["low_bytes"] / GIB, said["high_bytes"] / GIB)
 
 
+def _short(reason: str) -> str:
+    """The first sentence of a reason, without the word the cell already shows. The whole reason is in the notes below."""
+    first = reason.split(". ")[0]
+    for word in ("did not fit: ", "not tried: "):
+        first = first[len(word):] if first.startswith(word) else first
+    return first if len(first) <= 110 else first[:107] + "..."
+
+
 def _cell(cell: Mapping[str, Any]) -> str:
     """One place in the grid: the speed, or in words why there is none."""
     found = cell.get("figures") or {}
     if cell["state"] == "measured":
         first = (found.get("first_token_ms") or {}).get("p50")
-        return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s in total</div><div class="small">%s for one request · first token %s</div></td>' % (
+        return ('<td title="%s"><div class="big">%s%s</div><div class="small">tokens/s in total</div><div class="small">%s for one request</div><div class="small">first token %s</div></td>' % (
             escape("%d of %d requests answered" % (found["answered"], found["scheduled"])), _number(found.get("tokens_per_second_total")),
             " †" if cell.get("remarks") else "", _number(found.get("tokens_per_second_one")), _seconds(first / 1000 if first else None)))
     return '<td class="none" title="%s"><div>%s</div><div class="small">%s</div></td>' % (
-        escape(cell.get("reason") or ""), STATES.get(cell["state"], cell["state"]), escape((cell.get("reason") or "")[:90]))
+        escape(cell.get("reason") or ""), STATES.get(cell["state"], cell["state"]), escape(_short(cell.get("reason") or "")))
 
 
 def _lines(cells: Sequence[Mapping[str, Any]]) -> str:
@@ -98,7 +106,8 @@ def page(summary: Mapping[str, Any]) -> str:
                       "<title>Speed grid: %s</title><style>%s%s</style></head><body class=\"viz-root\"><div class=\"wrap\">" % (escape(setup["model"]["label"]), STYLE, EXTRA),
                       "<h1>%s on %s</h1>" % (escape(setup["model"]["label"]), escape(machine)),
                       '<p class="sub">InferGrade speed grid, experimental · %s%s · %s · replies of up to %d tokens%s · written %s</p>' % (
-                          escape(setup["accelerator"]), " · cards %s" % escape(setup["cards"]) if setup["cards"] else "", escape(setup["runtime"]),
+                          "the model on the processor" if setup["gpu_layers"] == 0 else escape(setup["accelerator"]), " · cards %s" % escape(setup["cards"]) if setup["cards"] else "",
+                          escape(setup["runtime"]),
                           setup["reply_tokens"], " · quick" if setup["quick"] else "", escape(summary["written"]))]
     if summary["not_evidence"]:
         out.append('<section class="card"><h2>Not speed evidence for this machine</h2>')

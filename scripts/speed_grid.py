@@ -328,7 +328,7 @@ def not_evidence(setup: Mapping[str, Any], report: Optional[Mapping[str, Any]], 
     elif setup.get("shared_machine"):
         said.append("the run was told that it shares this machine")
     if before.get("busy"):
-        said.append("the processors were already busy before the cell began (load %.1f on %d)" % (before["load_average"], before["cpus"]))
+        said.append("the processors were already busy with other work before the cell began")  # how busy is in the cell's `before`
     for card in ((report or {}).get("card_readings") or {}).get("cards") or []:
         if card.get("used_by_this_run") and card.get("activity_attributable") is False:
             said.append("card %s was not this run's alone (%s)" % (card.get("card"), ", ".join(card.get("not_attributable_because") or ["unknown"])))
@@ -399,6 +399,8 @@ def measure(cell: Dict[str, Any], setup: Mapping[str, Any], found: Mapping[str, 
         outcome.update(state="failed", reason="loaded, but none of the %d requests was answered%s" % (outcome["figures"]["scheduled"], " (%s)" % ", ".join(errors) if errors else ""))
     else:
         outcome["state"] = "measured"
+    if outcome["state"] != "measured":  # remarks are about numbers, and this cell shows none
+        outcome["remarks"] = []
     return outcome
 
 
